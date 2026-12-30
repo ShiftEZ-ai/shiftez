@@ -252,12 +252,12 @@ class OrganisationSubscription(Record, Base):
     # The first day not invoiced yet under this agreement; null until its first period is.
     invoiced_until: Mapped[date | None] = mapped_column(Date)
     # Persisted collection lifecycle, separate from the date-derived billing status above.
-    lifecycle_state: Mapped[str] = mapped_column(String(16), default="active", server_default="active", nullable=False)
+    lifecycle_state: Mapped[str | None] = mapped_column(String(16), default=None)
     lifecycle_sequence: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     lifecycle_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
                                       name="ck_organisation_subscriptions_state"),
-                      CheckConstraint("lifecycle_state IN ('trialing','active','past_due','restricted','read_only','suspended','closed')",
+                      CheckConstraint("lifecycle_state IS NULL OR lifecycle_state IN ('trialing','active','past_due','restricted','read_only','suspended','closed')",
                                       name="ck_organisation_subscriptions_lifecycle_state"),
                       CheckConstraint("lifecycle_sequence >= 0", name="ck_organisation_subscriptions_lifecycle_sequence"))
 

@@ -38,7 +38,8 @@ COMMAND_PERMISSIONS = {
     "branding.undo": "branding.configure",
     **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), "billing.plans"),
     "billing.details.save": "billing.manage",
-    **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
+    **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume",
+                     "billing.subscription.transition", "billing.dunning.schedule.save"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), 'workspace.archive'),
     **dict.fromkeys(('score.settings', 'score.settings.rollback'), 'planning.configure'),
@@ -80,8 +81,6 @@ def logged_command_kind(kind):
 
 def command_roles(command):
     kind = command.kind
-    if kind.startswith("billing.") and ("subscription" in kind or "dunning" in kind):
-        return list(s.PERMISSIONS["billing.manage"])
     if duty_staffing.handles(kind, command.payload):
         if kind == 'rule.propose':
             return list(s.PERMISSIONS['catalogue.update'])
@@ -1475,7 +1474,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if command.kind == 'department.create':
             made = result['department']
         if command.kind.startswith('billing.'):
-            made = result.get('record') or result['subscription']
+            made = result.get('record') or result.get('subscription') or result.get('transition') or result.get('schedule') or {}
         if command.kind.startswith('planning.settings') or command.kind == 'department.leave_balance_settings':
             made = {'id': actor.department_id}
         listed = command.payload.get("catalogue")

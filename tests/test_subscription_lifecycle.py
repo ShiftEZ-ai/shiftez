@@ -9,16 +9,23 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import subscription_lifecycle as lifecycle
+from migrations import safety
 
 
-def seeded_subscription(h, *, state="active"):
+def seeded_subscription(h, *, state="active", activated=True):
     with transaction(h.app.state.engine, write=True) as db:
         plan = m.BillingPlan(name="Synthetic lifecycle plan", currency="USD", interval="month", price_minor=0,
-                             trial_days=0, limits={})
+                             trial_days=14, limits={})
         db.add(plan)
         db.flush()
-        row = m.OrganisationSubscription(organisation_id=h.seed["organisation_id"], plan_id=plan.id, terms={},
-                                         started_on=m.now().date(), activated_on=m.now().date(), lifecycle_state=state)
+        today = m.now().date()
+        row = m.OrganisationSubscription(
+            organisation_id=h.seed["organisation_id"], plan_id=plan.id, terms={},
+            started_on=today,
+            activated_on=today if activated else None,
+            trial_ends_on=None if activated else today + timedelta(days=14),
+            lifecycle_state=state,
+        )
         db.add(row)
         db.flush()
         return row.id
@@ -58,3 +65,19 @@ def test_restricted_state_blocks_unsafe_writes_but_keeps_billing_commands(h):
         with pytest.raises(Problem) as error:
             lifecycle.enforce_write(db, actor, "catalogue.update")
         assert error.value.code == "SUBSCRIPTION_READ_ONLY"
+
+
+def test_null_lifecycle_state_derives_trialing_or_active_without_backfill(h):
+    seeded_subscription(h, state=None, activated=False)
+    with transaction(h.app.state.engine, write=True) as db:
+        assert lifecycle.state(db, h.seed["organisation_id"]) == "trialing"
+        item = lifecycle.transition(db, h.seed["organisation_id"], "past_due", "synthetic-legacy-trial")
+        assert item.from_state == "trialing" and item.to_state == "past_due"
+        assert lifecycle.state(db, h.seed["organisation_id"]) == "past_due"
+
+
+def test_migration_0191_is_additive_and_declared():
+    path = safety.VERSIONS / "0191_subscription_lifecycle.py"
+    assert safety.classification(path) == "additive"
+    assert safety.declaration_errors(path) == []
+    assert not safety.needs_confirmation(path)

@@ -115,7 +115,8 @@ def command(db, actor, command, settings):
         item = subscription_lifecycle.transition(
             db, actor.organisation_id, payload.get('to_state'), payload.get('transition_key'),
             reason=payload.get('reason', ''), actor_id=actor.identity_id,
-            source_sequence=payload.get('source_sequence'))
+            source_sequence=payload.get('source_sequence'),
+            target_id=command.target_id, expected_revision=command.expected_revision)
         return {'transition': subscription_lifecycle.transition_result(item),
                 'state': item.to_state}
     if command.kind == 'billing.dunning.schedule.save':
@@ -124,7 +125,8 @@ def command(db, actor, command, settings):
         row = subscription_lifecycle.configure_schedule(
             db, actor.organisation_id, name=payload.get('name', ''),
             delay_seconds=payload.get('delay_seconds'), target_state=payload.get('target_state', 'past_due'),
-            channel=payload.get('channel', 'in_app'), enabled=payload.get('enabled', True))
+            channel=payload.get('channel', 'in_app'), enabled=payload.get('enabled', True),
+            expected_revision=command.expected_revision)
         return {'schedule': {'id': row.id, 'name': row.name, 'delay_seconds': row.delay_seconds,
                              'target_state': row.target_state, 'channel': row.channel, 'enabled': row.enabled,
                              'revision': row.revision}}
@@ -191,7 +193,7 @@ def _save_plan(db, actor, command):
 
 
 def _choose(db, actor, command, row, day):
-    from . import invoices
+    from . import invoices, subscription_lifecycle
     value = s.PlanChoiceInput.model_validate(command.payload)
     plan = db.get(m.BillingPlan, command.target_id) if command.target_id else None
     require(plan is not None and plan.available, 'PLAN_UNAVAILABLE', 'This plan can no longer be chosen', 409)
@@ -231,8 +233,8 @@ def _choose(db, actor, command, row, day):
     if row in db.new:
         row.lifecycle_state = lifecycle_state
         row.lifecycle_changed_at = m.now()
-    elif row.lifecycle_state != lifecycle_state:
-        from . import subscription_lifecycle
+        subscription_lifecycle.invalidate_cache(db, actor.organisation_id)
+    elif subscription_lifecycle.effective_state(row) != lifecycle_state:
         subscription_lifecycle.transition(db, actor.organisation_id, lifecycle_state,
                                           f"plan-choice:{row.id}:{row.revision}", reason="Plan chosen",
                                           actor_id=actor.identity_id)

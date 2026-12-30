@@ -63,6 +63,7 @@ EXPECTED = {
     # A plan is every organisation's to choose, and a subscription is the whole organisation's, its other departments
     # included. test_billing_plans.py proves that no other organisation reaches it.
     **dict.fromkeys(('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume',
+                     'billing.subscription.transition', 'billing.dunning.schedule.save',
                      'billing.settings.save', 'billing.provider.save', 'billing.details.save'), INSTALLATION),
     **dict.fromkeys(('account.end_sessions', 'account.resend', 'account.reset_link', 'account.revoke_invite',
                      'account.test_classification', 'identity.disable', 'identity.enable', 'identity.link_person'), SHARED_SIGN_IN),

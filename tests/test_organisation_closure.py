@@ -149,9 +149,10 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch):
         assert (h.seed['department_id'], contact_type.id) in owned['contact_types']
         assert person_contact.id in owned['person_contacts']
         before = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)
+        assert before['contact_types'] == len(owned['contact_types'])
         assert all(before.get(name) == 1 for name in (
             'job_candidate_evidence', 'job_feasibility_results', 'shift_services', 'workspace_read_projections',
-            'contact_types', 'person_contacts'))
+            'person_contacts'))
 
         organisation_closure._delete_owned_rows(db, organisation_id, departments, people, identities, owned)
         after = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)

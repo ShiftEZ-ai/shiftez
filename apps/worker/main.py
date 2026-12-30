@@ -2137,7 +2137,7 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             "attempt": attempt,
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
             "organisation_id": organisation_id,
-            "trace": (job.input_snapshot or {}).get("_trace", {}),
+            "trace": job.trace_metadata or {},
             "queued_at": job.created_at,
             "resume_state": job.resume_state, 'resume_checkpoint': job.resume_checkpoint,
             "search_control": job.search_control, "progress": job.progress}

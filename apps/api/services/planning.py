@@ -5254,7 +5254,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require_verified_rounds(acquired, checked)
         fp = acquired['fingerprint']
         from apps.api.serialization import without_round_evidence
-        result = {key: value for key, value in without_round_evidence(checked).items() if key not in INTERNAL_CHECK_KEYS}
+        result = without_round_evidence(checked)
         # Revalidate before reading the review receipt.  A stale approval must
         # still run the current evaluator so publication can never bypass a
         # newly introduced mandatory finding.

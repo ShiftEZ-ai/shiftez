@@ -1628,6 +1628,8 @@ def test_department_amendment_reads_its_shift_links_once(backend):
     h.command('coordinator', 'workspace.validate', {'reason': 'Check amended rota'},
               amendment['id'], amendment['revision'], hydrate_validation=False)
     assert h.detail(amendment)['workspace']['validation_current']
+    from apps.api.serialization import clear_workspace_json_cache
+    clear_workspace_json_cache()
     links = []
 
     def count_links(_conn, _cursor, sql, _args, _context, _many):

@@ -214,7 +214,7 @@ _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_de
 
 
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    """An operator without an admin or auditor role reads only its own account activity. Support access reads no billing:
     not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
     if actor.support_grant_id is not None:
         e = m.AuditEvent
@@ -227,7 +227,9 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')), owner == actor.identity_id)
+        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in',
+                                    'account.invite_accepted', 'account.password_reset', 'account.password_change')),
+                   owner == actor.identity_id)
     return true()
 
 

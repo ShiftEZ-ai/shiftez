@@ -108,6 +108,48 @@ def require_permission(actor: Actor, name: str) -> None:
     require_role(actor, *PERMISSIONS[name])
 
 
+def bearer_token(request) -> str | None:
+    """Extract and validate the explicit bearer transport, if one was sent."""
+    authorization = request.headers.get("authorization")
+    if authorization is None:
+        return None
+    scheme, _, raw = authorization.partition(" ")
+    require(scheme.casefold() == "bearer" and raw and raw == raw.strip() and " " not in raw,
+            "AUTH_REQUIRED", "Use a bearer developer credential", 401)
+    return raw
+
+
+def developer_actor(db, raw: str) -> Actor:
+    """Resolve a developer credential into the same tenant-bound actor used by routes."""
+    parts = raw.split(".", 2)
+    require(len(parts) == 3 and parts[0] == "dev1" and parts[1],
+            "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
+    from .services import developer_credentials
+    from .db import bind_organisation
+    bind_organisation(db, parts[1])
+    resolved = developer_credentials.authenticate(db, raw, organisation_id=parts[1])
+    require(resolved is not None, "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
+    application, credential = resolved
+    identity = db.get(Identity, credential.issued_by)
+    department = db.get(Department, application.department_id)
+    require(identity is not None and not identity.disabled and department is not None
+            and department.organisation_id == application.organisation_id,
+            "ACCESS_REVOKED", "Developer credential access has been revoked", 401)
+    organisation = db.get(Organisation, application.organisation_id)
+    require(organisation is not None and organisation.paused_at is None,
+            "ORGANISATION_PAUSED", "Access for your organisation is paused", 401)
+    roles = current_roles(db, identity.id, department.id)
+    require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    actor = Actor(identity.id, department.id, department.organisation_id,
+                  identity.display_name, roles, identity.person_id, "",
+                  developer_credential_id=credential.id,
+                  developer_scopes=frozenset(application.scopes))
+    from .services import workspace_access  # register the shared graph visibility policy
+    bind_organisation(db, actor.organisation_id)
+    db.info['workspace_actor'] = actor
+    return actor
+
+
 def developer_scope_for(request) -> str | None:
     """Return the capability required by a developer credential for one route.
 
@@ -498,6 +540,11 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
                  support_too: bool = False) -> Actor:
     """paused_too: only for signing out, which a paused organisation must not prevent. support_too: only for what a
     read-only support session may still do to itself: renew, leave and sign out."""
+    if token is not None and token.startswith("dev1."):
+        # Developer credentials are explicit bearer transport and therefore do
+        # not use browser CSRF or session activity. Tenant and scope checks are
+        # still applied by the route before the command is dispatched.
+        return developer_actor(db, token)
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()

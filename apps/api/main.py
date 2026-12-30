@@ -48,7 +48,7 @@ from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor, refuse_support_change)
+                   session_actor, refuse_support_change, bearer_token)
 from .auth import require_developer_scope
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
@@ -304,37 +304,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def actor_for(request, db, write=False, *, paused_too=False, support_too=False):
         actor = agent_transport.read_actor(request, write)
-        authorization = request.headers.get("authorization")
-        if actor is None and authorization is not None:
-            from .services import developer_credentials
-            scheme, _, raw = authorization.partition(" ")
-            require(scheme.casefold() == "bearer" and raw and raw == raw.strip() and " " not in raw,
-                    "AUTH_REQUIRED", "Use a bearer developer credential", 401)
-            parts = raw.split(".", 2)
-            require(len(parts) == 3 and parts[0] == "dev1" and parts[1],
-                    "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
-            from .db import bind_organisation
-            bind_organisation(db, parts[1])
-            resolved = developer_credentials.authenticate(db, raw, organisation_id=parts[1])
-            require(resolved is not None, "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
-            application, credential = resolved
-            identity = db.get(m.Identity, credential.issued_by)
-            department = db.get(m.Department, application.department_id)
-            require(identity is not None and not identity.disabled and department is not None
-                    and department.organisation_id == application.organisation_id,
-                    "ACCESS_REVOKED", "Developer credential access has been revoked", 401)
-            organisation = db.get(m.Organisation, application.organisation_id)
-            require(organisation is not None and organisation.paused_at is None,
-                    "ORGANISATION_PAUSED", "Access for your organisation is paused", 401)
-            roles = current_roles(db, identity.id, department.id)
-            require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
-            actor = auth_clock.Actor(identity.id, department.id, department.organisation_id,
-                                     identity.display_name, roles, identity.person_id, "",
-                                     developer_credential_id=credential.id,
-                                     developer_scopes=frozenset(application.scopes))
-            from .services import workspace_access  # register the shared graph visibility policy
-            bind_organisation(db, actor.organisation_id)
-            db.info['workspace_actor'] = actor
+        raw_bearer = bearer_token(request) if actor is None else None
+        if actor is None and raw_bearer is not None:
+            actor = auth_clock.developer_actor(db, raw_bearer)
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
                                  settings=settings, expected_session_id=request.headers.get(session_header),
@@ -6154,8 +6126,8 @@ def create_app(settings: Settings | None = None, engine=None):
             projected = audit_log.subjects(db, actor.department_id, projected)
             return projected[0]
 
-    def limit_command_request(token, *, account=False, deadline=None):
-        subject = session_identity(engine, token, deadline=deadline)
+    def limit_command_request(token, *, account=False, deadline=None, subject=None):
+        subject = subject or session_identity(engine, token, deadline=deadline)
         enforce(engine, "commands", [subject], settings.rate_commands_per_minute, 60,
                 "Too many changes in a short time; wait a minute and try again", deadline=deadline)
         if account:
@@ -6177,9 +6149,15 @@ def create_app(settings: Settings | None = None, engine=None):
             # A command that prepares its checks has one deadline from its session lookup and rate limit, before
             # authentication, to its save.
             deadline = write_deadline(engine) if may_stage(command) else None
-            limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."),
-                                  deadline=deadline)
-            result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
+            bearer = bearer_token(request)
+            token = bearer or request.cookies.get(cookie_name)
+            csrf = None if bearer else request.headers.get("x-csrf-token")
+            limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline)
+            # Authenticate at the route boundary so developer scope, tenant
+            # binding, and browser CSRF checks run before command dispatch.
+            with transaction(engine, deadline=deadline) as db:
+                actor_for(request, db, write=True)
+            result = execute(engine, settings, token, csrf,
                              request.headers.get("idempotency-key"), command, request.state.correlation_id,
                              deadline=deadline)
             return project_reply_seats(request, result)

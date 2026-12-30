@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.services.job_slots import DEFAULT_WORKER_FAIR_SHARE, fair_share_pick, heavy_queue_allowed
 from apps.api.services.job_slots import heavy_queue_admission
 from packages.contracts.schemas import WorkerFairSharePolicy
@@ -105,6 +105,7 @@ def test_concurrent_heavy_enqueue_allows_only_one_row_at_a_full_cap(pg):
 
     def enqueue(index):
         with Session(engine) as db, db.begin():
+            bind_organisation(db, pg.seed['organisation_id'])
             admission = heavy_queue_admission(db, pg.seed['department_id'])
             if not admission['allowed']:
                 return False

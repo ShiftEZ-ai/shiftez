@@ -224,14 +224,15 @@ def test_new_rota_keeps_a_filled_or_programmatic_name_across_date_changes(browse
         page.get_by_role('button', name='Discard changes', exact=True).click()
         expect(dialog).to_have_count(0)
 
-        # A programmatic name entered before the first suggestion arrives is kept when that answer lands.
+        # A programmatic name entered while the overlap answer is held is kept when that answer lands.
         with holding(page) as held:
             held.hold(overlaps)
             with page.expect_request(lambda r: '/api/schedule/overlaps?' in r.url):
                 page.get_by_role('button', name='New rota', exact=True).first.click()
             dialog = page.get_by_role('dialog', name='New rota', exact=True)
             name = dialog.get_by_label('Rota name', exact=True)
-            expect(name).to_have_value('')
+            # The generated default is available synchronously, before the overlap answer.
+            expect(name).to_have_value(re.compile(r'^Rota '))
             name.evaluate("""el => {
                 el.value = 'Early autofilled rota';
                 el.dispatchEvent(new Event('change', {bubbles: true}));

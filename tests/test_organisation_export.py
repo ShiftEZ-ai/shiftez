@@ -1,6 +1,8 @@
 """Organisation logical export and restore isolation proof."""
 
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import (
@@ -15,9 +17,11 @@ from sqlalchemy import (
     select,
 )
 
+from apps.api.services import organisation_export as export_service
 from apps.api.services.organisation_export import (
     _digest,
     export_organisation_bundle,
+    open_export_artifact,
     restore_organisation,
 )
 from packages.contracts import tenancy
@@ -117,3 +121,22 @@ def test_restore_does_not_touch_a_second_organisation():
             restore_organisation(db, source, target_organisation_id="org-b", metadata=metadata, inventory=inventory)
         assert db.scalar(select(metadata.tables["organisations"].c.name).where(
             metadata.tables["organisations"].c.id == "org-b")) == "B"
+
+
+def test_expired_export_artifact_cannot_be_reopened_by_extending_expiry(monkeypatch):
+    bundle = {"format": 1, "organisation_id": "org-a", "created_at": datetime.now(UTC).isoformat(),
+              "tables": {}, "files": []}
+    bundle["content_sha256"] = _digest({"organisation_id": bundle["organisation_id"],
+                                        "tables": bundle["tables"], "files": bundle["files"]})
+    actor = SimpleNamespace(organisation_id="org-a", permits=lambda *_roles: True)
+    settings = SimpleNamespace(fmuc_data_key="11" * 32)
+    monkeypatch.setattr(export_service, "export_organisation_bundle", lambda *_args, **_kwargs: bundle)
+    monkeypatch.setattr(export_service, "_audit", lambda *_args, **_kwargs: None)
+
+    artifact = export_service.create_export_artifact(None, actor, settings, expires_in=timedelta(minutes=5))
+    assert open_export_artifact(None, actor, settings, artifact) == bundle
+    artifact["expires_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    # A caller that changes the expired value to a future value must not reopen it.
+    artifact["expires_at"] = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    with pytest.raises(ValueError, match="metadata mismatch"):
+        open_export_artifact(None, actor, settings, artifact)

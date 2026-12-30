@@ -33,6 +33,7 @@ from apps.api import models as m
 from packages.contracts import tenancy
 
 EXPORT_FORMAT = 1
+_ARTIFACT_METADATA = ("artifact_id", "organisation_id", "created_at", "expires_at", "content_sha256")
 _BYTES = "bytes"
 _DATE = "date"
 _DATETIME = "datetime"
@@ -553,12 +554,14 @@ def create_export_artifact(db, actor, settings, *, expires_in=timedelta(days=7),
     artifact_id = str(uuid4())
     created = datetime.now(UTC)
     expires = created + expires_in
+    artifact = {"artifact_id": artifact_id, "organisation_id": actor.organisation_id,
+                "created_at": created.isoformat(), "expires_at": expires.isoformat(),
+                "content_sha256": bundle["content_sha256"]}
+    sealed = {"format": EXPORT_FORMAT, **artifact, "bundle": bundle}
     from apps.api.data_crypto import encrypt_secret
     context = f"organisation-export:{actor.organisation_id}:{artifact_id}"
-    envelope = encrypt_secret(_canonical(bundle).decode("utf-8"), context, settings)
-    return {"artifact_id": artifact_id, "organisation_id": actor.organisation_id,
-            "created_at": created.isoformat(), "expires_at": expires.isoformat(),
-            "content_sha256": bundle["content_sha256"], "envelope": envelope}
+    artifact["envelope"] = encrypt_secret(_canonical(sealed).decode("utf-8"), context, settings)
+    return artifact
 
 
 def open_export_artifact(db, actor, settings, artifact, *, correlation_id=None):
@@ -574,7 +577,11 @@ def open_export_artifact(db, actor, settings, artifact, *, correlation_id=None):
             raise OrganisationExportError("Export artifact has expired")
         from apps.api.data_crypto import decrypt_secret
         context = f"organisation-export:{actor.organisation_id}:{artifact['artifact_id']}"
-        bundle = _load_bundle(decrypt_secret(artifact["envelope"], context, settings))
+        sealed = json.loads(decrypt_secret(artifact["envelope"], context, settings))
+        if (not isinstance(sealed, dict) or sealed.get("format") != EXPORT_FORMAT
+                or any(sealed.get(key) != artifact.get(key) for key in _ARTIFACT_METADATA)):
+            raise OrganisationExportError("Export artifact metadata mismatch")
+        bundle = _load_bundle(sealed.get("bundle"))
     except (KeyError, TypeError, ValueError, RuntimeError) as exc:
         if isinstance(exc, OrganisationExportError):
             raise

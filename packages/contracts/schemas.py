@@ -152,7 +152,6 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'notification.policy.update': ('admin',),
     'planning.configure': ('admin',),
     'planning.read': ('coordinator', 'approver', 'programme_lead', 'auditor'),
-    'planning_group.create': ('admin',), 'planning_group.update': ('admin',), 'planning_group.rollback': ('admin',),
     'closure.create': ('admin', 'coordinator'), 'closure.update': ('admin', 'coordinator'),
     'closure.remove': ('admin', 'coordinator'),
     'workspace.publish': ('coordinator', 'approver'),
@@ -14157,9 +14156,9 @@ BULK_COLLECTIONS['services']['children'] = ('eligibilities', 'sessions', 'recurr
 BULK_COLLECTIONS['programmes']['children'] = ('programme_memberships', 'cohorts', 'programme_calendar_entries', 'mentorships')
 BULK_COLLECTIONS['cohorts']['children'] = ('rotations',)
 BULK_COLLECTIONS['programme_calendar_entries']['children'] = ('scheduling_facts',)
-BULK_COLLECTIONS['tags']['children'] = ('people', 'services', 'locations', 'assignment_types', 'programmes', 'policy_lines')
 BULK_COLLECTIONS['tags']['children'] = ('people', 'services', 'locations', 'assignment_types', 'programmes',
     'policies', 'events', 'department_content', 'policy_lines')
+BULK_COLLECTIONS['locations']['children'] = (*BULK_COLLECTIONS['locations']['children'], 'closures')
 for _key in ('people', 'services', 'locations', 'assignment_types', 'programmes', 'events', 'department_content'):
     BULK_COLLECTIONS[_key]['parent_of']['tags'] = 'tag_id'
 for key, parents in {
@@ -14200,8 +14199,10 @@ BULK_COLLECTIONS.update({
     'scheduling_facts': _bulk_collection('Scheduling facts', SchedulingFactInput, governed=True,
         actions={**{f'{family}_{action}': f'{prefix}.{action}'
                  for family, prefix in (('workload', 'person.workload'), ('overtime', 'person.overtime'), ('protection', 'calendar.protection'))
-                 for action in ('propose', 'activate', 'retire')},
-                 'decline': 'person.workload.decline', 'restore': 'person.workload.restore_proposal'},
+                 for action in ('propose', 'activate', 'retire', 'decline')},
+                 'workload_restore': 'person.workload.restore_proposal',
+                 'overtime_restore': 'person.overtime.restore_proposal',
+                 'protection_restore': 'calendar.protection.restore_proposal'},
         parent_of={'people': 'person_id', 'programme_calendar_entries': 'calendar_entry_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'policies': _bulk_collection('Rules', RuleProposalInput, governed=True,
         actions={'propose': 'rule.propose', 'activate': 'policy.activate', 'decline': 'policy.decline',

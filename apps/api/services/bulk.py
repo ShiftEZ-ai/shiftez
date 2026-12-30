@@ -57,7 +57,13 @@ AGGREGATE_MUTATION_FIELDS = {
 
 
 def _payload(kind, payload, reason):
-    return payload if kind in NO_REASON else {**payload, "reason": reason}
+    if kind in NO_REASON:
+        return payload
+    # A closure's reason is stored business data.  The bulk reason is its audit
+    # context and must not replace an existing closure reason during an edit or Undo.
+    if kind in {"closure.create", "closure.update"} and "reason" in payload:
+        return payload
+    return {**payload, "reason": reason}
 
 
 def _source_record(row, actor, db, kind=None):
@@ -87,9 +93,11 @@ def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdraw
     if cls is m.Identity:
         from .access import identity_for_change
         return identity_for_change(db, actor, target)
-    if cls is m.PlanningGroupVersion and kind and kind.startswith("planning_group."):
-        row = db.scalar(select(cls).where(cls.department_id == actor.department_id,
-            (cls.id == target) | (cls.group_id == target)).order_by(cls.revision.desc()))
+    if cls is m.PlanningGroupVersion:
+        version = db.scalar(select(cls).where(cls.department_id == actor.department_id, cls.id == target))
+        group_id = version.group_id if version is not None else target
+        row = db.scalar(select(cls).where(cls.department_id == actor.department_id, cls.group_id == group_id)
+                        .order_by(cls.revision.desc()))
         require(row is not None, "NOT_FOUND", "Record not found", 404)
         return row
     row = scoped(db, cls, target, actor, include_withdrawn=include_withdrawn or kind in {
@@ -485,12 +493,26 @@ def _commands(item, value):
 
 
 def _source_model(kind, payload, changes):
+    if payload.get("catalogue") == "policies" and kind in {"catalogue.update", "catalogue.bulk_update", "catalogue.create"}:
+        return m.Policy
+    if kind == "tag.members" and payload.get("catalogue") in s.TAG_KINDS:
+        return {**CATALOGUES, "policies": m.Policy}[payload["catalogue"]]
     model = _model(kind or "", payload)
     if model or kind:
         return model
     registry = s.BULK_COLLECTIONS.get(payload.get("catalogue"), {}).get("actions", {})
     actions = [registry.get(name, {}).get("kind", name) for change in changes
                if (name := change.get("item_kind") or change.get("action"))]
+    if not actions:
+        actions = [
+            next((descriptor["kind"] for collection in s.BULK_COLLECTIONS.values()
+                  for name, descriptor in collection["actions"].items() if name == change.get("item_kind") or
+                  descriptor["kind"] == change.get("item_kind") or name == change.get("action") or
+                  descriptor["kind"] == change.get("action")), change.get("item_kind") or change.get("action"))
+            for change in changes
+        ]
+    if any(action.startswith("planning_group.") for action in actions):
+        return m.PlanningGroupVersion
     if any(action in {"membership.create", "eligibility.create", "grant.create", "availability.record"} for action in actions):
         return m.Person
     return _model(actions[0], payload) if actions else None
@@ -987,7 +1009,7 @@ def _expand(db, actor, item, value):
     target, revision = item.get("target_id"), item.get("expected_revision")
     if workspace_source:
         target = source.id
-    if isinstance(source, m.PlanningGroupVersion) and kind and kind.startswith("planning_group."):
+    if isinstance(source, m.PlanningGroupVersion):
         target = source.group_id
     cls = _source_model(kind, payload, changes)
     if kind is None and cls is m.Person:
@@ -1041,6 +1063,8 @@ def _expand(db, actor, item, value):
                 destination = {"starts_on": before.get("starts_on"), "ends_on": before.get("ends_on"), **payload}
             elif kind == "availability.update":
                 destination = {k: before.get(k) for k in ("kind", "leave_type_id", "start", "end") } | payload
+            elif kind == "closure.update":
+                destination = {k: before[k] for k in s.ClosureInput.model_fields if k in before} | payload
             elif kind == "wish.update":
                 # The weekend is left out, so that `wishes.save` keeps or chooses it for the kind this change ends with.
                 destination = {k: before[k] for k in s.StaffWishInput.model_fields
@@ -1116,11 +1140,6 @@ def _expand(db, actor, item, value):
                              "reason": value["reason"]}))
             continue
         action, part = _action(change, payload)
-        if isinstance(source, m.SchedulingFact) and action.startswith("person.workload."):
-            family = {"workload": "person.workload", "target": "person.workload",
-                      "overtime_offer": "person.overtime", "protected_time": "calendar.protection"}.get(source.kind)
-            if family:
-                action = family + action.removeprefix("person.workload")
         part = _bound_payload(source, action, part, workspace_source, item.get("target_id"))
         if workspace_source:
             part.update(workspace_id=source.id, **({"keys": [workspace_source["issue_key"]]}
@@ -1510,7 +1529,8 @@ def _bulk_workspace_patch(rows):
 
 
 def _public_row(reply):
-    return reply.get("record") or reply.get("fact") or reply.get("pattern") or reply.get("wish") or reply.get("view") or reply.get("workspace") or reply.get("job") or {}
+    return (reply.get("record") or reply.get("fact") or reply.get("group") or reply.get("pattern") or
+            reply.get("wish") or reply.get("view") or reply.get("workspace") or reply.get("job") or {})
 
 
 def _reverse(command, before, reply, reason):
@@ -1561,7 +1581,7 @@ def _reverse(command, before, reply, reason):
         data.update(reply.get("previous_value") or {key: before[key] for key in s.ClosureInput.model_fields if key in before})
     elif kind == "closure.remove":
         return [{"item_kind": "closure.create", "payload": {
-            **(reply.get("previous_value") or {}), "reason": reason}}]
+            **(reply.get("previous_value") or {})}}]
     elif kind in {"eligibility.create", "grant.create", "membership.create"}:
         reverse = kind.split(".")[0] + ".undo_create"
         data["items"] = [{"id": after["id"], "revision": after["revision"]}]

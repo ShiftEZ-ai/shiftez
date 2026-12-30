@@ -2,7 +2,7 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = '0192_organisation_closure_export_artifact'
+revision = '0192_org_closure_artifact'
 down_revision = '0191_organisation_closure'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'

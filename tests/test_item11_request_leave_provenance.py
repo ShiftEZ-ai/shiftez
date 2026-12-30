@@ -6,6 +6,7 @@ import pytest
 
 from apps.api import models as m
 from packages.domain.request_leave_provenance import effective_status, provenance_values, row_is_operational
+from packages.domain.validation import attendance_blockers
 
 
 def test_request_and_availability_have_the_same_durable_provenance_columns():
@@ -49,6 +50,20 @@ def test_snapshot_mapping_preserves_unresolved_and_retired_states():
     assert effective_status(retired) == "retired"
     assert row_is_operational(unresolved)
     assert not row_is_operational(retired)
+
+
+def test_unresolved_period_is_explicit_in_preflight_blocker_message():
+    data = {
+        "people": {"p1": {"active": True}},
+        "availability": [{"id": "a1", "person_id": "p1", "start": "2026-01-01T08:00:00+00:00",
+                           "end": "2026-01-01T12:00:00+00:00", "unresolved": True, "status": "unresolved",
+                           "effective_until": None, "retracted": False}],
+    }
+    shift = {"start": "2026-01-01T09:00:00+00:00", "end": "2026-01-01T10:00:00+00:00"}
+    blockers = list(attendance_blockers(data, shift, {}, "p1",
+                                        datetime(2026, 1, 1, 9, tzinfo=timezone.utc),
+                                        datetime(2026, 1, 1, 10, tzinfo=timezone.utc)))
+    assert any("Unresolved" in message for _, message, _, _ in blockers)
 
 
 @pytest.mark.parametrize("bad", [-1, "1"])

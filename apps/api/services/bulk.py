@@ -36,7 +36,9 @@ MODELS = {
     "availability": m.Availability, "request": m.RequestRecord,
     "availability_pattern": m.AvailabilityPattern, "tag": m.Tag, "rule": m.Policy,
     "policy": m.Policy, "exception": m.PolicyException, "person": m.Person,
+    "closure": m.LocationClosure,
     "wish": m.StaffWish, "role": m.RoleBinding, "identity": m.Identity,
+    "planning_group": m.PlanningGroupVersion,
     "job": m.Job,
 }
 PRIVATE = {"private_reason", "password_hash", "token", "token_ciphertext"}
@@ -85,6 +87,11 @@ def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdraw
     if cls is m.Identity:
         from .access import identity_for_change
         return identity_for_change(db, actor, target)
+    if cls is m.PlanningGroupVersion and kind and kind.startswith("planning_group."):
+        row = db.scalar(select(cls).where(cls.department_id == actor.department_id,
+            (cls.id == target) | (cls.group_id == target)).order_by(cls.revision.desc()))
+        require(row is not None, "NOT_FOUND", "Record not found", 404)
+        return row
     row = scoped(db, cls, target, actor, include_withdrawn=include_withdrawn or kind in {
         'membership.restore', 'eligibility.restore', 'programme_membership.restore', 'rotation.restore'})
     catalogue = next((name for name in PROGRAMME_CATALOGUES if CATALOGUES[name] is cls), None)
@@ -980,6 +987,8 @@ def _expand(db, actor, item, value):
     target, revision = item.get("target_id"), item.get("expected_revision")
     if workspace_source:
         target = source.id
+    if isinstance(source, m.PlanningGroupVersion) and kind and kind.startswith("planning_group."):
+        target = source.group_id
     cls = _source_model(kind, payload, changes)
     if kind is None and cls is m.Person:
         payload.setdefault("catalogue", "people")
@@ -1107,6 +1116,11 @@ def _expand(db, actor, item, value):
                              "reason": value["reason"]}))
             continue
         action, part = _action(change, payload)
+        if isinstance(source, m.SchedulingFact) and action.startswith("person.workload."):
+            family = {"workload": "person.workload", "target": "person.workload",
+                      "overtime_offer": "person.overtime", "protected_time": "calendar.protection"}.get(source.kind)
+            if family:
+                action = family + action.removeprefix("person.workload")
         part = _bound_payload(source, action, part, workspace_source, item.get("target_id"))
         if workspace_source:
             part.update(workspace_id=source.id, **({"keys": [workspace_source["issue_key"]]}
@@ -1540,6 +1554,14 @@ def _reverse(command, before, reply, reason):
             schema = s.CATALOGUE_SCHEMAS[catalogue]
             data["value"] = schema.model_validate({**{key: after[key] for key in schema.model_fields if key in after},
                                                   **lifecycle}).model_dump(mode="json")
+    elif kind == "closure.create":
+        reverse = "closure.remove"
+    elif kind == "closure.update":
+        reverse = "closure.update"
+        data.update(reply.get("previous_value") or {key: before[key] for key in s.ClosureInput.model_fields if key in before})
+    elif kind == "closure.remove":
+        return [{"item_kind": "closure.create", "payload": {
+            **(reply.get("previous_value") or {}), "reason": reason}}]
     elif kind in {"eligibility.create", "grant.create", "membership.create"}:
         reverse = kind.split(".")[0] + ".undo_create"
         data["items"] = [{"id": after["id"], "revision": after["revision"]}]
@@ -1972,7 +1994,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
         if command.kind == "issues.resolve":
             state.setdefault("resolved_issue_sources", set()).update((after["id"], key)
                 for key in reply.get("issues", {}).get("removed", []))
-        removed |= bool(before.get("id") and before["id"] in reply.get("removed_ids", []))
+        removed |= command.kind == "closure.remove" or bool(before.get("id") and before["id"] in reply.get("removed_ids", []))
         if command.kind == "tag.members" and (reply.get("added") or reply.get("removed")):
             related[command.kind] = {"tag_id": after["id"], "added": reply.get("added", []), "removed": reply.get("removed", [])}
         # Reverse commands run in reverse order; each uses the revision produced by the forward command.
@@ -2026,7 +2048,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
         kind, payload, changes = _commands(item, value)
         cls = _source_model(kind, payload, changes)
         source_id = _target_id(kind or "", payload, item.get("target_id"))
-        current = _source_record(_target(db, actor, cls, source_id,
+        current = _source_record(_target(db, actor, cls, source_id, kind, payload,
             include_withdrawn=bool(current.get('withdrawn'))), actor, db, kind)
     if workspace_source:
         before = own_before

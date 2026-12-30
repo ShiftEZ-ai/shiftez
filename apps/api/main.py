@@ -1495,7 +1495,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def email_options(request: Request):
         from .services import email_settings
         with transaction(engine) as db:
-            return email_settings.options(db, actor_for(request, db))
+            return email_settings.options(db, actor_for(request, db), settings)
 
     @app.get('/api/email/settings', response_model=s.EmailSettingsStatus)
     def email_configuration(request: Request):

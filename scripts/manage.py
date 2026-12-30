@@ -622,7 +622,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
                         "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
-                        "check-rule-dates", "sync-release-notes"])
+                        "check-rule-dates", "sync-release-notes", "reencrypt-email-settings"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
@@ -637,6 +637,7 @@ def main():
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
+    parser.add_argument("--limit", type=int, default=100, help="Maximum encrypted email rows to re-encrypt in one bounded pass")
     parser.add_argument("--weekend", type=int, nargs="+", choices=range(7), metavar="DAY",
                         help="The department's weekend days, Monday=0 through Sunday=6 (without it: 4 5, Friday and Saturday)")
     args = parser.parse_args()
@@ -752,6 +753,20 @@ def main():
         return
     engine = make_engine(args.database_url)
     try:
+        if args.action == "reencrypt-email-settings":
+            from apps.api.data_crypto import reencrypt_versioned
+            from apps.api.services.email_settings import _context
+            if args.limit < 1:
+                parser.error("--limit must be positive")
+            active = replace(Settings.from_env(), database_url=args.database_url)
+            with transaction(engine, write=True) as db:
+                rows = list(db.scalars(select(m.OrganisationEmailSettings).order_by(m.OrganisationEmailSettings.id).limit(args.limit)))
+                for row in rows:
+                    row.encrypted_value = reencrypt_versioned(row.encrypted_value, _context(row.organisation_id), active)
+                    row.envelope_kid = active.fmuc_data_key_kid or "default"
+                    row.revision += 1
+                print(json.dumps({"processed": len(rows), "limit": args.limit}, sort_keys=True))
+            return
         if args.action == "rebuild-fairness":
             # Backfill (or repair) the fairness ledger from every current publication; safe to repeat.
             from apps.api.services.fairness import backfill

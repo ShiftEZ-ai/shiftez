@@ -1,7 +1,7 @@
 """Responsibility is dated configuration; private drafts stay private through the whole read graph."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import timedelta
 from threading import Barrier
 from time import perf_counter
 from uuid import uuid4

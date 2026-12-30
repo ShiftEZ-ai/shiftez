@@ -4,7 +4,6 @@ placements, exclusions), checked exactly as before (validator findings, quota ro
 the CP-SAT model); and the changes that are not identical (a balance as a Balance goal, overtime switched back on)
 are separate proposals that say what changes, with undo."""
 import itertools
-import json
 from types import SimpleNamespace
 
 import pytest

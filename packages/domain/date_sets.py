@@ -93,11 +93,6 @@ def validate_entry(entry):
             raise ValueError('A yearly override must contain at most 366 days')
 
 
-def validate_date_set(value):
-    for entry in value.get('entries', []):
-        validate_entry(entry)
-
-
 def _gregorian(value):
     return date(value.year, value.month, value.day)
 

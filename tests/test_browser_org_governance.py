@@ -74,6 +74,7 @@ def test_org_admin_governance_floor_and_blueprint_lifecycle(browser, live_server
         revision = first.get_by_role('dialog', name='Revise policy blueprint', exact=True)
         revision.get_by_label('Primary value', exact=True).fill('14')
         save_dialog(revision, 'Save')
+        expect(first.get_by_text('Blueprint revision saved', exact=True)).to_be_hidden(timeout=10000)
         first.get_by_role('tab', name='Draft', exact=True).click()
         first.locator('.gov-row').filter(has_text='Browser rest blueprint').get_by_role('button', name='Publish', exact=True).click()
         save_dialog(first.get_by_role('dialog', name='Publish policy blueprint', exact=True), 'Publication')

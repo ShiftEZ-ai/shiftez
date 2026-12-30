@@ -1525,7 +1525,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
     childMenu?.close(false);
     // First: the browser styles the page at once when what holds the focus goes, with whatever was changed before that.
     // The arrow before its panel: an element after a leaving popover makes the browser style the whole page.
-    dropArrow(panel); panel.remove(); g.dispose(); placer?.dispose(); untether(panel); to.setAttribute('aria-expanded','false'); openPopover = null;
+    dropArrow(panel); panel.remove(); g.dispose(); placer?.dispose(); untether(panel); pendingMenuFlushes.delete(panel); to.setAttribute('aria-expanded','false'); openPopover = null;
     closeOrphanPicker();
     document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true);
     // Its button may have been redrawn meanwhile (or is a moment later): the focus goes to its replacement, as for a dialog.
@@ -1830,6 +1830,23 @@ let childMenu:{node:HTMLElement;anchor:HTMLElement;close:(back:boolean)=>void}|n
 const menuSources=new WeakMap<Element,(anchor:HTMLElement,close:()=>void)=>MenuEntry[]>();
 const keptMenuPanels=new WeakSet<HTMLElement>();
 const menuRefreshes=new WeakMap<HTMLElement,()=>boolean>();
+const pendingMenuFlushes=new WeakMap<HTMLElement,()=>boolean>();
+let handingOver=false;
+const runDeferredMenu=(panel:HTMLElement)=>{
+  const flush=pendingMenuFlushes.get(panel);
+  if(!flush)return;
+  pendingMenuFlushes.delete(panel);
+  flush();
+};
+/** Defers a kept popover's DOM rebuild while a press is held inside `panel`, coalescing to the latest refresh and
+ *  allowing `handOver` to flush it synchronously if that press completes as a click. Returns true when deferred. */
+export function deferPopoverRefresh(panel:HTMLElement,flush:()=>boolean):boolean{
+  if(handingOver||!pressing(panel))return false;
+  const queued=pendingMenuFlushes.has(panel);
+  pendingMenuFlushes.set(panel,flush);
+  if(!queued)whenPressEnds(panel,()=>runDeferredMenu(panel));
+  return true;
+}
 /** The menus opened inside `host` (a list, a grid) that stay open across a redraw (menu()'s `keep`): `source` gives a
  *  menu button's items for its record as it is now, [] when it has none. The host on the page answers, so a kept menu
  *  never runs an item built from an earlier draw's record. */
@@ -1841,14 +1858,28 @@ export function refreshMenu(host?:Element):boolean{
   if(host&&!host.contains(openPopover.anchor))return false;
   return menuRefreshes.get(openPopover.node)?.()??false;
 }
+const menuItemLabel=(b:HTMLElement)=>b.querySelector(':scope>span:not(.hint)')?.textContent??null;
 /** An item of a kept popover (popover/menu `keep`) pressed in the instant between a redraw replacing its button and the
- *  hand-over: the hand-over happens now and the same item of the menu as it is now runs, or the menu closes. True when
- *  the press was handled so (the caller then runs nothing of its own, built from an earlier draw). */
+ *  hand-over, or while a refresh waited for the press to end: the hand-over happens now and the same item of the menu
+ *  as it is now runs, or the menu closes. True when the press was handled so (the caller then runs nothing of its own,
+ *  built from an earlier draw). */
 export function handOver(item:HTMLElement):boolean{
-  const open=openPopover;if(!open?.node.contains(item)||alive(open.anchor))return false;
-  const key=item.getAttribute('data-view-key');
-  const again=open.rehome()?[...open.node.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(b=>key?b.getAttribute('data-view-key')===key:b.textContent===item.textContent):null;
-  if(again&&again!==item)again.click();else open.close();return true;
+  const open=openPopover;if(!open?.node.contains(item))return false;
+  const flush=pendingMenuFlushes.get(open.node);
+  if(alive(open.anchor)&&!flush)return false;
+  const key=item.getAttribute('data-view-key'),label=menuItemLabel(item);
+  const was=handingOver;handingOver=true;
+  let ok=false;
+  try{
+    if(flush){pendingMenuFlushes.delete(open.node);ok=flush();}
+    if(!alive(open.anchor))ok=open.rehome();
+  }finally{handingOver=was;}
+  const all=ok?[...open.node.querySelectorAll<HTMLElement>('[role^=menuitem]')]:[];
+  const again=(key?all.find(b=>b.getAttribute('data-view-key')===key):null)
+    ||all.find(b=>b.textContent===item.textContent)
+    ||(label?all.find(b=>menuItemLabel(b)===label):null)
+    ||null;
+  if(again&&again!==item&&!(again as HTMLButtonElement).disabled&&!again.hasAttribute('disabled'))again.click();else open.close();return true;
 }
 /** After a kept menu's items were built again: the focus back on the item named `at` (the first one if it is gone). */
 export function refocusItem(box:HTMLElement,at:string|null){
@@ -1868,11 +1899,14 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   opens(anchor,o.head?'dialog':'menu');
   const atEnd=openAtEnd;openAtEnd=false;
   const armPrefix=o.keep?`menu:${++menuSeq}\0`:'';
-  let box:HTMLElement|null=null,shut=()=>{};
-  const refresh=(next:HTMLElement)=>{
+  let box:HTMLElement|null=null,panelNode:HTMLElement|null=null,shut=()=>{};
+  const sourceOf=(next:HTMLElement)=>{
     let source:((anchor:HTMLElement,close:()=>void)=>MenuEntry[])|undefined;
     for(let n:Element|null=next;n&&!source;n=n.parentElement)source=menuSources.get(n);
-    const entries=source?source(next,shut):[];if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return false;}
+    return source;
+  };
+  const applyRefresh=(entries:MenuEntry[])=>{
+    if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return false;}
     const active=document.activeElement instanceof HTMLElement&&box.contains(document.activeElement)?document.activeElement:null;
     const at=active?.textContent??null,wasArmed=!!active?.classList.contains('armed');
     const viewKey=active?.closest<HTMLElement>('[data-view-key]')?.getAttribute('data-view-key')||null;
@@ -1883,6 +1917,32 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
     const keyed=viewKey?[...box.querySelectorAll<HTMLElement>('[data-view-key]')].find(b=>b.getAttribute('data-view-key')===viewKey&&!b.matches(':disabled,[aria-disabled=true]')):null;
     if(armedItem)armedItem.focus();else if(keyed)keyed.focus();else refocusItem(box,at);
     return true;
+  };
+  const flushPending=()=>{
+    if(!panelNode||openPopover?.node!==panelNode||!panelNode.isConnected)return false;
+    const liveNext=alive(openPopover.anchor)?openPopover.anchor
+      :(o.keep?document.querySelector<HTMLElement>(o.keep)||pageBuilding?.querySelector<HTMLElement>(o.keep)||null:null);
+    if(!liveNext||!alive(liveNext)){if(armPrefix)disarmKey(armPrefix);shut();return false;}
+    if(liveNext!==openPopover.anchor){
+      openPopover.anchor.setAttribute('aria-expanded','false');openPopover.anchor.classList.remove('is-open');
+      openPopover.anchor=liveNext;liveNext.setAttribute('aria-expanded','true');openPopover.place();
+    }
+    const source=sourceOf(liveNext);
+    const entries=source?source(liveNext,shut):[];
+    if(!applyRefresh(entries)){shut();return false;}
+    return true;
+  };
+  const refresh=(next:HTMLElement)=>{
+    const source=sourceOf(next);
+    const entries=source?source(next,shut):[];
+    if(!box||!entries.length){
+      if(panelNode)pendingMenuFlushes.delete(panelNode);
+      if(armPrefix)disarmKey(armPrefix);
+      return false;
+    }
+    if(panelNode&&deferPopoverRefresh(panelNode,flushPending))return true;
+    if(panelNode)pendingMenuFlushes.delete(panelNode);
+    return applyRefresh(entries);
   };
   const keep=o.keep?()=>{
     const next=document.querySelector<HTMLElement>(o.keep!)||pageBuilding?.querySelector<HTMLElement>(o.keep!)||null;
@@ -1902,7 +1962,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   const parent=openPopover?.node.contains(anchor)?openPopover.node:null;
   if(!parent){
     const close=popover(anchor,(panel,close)=>{
-      shut=close;
+      panelNode=panel;shut=close;
       if(o.head){panel.append(el('div',{class:'dt-pop-label'},o.head),box=el('div',{class:'menu-list',role:'menu','aria-label':label},...list(close)));}
       else{
         // A plain action menu is the popup itself, not a dialog holding one.
@@ -1968,10 +2028,15 @@ export function overflowMore(n:number,noun:MoreNoun,o:{all?:number;of?:string;ac
   if(o.list)moreLists.set(b,{list:o.list,all:o.all});
   if(o.list||o.open)b.addEventListener('click',e=>{e.stopPropagation();if(o.open){o.open();return;}
     let shown:HTMLElement|null=null;
-    const keep=o.keep&&(()=>{const next=o.keep!(),to=next&&moreLists.get(next);if(!shown||!to)return null;
+    const applyFill=(next:HTMLElement)=>{const to=moreLists.get(next);if(!shown||!to)return false;
       const had=shown.contains(document.activeElement);fill(shown,to.list,to.all);
       if(had&&!shown.contains(document.activeElement)){const first=shown.querySelector<HTMLElement>('button');if(first)first.focus();else{shown.tabIndex=-1;shown.focus({preventScroll:true});}}
-      return next;});
+      return true;};
+    const flushFill=()=>{if(!shown||!shown.isConnected||!o.keep)return false;
+      const next=o.keep();if(!next||!applyFill(next)){closePopover();return false;}return true;};
+    const keep=o.keep&&(()=>{const next=o.keep!(),to=next&&moreLists.get(next);if(!shown||!to)return null;
+      if(deferPopoverRefresh(shown,flushFill))return next;
+      return applyFill(next)?next:null;});
     popover(b,panel=>{shown=panel;panel.classList.add('pill-pop');fill(panel,o.list!,o.all);},{label:`All ${many}`,keep});});
   return b;
 }
@@ -2787,8 +2852,12 @@ function wirePresses(){
   const run=(b:HTMLElement|null,e:Event)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
     if(!act)return false;try{const r=act(e as MouseEvent);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   const page=()=>location.hash.split(/[/?]/)[0];
-  const begin=(id:number,target:EventTarget|null)=>{const node=target instanceof Element?target.closest<HTMLElement>('[data-footer-act],button,a[href],summary,label,input:is([type=checkbox],[type=radio])'):null;
+  const begin=(id:number,target:EventTarget|null)=>{const node=target instanceof Element?target.closest<HTMLElement>('[data-footer-act],button,a[href],summary,label,input:is([type=checkbox],[type=radio]),.dt-edit,.dt-open'):null;
     if(!node)return;
+    if(node.matches('.dt-edit,.dt-open')&&target instanceof Element){
+      const inner=target.closest('input,select,textarea,details,.dt-editor');
+      if(inner&&node.contains(inner))return;
+    }
     const press:Press={node,key:node.dataset.footerAct||'',box:node.getBoundingClientRect(),page:page()};presses.set(id,press);watchPresses();
     setTimeout(()=>{if(presses.get(id)===press&&!press.late){press.late=true;releaseWaits();}},HOLD_LIMIT);};
   /** A press let go over `over` (`here`: where it was made). True when it was settled here: the browser's click, if one

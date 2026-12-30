@@ -31,7 +31,7 @@ const did=(action:string)=>{const known=(AUDIT_ACTION_CATALOGUE as Record<string
   return known?.noun==='organisation'?known.verb[0].toUpperCase()+known.verb.slice(1):'New invitation link';};
 /** The invitation link, shown this once. */
 const showLink=(changed:PlatformOrganisationChanged)=>{const admin=changed.organisation.first_admin;
-  linkDialog('Invitation link',admin?.display_name||'the administrator',
+  linkDialog('Invitation link','the administrator',
     {one_time_link:changed.one_time_link||undefined,link:{expires_at:admin?.invite_expires_at||''}});};
 
 function newOrganisation(o:PlatformHooks,open:(row:PlatformOrganisation)=>void){
@@ -89,18 +89,18 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
           :x.own?null:formButton('Pause',()=>{const billed=check('Bill it for the days it is paused',detail.pause_billed,'If not, reactivating it takes the full days in between off its invoices. The day you pause it and the day you reactivate it count as used.');
             confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
               await change('/pause',reason,{billed:(billed.input as HTMLInputElement).checked});notify(`${x.name} is paused.`);},'Pause',billed.wrap);},'secondary'),
-        admin&&!admin.accepted_at?formButton('New invitation link',()=>confirmAction('Make a new invitation link?',`The earlier link for ${admin.display_name} stops working.`,async reason=>
+        admin&&!admin.accepted_at?formButton('New invitation link',()=>confirmAction('Make a new invitation link?','The earlier link stops working.',async reason=>
             showLink(await change('/invitation',reason)),'Make link'),'secondary'):null,
         detail.department_admins?formButton('New department',()=>newDepartment(detail.department_admins!,o,load),'secondary'):null].filter(Boolean) as HTMLElement[];
       const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||''],['Paused days',detail.pause_billed?'Billed':'Not billed']] as [string,Child][]:[]),
         ['Departments',String(x.departments)],['People who can sign in',String(x.sign_ins)],['Last sign-in',day(x.last_sign_in_at,o.zone)],
         ['Time zone',x.timezone.replaceAll('_',' ')],['Week starts on',WEEKDAYS[x.week_start]],['Created',day(x.created_at,o.zone)],
-        ...(admin?[['First administrator',`${admin.display_name} · ${admin.username}`],['Invitation',admin.accepted_at?['Accepted ',day(admin.accepted_at,o.zone)]
+        ...(admin?[['First administrator',admin.reference],['Invitation',admin.accepted_at?['Accepted ',day(admin.accepted_at,o.zone)]
           :admin.invite_expires_at?[Date.parse(admin.invite_expires_at)>Date.now()?'Open until ':'Expired ',day(admin.invite_expires_at,o.zone)]:'No open link']] as [string,Child][]:[])];
       d.body.replaceChildren(el('dl',{class:'request-facts'},...facts.flatMap(([label,value])=>[el('dt',{},label),el('dd',{},value)])),
         ...(actions.length?[el('div',{class:'form-footer'},...actions)]:[]),
         bills,...(support?[support]:[]),el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
-          el('span',{},e.reason),el('small',{},e.actor,' · ',stamp(e.created_at,o.zone))))):emptyLine('Nothing was changed here.'));
+          el('span',{},e.reason||'Details hidden'),el('small',{},e.actor||'Platform operator',' · ',stamp(e.created_at,o.zone))))):emptyLine('Nothing was changed here.'));
     };
     const load=async()=>{
       try{const detail=await get<PlatformOrganisationDetail>(`${PATH}/${encodeURIComponent(row.id)}`);

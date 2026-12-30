@@ -47,7 +47,7 @@ def test_the_facts_are_not_compared_again_for_each_person_and_duty(monkeypatch):
         asked['categories'] += 1
         return categories(*args, **kwargs)
     monkeypatch.setattr(validation, 'categories_for', asking)
-    for people in (4, 12):
+    for people in (4, 14):
         cp_sat.generate(crowd(people, 6), 5, deterministic=True)
     assert asked['categories'] > 200
     assert prepared[1] - prepared[0] < 60, prepared

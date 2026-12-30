@@ -9,6 +9,18 @@ from ortools.sat.python import cp_model
 from .time import DEFAULT_TIME_ZONE, aware, now as utc_now
 
 
+def _no_progress(update):
+    return None
+
+
+def _no_cancel():
+    return False
+
+
+def _no_search_control():
+    return {}
+
+
 class Cancelled(Exception):
     pass
 
@@ -28,8 +40,8 @@ class SolverControl:
                  close_search=None, check_budget=None):
         self.check_budget = check_budget
         self.has_progress = progress is not None
-        self.progress = progress or (lambda update: None)
-        self.cancelled = cancelled or (lambda: False)
+        self.progress = progress or _no_progress
+        self.cancelled = cancelled or _no_cancel
         self.started = time.monotonic()
         self.deadline = None
         self.reserve_seconds = 0
@@ -48,7 +60,7 @@ class SolverControl:
         self.last_search = {}
         # Shown with every update: search budget, when the search began, which objective is being improved.
         self.context = {}
-        self.search_control = search_control or (lambda: {})
+        self.search_control = search_control or _no_search_control
         self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
         self.flush_checkpoint_solution = None
@@ -242,6 +254,8 @@ class SolverControl:
                 'open_places': sum(open_by_shift.values()), 'warnings': None, 'truncated': truncated}
 
     def poll(self):
+        if self.search_control is _no_search_control:
+            return
         update = self.search_control() or {}
         if self.search_budget is not None and update.get('minutes') is not None:
             self.search_budget = update['minutes'] * 60
@@ -280,13 +294,15 @@ class SolverControl:
     def check(self):
         if self.check_budget is not None:
             self.check_budget()
-        if self.cancelled():
+        if self.cancelled is not _no_cancel and self.cancelled():
             raise Cancelled()
-        self.poll()
-        self.check_stop_grace()
+        if self.search_control is not _no_search_control:
+            self.poll()
+        if self.stop_deadline is not None:
+            self.check_stop_grace()
         if self.stopped and self.search_budget is None and self._phase == 'preparation':
             raise TimeLimit()
-        if self.search_budget is None and self.remaining() <= 0:
+        if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
             raise TimeLimit()
 
     def stage(self, stage, **details):

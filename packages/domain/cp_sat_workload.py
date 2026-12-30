@@ -435,7 +435,9 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         if any(fixed_context(row) for row in covering):
                             context_totals[None] += duration_us
                     if hour_slices:
-                        hour_unit = gcd(*(duration_us for duration_us, _ in hour_slices)) or 1
+                        hour_unit = (
+                            gcd(*(duration_us for duration_us, _ in hour_slices)) or 1
+                        )
                     # Integer microseconds preserve timestamps; canonical comparison allows 1e-9 hours.
                     maximum = int(Fraction(str(rule['hours'])) * 3_600_000_000 + Fraction(18, 5))
                     ceiling = (b - a) // timedelta(microseconds=1)
@@ -495,24 +497,60 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     if policy['definition']['severity'] == 'mandatory':
                         bound = kept_bound(maximum, context_totals.get(key, 0), active)
                         extra = allowance(ceiling) if allowance is not None else 0
-                        if rule['kind'] == 'max_hours' and hour_unit > 1 and isinstance(extra, int):
-                            # Every LHS term is a multiple of `hour_unit`, so for integer `present` and
-                            # integer RHS `B`, `hour_unit * S <= B` iff `S <= B // hour_unit`.
-                            scaled_terms = [(duration_us // hour_unit) * present for duration_us, present in hour_slices]
-                            model.add(sum(scaled_terms) <= (bound + extra) // hour_unit).with_name(focal_name()).only_enforce_if(active)
+                        if (
+                            rule['kind'] == 'max_hours'
+                            and hour_unit > 1
+                            and isinstance(extra, int)
+                        ):
+                            # Every LHS term is a multiple of `hour_unit`, so for
+                            # integer `present` and integer RHS `B`,
+                            # `hour_unit * S <= B` iff `S <= B // hour_unit`.
+                            scaled_terms = [
+                                (duration_us // hour_unit) * present
+                                for duration_us, present in hour_slices
+                            ]
+                            model.add(
+                                sum(scaled_terms) <= (bound + extra) // hour_unit
+                            ).with_name(focal_name()).only_enforce_if(active)
                         else:
                             if not isinstance(extra, int) or extra:
                                 bound = bound + extra
-                            model.add(sum(terms) <= bound).with_name(focal_name()).only_enforce_if(active)
+                            model.add(
+                                sum(terms) <= bound
+                            ).with_name(focal_name()).only_enforce_if(active)
                     else:
                         if rule['kind'] == 'max_hours' and hour_unit > 1:
-                            # `sum(d * present) > maximum` iff `sum((d // hour_unit) * present) > maximum // hour_unit`.
-                            scaled_terms = [(duration_us // hour_unit) * present for duration_us, present in hour_slices]
+                            # `sum(d * present) > maximum` iff
+                            # `sum((d // hour_unit) * present) > maximum // hour_unit`.
+                            scaled_terms = [
+                                (duration_us // hour_unit) * present
+                                for duration_us, present in hour_slices
+                            ]
                             scaled_max = maximum // hour_unit
                             scaled_ceiling = max(1, ceiling // hour_unit)
-                            excess = soft_excess(sum(scaled_terms), scaled_max, active, scaled_ceiling, 'workload_preference')
-                            penalise(excess, policy, max(scaled_max, max(1, 3_600_000_000 // hour_unit)), scaled_ceiling)
+                            excess = soft_excess(
+                                sum(scaled_terms),
+                                scaled_max,
+                                active,
+                                scaled_ceiling,
+                                'workload_preference',
+                            )
+                            worst = max(
+                                scaled_max, max(1, 3_600_000_000 // hour_unit)
+                            )
+                            penalise(excess, policy, worst, scaled_ceiling)
                         else:
-                            excess = soft_excess(sum(terms), maximum, active, ceiling, 'workload_preference')
-                            # Over the limit by the limit itself (at least one duty or one hour) is fully broken.
-                            penalise(excess, policy, max(maximum, 3_600_000_000 if rule['kind'] == 'max_hours' else 1), ceiling)
+                            excess = soft_excess(
+                                sum(terms),
+                                maximum,
+                                active,
+                                ceiling,
+                                'workload_preference',
+                            )
+                            # Over the limit by the limit itself (at least one duty or
+                            # one hour) is fully broken.
+                            worst = max(
+                                maximum,
+                                3_600_000_000 if rule['kind'] == 'max_hours' else 1,
+                            )
+                            penalise(excess, policy, worst, ceiling)

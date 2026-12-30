@@ -81,7 +81,8 @@ from .rule_serialization import stored_definition
 # 121: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 123: both duties of an overlap count against limit excuses (#5283).
 # 125: weekly duty strength is anchored at the duty start (#5097).
-# 126: identical adjacent duty intervals merge, microsecond workload bounds scale by GCD, and exact integer gap / multi-worker core extra_subsolvers apply (#4539).
+# 126: identical adjacent duty intervals merge, microsecond workload bounds scale by
+# GCD, and exact integer gap / multi-worker core extra_subsolvers apply (#4539).
 COMPILER_VERSION = 'cp-sat-126'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 

@@ -98,8 +98,12 @@ def searches(monkeypatch):
     original, calls = SolverControl._solve_once, []
 
     def solve(control, solver, model, tier, *, extend_slice=True):
-        call = ('search' if extend_slice else 'confirmation',
-                'core' if (solver.parameters.subsolvers or solver.parameters.extra_subsolvers) else 'ordinary')
+        call = (
+            'search' if extend_slice else 'confirmation',
+            'core'
+            if (solver.parameters.subsolvers or solver.parameters.extra_subsolvers)
+            else 'ordinary',
+        )
         status = original(control, solver, model, tier, extend_slice=extend_slice)
         if isinstance(tier, int):
             calls.append((*call, solver.status_name(status)))

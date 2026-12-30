@@ -3001,9 +3001,18 @@ def _source_lines(policy):
     out = {}
     for n, line in enumerate(rule.get('lines') or []):
         a, b = when(rule, line)
+        settings = _settings(rule, line)
+        quota_settings = settings.get('block_quota') or {}
+        has_block_quota_slot = any(
+            _slot(_entry(rule), key, rule, line,
+                  list(line.get('numbers') or {}))['kind'] == 'block_quota'
+            for key in (line.get('numbers') or {}))
         out[source_key(policy, line)] = {'id': line.get('_source_identity', line['id']), 'policy_id': policy['id'],
             'line': line.get('_source_index', n), 'tier': tier(line),
             'starts_on': _later(policy.get('starts_on'), a), 'ends_on': _earlier(policy.get('ends_on'), b),
+            'exclude_fixed_schedule': (
+                bool(quota_settings.get('exclude_fixed_schedule'))
+                and has_block_quota_slot),
             'definition': {'scope': scope_of(line)}, 'numbers': line.get('numbers') or {},
             'whole_person': unconditional_people(line)}
     return out
@@ -3390,6 +3399,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     outrank_whole_window = False
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
+                  and not bool((_settings(d['rule'], lines[w]).get('block_quota') or {}).get('exclude_fixed_schedule'))
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
         direct, people = _replaced_throughout(direct, lines, sources, policy, line)
         dynamic_winners = [(w, guard) for w, guard in winners if w not in direct]

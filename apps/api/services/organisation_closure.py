@@ -140,7 +140,8 @@ def _key_predicate(columns, values):
     """Match scalar or composite keys without binding tuples to scalar IN expressions."""
     if len(columns) == 1:
         return columns[0].in_(values)
-    return or_(*(and_(*(column == value for column, value in zip(columns, key)))
+    return or_(*(and_(*(column == value for column, value in zip(
+        columns, key, strict=False)))
                  for key in values))
 
 
@@ -249,7 +250,8 @@ def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity
                 continue
             identity_filters = []
             for values in selected:
-                identity_filters.append(and_(*(key == value for key, value in zip(primary_key, values))))
+                identity_filters.append(and_(*(key == value for key, value in zip(
+                    primary_key, values, strict=False))))
             try:
                 with db.begin_nested():
                     result = db.execute(delete(table).where(or_(*identity_filters)))

@@ -56,6 +56,12 @@ def test_support_request_duration_is_bounded(minutes):
         request(duration_minutes=minutes)
 
 
+def test_support_contract_minimum_is_fifteen_minutes():
+    from packages.contracts import schemas as s
+
+    assert s.SUPPORT_LIMITS['minimum_minutes'] == 15
+
+
 @pytest.mark.parametrize('minutes', [14, 31])
 def test_settings_reject_an_unsafe_support_ceiling(minutes):
     with pytest.raises(RuntimeError, match='SUPPORT_MAX_MINUTES'):

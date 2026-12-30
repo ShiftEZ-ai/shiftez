@@ -148,6 +148,14 @@ def test_an_unanswered_request_lapses(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_approval_rejects_a_persisted_duration_below_the_minimum(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    change(h, organisation, update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+           .values(duration_minutes=14))
+    assert decide(admin, grant, status=409) == "SUPPORT_DURATION"
+
+
 def test_only_that_organisations_administrators_decide(harbour):
     h, organisation, admin = harbour
     grant = ask(h, organisation)

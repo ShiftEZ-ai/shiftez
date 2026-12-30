@@ -19,7 +19,8 @@ from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Dep
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
-from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_ROLES
+from packages.contracts.schemas import (CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES,
+                                         INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_LIMITS, SUPPORT_ROLES)
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
@@ -318,7 +319,8 @@ def _support_roles(db, session, department, moment):
         SupportGrant.department_id == department.id, SupportGrant.requested_by == session.identity_id)
         .execution_options(populate_existing=True))
     require(grant is not None and grant.ticket and grant.reason and grant.duration_minutes is not None
-            and 15 <= grant.duration_minutes <= 30 and grant.scope == 'read_only'
+            and SUPPORT_LIMITS['minimum_minutes'] <= grant.duration_minutes <= SUPPORT_LIMITS['minutes']
+            and grant.scope == 'read_only'
             and not grant.write_enabled and grant.ended_at is None and grant.expires_at is not None
             and aware(grant.expires_at) > moment and operator_home(db, session.identity_id, moment) is not None,
             "SUPPORT_ENDED", SUPPORT_ENDED_MESSAGE, 401)

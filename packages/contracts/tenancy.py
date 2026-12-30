@@ -186,7 +186,7 @@ TABLES = {
     "organisation_feature_flags": Table(DIRECT),
     "organisation_compliance_floors": Table(DIRECT, "definition"),
     "organisation_closure_events": Table(DIRECT, "detail"),
-    "organisation_closures": Table(DIRECT, "deleted_counts"),
+    "organisation_closures": Table(DIRECT, "deleted_counts export_artifact"),
     "organisation_policy_blueprints": Table(DIRECT, "definition_json"),
     "organisation_settings": Table(DIRECT, "values"),
     "organisation_subscriptions": Table(DIRECT, "terms"),

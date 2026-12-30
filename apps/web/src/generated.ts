@@ -2864,6 +2864,7 @@ export type FindingCause = {
   "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "maximum_below_minimum" | "allocation_order_skipped";
   "maximum"?: OpposingMaximum | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
+  "eligible_people_breakdown"?: LeadPoolBreakdown | null;
   "sessions_found": number;
   "eligible_people": number;
   "places_available"?: number | null;
@@ -3817,6 +3818,14 @@ export type LeadDecision = {
 export type LeadRejectionDimension = {
   "code": string;
   "count": number;
+};
+
+export type LeadPoolBreakdown = {
+  "category": number;
+  "service_eligibility": number;
+  "duty_type": number;
+  "tier": number;
+  "availability": number;
 };
 
 export type LeadSelectedPerson = {

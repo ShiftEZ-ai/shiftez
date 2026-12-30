@@ -6186,10 +6186,19 @@ class OpposingMaximum(Schema):
     text: str
 
 
+class LeadPoolBreakdown(Schema):
+    category: int = Field(ge=0)
+    service_eligibility: int = Field(ge=0)
+    duty_type: int = Field(ge=0)
+    tier: int = Field(ge=0)
+    availability: int = Field(ge=0)
+
+
 class FindingCause(Schema):
     code: FindingCauseCode
     maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
     eligible_people_basis: Literal['potential_cover_known_records'] | None = None
+    eligible_people_breakdown: LeadPoolBreakdown | None = Field(default=None, exclude_if=lambda value: value is None)
     sessions_found: int = Field(ge=0)
     eligible_people: int = Field(ge=0)
     places_available: int | None = Field(default=None, ge=0)
@@ -6218,8 +6227,8 @@ def _explanation_dropped(part, value, error):
     """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave.
     Each kind once per process: a check stored in an older shape is read again and again until its rota is rechecked."""
     code = value.get('code') if isinstance(value, dict) else None
-    known = {name for model in (FindingCause, QuotaProration, FindingFixHint, FindingFixPrefill, FindingSeriesMatch,
-                                FindingCauseGroup) for name in model.model_fields}
+    known = {name for model in (FindingCause, LeadPoolBreakdown, QuotaProration, FindingFixHint, FindingFixPrefill,
+                                FindingSeriesMatch, FindingCauseGroup) for name in model.model_fields}
     code = code if code in get_args(FindingCauseCode) else 'unknown'
     fields = sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str))
                      for e in error.errors(include_url=False, include_input=False)})

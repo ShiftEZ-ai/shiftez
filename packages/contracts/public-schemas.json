@@ -30409,6 +30409,17 @@
             "default": null,
             "title": "Eligible People Basis"
           },
+          "eligible_people_breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "sessions_found": {
             "minimum": 0,
             "title": "Sessions Found",
@@ -32023,6 +32034,45 @@
           "selected"
         ],
         "title": "LeadTierSummary",
+        "type": "object"
+      },
+      "LeadPoolBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minimum": 0,
+            "title": "Category",
+            "type": "integer"
+          },
+          "service_eligibility": {
+            "minimum": 0,
+            "title": "Service Eligibility",
+            "type": "integer"
+          },
+          "duty_type": {
+            "minimum": 0,
+            "title": "Duty Type",
+            "type": "integer"
+          },
+          "tier": {
+            "minimum": 0,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "availability": {
+            "minimum": 0,
+            "title": "Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "service_eligibility",
+          "duty_type",
+          "tier",
+          "availability"
+        ],
+        "title": "LeadPoolBreakdown",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -92010,6 +92060,17 @@
             "default": null,
             "title": "Eligible People Basis"
           },
+          "eligible_people_breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "sessions_found": {
             "minimum": 0,
             "title": "Sessions Found",
@@ -92382,6 +92443,45 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "LeadPoolBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minimum": 0,
+            "title": "Category",
+            "type": "integer"
+          },
+          "service_eligibility": {
+            "minimum": 0,
+            "title": "Service Eligibility",
+            "type": "integer"
+          },
+          "duty_type": {
+            "minimum": 0,
+            "title": "Duty Type",
+            "type": "integer"
+          },
+          "tier": {
+            "minimum": 0,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "availability": {
+            "minimum": 0,
+            "title": "Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "service_eligibility",
+          "duty_type",
+          "tier",
+          "availability"
+        ],
+        "title": "LeadPoolBreakdown",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -93619,6 +93719,17 @@
             "default": null,
             "title": "Eligible People Basis"
           },
+          "eligible_people_breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "sessions_found": {
             "minimum": 0,
             "title": "Sessions Found",
@@ -93991,6 +94102,45 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "LeadPoolBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minimum": 0,
+            "title": "Category",
+            "type": "integer"
+          },
+          "service_eligibility": {
+            "minimum": 0,
+            "title": "Service Eligibility",
+            "type": "integer"
+          },
+          "duty_type": {
+            "minimum": 0,
+            "title": "Duty Type",
+            "type": "integer"
+          },
+          "tier": {
+            "minimum": 0,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "availability": {
+            "minimum": 0,
+            "title": "Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "service_eligibility",
+          "duty_type",
+          "tier",
+          "availability"
+        ],
+        "title": "LeadPoolBreakdown",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -95651,6 +95801,17 @@
             "default": null,
             "title": "Eligible People Basis"
           },
+          "eligible_people_breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "sessions_found": {
             "minimum": 0,
             "title": "Sessions Found",
@@ -96023,6 +96184,45 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "LeadPoolBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minimum": 0,
+            "title": "Category",
+            "type": "integer"
+          },
+          "service_eligibility": {
+            "minimum": 0,
+            "title": "Service Eligibility",
+            "type": "integer"
+          },
+          "duty_type": {
+            "minimum": 0,
+            "title": "Duty Type",
+            "type": "integer"
+          },
+          "tier": {
+            "minimum": 0,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "availability": {
+            "minimum": 0,
+            "title": "Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "service_eligibility",
+          "duty_type",
+          "tier",
+          "availability"
+        ],
+        "title": "LeadPoolBreakdown",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -96925,6 +97125,17 @@
             "default": null,
             "title": "Eligible People Basis"
           },
+          "eligible_people_breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "sessions_found": {
             "minimum": 0,
             "title": "Sessions Found",
@@ -97297,6 +97508,45 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "LeadPoolBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minimum": 0,
+            "title": "Category",
+            "type": "integer"
+          },
+          "service_eligibility": {
+            "minimum": 0,
+            "title": "Service Eligibility",
+            "type": "integer"
+          },
+          "duty_type": {
+            "minimum": 0,
+            "title": "Duty Type",
+            "type": "integer"
+          },
+          "tier": {
+            "minimum": 0,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "availability": {
+            "minimum": 0,
+            "title": "Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "service_eligibility",
+          "duty_type",
+          "tier",
+          "availability"
+        ],
+        "title": "LeadPoolBreakdown",
         "type": "object"
       },
       "OpposingMaximum": {

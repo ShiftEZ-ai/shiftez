@@ -1726,14 +1726,14 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // Read-only: values read as text, not as empty or dimmed fields that look editable.
         d.body.classList.toggle('is-readonly',!s.editable);
         const info=helpButton(`${s.family}: ${e.description}`,e.description,'rc-info');
+        const proposalLeavers=el('div',{class:'rc-proposal-leavers'});
         // B4: the justification, required (reviewed with the rota, or with the department rule change).
         const rota=s.relax?.rota;
         const why=s.relax?area(rota?'Justification':'Reason','',2):null;if(why){why.input.required=true;why.input.minLength=3;why.input.maxLength=500;why.wrap.querySelector('label')?.classList.add('sr-only');}
         const valid_=()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!probeValidity(x));
           if(invalid){invalid.reportValidity();return false;}for(const r of read)r();return numbered();};
         const applyBtn:HTMLButtonElement|null=rota?button('Apply to this rota',()=>applyLine(applyBtn!),'primary'):null;
-        const proposeBtn:HTMLButtonElement|null=s.relax?button(rota?'Change the department rule…':'Propose',()=>rota?confirmAction(`Change ${e.name}`,
-          `A new line for ${countWords(w.who,names,'everyone')}, applied once another authorised person approves it.`,reason=>proposeLine(proposeBtn!,reason),'Propose'):proposeLine(proposeBtn!,why!.input.value),rota?'secondary':'primary'):null;
+        const proposeBtn:HTMLButtonElement|null=s.relax?button(rota?'Change the department rule…':'Propose',()=>proposeLine(proposeBtn!,why!.input.value),rota?'secondary':'primary'):null;
         if(!rota)proposeBtn?.prepend(icon('send'));
         /** D16: the new number for this person and dates, in this draft only; its Undo is the draft's (api.ts). */
         async function applyLine(b:HTMLButtonElement):Promise<void>{
@@ -1750,17 +1750,33 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const body=lineProposal(draft,withW().map(clone));
           const done=busy(b);
           let proposedId='';
+          const send=async(sentReason:string)=>{
+            proposedId=String((await propose(e,body,sentReason)).id||'');
+            pendingLines.delete(e.id);d.close();
+            notify(`Proposed change to ${e.name}. It applies once another person approves it.`,'success',undefined,undefined,
+              proposedId?{label:'Open proposal',run:()=>o.navigate(ruleNotice(proposedId,()=>e,e.name).hash)}:undefined);
+            s.relax!.done();
+          };
           try{const [now]=await checkBeforeProposing([{e,body:{...body,day:s.day}}],()=>proposeLine(b,reason))||[];if(!now)return;
+            const warning=leaving(e,now.leavers,body.lines,body.settings||{},names);
+            proposalLeavers.replaceChildren(warning?warning.cloneNode(true):'');
             if(now.duplicates.length||now.issues.length){notify([...now.duplicates.map(x=>checkWords(e,()=>body.lines,names).same(x)+'.'),...now.issues.map(x=>String(x.message))].join(' '),'error');return;}
-            proposedId=String((await propose(e,body,reason)).id||'');}
+            if(rota){
+              confirmAction(`Change ${e.name}`,
+                `A new line for ${countWords(w.who,names,'everyone')}, applied once another authorised person approves it.`,
+                sent=>send(sent.trim().length>=3?sent:reason),'Propose',warning?warning.cloneNode(true):undefined);
+              return;
+            }
+            if(warning){
+              confirmAction(`Propose change to ${e.name}`,'',sent=>send(sent.trim().length>=3?sent:reason),'Propose',
+                warning.cloneNode(true),true,false,'Reason',true);
+              return;
+            }
+            await send(reason);}
           finally{await done();}
-          pendingLines.delete(e.id);d.close();
-          notify(`Proposed change to ${e.name}. It applies once another person approves it.`,'success',undefined,undefined,
-            proposedId?{label:'Open proposal',run:()=>o.navigate(ruleNotice(proposedId,()=>e,e.name).hash)}:undefined);
-          s.relax!.done();
         }
         d.body.append(el('div',{class:'rc-lp-kind'},el('span',{class:'rp all'},s.family),info),
-          saysBox,overlapHost,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),
+          saysBox,overlapHost,proposalLeavers,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),
           ...(mode?[section('Mode',mode.wrap)]:[]),whoSection,whereSection,section('Numbers',numbers,combinations?.root||''),countSection||'',settingsSection,
           ...(bound?[section('Source obligations',el('ul',{class:'rc-lp-settings'},...Object.entries(w.source_bindings||{}).map(([k,b])=>el('li',{},
             el('span',{},numberLabel(e,k)),el('b',{},words(b.primitive_kind)),el('span',{class:'muted'},`Revision ${b.revision}`))))),

@@ -177,6 +177,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
+import {globalStatusStrip} from './status_strip.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
 import type {BaselineRefreshPreview,WorkspaceBaselineDependenciesPage} from './generated.js';
@@ -1295,6 +1296,11 @@ function liftWhenChecked(who:string){
 function movedSession(){
   clearOfflineDuties();root.replaceChildren();forgetSession();writeAddress('/');location.reload();
 }
+/** A support session must be ended server-side before the shell leaves it. */
+async function leaveSupportSession(){
+  await request('/api/support-access/leave',{method:'POST'});
+  movedSession();
+}
 
 /** The same account (and department) is back: the sign-in lifts off the kept page (Save again sends what was typed); another account
  *  starts the app afresh. */
@@ -2169,7 +2175,7 @@ function shell(){
   const footer=el('footer',{class:'app-footer',role:'contentinfo','aria-label':'Status'},updatingState(),el('div',{class:'page-status'}),
     el('div',{class:'service-status'},allowed('feedback')?feedbackButton():null,saveState(),el('span',{id:'connection',role:'status'}),
       deploymentBadge(me.deployment,`Release ${me.version}`)));
-  const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},me.support?supportBar({organisation:me.organisation.name,department:me.department.name,until:me.support.expires_at,zone:zone()},movedSession):null,top,content,footer));
+  const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},globalStatusStrip(me,zone(),me.support?leaveSupportSession:movedSession),top,content,footer));
   const refocus=keepDock(shellRoot);root.replaceChildren(shellRoot);refocus();
   frame={key,root:shellRoot,nav,drawer,sidebar,top,actions,footer};
   paintConnection();
@@ -7108,7 +7114,7 @@ const merged=(list:Row[],extra?:Record<string,{id:string;revision?:number}>)=>{i
 // calendar entry or membership bumps it, so a refresh reads the new entries).
 const academicCache=new Map<string,Promise<Row[]>>();
 let academicRevision='';
-let pendingMembershipPreset:{programme_id:string;starts_on:string;ends_on:string}|null=null;
+let pendingMembershipPreset:{person_id?:string;programme_id?:string;starts_on?:string;ends_on?:string}|null=null;
 /** Whether this viewer may add people to a programme (server: enrolment_access: membership gives a lead
  *  authority over the person, so a coordinator or admin starts it). */
 const canEnrol=()=>catalogueEditable('programme_memberships')&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR);
@@ -8041,6 +8047,22 @@ function showAffected(data:WorkspaceData,found:Row[]){
     scrollPlannerTo(spots[0],{block:'center',inline:'nearest'});spots[0]?.focus({preventScroll:true});
     for(const n of spots){n.classList.remove('issue-spot');void n.offsetWidth;n.classList.add('issue-spot');}}));
 }
+function openPersonProgrammes(personId?:string|null,programmeIds?:readonly string[]|null,dates?:{starts_on?:string|null;ends_on?:string|null}){
+  const person=personId?find('people',personId):undefined;
+  if(allowed('programmes')){
+    const progLabels=(programmeIds||[]).map(id=>find('programmes',id)).filter((p):p is Row=>!!p).map(labelOf);
+    const filters:Record<string,string[]>={...(progLabels.length?{programme_id:progLabels}:{})};
+    const search=person?name('people',person.id):'';
+    if(person||programmeIds?.length===1){
+      pendingMembershipPreset={...(person?{person_id:person.id}:{}),...(programmeIds?.length===1?{programme_id:programmeIds[0]}:{}),...(dates?.starts_on?{starts_on:dates.starts_on}:{}),...(dates?.ends_on?{ends_on:dates.ends_on}:{})};
+    }
+    openFiltered('catalogue-programme_memberships',filters,search);
+    navigate('programmes/programme_memberships');
+    return;
+  }
+  if(person){personDetails(person);return;}
+  if(allowed('people'))navigate('people');
+}
 /** A cause's fixes from the server's fix hints, each opening the existing form or screen with its context: the first is
  *  the main one. Hints for the same fix in several checked windows (a weekly rule) are one fix over all their days. */
 /** `o.except`: an action already offered beside these (a Fix list row's own), skipped except for its series choices;
@@ -8061,6 +8083,7 @@ function fixActions(data:WorkspaceData,hints:FindingFixHint[]=[],done:()=>void,r
         // Recurring sessions are admin-only: others add the whole pattern to this rota's draft.
         if(o.except!=='add_sessions')go(`Add ${causeWhat([h])||'matching'} sessions${catalogueEditable('recurring_series')?'':' to this rota'}`,()=>void newSeries(data,p).catch(reportError));break;
       case 'open_eligibility':if(o.except==='open_eligibility')break;if(person)go('Open eligibility'+whose,()=>personDetails(person));else go('Open People',()=>navigate('people'));break;
+      case 'open_programmes':if(o.except==='open_programmes')break;go('Open programmes'+whose,()=>openPersonProgrammes(p.person_id,p.programme_ids,{starts_on:p.starts_on,ends_on:p.ends_on}));break;
       case 'open_leave':if(person)go('Open leave'+whose,()=>personDetails(person,undefined,'leave'));break;
       case 'open_rotation':go('Open rotations',()=>navigate('programmes/rotations'));break;
       // The rota's own rules dock beside its schedule: from the Fix list, the schedule opens first.
@@ -8839,13 +8862,18 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
     else if(l)openCauseRule(id,l,one);return;}
   // The server's exact fix hints (maintenance scope.prefills): the sessions the rule needs, or who may work them. Several
   // hints are alternatives, offered side by side (fixActions), never merged into one wider scope.
-  if(a.kind==='add_sessions'||a.kind==='open_eligibility'){
+  if(a.kind==='add_sessions'||a.kind==='open_eligibility'||a.kind==='open_programmes'){
     // A session pattern does not depend on whose check asked for it: the same pattern for two people is one choice.
     const seen=new Map((sc.prefills||[]).map(p=>[a.kind==='add_sessions'?JSON.stringify({...p,person_id:null}):JSON.stringify(p),p]));
     const hints=[...seen.values()].map(prefill=>({action:a.kind,prefill})) as FindingFixHint[];
     void (data?Promise.resolve(data):rotaWhole(id)).then(d=>{
       if(hints.length===1&&a.kind==='add_sessions')return newSeries(d,hints[0].prefill);
       const person=hints.length===1?hints[0].prefill.person_id:sc.person_ids?.length===1?sc.person_ids[0]:'',row=person?find('people',person):undefined;
+      if(a.kind==='open_programmes'&&(hints.length<=1||row)){
+        const prefill=hints[0]?.prefill;
+        openPersonProgrammes(person||null,prefill?.programme_ids,{starts_on:prefill?.starts_on||sc.starts_on,ends_on:prefill?.ends_on||sc.ends_on});
+        return;
+      }
       if(a.kind==='open_eligibility'&&(row||!hints.length)){if(row)personDetails(row);else navigate('people');return;}
       showDialog(actionLabel(c),c.sentence,(body,close)=>body.append(el('div',{class:'actions'},...fixActions(d,hints,close))));}).catch(reportError);return;}
   // TYPE_VERSION_CHANGED (SCHEDULING bcf0c3a64): the sessions take their duty type's current settings, through the same
@@ -12432,7 +12460,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     const id=[...n].sort((a,b)=>b[1]-a[1])[0]?.[0],rule=id?find('policies',id)?.name:'';
     return id&&rule?button(`Open ${rule}`,()=>{close();void openRuleSource(id).catch(reportError);},'secondary small'):null;};
   const fix=(p:Row,shift:Row|undefined,kind:PlaceFix)=>kind==='free'?use(p,shift):kind==='exception'?exception(p)||limitRule(p)
-    :kind==='eligibility'?people(credentialed?'Give eligibility':'Open People',{status:['Active']}):kind==='programme'?(allowed('programmes')?button('Open programmes',()=>{close();openFiltered('catalogue-programme_memberships',p.person_id?{person:[name('people',p.person_id)]}:{});navigate('programmes/programme_memberships');},'secondary small'):people('Open People',{status:['Active']}))
+    :kind==='eligibility'?people(credentialed?'Give eligibility':'Open People',{status:['Active']}):kind==='programme'?(allowed('programmes')?button('Open programmes',()=>{close();openPersonProgrammes(p.person_id,p.detail?.programme_ids);},'secondary small'):people('Open People',{status:['Active']}))
     :kind==='skill'?people(credentialed?'Grant a skill':'Open People',{status:['Active']})
     :kind==='rank'?people('Open People',{status:['Active']}):kind==='inactive'?people('Open inactive people',{status:['Inactive']})
     :kind==='rule'?(typedRule(p)?button(`Open ${name('policies',typedRule(p)!)}`,()=>{close();void openRuleSource(typedRule(p)!).catch(reportError);},'secondary small')

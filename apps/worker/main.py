@@ -26,7 +26,7 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
-from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
+from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts, organisation_closure
 from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
@@ -4803,11 +4803,12 @@ def main():
             _touch_alive_file()
             worked = False
             try:
+                closure_work = organisation_closure.purge_due(engine)
                 if args.push_only:
-                    worked = process_push_one(engine, settings, record_worker_heartbeat=False)
+                    worked = closure_work or process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
-                    worked = process_one(engine, solver_workers=solver_workers, settings=settings, recover_owned=recover_owned,
-                                         recovered=recovered, stop=stop)
+                    worked = closure_work or process_one(engine, solver_workers=solver_workers, settings=settings,
+                                         recover_owned=recover_owned, recovered=recovered, stop=stop)
                 recover_owned = False
             except DatabaseWriteDeferred:
                 queued = {'job_id': None, 'queued_seconds': 0}

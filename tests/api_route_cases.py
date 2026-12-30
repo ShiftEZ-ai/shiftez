@@ -132,6 +132,19 @@ def _(h, method, path):
     })
 
 
+@route('POST /api/organisation/closure', 'POST /api/organisation/closure/cancel',
+       'POST /api/organisation/closure/export')
+def _(h, method, path):
+    from datetime import date
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
+                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+    if not path.endswith('/closure'):
+        created = h.client('admin').post('/api/organisation/closure', json={'confirmation': True, 'reason': REASON})
+        assert created.status_code == 200, created.text
+    return Send('admin', {'confirmation': True, 'reason': REASON} if path.endswith('/closure') else None)
+
+
 @route('POST /api/organisation/compliance-floors/{floor_id}/activate',
        'POST /api/organisation/compliance-floors/{floor_id}/retire',
        'POST /api/organisation/compliance-floors/{floor_id}/restore')

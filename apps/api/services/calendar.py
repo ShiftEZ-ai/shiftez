@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import require
@@ -149,8 +149,15 @@ def _calendar_runtime_stamp(db, actor, context):
             if assigned_person_id == person_id
         }
         rows = [row for row in rows if row[1] in selected_shifts]
+    publication_aggregate = db.execute(
+        select(
+            func.count(P.id),
+            func.coalesce(func.sum(P.revision), 0),
+            func.max(P.created_at),
+        ).where(P.department_id == actor.department_id, P.current.is_(True))
+    ).one()
     return (
-        db.info.get('_isolated_publication'),
+        publication_aggregate,
         schedule_service._counted_archived.get(),
         tuple(sorted(rows)),
     )

@@ -159,6 +159,30 @@ def test_calendar_304_validates_revisions_before_projecting(h, monkeypatch):
     assert repeat.status_code == 304 and repeat.content == b""
 
 
+@pytest.mark.parametrize("role", ["coordinator", "staff"])
+def test_calendar_isolated_publication_invalidates_etag(h, role):
+    workspace = h.workspace(start="2026-10-04", end="2026-10-11")
+    h.shift(workspace)
+    workspace = h.detail(workspace)["workspace"]
+    client = h.client(role)
+    params = {"start": "2026-10-04", "end": "2026-10-11"}
+
+    before = client.get("/api/calendar", params=params)
+    assert before.status_code == 200 and before.headers["etag"].startswith("W/")
+
+    h.publish(workspace)
+
+    current = client.get(
+        "/api/calendar", params=params, headers={"if-none-match": before.headers["etag"]}
+    )
+    assert current.status_code == 200
+    assert current.headers["etag"] != before.headers["etag"]
+    assert any(
+        event["kind"] == "duty" and event["state"] == "published"
+        for event in current.json()["events"]
+    )
+
+
 def test_calendar_validator_rejects_invalid_scope_before_projection(h, monkeypatch):
     workspace = h.shift(h.workspace())['workspace']
     projection_calls = []

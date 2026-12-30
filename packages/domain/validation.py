@@ -2854,7 +2854,7 @@ def coverage_boundary_inputs(data):
 def requirement_window(shift, requirement):
     start = aware(shift['start'])
     stop = requirement.get('to_minute')
-    return (start + timedelta(minutes=requirement['from_minute']),
+    return (start + timedelta(minutes=requirement.get('from_minute', 0)),
             aware(shift['end']) if stop is None else start + timedelta(minutes=stop))
 
 
@@ -4927,7 +4927,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ordered_groups = ()
     if eval_pidx['has_allocation_order'] and (partial is None or complete_partial or partial['shifts']):
         from .fill_priority import mandatory_order_groups
-        cached_order = partial.get('mandatory_order_groups') if partial else None
+        cached_order = (partial.get('mandatory_order_groups') if partial else None) or data.get('_mandatory_order_groups')
         ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
                           else mandatory_order_groups(data, shifts, focus))
     from .generation import assignment_fixed
@@ -6244,6 +6244,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             findings,
             raw_policies=raw_policies,
             active_policies=policies,
+            counted_policies=counted_policies,
+            ordered_groups=ordered_groups,
             quota_report=quota_report,
             data_focus_set=focus,
             has_amendment_scope='_published_session_checks' in data,

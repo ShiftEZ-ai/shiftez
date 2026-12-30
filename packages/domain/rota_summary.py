@@ -214,17 +214,25 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     from urllib.parse import urlencode
     from .fix_list_facts import coverage_signature, presentation, ordered_fixes, improvement_group, session_words
     context = context or check.get('fix_list_context') or {}
-    sources, names = context.get('sources', {}), context.get('people', {})
+    if not isinstance(context, dict):
+        context = {}
+    raw_sources, raw_names = context.get('sources'), context.get('people')
+    sources = raw_sources if isinstance(raw_sources, dict) else {}
+    names = raw_names if isinstance(raw_names, dict) else {}
     policy_names_by_id = {}
     for source_key, src in sources.items():
         if isinstance(src, dict) and src.get('source_kind') != 'fact' and src.get('name'):
             try:
-                source_rid = json.loads(source_key)[0]
-            except (ValueError, TypeError, IndexError):
+                parsed_key = json.loads(source_key)
+            except (ValueError, TypeError):
                 continue
+            if not isinstance(parsed_key, list) or not parsed_key or not isinstance(parsed_key[0], str):
+                continue
+            source_rid = parsed_key[0]
             if source_rid and source_rid not in policy_names_by_id:
                 policy_names_by_id[source_rid] = src['name']
-    session_locks = {sid: row.get('locked', False) for sid, row in context.get('sessions', {}).items()}
+    raw_sessions = context.get('sessions')
+    session_locks = {sid: row.get('locked', False) for sid, row in (raw_sessions if isinstance(raw_sessions, dict) else {}).items() if isinstance(row, dict)}
     session_locks.update({row['shift_id']: row['locked'] for row in places.get('sessions', []) if 'locked' in row})
     findings = [f for f in check.get('change_findings', check.get('findings', [])) if f['severity'] in {'error', 'warning'}]
     # Union coverage parents by their actual sessions, including pooled requirements.

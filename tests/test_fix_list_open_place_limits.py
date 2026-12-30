@@ -816,3 +816,71 @@ def test_api_parity_external_commitment_max_hours_matches_fill_options(h):
         '1 eligible, all at a limit: 1 at "Weekly hours cap". '
         'Free up one of their duties, make somebody else eligible, or change the limit.'
     )
+
+
+def test_weekly_duty_and_hour_limits_fast_free_when_prior_duties_are_in_other_weeks(monkeypatch):
+    """Window-scoped fast-free skips canonical trials when a candidate's duties fall outside the target week."""
+    p0 = _uid('person-0')
+    open_sid = _uid('shift-open-wk3')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': _uid('shift-wk1-a'), 'start': '2026-10-03T08:00:00+02:00', 'end': '2026-10-03T12:00:00+02:00',
+             'people': [p0], 'locked': True},
+            {'id': _uid('shift-wk1-b'), 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+             'people': [p0], 'locked': True},
+            {'id': _uid('shift-wk2-a'), 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00',
+             'people': [p0], 'locked': True},
+            {'id': _uid('shift-wk2-b'), 'start': '2026-10-11T08:00:00+02:00', 'end': '2026-10-11T12:00:00+02:00',
+             'people': [p0], 'locked': True},
+            # Target open shift is in week 3 (week_start=6 Sunday, Oct 18..24) where p0 has 0 duties and 0 hours.
+            {'id': open_sid, 'start': '2026-10-18T08:00:00+02:00', 'end': '2026-10-18T12:00:00+02:00',
+             'people': []},
+        ],
+        policies=[
+            _policy('Weekly duty cap', {'kind': 'max_duties', 'maximum': 2, 'window': 'week'}),
+            _policy('Weekly hours cap', {'kind': 'max_hours', 'hours': 8, 'window': 'week'}),
+        ],
+    )
+    trials = 0
+    real_diff = candidate_evidence.new_candidate_findings
+
+    def counted_diff(*args, **kwargs):
+        nonlocal trials
+        trials += 1
+        return real_diff(*args, **kwargs)
+
+    monkeypatch.setattr(candidate_evidence, 'new_candidate_findings', counted_diff)
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert 'limit_blocks' not in gap['cause']
+    assert trials == 0
+    assert reason == '1 eligible: eligible people can cover Saturday clinic; plan their duties.'
+
+
+@pytest.mark.parametrize('bad_sources', [None, ['rule'], {'{}': {'name': 'X'}}, {'[["x"], null, null]': {'name': 'X'}}])
+def test_fix_list_handles_malformed_fix_list_context_sources_safely(bad_sources):
+    """Malformed stored fix_list_context.sources never crashes rota_summary.fix_list."""
+    p0 = _uid('person-0')
+    open_sid = _uid('shift-open-malformed')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': _uid('shift-wk1-m'), 'start': '2026-10-03T08:00:00+02:00', 'end': '2026-10-03T12:00:00+02:00',
+             'people': [p0], 'locked': True},
+            {'id': _uid('shift-wk2-m'), 'start': '2026-10-10T08:00:00+02:00', 'end': '2026-10-10T12:00:00+02:00',
+             'people': [p0], 'locked': True},
+            {'id': open_sid, 'start': '2026-10-17T08:00:00+02:00', 'end': '2026-10-17T12:00:00+02:00',
+             'people': []},
+        ],
+        policies=[_weekends_policy('Weekends', amount=1)],
+    )
+    check = with_fix_list_context(evaluate(data), data)
+    check = {**check, 'fix_list_context': {**check['fix_list_context'], 'sources': bad_sources}}
+    summary = rota_summary(check, data['shifts'])
+    evidence = next(
+        ev
+        for cause in summary['fix_list']['causes']
+        for ev in cause['evidence']
+        if ev['code'] == 'COVERAGE_GAP' and ev['shift_id'] == open_sid
+    )
+    assert '1 eligible, all at a limit: 1 at "Weekends".' in evidence['reason']

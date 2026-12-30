@@ -1077,7 +1077,8 @@ class FindingCauses:
         return result
 
     def annotate_open_place_limits(self, findings, *, raw_policies, active_policies, quota_report,
-                                   data_focus_set, has_amendment_scope=False):
+                                   data_focus_set, has_amendment_scope=False,
+                                   counted_policies=None, ordered_groups=None):
         """For open places marked `unfilled`, record mandatory limits when they stop every eligible person.
 
         Reads limits for open places only, short-circuits on the first free eligible person,
@@ -1106,18 +1107,21 @@ class FindingCauses:
             unresolved_quota_finding,
             with_unresolved_quotas,
         )
-        from .conditions import has_session_lines, reported_rule_id
+        from .conditions import counting_views, has_session_lines, reported_rule_id
         from .date_sets import prepare_date_sets
         from .quotas import applicable_policies
         from .validation import (
             _effective_type_definition_view,
+            _workload_windows,
             coverage_boundary_inputs,
             evaluate,
             finding_observations,
             index_person_rows,
+            is_trainee,
             joining_overtime,
-            prepare_assignment_trials,
+            policy_group_tiers,
             qualified_supervisor,
+            requirement_window,
             rest_required_hours,
             rotation_leave_findings,
             shortest_rest_hours,
@@ -1127,10 +1131,15 @@ class FindingCauses:
         check = self.data.get('_check_budget', lambda: None)
         check()
         data = self.data
-        zone = zone_info(data['organisation']['timezone'])
+        zone_name = data['organisation']['timezone']
+        zone = zone_info(zone_name)
+        week_start = data['organisation']['week_start']
         workspace_dept_id = (data.get('workspace') or {}).get('department_id')
 
         policy_by_id = {}
+        active_by_full_key = {}
+        active_by_line_key = {}
+        active_by_id = {}
         raw_fact_ids = {
             row['id'] for row in (data.get('scheduling_facts') or ())
             if isinstance(row, dict) and row.get('id')
@@ -1162,15 +1171,67 @@ class FindingCauses:
             if rid and (rid not in policy_by_id
                         or (pol.get('revision') or 0) > (policy_by_id[rid].get('revision') or 0)):
                 policy_by_id[rid] = pol
+        for pol in active_policies:
+            if (pol.get('definition') or {}).get('rule', {}).get('kind') == 'catalogue':
+                continue
+            rid = reported_rule_id(pol)
+            line = pol.get('template_line') or {}
+            line_no = line.get('line')
+            slot = line.get('slot')
+            bucket = json.dumps(pol['count_bucket'], sort_keys=True) if 'count_bucket' in pol else None
+            older = bool(pol.get('_older_version'))
+            live_zero = bool(pol.get('_live_zero'))
+            active_by_full_key.setdefault((rid, line_no, slot, bucket, older, live_zero), pol)
+            active_by_line_key.setdefault((rid, line_no, slot), pol)
+            if pol.get('id'):
+                active_by_id.setdefault(pol['id'], pol)
+            if rid:
+                active_by_id.setdefault(rid, pol)
 
-        # Prepare a lightweight local snapshot without mutating caller data; heavy trial structures stay lazy.
+        def _active_policy_for(obs):
+            rid = obs.get('rule_id')
+            if not rid:
+                return None
+            detail = obs.get('detail') or {}
+            line_no = detail.get('line')
+            slot = detail.get('slot')
+            bucket = json.dumps(detail['count_bucket'], sort_keys=True) if 'count_bucket' in detail else None
+            older = bool(detail.get('older_version'))
+            live_zero = bool(detail.get('live_zero'))
+            return (
+                active_by_full_key.get((rid, line_no, slot, bucket, older, live_zero))
+                or active_by_line_key.get((rid, line_no, slot))
+                or active_by_id.get(rid)
+            )
+
+        # Prepare a lightweight local snapshot without mutating caller data or re-running series state
+        # (evaluate() already resolved series state, active policies and person rows for this snapshot).
         is_snap = isinstance(data, EvaluationSnapshot)
-        fast_dict = prepare_assignment_trials(dict(data))
+        fast_dict = dict(data)
         for transient_key in ('_partial', '_published_session_checks', '_on_scoped_cover_gap',
                               '_overlap_witness', '_round_launch', '_skip_staffing_quota',
                               'skip_coverage', 'quota_subjects', 'quota_dates',
-                              'person_rule_subjects', '_assignment_presence_cache'):
+                              'person_rule_subjects', '_assignment_presence_cache',
+                              '_mandatory_order_groups'):
             fast_dict.pop(transient_key, None)
+        if '_overtime_originals' not in fast_dict:
+            fast_dict['_overtime_originals'] = {p['id']: p for p in raw_policies}
+        fast_dict['policies'] = active_policies
+        fast_dict['_active_policies'] = active_policies
+        if '_counted_policies' not in fast_dict:
+            fast_dict['_counted_policies'] = (
+                counted_policies if counted_policies is not None
+                else counting_views(fast_dict, active_policies)
+            )
+        if '_policy_group_tiers' not in fast_dict:
+            fast_dict['_policy_group_tiers'] = policy_group_tiers(active_policies)
+        fast_dict['_policy_applies_people'] = True
+        for base_cache_key in ('_scope_interval_cache', '_line_index_cache', '_bucket_keys_cache',
+                               '_person_dates_cache', '_cover_trigger_cache', '_restriction_index_cache',
+                               '_workload_matches_cache', '_workload_normalization_cache',
+                               '_distribution_cache', '_allocation_match_cache', '_policy_applies_cache'):
+            if base_cache_key not in fast_dict:
+                fast_dict[base_cache_key] = {}
         if '_resolver_clock_cache' in fast_dict:
             fast_dict.pop('_scope_interval_cache', None)
         for cache_key in ('_restriction_interval_cache', '_scope_matches_cache', '_workload_matches_cache',
@@ -1239,13 +1300,26 @@ class FindingCauses:
         has_complex_blocking = False
         has_session_limit_policies = False
         has_mandatory_balance_goals = False
+        has_allocation_order = False
         max_rest_travel_hours = 0.0
         has_forbidden_transition = False
-        min_max_hours = None
-        min_max_duties = None
+        max_hours_bounds = {}
+        max_duties_bounds = {}
         min_max_consec_days = None
         min_max_consec_weekends = None
         mandatory_quota_max = []
+        order_groups_by_shift = defaultdict(list)
+        later_order_shifts = set()
+        if ordered_groups is not None:
+            for tiers in ordered_groups:
+                seen_in_group = set()
+                for tier_index, rows in enumerate(tiers):
+                    for row in rows:
+                        if row.shift_id not in seen_in_group:
+                            seen_in_group.add(row.shift_id)
+                            order_groups_by_shift[row.shift_id].append(tiers)
+                        if tier_index > 0:
+                            later_order_shifts.add(row.shift_id)
         for pol in active_policies:
             if pol['definition'].get('severity', 'mandatory') != 'mandatory' or pol.get('_older_version'):
                 continue
@@ -1259,7 +1333,9 @@ class FindingCauses:
                 continue
             elif kind == 'allocation_preference':
                 if rule.get('session_priority') and not rule.get('strict_weekly_group'):
-                    has_complex_blocking = True
+                    has_allocation_order = True
+                    if ordered_groups is None:
+                        has_complex_blocking = True
             elif kind == 'minimum_cover':
                 if (rule.get('selection_order') or rule.get('when_person_ids')
                         or rule.get('when_conditions') or rule.get('companion_count') == 'supervisor'):
@@ -1275,14 +1351,18 @@ class FindingCauses:
             elif kind == 'forbidden_transition':
                 has_forbidden_transition = True
             elif kind == 'max_hours':
+                wkey = (rule['window'], rule.get('window_days'))
                 cap = float(rule['hours'])
-                min_max_hours = cap if min_max_hours is None else min(min_max_hours, cap)
+                prev = max_hours_bounds.get(wkey)
+                max_hours_bounds[wkey] = cap if prev is None else min(prev, cap)
             elif kind == 'max_duties':
                 if rule.get('group_by') == 'supervisor':
                     has_complex_blocking = True
                 else:
+                    wkey = (rule['window'], rule.get('window_days'))
                     cap = int(rule['maximum'])
-                    min_max_duties = cap if min_max_duties is None else min(min_max_duties, cap)
+                    prev = max_duties_bounds.get(wkey)
+                    max_duties_bounds[wkey] = cap if prev is None else min(prev, cap)
             elif kind == 'max_consecutive_days':
                 cap = int(rule['maximum'])
                 min_max_consec_days = cap if min_max_consec_days is None else min(min_max_consec_days, cap)
@@ -1455,15 +1535,21 @@ class FindingCauses:
             return {'findings': rows, '_plain_findings': True, 'quota_report': quota_report}
 
         checked_pair = {}
-        person_total_hours = {}
 
-        def _needs_session_check(shift, definition):
+        def _needs_session_check(shift, definition, pid=None):
             has_shift_max = any(
                 r.get('maximum') is not None and len(shift['participants']) + 1 > r['maximum']
                 for r in definition.get('requirements') or ()
             )
+            supervision = definition.get('supervision')
+            needs_sup = bool(supervision)
+            if needs_sup and pid is not None and not has_session_limit_policies:
+                start, end = live_times[shift['id']]
+                if (not is_trainee(fast, supervision, {'person_id': pid, 'participation': 'staff'}, start, end)
+                        and not any(is_trainee(fast, supervision, part, start, end) for part in shift['participants'])):
+                    needs_sup = False
             return bool(
-                definition.get('supervision')
+                needs_sup
                 or definition.get('lead')
                 or has_shift_max
                 or has_session_limit_policies
@@ -1474,9 +1560,10 @@ class FindingCauses:
             sid = shift['id']
             if sid not in live_times:
                 return True
+            if not quota_fast_eligible or sid in later_order_shifts or pid in external_commitment_people:
+                return False
             definition = _effective_type_definition_view(fast, shift)
-            if (not quota_fast_eligible or _needs_session_check(shift, definition)
-                    or pid in external_commitment_people):
+            if _needs_session_check(shift, definition, pid):
                 return False
             mine = duties.get(pid, ())
             start, end = live_times[sid]
@@ -1494,20 +1581,50 @@ class FindingCauses:
                     b_day = (b - timedelta(microseconds=1)).astimezone(zone).date()
                     if a_day <= e_day + timedelta(days=2) and b_day >= s_day - timedelta(days=2):
                         return False
-            if min_max_duties is not None and len(mine) + 1 > min_max_duties:
-                return False
-            if min_max_hours is not None:
-                if pid not in person_total_hours:
-                    person_total_hours[pid] = sum(duration_hours(a, b) for _, _, a, b in mine)
-                if person_total_hours[pid] + duration_hours(start, end) > min_max_hours - 1e-9:
-                    return False
+            if max_duties_bounds:
+                for (window, window_days), cap in max_duties_bounds.items():
+                    if cap < 1:
+                        return False
+                    if not mine:
+                        continue
+                    if window == 'rolling':
+                        width = timedelta(days=window_days)
+                        lo, hi = start - width, end + width
+                        if sum(1 for _, _, a, b in mine if a < hi and lo < b) + 1 > cap:
+                            return False
+                    else:
+                        for wa, wb in _workload_windows(start, end, window, window_days, zone_name, week_start):
+                            if sum(1 for _, _, a, b in mine if a < wb and wa < b) + 1 > cap:
+                                return False
+            if max_hours_bounds:
+                shift_hrs = duration_hours(start, end)
+                for (window, window_days), cap in max_hours_bounds.items():
+                    if shift_hrs > cap - 1e-9:
+                        return False
+                    if not mine:
+                        continue
+                    if window == 'rolling':
+                        width = timedelta(days=window_days)
+                        lo, hi = start - width, end + width
+                        if sum(duration_hours(a, b) for _, _, a, b in mine if a < hi and lo < b) + shift_hrs > cap - 1e-9:
+                            return False
+                    else:
+                        for wa, wb in _workload_windows(start, end, window, window_days, zone_name, week_start):
+                            if sum(duration_hours(a, b) for _, _, a, b in mine if a < wb and wa < b) + shift_hrs > cap - 1e-9:
+                                return False
             if min_max_consec_days is not None:
                 s_day = start.astimezone(zone).date()
                 e_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
-                if mine or (e_day - s_day).days + 1 > min_max_consec_days:
+                if (e_day - s_day).days + 1 > min_max_consec_days:
+                    return False
+                lo, hi = start - timedelta(days=2), end + timedelta(days=2)
+                if any(a < hi and lo < b for _, _, a, b in mine):
                     return False
             if min_max_consec_weekends is not None:
-                if mine or min_max_consec_weekends < 1 or (end - start).total_seconds() >= 5 * 86400:
+                if min_max_consec_weekends < 1 or (end - start).total_seconds() >= 5 * 86400:
+                    return False
+                lo, hi = start - timedelta(days=10), end + timedelta(days=10)
+                if any(a < hi and lo < b for _, _, a, b in mine):
                     return False
             if mandatory_quota_max:
                 lo_day = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
@@ -1538,9 +1655,7 @@ class FindingCauses:
                 maximum = req.get('maximum')
                 if maximum is None:
                     continue
-                req_a = start + timedelta(minutes=req.get('from_minute', 0))
-                req_b = (start + timedelta(minutes=req['to_minute'])
-                         if req.get('to_minute') is not None else end)
+                req_a, req_b = requirement_window(shift, req)
                 if not (start <= req_a < req_b <= end):
                     continue
                 full_present = sum(
@@ -1570,7 +1685,7 @@ class FindingCauses:
                 return keys
             mine = duties.get(pid, ())
             start, end = live_times[sid]
-            needs_session_check = _needs_session_check(shift, definition)
+            needs_session_check = _needs_session_check(shift, definition, pid)
 
             state = _ensure_trial_state()
             quotas = state['quotas']
@@ -1591,7 +1706,19 @@ class FindingCauses:
             before = [d[0]['id'] for d in mine if d[2] < start][-1:]
             after = [d[0]['id'] for d in mine if d[2] > start][:1]
             own = {d[0]['id'] for d in mine}
-            keep = [row for row in live if row['id'] in near or row['id'] in own or row['id'] == sid]
+            rel_order_groups = tuple(order_groups_by_shift.get(sid, ())) if ordered_groups is not None else None
+            order_sids = (
+                {r.shift_id for tiers in rel_order_groups for rows in tiers for r in rows}
+                if rel_order_groups else ()
+            )
+            keep = [row for row in live
+                    if row['id'] in near or row['id'] in own or row['id'] == sid or row['id'] in order_sids]
+            trial_focus = [sid, *before, *after]
+            trial_keep_ids = {row['id'] for row in keep}
+            cached_order_override = (
+                {'_mandatory_order_groups': (set(trial_focus), trial_keep_ids, rel_order_groups)}
+                if has_allocation_order and rel_order_groups is not None else {}
+            )
             quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
             quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
             base_check = _baseline_for(sid, pid)
@@ -1613,7 +1740,7 @@ class FindingCauses:
                     }
                 skip_cov = not needs_session_check
                 trial_overrides = dict(
-                    focus_ids=[sid, *before, *after],
+                    focus_ids=trial_focus,
                     person_rule_subjects={pid},
                     quota_subjects={pid},
                     quota_dates=(quota_lo, quota_hi),
@@ -1626,6 +1753,7 @@ class FindingCauses:
                     _supervision_commitments=_trial_commitments(shift, participants),
                     _reuse_supervision_commitments=True,
                     shifts=[target if row['id'] == sid else row for row in keep],
+                    **cached_order_override,
                 )
                 trial_view = fast.view(**trial_overrides) if hasattr(fast, 'view') else {**fast, **trial_overrides}
                 trial = evaluate(
@@ -1652,7 +1780,7 @@ class FindingCauses:
                             return (unchanged[shift_id] for shift_id in sorted(unchanged, key=live_order.__getitem__))
                         unchanged_quota_source = {**quota_facts, '_quota_person_shifts': base_person_shifts}
                     unchanged_overrides = dict(
-                        focus_ids=[sid, *before, *after],
+                        focus_ids=trial_focus,
                         person_rule_subjects={pid},
                         quota_subjects={pid},
                         quota_dates=(quota_lo, quota_hi),
@@ -1665,6 +1793,7 @@ class FindingCauses:
                         _supervision_commitments=fast_dict['_supervision_commitments'],
                         _reuse_supervision_commitments=True,
                         shifts=keep,
+                        **cached_order_override,
                     )
                     unchanged_view = (fast.view(**unchanged_overrides) if hasattr(fast, 'view')
                                       else {**fast, **unchanged_overrides})
@@ -1718,7 +1847,12 @@ class FindingCauses:
                 sid = obs['shift_id']
                 a = aware(obs['start']) if obs.get('start') else aware(self.shifts[sid]['start'])
                 b = aware(obs['end']) if obs.get('end') else aware(self.shifts[sid]['end'])
-                pol = policy_by_id.get(obs.get('rule_id')) if obs.get('rule_id') else None
+                if obs.get('rule_id'):
+                    pol = _active_policy_for(obs)
+                    if pol is None:
+                        return None
+                else:
+                    pol = None
                 recomputed = self.coverage(obs['code'], sid, a, b, obs.get('detail') or {}, pol)
                 entry = self._unfilled_coverage.get(id(recomputed['cause']))
                 if entry is None:

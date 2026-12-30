@@ -285,6 +285,9 @@ def second_operator(h, client):
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=me["identity_id"], role="operator", starts_on=date(2020, 1, 1),
                              department_id=me["department"]["id"]))
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
+        session.auth_assurance = "phishing_resistant"
+        session.auth_assurance_at = m.now()
 
 
 def test_two_operators_cannot_pause_each_other(harbour, monkeypatch):

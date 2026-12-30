@@ -1879,7 +1879,8 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_error: Mapped[str | None] = mapped_column(String(500))
-    __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),)
+    __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),
+                      Index("uq_outbox_department_id_id", "department_id", "id", unique=True))
 
 
 class PublicEventCatalog(Record, Base):
@@ -1903,6 +1904,8 @@ class WebhookEndpoint(Record, DepartmentRecord, Base):
     last_ping_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_ping_ok: Mapped[bool | None] = mapped_column(Boolean)
     __table_args__ = (UniqueConstraint("department_id", "name"),
+                      UniqueConstraint("organisation_id", "department_id", "id",
+                                       name="uq_webhook_endpoints_org_department_id"),
                       ForeignKeyConstraint(["organisation_id", "department_id"],
                                            ["departments.organisation_id", "departments.id"]),
                       CheckConstraint("state IN ('active','disabled')"),)
@@ -1918,6 +1921,11 @@ class WebhookSecretVersion(Record, DepartmentRecord, Base):
     grace_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (UniqueConstraint("endpoint_id", "revision"),
+                      UniqueConstraint("organisation_id", "department_id", "id",
+                                       name="uq_webhook_secret_versions_org_department_id"),
+                      ForeignKeyConstraint(["organisation_id", "department_id", "endpoint_id"],
+                                           ["webhook_endpoints.organisation_id", "webhook_endpoints.department_id",
+                                            "webhook_endpoints.id"]),
                       ForeignKeyConstraint(["organisation_id", "department_id"],
                                            ["departments.organisation_id", "departments.id"]),)
 
@@ -1930,6 +1938,11 @@ class WebhookSubscription(Record, DepartmentRecord, Base):
     catalog_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     state: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
     __table_args__ = (UniqueConstraint("endpoint_id", "event_type"),
+                      UniqueConstraint("organisation_id", "department_id", "id",
+                                       name="uq_webhook_subscriptions_org_department_id"),
+                      ForeignKeyConstraint(["organisation_id", "department_id", "endpoint_id"],
+                                           ["webhook_endpoints.organisation_id", "webhook_endpoints.department_id",
+                                            "webhook_endpoints.id"]),
                       ForeignKeyConstraint(["organisation_id", "department_id"],
                                            ["departments.organisation_id", "departments.id"]),
                       CheckConstraint("state IN ('active','disabled')"),)
@@ -1950,6 +1963,15 @@ class WebhookDelivery(Record, DepartmentRecord, Base):
     last_error: Mapped[str | None] = mapped_column(String(80))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (UniqueConstraint("event_id", "subscription_id"),
+                      UniqueConstraint("organisation_id", "department_id", "id",
+                                       name="uq_webhook_deliveries_org_department_id"),
+                      ForeignKeyConstraint(["organisation_id", "department_id", "endpoint_id"],
+                                           ["webhook_endpoints.organisation_id", "webhook_endpoints.department_id",
+                                            "webhook_endpoints.id"]),
+                      ForeignKeyConstraint(["organisation_id", "department_id", "subscription_id"],
+                                           ["webhook_subscriptions.organisation_id", "webhook_subscriptions.department_id",
+                                            "webhook_subscriptions.id"]),
+                      ForeignKeyConstraint(["department_id", "event_id"], ["outbox.department_id", "outbox.id"]),
                       ForeignKeyConstraint(["organisation_id", "department_id"],
                                            ["departments.organisation_id", "departments.id"]),
                       CheckConstraint("state IN ('queued','retry','delivered','dlq')"),
@@ -1965,6 +1987,9 @@ class WebhookAttempt(Record, DepartmentRecord, Base):
     outcome: Mapped[str] = mapped_column(String(40))
     duration_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     __table_args__ = (UniqueConstraint("delivery_id", "attempt"),
+                      ForeignKeyConstraint(["organisation_id", "department_id", "delivery_id"],
+                                           ["webhook_deliveries.organisation_id", "webhook_deliveries.department_id",
+                                            "webhook_deliveries.id"]),
                       ForeignKeyConstraint(["organisation_id", "department_id"],
                                            ["departments.organisation_id", "departments.id"]),)
 

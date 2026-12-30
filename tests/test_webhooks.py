@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,3 +34,32 @@ def test_webhook_url_rejects_dns_rebinding_answer_set(monkeypatch):
     ])
     with pytest.raises(Problem):
         webhooks.validate_url("https://example.test/hook")
+
+
+def test_webhook_ping_is_ephemeral_and_does_not_invent_subscription_fk(monkeypatch):
+    endpoint = SimpleNamespace(id="endpoint-1", department_id="department-1", organisation_id="org-1")
+    actor = SimpleNamespace(department_id="department-1", organisation_id="org-1", identity_id="identity-1")
+
+    class FakeDb:
+        def __init__(self):
+            self.added = []
+
+        def scalar(self, _query):
+            return endpoint
+
+        def add(self, row):
+            self.added.append(row)
+
+    db = FakeDb()
+    seen = {}
+
+    def post(_db, delivery, _settings):
+        seen["delivery"] = delivery
+        return 204, "delivered", 1
+
+    monkeypatch.setattr(webhooks, "post_delivery", post)
+    result = webhooks.ping(db, actor, endpoint.id, object())
+
+    assert result == {"status": "delivered", "http_status": 204}
+    assert not hasattr(seen["delivery"], "subscription_id")
+    assert any(row.action == "webhook.endpoint.ping" for row in db.added)

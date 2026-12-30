@@ -8,7 +8,7 @@ import logging
 import secrets
 import time
 from datetime import timedelta, timezone
-from urllib.parse import urlparse
+from types import SimpleNamespace
 
 import httpx
 from sqlalchemy import func, select
@@ -39,6 +39,7 @@ def _active_secret(db, endpoint: m.WebhookEndpoint, settings):
     rows = list(db.scalars(select(m.WebhookSecretVersion).where(
         m.WebhookSecretVersion.endpoint_id == endpoint.id,
         m.WebhookSecretVersion.department_id == endpoint.department_id,
+        m.WebhookSecretVersion.organisation_id == endpoint.organisation_id,
         m.WebhookSecretVersion.retired_at.is_(None),
         m.WebhookSecretVersion.active_from <= now,
         (m.WebhookSecretVersion.grace_until.is_(None) | (m.WebhookSecretVersion.grace_until >= now)),
@@ -79,7 +80,8 @@ def create_endpoint(db, actor, value, settings, correlation_id=""):
 
 def rotate_secret(db, actor, endpoint_id, settings, grace_seconds=86400, correlation_id="", new_secret=None):
     endpoint = db.scalar(select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
-        m.WebhookEndpoint.department_id == actor.department_id))
+        m.WebhookEndpoint.department_id == actor.department_id,
+        m.WebhookEndpoint.organisation_id == actor.organisation_id))
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
     validate_url(endpoint.url)
     secret = new_secret or secrets.token_urlsafe(32)
@@ -119,7 +121,9 @@ def disable_endpoint(db, actor, endpoint_id, correlation_id=""):
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
     endpoint.state, endpoint.revision = "disabled", endpoint.revision + 1
     db.execute(m.WebhookSubscription.__table__.update().where(
-        m.WebhookSubscription.endpoint_id == endpoint.id).values(state="disabled"))
+        m.WebhookSubscription.endpoint_id == endpoint.id,
+        m.WebhookSubscription.department_id == actor.department_id,
+        m.WebhookSubscription.organisation_id == actor.organisation_id).values(state="disabled"))
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="webhook.endpoint.disable",
                         target_id=endpoint.id, reason="Webhook endpoint disabled", detail={},
                         correlation_id=correlation_id or m.uid()))
@@ -132,7 +136,10 @@ def subscriptions(db, actor, endpoint_id):
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
     return [{"id": row.id, "endpoint_id": endpoint.id, "event_type": row.event_type,
              "catalog_version": row.catalog_version, "state": row.state}
-            for row in db.scalars(select(m.WebhookSubscription).where(m.WebhookSubscription.endpoint_id == endpoint.id))]
+            for row in db.scalars(select(m.WebhookSubscription).where(
+                m.WebhookSubscription.endpoint_id == endpoint.id,
+                m.WebhookSubscription.department_id == actor.department_id,
+                m.WebhookSubscription.organisation_id == actor.organisation_id))]
 
 
 def disable_subscription(db, actor, subscription_id, correlation_id=""):
@@ -174,11 +181,14 @@ def subscribe(db, actor, endpoint_id, value, correlation_id=""):
 
 def queue_for_event(db, event: m.Outbox):
     """Fan out one outbox event exactly once to matching active subscriptions."""
+    organisation_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == event.department_id))
+    if organisation_id is None:
+        return 0
     subscriptions = list(db.scalars(select(m.WebhookSubscription).join(m.WebhookEndpoint,
         m.WebhookEndpoint.id == m.WebhookSubscription.endpoint_id).where(
         m.WebhookSubscription.department_id == event.department_id, m.WebhookSubscription.state == "active",
-        m.WebhookEndpoint.department_id == event.department_id, m.WebhookEndpoint.organisation_id ==
-        db.scalar(select(m.Department.organisation_id).where(m.Department.id == event.department_id)),
+        m.WebhookSubscription.organisation_id == organisation_id,
+        m.WebhookEndpoint.department_id == event.department_id, m.WebhookEndpoint.organisation_id == organisation_id,
         m.WebhookEndpoint.state == "active", m.WebhookSubscription.event_type == event.kind)))
     if not subscriptions:
         return 0
@@ -223,31 +233,44 @@ def post_delivery(db, delivery: m.WebhookDelivery, settings):
     with httpx.Client(follow_redirects=False, trust_env=False, timeout=DELIVERY_TIMEOUT) as client:
         last = None
         for address in addresses:
-            response = client.post(target.copy_with(host=address), content=payload_bytes, headers=headers,
-                                   extensions={"sni_hostname": parsed.hostname})
+            try:
+                response = client.post(target.copy_with(host=address), content=payload_bytes, headers=headers,
+                                       extensions={"sni_hostname": parsed.hostname})
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
+                    httpx.WriteTimeout, httpx.PoolTimeout):
+                continue
             last = response
             # A retry is never permitted to a new hostname resolution during this send.
             if 200 <= response.status_code < 300:
                 return response.status_code, "delivered", round((time.monotonic() - started) * 1000)
             if response.status_code < 500:
                 break
-    return (last.status_code if last else None), "retryable" if last and last.status_code >= 500 else "rejected", round((time.monotonic() - started) * 1000)
+    if last is None:
+        return None, "retryable", round((time.monotonic() - started) * 1000)
+    return last.status_code, "retryable" if last.status_code >= 500 else "rejected", round((time.monotonic() - started) * 1000)
 
 
-def ping(db, actor, endpoint_id, settings):
+def ping(db, actor, endpoint_id, settings, correlation_id=""):
     endpoint = db.scalar(select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
         m.WebhookEndpoint.department_id == actor.department_id, m.WebhookEndpoint.organisation_id == actor.organisation_id))
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
-    delivery = m.WebhookDelivery(organisation_id=actor.organisation_id, department_id=actor.department_id,
-        endpoint_id=endpoint.id, subscription_id=db.scalar(select(m.WebhookSubscription.id).where(
-            m.WebhookSubscription.endpoint_id == endpoint.id).limit(1)) or endpoint.id, event_id=endpoint.id,
-        delivery_key=f"ping:{endpoint.id}:{m.uid()}", payload={"id": "ping", "type": "webhook.test", "version": 1,
-        "occurred_at": m.now().astimezone(timezone.utc).isoformat(), "data": {"test": True}}, next_attempt_at=m.now())
+    delivery = SimpleNamespace(organisation_id=actor.organisation_id, department_id=actor.department_id,
+        endpoint_id=endpoint.id, delivery_key=f"ping:{endpoint.id}:{m.uid()}",
+        payload={"id": "ping", "type": "webhook.test", "version": 1,
+        "occurred_at": m.now().astimezone(timezone.utc).isoformat(), "data": {"test": True}})
     # Test ping is not retained as a normal event delivery and never changes retry state.
     try:
         status, outcome, _ = post_delivery(db, delivery, settings)
     except Exception as exc:
         endpoint.last_ping_at, endpoint.last_ping_ok = m.now(), False
+        db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
+                            action="webhook.endpoint.ping", target_id=endpoint.id,
+                            reason="Webhook endpoint ping failed", detail={"error_code": type(exc).__name__},
+                            correlation_id=correlation_id or m.uid()))
         return {"status": "failed", "http_status": None}
     endpoint.last_ping_at, endpoint.last_ping_ok = m.now(), outcome == "delivered"
+    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
+                        action="webhook.endpoint.ping", target_id=endpoint.id,
+                        reason="Webhook endpoint ping completed",
+                        detail={"http_status": status, "outcome": outcome}, correlation_id=correlation_id or m.uid()))
     return {"status": "delivered" if outcome == "delivered" else "failed", "http_status": status}

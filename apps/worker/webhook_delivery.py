@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import organisation_engine, retry_write, transaction
+from apps.api.errors import Problem
 from apps.api.services import webhooks
 from apps.api.settings import Settings
 
@@ -57,8 +58,10 @@ def _pass(bound, settings, limit):
                 db.add(m.WebhookAttempt(organisation_id=delivery.organisation_id, department_id=delivery.department_id,
                     delivery_id=delivery.id, attempt=delivery.attempts, status=None, outcome="error",
                     duration_ms=round((time.monotonic() - started) * 1000)))
-                delivery.state = "dlq" if delivery.attempts >= webhooks.MAX_ATTEMPTS else "retry"
-                delivery.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** delivery.attempts))
+                terminal = isinstance(exc, Problem)
+                delivery.state = "dlq" if terminal or delivery.attempts >= webhooks.MAX_ATTEMPTS else "retry"
+                if delivery.state == "retry":
+                    delivery.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** delivery.attempts))
                 log.warning("webhook_delivery_failed", extra={"delivery_id": delivery.id, "error_code": delivery.last_error,
                                                                "attempts": delivery.attempts})
         return touched
@@ -75,10 +78,15 @@ def dispatch_pending(engine, settings=None, limit=None):
     return departments
 
 
-def replay(db, actor, delivery_id):
+def replay(db, actor, delivery_id, correlation_id=""):
     row = db.scalar(select(m.WebhookDelivery).where(m.WebhookDelivery.id == delivery_id,
-        m.WebhookDelivery.department_id == actor.department_id))
+        m.WebhookDelivery.department_id == actor.department_id,
+        m.WebhookDelivery.organisation_id == actor.organisation_id))
     if row is None:
         return False
     row.state, row.next_attempt_at, row.last_error = "queued", m.now(), None
+    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
+                        action="webhook.delivery.replay", target_id=row.id,
+                        reason="Webhook delivery replay queued", detail={"delivery_key": row.delivery_key},
+                        correlation_id=correlation_id or m.uid()))
     return True

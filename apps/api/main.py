@@ -5526,7 +5526,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def ping(db):
             actor = actor_for(request, db, write=True)
             require_role(actor, "admin", "coordinator")
-            return webhooks.ping(db, actor, endpoint_id, settings)
+            return webhooks.ping(db, actor, endpoint_id, settings, request.state.correlation_id)
         return retry_write(engine, ping)
 
     @app.post("/api/webhooks/deliveries/{delivery_id}/replay")
@@ -5536,7 +5536,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db, write=True)
             require_role(actor, "admin", "coordinator")
             from apps.worker.webhook_delivery import replay
-            require(replay(db, actor, delivery_id), "NOT_FOUND", "Webhook delivery not found", 404)
+            require(replay(db, actor, delivery_id, request.state.correlation_id), "NOT_FOUND", "Webhook delivery not found", 404)
             return {"status": "queued", "delivery_id": delivery_id}
         return retry_write(engine, replay_route)
 

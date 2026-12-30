@@ -287,6 +287,8 @@ def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
         event.first_failed_at = event.first_failed_at or m.now()
         event.dead_lettered_at = m.now()
         event.dead_letter_reason = event.last_error or outcome
+    else:
+        event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
     delivery.service_status, delivery.failure_code = status, None if outcome == 'accepted' else outcome
     delivery.revision += 1; event.revision += 1
     from apps.api import live

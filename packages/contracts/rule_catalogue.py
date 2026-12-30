@@ -577,13 +577,18 @@ _V2_ENTRIES['absence_closure'].update(
         'auto_close': 'Automatically close eligible draft sessions',
         'exclude_from_workload_targets': 'Exclude closed sessions from workload targets',
         'block_when_mandatory_cover_affected': 'Block auto-closure when mandatory cover is affected',
+        'mandatory_cover_block_scope': 'Mandatory cover scope for auto-closure',
     },
     setting_help={
         'allow_closure': 'When turned off, matching sessions cannot be closed via absence closure actions.',
         'auto_close': 'Opt-in: automatically close matching unlocked draft sessions during draft reconciliation and pre-generation preparation.',
         'exclude_from_workload_targets': 'When enabled (default), closed sessions are excluded from workload targets and fairness denominators. Turn off to keep closed sessions counted.',
         'block_when_mandatory_cover_affected': 'Prevent automatic closure when mandatory cover, staffing, skill, supervision, or team-lead obligations apply.',
-    })
+        'mandatory_cover_block_scope': 'External obligations ignore the session being closed. All mandatory keeps the legacy gate for every mandatory line.',
+    },
+    setting_option_labels={'mandatory_cover_block_scope': {
+        'external_only': 'External obligations only', 'all_mandatory': 'All mandatory obligations',
+    }})
 _V2_ENTRIES['workload_limit'] = _entry(
     'workload_limit', 'workload', 'Workload limit', 'Counts over time, or no duties at the selected times and places.',
     None, _with(_quota(), max=[_slot('max_duties', 'maximum'), _slot('max_hours', 'hours')],

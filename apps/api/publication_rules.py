@@ -38,7 +38,8 @@ KINDS = frozenset({
 DEFINITION = frozenset('''
     aggregation aim allow_closure alternation_unit amount anchor_on apply_max_deficit assignment_type_id
     assignment_type_ids auto_close balance_between_people balance_by balance_target_mode balance_target_share
-    balance_weight balance_window balance_window_days block_when_mandatory_cover_affected calendar_entry_id
+    balance_weight balance_window balance_window_days block_when_mandatory_cover_affected
+    mandatory_cover_block_scope calendar_entry_id
     capability_ids catalogue_id catalogue_version category_id category_ids chain_rotations combinations companion_count
     comparison conditions continuity count count_scope credit_conditions credit_minimum_others days destination_line_id
     distribution distribution_period effective_on end_time ends_on exception_allowed exclude_fixed_schedule

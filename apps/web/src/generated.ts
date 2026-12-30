@@ -6,6 +6,7 @@ export type AbsenceClosurePolicy = {
   "auto_close"?: boolean;
   "exclude_from_workload_targets"?: boolean;
   "block_when_mandatory_cover_affected"?: boolean;
+  "mandatory_cover_block_scope"?: "external_only" | "all_mandatory";
 };
 
 export type AbsenceReportInput = {

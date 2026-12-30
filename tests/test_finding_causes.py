@@ -245,6 +245,32 @@ def test_upper_quota_offers_assignment_review_instead_of_adding_sessions(cause_d
     assert [hint['action'] for hint in result['fix_hints']] == ['review_assignments']
 
 
+def test_four_week_minimum_reports_all_opposing_weekly_maximum_periods(cause_data):
+    data, pid = cause_data
+    data['workspace']['starts_on'] = '2026-10-01'
+    data['workspace']['ends_on'] = '2026-11-01'
+    original = data['shifts'][0]
+    for index in range(1, 9):
+        shift = copy.deepcopy(original)
+        shift['id'] = uid(f'opposing-week-{index}')
+        day = 5 + ((index - 1) // 2) * 7 + (index - 1) % 2
+        shift['start'] = f'2026-10-{day:02d}T08:00:00+02:00'
+        shift['end'] = f'2026-10-{day:02d}T12:00:00+02:00'
+        shift['participants'] = []
+        data['shifts'].append(shift)
+        data['focus_ids'].append(shift['id'])
+    minimum = policy(data, {'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+                            'metric': 'duties', 'comparison': 'minimum', 'amount': 9}, {'person_id': pid})
+    maximum = policy(data, {'kind': 'max_duties', 'maximum': 2, 'window': 'week'},
+                     {'person_id': pid}, name='weekly maximum')
+    result = finding(data)
+    assert result['rule_id'] == minimum['id']
+    opposing = result['cause'].get('opposing_maximum') or result['cause'].get('maximum') or result['cause']
+    assert opposing.get('periods') == 4
+    assert opposing.get('amount') == 2
+    assert maximum['id'] in str(result)
+
+
 def test_count_each_clinic_keeps_missing_sessions_separate_from_an_existing_clinic(cause_data):
     data, pid = cause_data
     clinics = list(data['services'])[:2]

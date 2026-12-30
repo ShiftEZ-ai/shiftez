@@ -59,7 +59,7 @@ from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
-from .services.job_slots import expired_validation, reported_job_status
+from .services.job_slots import expire_validation, expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
@@ -4881,9 +4881,15 @@ def create_app(settings: Settings | None = None, engine=None):
                                .where(m.Job.id == job_id).options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
+            expired = bool(found[2])
             from .services.generation_sequence import KIND as SEQUENCE_KIND
             require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
+            if expired:
+                # A status poll is a writer for an abandoned validation. Materialize the
+                # derived expiry while the tenant-scoped row is authorized, so the
+                # terminal state and dead-letter marker survive the read transaction.
+                expired = bool(expire_validation(db, m.Job.id == job.id, m.now()))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
             if job.kind == 'fill_options':
                 # Candidate read metadata is already small, and contains no generated rota evidence.
@@ -4898,7 +4904,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
-            value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
+            value = job_record(job, expired=expired, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
                                input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':

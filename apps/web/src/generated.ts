@@ -6570,6 +6570,8 @@ export type RotaSummary = {
 export type RotationBlock = {
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "length"?: number;
   "unit"?: "weeks" | "months";
   "department_available"?: boolean;
@@ -6602,6 +6604,8 @@ export type RotationChangeInput = {
   "rotation_id": string;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "starts_on": string;
   "ends_on": string;
   "private_reason": string;
@@ -6642,6 +6646,8 @@ export type RotationInput = {
   "person_id": string;
   "cohort_id": string;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id"?: string | null;
   "department_available"?: boolean;
   "starts_on": string;
@@ -6668,6 +6674,8 @@ export type RotationRecord = {
   "person_id": string;
   "cohort_id": string;
   "service_id": string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id": string | null;
   "department_available": boolean;
   "starts_on": string;
@@ -8885,6 +8893,8 @@ export type TimelineRotationInput = {
   "ends_on"?: string | null;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "cohort_id"?: string | null;
   "mentor_id"?: string | null;
   "department_available"?: boolean;

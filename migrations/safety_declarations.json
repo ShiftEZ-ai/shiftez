@@ -867,9 +867,14 @@
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
   },
+  "0191_rotation_service_scope": {
+    "class": "additive",
+    "sha256": "23deb4a0a90727dd6124d1d93be012aba2900521aa7ecfd7df9f5402ea9e7179",
+    "review": "Adds two defaulted JSON scope columns to rotations. Existing service_id remains intact and readers/writers map it to a one-service include scope, so no retained data is rewritten or dropped."
+  },
   "0191_outbound_webhooks": {
     "class": "destructive",
-    "sha256": "ec6f3ea05a3d564dc4097c47ed2e2f04f71cc6e761eda87e056ac4e45e96dd49",
+    "sha256": "c5c412f0cfdeb08a15d0cfa60de871ff18f02c86220dcf143003a410b162db4a",
     "review": "Creates the new tenant-scoped webhook relations, adds one composite uniqueness index to outbox for a tenant-safe foreign key, and seeds only the new public event catalog with explicit versioned event kinds. No existing customer row is changed."
   }
 }

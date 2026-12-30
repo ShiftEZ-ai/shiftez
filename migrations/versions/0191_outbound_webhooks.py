@@ -6,7 +6,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0191_outbound_webhooks"
-down_revision = "0190_org_policy_blueprints"
+down_revision = "0191_rotation_service_scope"
 branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"
 DESTRUCTIVE_REVIEWED = ("Creates the new tenant-scoped webhook relations, adds one composite uniqueness index to outbox for a tenant-safe foreign key, "

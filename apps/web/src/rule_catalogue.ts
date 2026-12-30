@@ -25,7 +25,8 @@ const highlightRule=plannerRulesCode.here('highlightRule');
 import {tagRef,tagLabel,membersOf} from './tags.js';
 import {type Context} from './forms.js';
 import {type RuleBenchList,rulesDatabase,ruleTreeViews} from './rules_tree.js';
-import {ruleConditionFields,safetyRule,catalogueEntryOf} from './form_facts.js';
+import {ruleConditionFields,safetyRule,catalogueEntryOf,setsSafety} from './form_facts.js';
+export {setsSafety};
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {numbersEl,levelBadge,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,CALENDAR_DAY,NIGHT_ON_BOTH,isVaries,type NumberPart} from './rule_view.js';
@@ -49,6 +50,7 @@ import type {RuleLeavers} from './generated.js';
 import {returnedWords,versionDay,versionApprover,applies,shown,whoWins,fallbackLevel,mandatoryNumber,settingsOf,ruleSettingsOf,startingWeekend,linesOf,catalogueVersion,amountWords,ONE,periodText,windowText,words,measureWords,numberLabel,NUMBER_LABELS,LONG_LABELS,allowedRanksApply,combinationSlot,goalOf,numbersText,numberParts,appliedLevel,displayedStrength,strengthChangeWords,onThisLine,noLimitWords,noNumberText,strengthOf,newLine,countingEndText,measureText,validText,validParts,dateKey,appDates,convertedLimitNotice,hasConvertedLimits,treeText,valueText,settingWords,safetyRetirement,changeList,delta,combinationChangeList,lineScopeWords,changeWords,applyLimitWords,lineWords,unitText,modeText,appliesWord,daysText,daysOf,capped,lineChanges,countWords,KIND_NOUN,valuesOf,namer,WHO_EDITS_RULES,maySeeImpact,readsRules,type Num,type LineNumbers,type StrengthChange,type StrengthChangesLine,type StrengthChanges} from './rule_words.js';
 import {retireConfirmation,balanceWords,settingsChange,settingValue,choiceWords,ALL_WHEN_EMPTY,shareWords,idWords,listFor,singleWeekdayName,isSingleWeekdaySetting} from './rule_versions.js';
 import {countingWindowEditor,SETTING_HELP,validEditor} from './counting_window.js';
+import {wholeWords} from './replacing_rule.js';
 export {countingWindowEditor,validEditor} from './counting_window.js';
 export {restoreConfirmation,restoreWords,retireConfirmation,retireWords,catalogueDiffNodes,balanceWords,settingsChange,settingValue} from './rule_versions.js';
 export {returnedWords,versionDay,versionApprover,applies,numberText,restoredWords,whoWins,ruleLevels,settingsOf,ruleSettingsOf,linesOf,catalogueVersion,amountWords,periodText,measureWords,windowText,numberLabel,NUMBER_LABELS,allowedRanksApply,numbersText,numberParts,appliedLevel,strengthChangeWords,noLimitWords,noNumberText,newLine,countingEndText,measureText,validText,overtimeCapWords,convertedLimitNotice,hasConvertedLimits,treeText,settingWords,safetyRetirement,changeList,changeWords,lineWords,unitText,modeText,appliesWord,daysText,lineChanges,countWords,valuesOf,namer,inForcePath,ruleInForce,WHO_EDITS_RULES,maySeeImpact,readsRules} from './rule_words.js';
@@ -228,9 +230,6 @@ export const tier=(l:RuleLine)=>l.who?.conditions?.length?specificity.get(whoKey
 /** One order wherever a rule's lines are listed (the Rules list and a rule's page): the most specific who first, as
  *  it wins (a person, then a group or #tag, then everyone); all clinics before a set where. Sort ascending. */
 export const specificFirst=(l:RuleLine)=>-tier(l)*2+(l.where?.conditions?.length?1:0);
-/** A line that sets a safety number (D7, C1): one of its numbers fills a slot of a safety kind (the contract's
- *  NEVER_OVERRIDDEN: restriction / no duties, min_rest, forbidden_transition…), as schemas.safety_rule judges it. */
-export const setsSafety=(e:Pick<RuleCatalogueEntry,'numbers'>,l:Pick<RuleLine,'numbers'>)=>Object.keys(l.numbers||{}).some(k=>(e.numbers[k]||[]).some(slot=>NEVER_OVERRIDDEN.includes(slot.kind)));
 /** The lock a safety line carries wherever its numbers are read (the Rules list and a rule's page). */
 export const safetyLock=()=>ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')),'safety');
 /** one where's lines read as "a group line with its exceptions", the one layout of the Rules list and a rule's
@@ -267,6 +266,29 @@ export function replacedWords(e:RuleCatalogueEntry,l:RuleLine,lines:readonly Rul
   const numbers=Object.fromEntries(r[0].numbers.filter(k=>b.numbers?.[k]).map(k=>[k,{value:b.numbers[k].value}]));
   return numbersText({numbers} as RuleLine,undefined,appliesWord(e),unit);
 }
+/** What a line's dates do not say (`wholeWords`): its maximum holds on some days of a week, month or block
+ *  and another line for the same work on the others, so it is not about its own days alone (packages/domain/conditions.py
+ *  `_lines_count_together`). '' where the dates say everything, and where no other line is certain to be for the same people. */
+export function countsWhole(e:RuleCatalogueEntry,l:RuleLine,lines:readonly RuleLine[],rule:Settings={}):string{
+  if(!l.starts_on&&!l.ends_on||l.numbers?.max?.value==null)return '';
+  const counted=(x:RuleLine):Record<string,unknown>=>{const p=x.period,slots=e.numbers.max||[],slot=slots.find(s=>s.kind in (x.settings||{}))||slots[0];
+    return p?{kind:'block_quota',comparison:'maximum',window:p.kind,window_alignment:p.kind,window_days:p.days,starts_on:p.starts_on,ends_on:p.ends_on}
+      :slot?{...e.default_settings?.[slot.kind],...rule[slot.kind],...x.settings?.[slot.kind],...slot.fixed,kind:slot.kind,comparison:'maximum'}:{};};
+  const own=counted(l),whole=wholeWords(own),repeats=(r:Record<string,unknown>)=>[r.window??r.window_alignment,r.window_days||null,r.repeat||null];if(!whole)return '';
+  // One block of dates counts all of it only where the line's own dates are inside it.
+  if(own.kind==='block_quota'&&!own.window_days&&!/week|month/.test(String(own.window_alignment))
+    &&!(own.starts_on&&own.ends_on&&(l.starts_on&&l.starts_on>String(own.starts_on)||l.ends_on&&l.ends_on<String(own.ends_on))))return '';
+  // A rule can have a thousand lines: what two lines have in common is compared in full only where it begins alike.
+  const text=(v:unknown)=>JSON.stringify(v??null),some=(t:RuleLine['who'])=>t?.conditions?.length?t:null,begins=(t:RuleLine['who'])=>{const c=t?.conditions?.[0] as {field?:string;values?:unknown[]}|undefined;return `${c?.field} ${c?.values?.[0]}`;};
+  const alike=(a:RuleLine['who'],b:RuleLine['who'])=>begins(a)===begins(b)&&text(a)===text(b);
+  const work=(x:RuleLine)=>text([x.weekdays?.length===7?null:x.weekdays,x.start_time==='00:00'?null:x.start_time,x.end_time==='24:00'?null:x.end_time,x.measure,repeats(counted(x))]);
+  const mine=some(l.who),where=some(l.where),mineWork=work(l);
+  const beside=(x:RuleLine)=>x.id!==l.id&&x.numbers?.max?.value!=null&&((x.starts_on||null)!==(l.starts_on||null)||(x.ends_on||null)!==(l.ends_on||null))
+    &&(!some(x.who)||alike(some(x.who),mine))&&alike(some(x.where),where)&&work(x)===mineWork;
+  return (mine||!lines.some(x=>some(x.who)))&&lines.some(beside)?whole:'';
+}
+/** A line's dates in a list: with a tip of their own (hover, focus, tap) where they do not say all (`countsWhole`). */
+export const datesTip=(dates:HTMLElement|string,said:string):HTMLElement|string=>said?el('button',{type:'button',class:'date-tip','data-help':'','data-tip':said},dates):dates;
 
 export type Namer=ReturnType<typeof namer>;
 /** True when every leaf condition excludes values (`op: 'none'` or equivalent). */
@@ -892,7 +914,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         // each cell keeps its strength, as its accessible name says it (only the Rules list says one strength once per rule).
         return numberCell(r.line,k,inhOf(r.line.id),from,marks,appliedOf(r.line.id));},
       edit:combinationSlot(e,k)?undefined:edit((r,finish)=>numberEditor(e,k,r.line,finish),(l,v)=>setNumber(l,k,v))})),
-    {key:'valid',label:'Valid',class:'rc-col-narrow',text:r=>validText(r.line),sort:r=>r.line.ends_on||'9999',cell:r=>validCell(r.line),
+    {key:'valid',label:'Valid',class:'rc-col-narrow',text:r=>validText(r.line),sort:r=>r.line.ends_on||'9999',cell:r=>datesTip(validCell(r.line),countsWhole(e,r.line,draft.lines,draft.settings)),
       edit:edit(r=>validEditor(r.line),(l,v)=>{l.starts_on=v.starts_on||null;l.ends_on=v.ends_on||null;})},
     {key:'reach',label:'Reach',num:true,sort:r=>reachOf(r.line)??0,text:r=>{const n=reachOf(r.line),ha=holdsAgainOf(r.line.id);return n===0&&ha!==undefined?(ha?`Holds from ${formatDate(ha)}`:''):String(n??'');},cell:r=>marks.stamp(reachNode(reachOf(r.line),r.line,data.day,holdsAgainOf(r.line.id)))},
     // H-14: a click on the note opens the line's panel (its whole note, edited there), never a free-text edit in place.
@@ -1682,6 +1704,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           drawNumbers();settingsSection.replaceWith(settingsSection=lineSettings());follow();});
         const initialNote=displayLineNote(w.note,e.name);
         const days=daysEditor(w),valid=validEditor(w),noteField=area('Note',initialNote,2);noteField.input.maxLength=500;
+        const wholeHint=el('small',{class:'hint'}),sayWhole=()=>{wholeHint.textContent=countsWhole(e,{...w,...valid.read()},draft.lines,draft.settings);wholeHint.hidden=!wholeHint.textContent;};
+        valid.node.append(wholeHint);valid.node.addEventListener('change',sayWhole);sayWhole();
         for(const b of [...days.node.querySelectorAll<HTMLButtonElement>('button')])b.disabled=!s.editable;noteField.input.readOnly=!s.editable;
         const dates=[...valid.node.querySelectorAll<HTMLInputElement>('input')];for(const input of dates)input.readOnly=!s.editable;
         if(!s.editable)datesAsWords(valid.node);

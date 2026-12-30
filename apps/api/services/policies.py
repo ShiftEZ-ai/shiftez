@@ -614,9 +614,10 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
     `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
-    from packages.domain.conditions import ScopeContextLimit, active_rules
+    from packages.domain.conditions import ScopeContextLimit, active_rules, change_points
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
-    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
+    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, counted_periods, period_bounds
+    from packages.domain.rule_map import session_side
     from packages.domain.time import aware, local_midnight, week_start_of, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
@@ -680,6 +681,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
         data['_applies_context'] = {key: value for key, value in context.items() if value is not None}
     data.pop('_catalogue_v2_materialized', None)
     policies = [p for p in with_tags(data, explain=True)["policies"] if p['status'] == 'active']
+    data['_asked_days'] = day, day + timedelta(days=1)
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
@@ -730,7 +732,28 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
             lo = hi = None
         whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
         return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}
-
+    def beside(copy, mine):
+        """Other numbers of the rule that hold on another day of the week or period this day counts in: work on both days counts for each."""
+        rule, day_after, found = copy['definition']['rule'], timedelta(days=1), []
+        if '_counted_scope' not in copy or rule['kind'] not in ('max_hours', 'max_duties', 'block_quota'):
+            return ''  # in a run of days or weekends the last one has the number
+        if rule['kind'] == 'block_quota':
+            periods = [period_bounds(p, zone) for p in counted_periods(data, copy, person.id, a, b)]
+        elif rule['window'] == 'rolling':
+            periods = [(local_midnight(day - timedelta(days=rule['window_days'] - 1), zone), local_midnight(day + timedelta(days=rule['window_days']), zone))]
+        else:
+            periods = workload_windows(a, b, rule, zone, week_start_of(data))
+        others = [c for c in mine if c is not copy and '_counted_scope' in c and c['kind'] == copy['kind'] and not matched(c)]
+        edges = [local_midnight(date.fromisoformat(str(c[key])), zone) for c in mine for key in ('starts_on', 'ends_on') if c.get(key)]
+        for c in others:
+            days = {x for lo, hi in periods for x in (lo, *change_points(data, person.id, lo, hi), *(edge for edge in edges if lo < edge < hi))}
+            if any(holds_on_day(data, c, person.id, x, local_midnight(x.astimezone(zone_info(zone)).date() + day_after, zone)) for x in sorted(days)):
+                line = c.get('template_line')
+                found.append(f"line {line['line'] + 1}" if line and line.get('id') else 'another number of theirs' if line else 'the rule’s own number')
+        period = 'week' if rule.get('window') == 'week' or rule.get('window_alignment') == 'calendar_week' else 'period'
+        counts = ('the one of the last day they work counts all the work, the one before it only its own days' if '_others' in copy
+                  else 'if they work on both, each number counts all the work')
+        return f". On other days of this {period} {' and '.join(dict.fromkeys(found))} holds: {counts}" if found else ''
     # Populate the complete answer cache before selecting a copy or producing a
     # trace.  A lazy ``next(filter(...))`` leaves later copies unevaluated, which
     # the trace then misreports as not matching instead of preserving unknown,
@@ -738,7 +761,6 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     if include_trace or context or workspace_id:
         for copy in [*data['policies'], *plain]:
             matched(copy)
-
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]
@@ -752,7 +774,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "scope": line_scope(c), "own_line": line, "overridden_by": [], "overrides": [],
                                **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
-                                      + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
+                                      + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)") + beside(c, mine)})
             if unknown(mine):
                 incomplete.append(left)
             continue
@@ -770,10 +792,14 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
             continue
         winners = [o["id"] for o in policies if o["id"] in winners]
         line, (extra, words) = base.get("template_line"), night(base)
-        why = words + ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
+        replaced = "Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners)
+        if any("_counted_scope" in c for c in mine) and any(session_side(o["definition"]) for o in policies if o["id"] in winners):
+            replaced += ". In a period or run of days that also has other work, this limit still holds and counts this work"
+        why = words + (replaced if hit is None
                else f"Line {line['line'] + 1} of this rule (the most specific line that holds for them)" if line and line.get("id")
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
+        why += beside(base, mine) if hit is not None else ''
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
@@ -830,7 +856,8 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
 def line_scope(copy):
     """Who, where, days and hours as they were written: a tag by its id (read with `with_tags(explain=True)`), and
     without the conditions precedence adds for the checks."""
-    from packages.domain.conditions import INTERNAL
+    from packages.domain.conditions import INTERNAL, read_for
+    copy = read_for(copy)[0]
     def kept(node):
         if 'conditions' not in node:
             return None if node.get('field') in INTERNAL else node

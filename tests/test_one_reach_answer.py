@@ -172,21 +172,25 @@ def test_a_date_set_reaches_people_on_its_own_days_only(h):
         assert (found[during['id']], found[other['id']]) == expected
 
 
-def test_one_rules_details_know_the_rule_that_replaces_it(h):
-    """The rule asked about alone gives way to another rule for some people: the same people as in the whole list."""
+@pytest.mark.parametrize('own,dated', [(2, False), (2, True), (6, True)], ids=['person', 'date-stricter', 'date-looser'])
+def test_one_rules_details_know_the_rule_that_replaces_it(h, own, dated):
+    """The rule asked about alone gives way to another rule for some people: the same people as in the whole list.
+
+    A person's own number takes them out of the limit. A number for one date does not: the limit still holds for that
+    person's week, or for a week that also has other work (#4930)."""
     a, b = h.seed['people'][:2]
     skill, today = clinic_skill(h, a), h.get('coordinator', '/api/rules/catalogue?version=2')['day']
     rule = {'kind': 'max_duties', 'maximum': 4, 'window': 'week'}
     broad = h.policy(rule, {'person_ids': [a, b]})
     narrower = []
     for scope in ({'conditions': tree(among('person_ids', a), among('capability_ids', skill))},
-                  {'conditions': tree(among('person_ids', b), {'field': 'date', 'op': 'is', 'value': today})}):
+                  {'conditions': tree(among('person_ids', b), *([{'field': 'date', 'op': 'is', 'value': today}] if dated else []))}):
         narrower.append(approve(h, h.command('coordinator', 'policy.create', {'name': 'Narrower limit', 'owner': 'Rule coordinator',
             'source': 'Synthetic rule', 'starts_on': '2020-01-01',
-            'definition': {'scope': scope, 'rule': {**rule, 'maximum': 2}, 'overrides': [broad['id']]}})['record'])['id'])
+            'definition': {'scope': scope, 'rule': {**rule, 'maximum': own}, 'overrides': [broad['id']]}})['record'])['id'])
     whole = h.get('coordinator', f'/api/policies/reach?day={today}')['reach']
-    # `a` still counts under it at the other clinics; `b` is replaced for the whole of today.
-    expected = {broad['id']: {a}, narrower[0]: {a}, narrower[1]: {b}}
+    # `a` still counts under it at the other clinics; `b` leaves it only with a number for all of their work.
+    expected = {broad['id']: {a, b} if dated else {a}, narrower[0]: {a}, narrower[1]: {b}}
     for rule_id, people in expected.items():
         alone = h.get('coordinator', f'/api/policies/reach?details=true&day={today}&policy_id={rule_id}')
         found = {p['person_id'] for row in alone['details'][rule_id]['lines'] for p in row['people']}

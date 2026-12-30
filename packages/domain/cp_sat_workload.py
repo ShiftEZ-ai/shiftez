@@ -9,7 +9,7 @@ from fractions import Fraction
 from ortools.sat.python import cp_model
 
 from .assignment_override import has_override_reason, limit_excuse
-from .cp_sat import runs, session_reach
+from .cp_sat import kept, kept_last, last_worked, runs, session_reach
 
 from .conditions import (
     COUNTED,
@@ -18,9 +18,11 @@ from .conditions import (
     OUTRANKED,
     _change_points,
     _interval_invariant_meta,
+    both_readings,
     counting_views,
     has_session_lines,
     is_universal_scope,
+    read_for,
     safety_scope_inputs,
     scope_applies,
     scope_tree,
@@ -32,12 +34,17 @@ from .time import aware, local_midnight, overlaps, week_start_of, zone_info
 from .validation import (
     ancestor_ids,
     consecutive_day_count,
+    counted_scope,
     counting_policy,
     cross_department_workload_policy,
+    deciding,
+    deciding_in,
     every_day_all_day,
     exception_for,
+    its_work,
     named_people,
     outrank_window,
+    own_end,
     pair_scope,
     person_free,
     policy_applies,
@@ -173,6 +180,24 @@ def consecutive_windows(days, reasoned, maximum):
             yield stretch
 
 
+def windows_ending_on(days, decisive, reasoned, context, maximum):
+    """The same stretches where only the last day has this limit's number: they end on a day of `decisive`. Behind days
+    all worked in another rota they run on, because a duty of this rota before them still makes that run longer."""
+    index = {day: i for i, day in enumerate(days)}
+    for last in sorted(day for day in decisive if day in index and not isinstance(reasoned.get(day), int)):
+        stretch, counted = [], 0
+        for day in reversed(days[:index[last] + 1]):
+            if stretch and stretch[0] - day != timedelta(days=1):
+                break
+            if day not in reasoned:
+                if counted > maximum and not all(context[d] for d in stretch):
+                    break
+                counted += 1
+            stretch.insert(0, day)
+            if len(stretch) > maximum:
+                yield list(stretch)
+
+
 def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance=None):
     """`penalise(expression, policy, worst, bound)` puts an advisory breach on the common scale."""
     check = data.get("_check_budget", lambda: None)
@@ -225,16 +250,19 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         """A non-editable assignment that is already present in the draft."""
         return row[0]["id"] not in editable and fixed(row)
 
-    def kept(literals):
+    def _kept(literals):
         """Work that stays whatever the run decides already makes one of these true."""
         for x in literals:
             if isinstance(x, IntVar):
                 state = var_meta_get(x.index)
                 if state is None:
                     state = classify_var(x)
-                if state in (1, 3, 4):
+                if state == 1:
                     return True
-            elif x.domain.min() == 1:
+            elif isinstance(x, int):
+                if x == 1:
+                    return True
+            elif kept((x,)):
                 return True
         return False
 
@@ -242,7 +270,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         """A breach fixed work already makes is report-only: new work may join it but not add to it. Validation
         reports a breach only where the rule is on, so where new work would switch it on the limit itself holds."""
         return (
-            max(maximum, context) if all(kept([flag]) for flag in active) else maximum
+            max(maximum, context) if all(_kept([flag]) for flag in active) else maximum
         )
 
     @cache
@@ -797,9 +825,16 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         1 for rec in slot_records if rec[0].get("assignment_type_id") is not None
     )
 
-    for policy in counting_views(data, data["policies"]):
+    for policy, takes in [
+        (read, raw_takes)
+        for raw_policy, raw_takes in map(
+            read_for, counting_views(data, data["policies"])
+        )
+        for read in both_readings([raw_policy])
+    ]:
         check()
-        rule, scope = policy["definition"]["rule"], policy["definition"]["scope"]
+        policy_scope = policy["definition"]["scope"]
+        rule, scope = policy["definition"]["rule"], counted_scope(policy)
         kind = rule["kind"]
         if kind not in _WORKLOAD_KINDS:
             continue
@@ -807,18 +842,20 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         is_mandatory = severity == "mandatory"
         include_overtime = rule.get("include_overtime", True)
         travel = kind == "travel_buffer"
-        named = named_people(scope)
+        named = named_people(policy_scope)
         excuse = limit_excuse(
             data, policy, LIMIT_CODES[kind], data.get("_kept_overlap_pairs", ())
         )
         exc_allowed = bool(policy["definition"].get("exception_allowed"))
         policy_id = policy["id"]
         policy_rev = policy.get("revision")
-        tree = scope_tree(scope)
+        has_counted_scope = "_counted_scope" in policy
+        policy_tree = scope_tree(policy_scope)
+        tree = policy_tree if scope is policy_scope else scope_tree(scope)
         needs_week_parts = (
             kind == "max_hours"
             and rule["window"] == "week"
-            and has_session_lines(tree, {OUTRANKED, INHERITED_LEVEL})
+            and has_session_lines(policy_tree, {OUTRANKED, INHERITED_LEVEL})
         )
         unknown_external = bool(
             rule.get("overtime_only")
@@ -836,7 +873,10 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
 
         # Per-policy shift-level precomputation (avoids O(policies x people x shifts)).
         use_slot_index = (
-            hooks_unpatched and not needs_week_parts and not has_any_counted
+            hooks_unpatched
+            and not needs_week_parts
+            and not has_any_counted
+            and not has_counted_scope
         )
         focal_filter = None
         wm_filter = None
@@ -1017,7 +1057,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
 
         for pid, entries in sorted_people:
             check()
-            if named is not None and pid not in named:
+            if (named is not None and pid not in named) or not takes(pid):
                 continue  # the rule names other people (policy_applies would say no to every duty)
             if candidate_pids is not None and pid not in candidate_pids:
                 continue
@@ -1036,6 +1076,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             )
             p_has_any_exc = exc_allowed and (policy_id, pid) in exc_policy_person
 
+            decide = None
             if use_slot_index:
                 sids = person_slot_ids[pid]
                 focal = select_entries(
@@ -1067,19 +1108,41 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 person_entries = (
                     week_parts(data, policy, entries) if needs_week_parts else entries
                 )
-                focal = [
-                    row
-                    for row in workload_focal_entries(
-                        data,
-                        policy,
-                        pid,
-                        person_entries,
-                        focus,
-                        matcher=policy_applies,
-                        reaches=reaches,
-                    )
-                    if include_overtime or not row[1].get("overtime")
-                ]
+                if has_counted_scope:
+                    decide = deciding(data, policy, pid, person_entries, 1)
+                    if (
+                        decide
+                        and kind in {"max_hours", "max_duties"}
+                        and {
+                            (id(row[0]), id(row[1]), *row[2:4])
+                            for row in person_entries
+                        }
+                        <= {(id(row[0]), id(row[1]), *row[2:4]) for row in decide}
+                    ):
+                        decide = None  # nothing here is another limit's: this one holds whatever is worked
+                if decide is not None:
+                    focal = [
+                        row
+                        for row in person_entries
+                        if row[0]["id"] in focus
+                        and decide
+                        and workload_matches(data, policy, pid, row[0], row[2], row[3])
+                        and (include_overtime or not row[1].get("overtime"))
+                    ]
+                else:
+                    focal = [
+                        row
+                        for row in workload_focal_entries(
+                            data,
+                            policy,
+                            pid,
+                            person_entries,
+                            focus,
+                            matcher=policy_applies,
+                            reaches=reaches,
+                        )
+                        if include_overtime or not row[1].get("overtime")
+                    ]
                 # Travel binds a pair, and the duty it names can stand in the rota
                 # before or after (`pair_scope`).
                 if not focal and not (
@@ -1299,10 +1362,17 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 sorted_weekends = sorted(weekends)
                 worked = {day: either(weekends[day]) for day in sorted_weekends}
                 any_focal = either([row[4] for row in focal])
+                ends = (
+                    None
+                    if decide is None
+                    else workload_weekend_groups(data, policy, pid, decide)
+                )
                 w_max = rule["maximum"]
                 w_days = rule["weekend_days"]
                 w_ot_only = rule["overtime_only"]
                 for last in sorted_weekends:
+                    if ends is not None and last not in ends:
+                        continue
                     window = [last - timedelta(weeks=i) for i in range(w_max, -1, -1)]
                     if not all(day in worked for day in window):
                         continue
@@ -1318,6 +1388,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         any_focal,
                         either([x for day in window for x in focused[day]]),
                     ]
+                    if ends is not None:
+                        enabled.append(either([row[4] for row in ends[last]]))
                     if w_ot_only:
                         enabled.append(
                             either([x for day in window for x in overtime[day]])
@@ -1369,7 +1441,6 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         )
                         penalise(violation, policy)
                 continue
-
             if kind == "max_consecutive_days":
                 ended = reasoned_groups(selected, lambda day: day) if p_has_fr else {}
                 groups = defaultdict(list)
@@ -1390,6 +1461,14 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         day: [row[4] for row in focus_groups.get(day, ())]
                         for day in groups
                     }
+                if decide is None:
+                    decisive = None
+                else:
+                    decisive_map = defaultdict(list)
+                    for row in decide:
+                        for day in span_days(row[2], row[3]):
+                            decisive_map[day].append(row[4])
+                    decisive = dict(decisive_map)
                 days = sorted(day_terms)
                 worked = {day: either(day_terms[day]) for day in days}
                 extension = rule.get("overtime_extension_days", 0)
@@ -1413,28 +1492,29 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     focal_ids = (
                         None if all_selected_focal else {id(row) for row in focal}
                     )
-                    context_days = (
-                        {
+                    if p_has_fc:
+                        context_days = {
                             day: any(fixed_context(row) for row in rows)
                             for day, rows in groups.items()
                         }
-                        if p_has_fc
-                        else None
-                    )
+                    elif decisive is not None:
+                        context_days = {day: False for day in groups}
+                    else:
+                        context_days = None
                     # Validation reports a run from its first day, so kept work earlier
-                    # in it counts too. When context_days is None, context_count is
-                    # always 0 <= k, so kept_runs cannot raise bound.
+                    # in it counts too. When p_has_fc is False, context_count is always
+                    # 0 <= k, so kept_runs cannot raise bound in the sliding-window path.
                     kept_runs = None
-                    if context_days is not None and (
+                    if p_has_fc and (
                         added_external or get_person_has_fixed(pid, entries)
                     ):
                         kept_runs = {}
                         for day in days:
-                            kept_runs[day] = kept(day_terms[day]) and (
-                                kept(focal_terms[day])
+                            kept_runs[day] = _kept(day_terms[day]) and (
+                                _kept(focal_terms[day])
                                 or kept_runs.get(day - _ONE_DAY, False)
                             )
-                    if not ended and all_selected_focal:
+                    if not ended and all_selected_focal and decisive is None:
                         for window in consecutive_windows(days, ended, k):
                             expression = _sum_expr([worked[day] for day in window])
                             if isinstance(expression, int):
@@ -1452,7 +1532,12 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                 bound = k
                             model.add(expression <= bound).with_name(focal_name())
                     else:
-                        for window in consecutive_windows(days, ended, k):
+                        windows = (
+                            consecutive_windows(days, ended, k)
+                            if decisive is None
+                            else windows_ending_on(days, decisive, ended, context_days, k)
+                        )
+                        for window in windows:
                             focal_here = [x for day in window for x in focal_terms[day]]
                             if not focal_here:
                                 continue
@@ -1460,7 +1545,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             excused_count = len(window) - len(counting)
                             context_count = (
                                 sum(context_days.get(day, False) for day in counting)
-                                if context_days is not None
+                                if p_has_fc
                                 else 0
                             )
                             # One counting day off breaks the run: the weight leaves
@@ -1481,27 +1566,51 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             if isinstance(expression, int):
                                 # Only reasoned days, and no new work can start on them.
                                 continue
-                            bound = (
-                                max(k, context_count)
-                                if (kept_runs is not None and kept_runs[window[-1]])
-                                else k
+                            gates = (
+                                []
+                                if (
+                                    all_selected_focal
+                                    or all(
+                                        id(row) in focal_ids
+                                        for day in window
+                                        for row in groups[day]
+                                    )
+                                )
+                                else [either(focal_here)]
+                            )
+                            breaks = bool(kept_runs is not None and kept_runs[window[-1]])
+                            if decisive is not None:  # only the last day has this limit's number
+                                breaks = breaks and _kept(decisive[window[-1]])
+                                gates += [either(decisive[window[-1]])] + (
+                                    [ended[window[-1]]] if window[-1] in ended else []
+                                )
+                            bound = max(
+                                k, len(counting) - 1, context_count if breaks else 0
                             )
                             constraint = model.add(
                                 expression <= bound + excused_count * len(counting)
                             ).with_name(focal_name())
-                            if not all_selected_focal and not all(
-                                id(row) in focal_ids
-                                for day in window
-                                for row in groups[day]
-                            ):
-                                constraint.only_enforce_if(either(focal_here))
+                            if gates:
+                                constraint.only_enforce_if(gates)
                     continue
+                kept_runs = None
+                if is_mandatory and (
+                    added_external or get_person_has_fixed(pid, entries)
+                ):
+                    # Validation reports a run from its first day, so rota work kept earlier in it counts too.
+                    kept_runs = {}
+                    for day in days:
+                        kept_runs[day] = _kept(day_terms[day]) and (
+                            _kept(focal_terms[day])
+                            or kept_runs.get(day - _ONE_DAY, False)
+                        )
                 previous_run, previous_focus, previous_ordinary, previous_excused = (
                     0,
                     0,
                     0,
                     0,
                 )
+                stays = {}  # day: (days, ordinary days, excused days) of the run up to it that kept work alone makes
                 for i, day in enumerate(days):
                     if not i or day - days[i - 1] != _ONE_DAY:
                         (
@@ -1510,6 +1619,20 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             previous_ordinary,
                             previous_excused,
                         ) = 0, 0, 0, 0
+                    if kept_runs is not None and _kept(day_terms[day]):
+                        run, plain, reasoned = stays.get(day - _ONE_DAY, (0, 0, 0))
+                        stays[day] = (
+                            run + 1,
+                            plain
+                            + _kept(
+                                [
+                                    row[4]
+                                    for row in groups[day]
+                                    if not row[1].get("overtime")
+                                ]
+                            ),
+                            reasoned + (day in ended),
+                        )
                     length = model.new_int_var(0, len(days), "consecutive_days")
                     model.add(length == previous_run + 1).only_enforce_if(worked[day])
                     model.add(length == 0).only_enforce_if(worked[day].Not())
@@ -1553,9 +1676,28 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         )
                         unexcused = counted - excused_length
                         previous_excused = excused_length
+                    # A run that kept work alone makes too long stays as it is: report-only, but never a day longer and
+                    # never with more ordinary days. Every other run has the limit itself.
+                    limit, kept_length = rule["maximum"], None
+                    if (
+                        is_mandatory
+                        and kept_runs is not None
+                        and kept_runs[day]
+                        and (decisive is None or _kept(decisive.get(day, [])))
+                    ):
+                        run, plain, reasoned = stays[day]
+                        made = consecutive_day_count(rule, run, plain) - reasoned
+                        if made > limit:
+                            limit, kept_length = made, run
                     current_focus = either([previous_focus] + focal_terms[day])
                     focused_run = model.new_bool_var("focused_run")
                     model.add_min_equality(focused_run, [worked[day], current_focus])
+                    here = focused_run
+                    if decisive is not None:  # this limit gives the number on this day
+                        here = model.new_bool_var("decided_run")
+                        model.add_min_equality(
+                            here, [focused_run, either(decisive.get(day, []))]
+                        )
                     # Without exceptions one counter suffices. Exceptions are
                     # tied to the actual run start, not arbitrary sliding windows.
                     if has_exceptions:
@@ -1576,14 +1718,23 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             model.add(length == n).only_enforce_if(exact)
                             model.add(length != n).only_enforce_if(exact.Not())
                             if is_mandatory:
-                                model.add(unexcused <= rule["maximum"]).with_name(
-                                    focal_name()
-                                ).only_enforce_if([exact, focused_run])
+                                model.add(
+                                    unexcused
+                                    <= (
+                                        limit
+                                        if n == kept_length
+                                        else rule["maximum"]
+                                    )
+                                ).with_name(focal_name()).only_enforce_if([exact, here])
+                                if extension and n == kept_length:
+                                    model.add(ordinary_length <= plain).with_name(
+                                        focal_name()
+                                    ).only_enforce_if([exact, here])
                             elif extension:
                                 excess = soft_excess(
                                     counted,
                                     rule["maximum"],
-                                    [exact, focused_run],
+                                    [exact, here],
                                     len(days),
                                     "consecutive_preference",
                                 )
@@ -1595,7 +1746,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                 )
                             else:
                                 violation = model.new_bool_var("consecutive_preference")
-                                model.add_min_equality(violation, [exact, focused_run])
+                                model.add_min_equality(violation, [exact, here])
                                 penalise(
                                     (n - rule["maximum"]) * violation,
                                     policy,
@@ -1603,14 +1754,21 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                     len(days),
                                 )
                     elif is_mandatory:
-                        model.add(unexcused <= rule["maximum"]).with_name(
+                        model.add(unexcused <= limit).with_name(
                             focal_name()
-                        ).only_enforce_if(focused_run)
+                        ).only_enforce_if(here)
+                        if kept_length is not None:
+                            model.add(length <= kept_length).with_name(
+                                focal_name()
+                            ).only_enforce_if(here)
+                            model.add(ordinary_length <= plain).with_name(
+                                focal_name()
+                            ).only_enforce_if(here)
                     else:
                         excess = soft_excess(
                             counted,
                             rule["maximum"],
-                            [focused_run],
+                            [here],
                             len(days),
                             "consecutive_preference",
                         )
@@ -1639,7 +1797,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             is_rolling = w_kind == "rolling"
             longest = (
                 max((row[3] - row[2] for row in selected), default=timedelta(0))
-                if (is_max_hours or is_rolling)
+                if (is_max_hours or is_rolling or decide is not None)
                 else timedelta(0)
             )
             focal_ids = None if all_selected_focal else {id(row) for row in focal}
@@ -1649,9 +1807,11 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             # much: every later start for duties; for hours, sliding there adds a covered instant for each one it can
             # lose, as chosen duties never overlap. The duty is counted, so the rule applies to it and its window is on.
             # This needs one bound everywhere: an exception, or work already fixed near by (which may raise a bound
-            # here or in keep_no_worse), keeps the full form. So does advice, which is charged for every window.
+            # here or in keep_no_worse), keeps the full form. So does advice, which is charged for every window, and a limit
+            # that counts more than its own work (`decide`): in a later window another number can be the one that holds.
             movable = (
-                is_rolling
+                decide is None
+                and is_rolling
                 and is_mandatory
                 and allowance is None
                 and group_by == "all"
@@ -1684,7 +1844,33 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 else None
             )
             for (a, b), origins in sorted(windows.items()):
-                if is_max_hours:
+                if decide is None:
+                    decided = holding = None
+                    last, ends = [], [[], []]
+                    if is_max_hours:
+                        nearby = [
+                            row
+                            for row in selected[
+                                bisect_left(starts, a - longest) : bisect_left(starts, b)
+                            ]
+                            if a < row[3]
+                        ]
+                        window_rows = nearby
+                    elif all_slots_valid_span and not added_external:
+                        # Hours count every duty touching the window. Calendar duty limits
+                        # count duties by their start.
+                        window_rows = selected[
+                            bisect_left(starts, a) : bisect_left(starts, b)
+                        ]
+                    else:
+                        window_rows = [
+                            row
+                            for row in selected[
+                                bisect_left(starts, a) : bisect_left(starts, b)
+                            ]
+                            if a < row[3]
+                        ]
+                else:
                     nearby = [
                         row
                         for row in selected[
@@ -1692,20 +1878,50 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         ]
                         if a < row[3]
                     ]
-                    window_rows = nearby
-                else:
-                    # Hours count every duty touching the window. Calendar duty limits
-                    # count duties by their start.
-                    window_rows = selected[
-                        bisect_left(starts, a) : bisect_left(starts, b)
-                    ]
+                    own = deciding_in(rule, decide, a, b)
+                    decided = holding = [row[4] for row in own]
+                    last, ends = [], [[], []]
+                    if (
+                        own == []
+                        and "_beside" in policy
+                        and (through := deciding_in(rule, decide.through, a, b))
+                    ):
+                        nearby, holding = its_work(decide, nearby, (), ()), [
+                            row[4] for row in through
+                        ]
+                    elif own and decide.others is not None:
+                        # a number has the whole period only where the last work there is its own
+                        others = deciding_in(rule, decide.others, a, b)
+                        nearby = its_work(
+                            decide, nearby, own, others if "_others" in policy else ()
+                        )
+                        ends = [
+                            [(row[4], own_end(rule, row, b)) for row in rows]
+                            for rows in (own, others)
+                        ]
+                        if "_others" in policy:
+                            holding = last_worked(model, *ends)
+                        elif not any(
+                            end > min(end for _, end in ends[0]) for _, end in ends[1]
+                        ):
+                            continue  # its last work is always the last one: the limit for all of the work says it already
+                        elif not is_mandatory:
+                            last = last_worked(
+                                model, *ends
+                            )  # an advice over in all of the work is not over a second time in its own
+                    # Hours count every duty touching the window. Calendar duty limits count duties by their start.
+                    window_rows = (
+                        nearby
+                        if is_max_hours
+                        else [row for row in nearby if a <= row[2]]
+                    )
                 if all_selected_focal:
-                    if not window_rows:
+                    if not window_rows or holding == []:
                         continue
                     focal_here = None
                 else:
                     focal_here = [row[4] for row in window_rows if id(row) in focal_ids]
-                    if not focal_here:
+                    if not focal_here or holding == []:
                         continue
                 if p_has_approved_exc and exception_for(data, policy, pid, a, b):
                     continue
@@ -1730,6 +1946,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     origins=origins,
                     focal_here=focal_here,
                     window_rows=window_rows,
+                    decided=holding,
+                    last=last,
                     _gate=gate,
                 ):
                     """Window is on: some duty touching it and some focal duty."""
@@ -1739,9 +1957,15 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             if focal_here is None
                             else focal_here
                         )
-                        _gate.extend([either(origins), either(fh)])
+                        _gate.extend(
+                            [
+                                either(origins),
+                                either(fh),
+                                *([] if decided is None else [either(decided)]),
+                                *([either(last).Not()] if last else []),
+                            ]
+                        )
                     return _gate
-
                 groups = defaultdict(list)
                 focused_groups = defaultdict(list)
                 context_totals = defaultdict(int)
@@ -1757,7 +1981,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         | {max(a, c) for _, _, c, d, _ in matching}
                         | {min(b, d) for _, _, c, d, _ in matching}
                     )
-                    for lo, hi in zip(boundaries, boundaries[1:]):
+                    for lo, hi in zip(boundaries, boundaries[1:], strict=False):
                         covering = [
                             row for row in matching if row[2] <= lo and hi <= row[3]
                         ]
@@ -1855,7 +2079,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 # Calendar windows contain every duty that touches them, so when all counted work is in the
                 # rota being scheduled the window is necessarily active: a plain (stronger) linear constraint.
                 implied = plain or (
-                    not is_rolling
+                    decide is None
+                    and not is_rolling
                     and group_by != "supervisor"
                     and (
                         all_selected_focal
@@ -1872,11 +2097,25 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         active = enabled() + [either(focused_groups[key])]
                     expr = _sum_expr(terms)
                     if is_mandatory:
-                        bound = (
-                            kept_bound(maximum, context_totals.get(key, 0), active)
-                            if p_has_fc
-                            else maximum
+                        # Kept work that is over the number as it stands is no reason to refuse the rest, whatever comes after it.
+                        stands = bool(
+                            active and holding is not decided and kept_last(*ends)
                         )
+                        if p_has_fc or stands:
+                            bound = kept_bound(
+                                maximum,
+                                context_totals.get(key, 0),
+                                [
+                                    *(
+                                        flag
+                                        for n, flag in enumerate(active)
+                                        if n != 2 or not stands
+                                    ),
+                                    *([either(decided)] if stands else []),
+                                ],
+                            )
+                        else:
+                            bound = maximum
                         if allowance is not None:
                             bound += allowance(ceiling)
                         constraint = model.add(expr <= bound).with_name(focal_name())

@@ -946,3 +946,102 @@ def test_duplicate_service_ids_missing_revision_and_missing_week_start_parity():
     data["organisation"].pop("week_start", None)
     _, _, _, _, n_cons = _assert_snapshot_vs_plain_byte_identical(data)
     assert n_cons > 0
+
+
+def test_mid_window_limit_change_and_kept_work_over_limit_5372_parity():
+    """#5372 mid-week/mid-month limit changes and kept work over a limit stay byte-identical."""
+    from tests.test_lines_inside_a_week import (
+        KINDS,
+        PEOPLE,
+        THURSDAY,
+        catalogue,
+        days,
+        for_two_ranks,
+        held,
+    )
+    from tests.test_replaced_limits import all_of, rota
+
+    # 1. Dated mid-week limit changes (looser and tighter) across hours, rolling hours, duties, consecutive days.
+    for kind in ("hours a week", "hours in any 7 days", "duties a week", "days in a row"):
+        rule_def, field, general, looser, less = KINDS[kind]
+        for target in (looser, less):
+            pol = catalogue(
+                rule_def,
+                field,
+                ("general", general, None, {}),
+                ("own", target, all_of(PEOPLE["a person"]), {"starts_on": THURSDAY}),
+            )
+            data = rota(days(7), pol, placed=False)
+            _, _, _, _, n_cons = _assert_snapshot_vs_plain_byte_identical(data)
+            assert n_cons > 0
+
+    # 2. Mid-week rank promotion changing the active limit inside a week/rolling window (read_for + both_readings).
+    for kind in ("hours a week", "hours in any 7 days", "duties a week"):
+        rule_def, field, *_ = KINDS[kind]
+        unit = 8 if "hours" in kind else 1
+        pol = for_two_ranks(rule_def, field, 3 * unit, 5 * unit, False)
+        data = held(rota(days(7), pol, placed=False), "rank", True)
+        _, _, _, _, n_cons = _assert_snapshot_vs_plain_byte_identical(data)
+        assert n_cons > 0
+        solved = cp_sat.generate(copy.deepcopy(data), 10, workers=1, deterministic=True)
+        assert len(solved["additions"]) == 5
+
+    # 3. Kept work already over a limit (including overtime-extension consecutive days and mid-week change).
+    data_kept = _multi_person_world([0, 1, 2, 3, 4, 8], people=2)
+    p0 = sorted(data_kept["people"])[0]
+    kept_ids = [data_kept["shifts"][i]["id"] for i in range(4)]
+    editable_ids = [s["id"] for s in data_kept["shifts"] if s["id"] not in kept_ids]
+    data_kept["policies"] = [
+        _policy(
+            {"kind": "max_duties", "maximum": 2, "window": "week"},
+            severity="mandatory",
+            pid_name="kept-over-duties",
+        ),
+        _policy(
+            {"kind": "max_hours", "hours": 12.0, "window": "week"},
+            severity="mandatory",
+            pid_name="kept-over-hours",
+        ),
+        _policy(
+            {"kind": "max_consecutive_days", "maximum": 3},
+            severity="mandatory",
+            pid_name="kept-over-days",
+        ),
+        _policy(
+            {
+                "kind": "max_consecutive_days",
+                "maximum": 2,
+                "overtime_extension_days": 1,
+            },
+            severity="mandatory",
+            pid_name="kept-over-days-ot",
+        ),
+    ]
+    _, _, _, _, n_cons = _assert_snapshot_vs_plain_byte_identical(
+        data_kept,
+        editable_ids=editable_ids,
+        fixed_shift_ids=kept_ids,
+        overtime_shift_ids=[kept_ids[3]],
+    )
+    assert n_cons > 0
+
+    # Mid-week limit change with kept work already over the first limit (`stands` / `kept_last`).
+    rule_def, field, *_ = KINDS["duties a week"]
+    pol_mid = catalogue(
+        rule_def,
+        field,
+        ("general", 1, None, {}),
+        ("own", 3, all_of(PEOPLE["a person"]), {"starts_on": THURSDAY}),
+    )
+    data_mid_kept = rota(days(6), pol_mid, placed=False)
+    mid_kept_ids = [data_mid_kept["shifts"][0]["id"], data_mid_kept["shifts"][1]["id"]]
+    mid_edit_ids = [
+        s["id"] for s in data_mid_kept["shifts"] if s["id"] not in mid_kept_ids
+    ]
+    _, _, _, _, n_cons = _assert_snapshot_vs_plain_byte_identical(
+        data_mid_kept,
+        editable_ids=mid_edit_ids,
+        fixed_shift_ids=mid_kept_ids,
+    )
+    assert n_cons > 0
+    assert p0 in data_kept["people"]

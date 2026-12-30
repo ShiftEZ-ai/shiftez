@@ -993,6 +993,149 @@ def person_active_for_interval(data, person_id, a, b):
     return person_active_end(person, b, data['organisation']['timezone']) == aware(b)
 
 
+EFFECTIVE_RECORD_STATES = frozenset({
+    'current', 'future', 'historical', 'inactive', 'missing',
+})
+
+
+def effective_record_state(records, window_start, window_end, *, zone, inactive=False):
+    """Classify effective records against one planning window without mutation.
+
+    A row must cover the complete half-open planning window to be ``current``.
+    Rows that start inside it are ``future``. Rows that end before or during it
+    are ``historical``. Explicitly disabled rows are ``inactive``. The helper
+    accepts memberships, credentials, programmes, and person status through one rule.
+    """
+    rows = [row for row in (records or ()) if isinstance(row, dict)]
+    start = aware(window_start)
+    end = aware(window_end)
+    if inactive and not rows:
+        return {'state': 'inactive', 'reason': 'person_inactive', 'interval': None,
+                'record_ids': []}
+    if not rows:
+        return {'state': 'missing', 'reason': 'no_effective_record', 'interval': None,
+                'record_ids': []}
+
+    def interval(row):
+        starts = row.get('starts_on')
+        ends = row.get('ends_on')
+        from_dt = _midnight(str(starts), zone) if starts else None
+        to_dt = _midnight(str(ends), zone) if ends else None
+        return from_dt, to_dt
+
+    usable = []
+    disabled = []
+    for row in rows:
+        from_dt, to_dt = interval(row)
+        if row.get('active') is False or row.get('revoked') or row.get('withdrawn'):
+            disabled.append((row, from_dt, to_dt))
+            continue
+        usable.append((row, from_dt, to_dt))
+    if not usable:
+        row, from_dt, to_dt = disabled[0]
+        return {'state': 'inactive', 'reason': 'record_inactive',
+                'interval': _effective_interval_payload(from_dt, to_dt),
+                'record_ids': [r.get('id') for r, _, _ in disabled if r.get('id')]}
+
+    current = [(row, from_dt, to_dt) for row, from_dt, to_dt in usable
+               if (from_dt is None or from_dt <= start)
+               and (to_dt is None or end <= to_dt)]
+    if current:
+        row, from_dt, to_dt = current[0]
+        return {'state': 'current', 'reason': 'covers_planning_window',
+                'interval': _effective_interval_payload(from_dt, to_dt),
+                'record_ids': [r.get('id') for r, _, _ in current if r.get('id')]}
+
+    future = [(row, from_dt, to_dt) for row, from_dt, to_dt in usable
+              if from_dt is not None and from_dt > start]
+    if future:
+        row, from_dt, to_dt = future[0]
+        reason = ('starts_during_planning_window' if from_dt < end
+                  else 'starts_after_planning_window')
+        return {'state': 'future', 'reason': reason,
+                'interval': _effective_interval_payload(from_dt, to_dt),
+                'record_ids': [r.get('id') for r, _, _ in future if r.get('id')]}
+
+    historical = [(row, from_dt, to_dt) for row, from_dt, to_dt in usable
+                  if to_dt is not None and to_dt <= start]
+    if historical:
+        row, from_dt, to_dt = historical[0]
+        return {'state': 'historical', 'reason': 'ended_before_planning_window',
+                'interval': _effective_interval_payload(from_dt, to_dt),
+                'record_ids': [r.get('id') for r, _, _ in historical if r.get('id')]}
+
+    # A partial record is useful evidence, but auto-schedule cannot use it.
+    # Preserve the reason and interval rather than reporting a current missing gap.
+    row, from_dt, to_dt = usable[0]
+    reason = 'partial_planning_window'
+    if to_dt is not None and to_dt <= end:
+        reason = 'ends_during_planning_window'
+    elif from_dt is not None and from_dt > start:
+        reason = 'starts_after_planning_window_start'
+    return {'state': 'historical', 'reason': reason,
+            'interval': _effective_interval_payload(from_dt, to_dt),
+            'record_ids': [r.get('id') for r, _, _ in usable if r.get('id')]}
+
+
+def _effective_interval_payload(start, end):
+    return {'starts_at': start.isoformat() if start else None,
+            'ends_at': end.isoformat() if end else None}
+
+
+def qualification_record_state(data, person_id, shift, failure):
+    """Return effective-state metadata for one qualification failure."""
+    workspace = data.get('workspace') or {}
+    zone = data['organisation']['timezone']
+    a, b = aware(shift['start']), aware(shift['end'])
+    if workspace.get('starts_on') and workspace.get('ends_on'):
+        window_start = local_midnight(str(workspace['starts_on']), zone)
+        window_end = local_midnight(str(workspace['ends_on']), zone)
+    else:
+        window_start, window_end = a, b
+    code = failure.get('code')
+    if code == 'PERSON_INACTIVE':
+        person = (data.get('people') or {}).get(person_id)
+        if person:
+            inactive_from = person.get('inactive_from')
+            end_day = (inactive_from.date().isoformat() if isinstance(inactive_from, datetime)
+                       else str(inactive_from)[:10] if inactive_from else person.get('ends_on'))
+            person_row = {**person, 'ends_on': end_day} if end_day != person.get('ends_on') else person
+            rows_in = [person_row]
+        else:
+            rows_in = []
+        return effective_record_state(rows_in, window_start, window_end, zone=zone,
+                                      inactive=bool(person and person.get('active') is False))
+    collection = {
+        'MEMBERSHIP_MISSING': 'memberships', 'RANK_NOT_ALLOWED': 'memberships',
+        'ELIGIBILITY_MISSING': 'eligibilities', 'ELIGIBILITY_ENDED': 'eligibilities',
+        'PROGRAMME_MISSING': 'programme_memberships',
+        'CAPABILITY_NOT_GRANTED': 'grants',
+    }.get(code)
+    if not collection:
+        return None
+    rows = list(person_rows(data, collection, person_id))
+    if code.startswith('ELIGIBILITY') and failure.get('service_id') is not None:
+        rows = [row for row in rows if row.get('service_id') == failure['service_id']]
+    if code == 'PROGRAMME_MISSING' and failure.get('programme_ids'):
+        rows = [row for row in rows
+                if row.get('programme_id') in failure['programme_ids']]
+    if code == 'PROGRAMME_MISSING':
+        dept = failure.get('department_id') or type_department(data, shift)
+        rows = [row for row in rows if row.get('department_id') in (None, dept)]
+    if code in {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED'}:
+        dept = failure.get('department_id') or type_department(data, shift)
+        rows = [row for row in rows if row.get('department_id') == dept]
+    if code == 'CAPABILITY_NOT_GRANTED':
+        dept = failure.get('department_id') or type_department(data, shift)
+        service_ids = ([failure['service_id']] if failure.get('service_id') is not None
+                       else shift.get('service_ids', []))
+        rows = [row for row in rows
+                if row.get('capability_id') == failure.get('capability_id')
+                and row.get('department_id') == dept
+                and (row.get('service_id') is None or row.get('service_id') in service_ids)]
+    return effective_record_state(rows, window_start, window_end, zone=zone)
+
+
 _CODE_FAILURE_CODES = frozenset({
     'MODEL_INVALID', 'TRANSLATION_ERROR', 'DIAGNOSTIC_MODEL_ERROR',
     'SOLVER_INCONSISTENCY', 'INTERNAL_ERROR', 'model_invalid', 'translation_error',
@@ -1241,10 +1384,11 @@ def qualification_evidence_state(data, person_id, shift, failure):
     if code in {'PERSON_INACTIVE', 'ELIGIBILITY_ENDED'}:
         return 'confirmed_ineligible'
     if code in {'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}:
-        recorded = failure.get('existing_record_ids')
+        state = qualification_record_state(data, person_id, shift, failure)
+        recorded = state is not None and state['state'] != 'missing'
     elif code in {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED'}:
-        dept = type_department(data, shift)
-        recorded = any(row['department_id'] == dept for row in person_rows(data, 'memberships', person_id))
+        state = qualification_record_state(data, person_id, shift, failure)
+        recorded = state is not None and state['state'] != 'missing'
     else:
         return None
     return 'confirmed_ineligible' if recorded else 'unknown'
@@ -1311,6 +1455,12 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
 
     groups = {}
     unknown = set()
+    effective_states = {}
+    def add_effective_state(key, person_id, failure):
+        state = qualification_record_state(data, person_id, shift, failure)
+        if state is not None:
+            effective_states.setdefault(key, {})[person_id] = state
+
     people = data.get('people') or {}
     peers = _completeness_peers(data, active_shifts)
     check = data.get('_check_budget', lambda: None)
@@ -1328,9 +1478,21 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
         if not active_shifts:
             if dept and ws_start is not None and ws_end is not None:
                 if not person_active_for_interval(data, pid, ws_start, ws_end):
-                    groups.setdefault(('PERSON_INACTIVE', None, None), set()).add(pid)
+                    key = ('PERSON_INACTIVE', None, None)
+                    groups.setdefault(key, set()).add(pid)
+                    state = qualification_record_state(
+                        data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
+                        {'code': 'PERSON_INACTIVE'})
+                    if state is not None:
+                        effective_states.setdefault(key, {})[pid] = state
                 elif not department_memberships(data, pid, dept, ws_start, ws_end):
-                    groups.setdefault(('MEMBERSHIP_MISSING', None, None), set()).add(pid)
+                    key = ('MEMBERSHIP_MISSING', None, None)
+                    groups.setdefault(key, set()).add(pid)
+                    state = qualification_record_state(
+                        data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
+                        {'code': 'MEMBERSHIP_MISSING', 'department_id': dept})
+                    if state is not None:
+                        effective_states.setdefault(key, {})[pid] = state
                     if not any(row['department_id'] == dept for row in person_rows(data, 'memberships', pid)):
                         unknown.add(('MEMBERSHIP_MISSING', None, None))
             continue
@@ -1343,7 +1505,11 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                 continue
             codes = {f['code'] for f in failures}
             if 'PERSON_INACTIVE' in codes:
-                groups.setdefault(('PERSON_INACTIVE', None, shift['assignment_type_id']), set()).add(pid)
+                key = ('PERSON_INACTIVE', None, shift['assignment_type_id'])
+                groups.setdefault(key, set()).add(pid)
+                add_effective_state(
+                    key, pid,
+                    next(f for f in failures if f['code'] == 'PERSON_INACTIVE'))
                 continue
             states = {(f['code'], f.get('service_id')): qualification_evidence_state(data, pid, shift, f)
                       for f in failures}
@@ -1351,6 +1517,8 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                 if code in codes:
                     key = (code, None, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
+                    failure = next(f for f in failures if f['code'] == code)
+                    add_effective_state(key, pid, failure)
                     if states[code, None] == 'unknown':
                         unknown.add(key)
             # Only flag clinic eligibility defects when the person's rank is actually allowed on the duty.
@@ -1371,6 +1539,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                         for row in elig_rows) else 'ELIGIBILITY_MISSING')
                     key = (code, service_id, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
+                    add_effective_state(key, pid, failure)
                     if states['ELIGIBILITY_MISSING', service_id] == 'unknown':
                         unknown.add(key)
 
@@ -1400,6 +1569,21 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
             'owner_roles': owner_roles,
             'remediation_path': remediation_path,
         }
+        state_key = (code, service_id, assignment_type_id)
+        states_for_key = effective_states.get(state_key, {})
+        state_rows = list(states_for_key.values())
+        if state_rows:
+            counts = {state: sum(1 for item in state_rows if item['state'] == state)
+                      for state in sorted(EFFECTIVE_RECORD_STATES)
+                      if any(item['state'] == state for item in state_rows)}
+            row['effective_state_counts'] = counts
+            if len(counts) == 1:
+                row['effective_state'] = state_rows[0]['state']
+                if len({item['reason'] for item in state_rows}) == 1:
+                    row['effective_reason'] = state_rows[0]['reason']
+                if len({(item['interval'] is None, tuple(sorted((item['interval'] or {}).items())))
+                        for item in state_rows}) == 1:
+                    row['effective_interval'] = state_rows[0]['interval']
         # The people it covers change as records are filled in; the issue stays the same one.
         row['finding_key'] = finding_key({key: row[key] for key in ('code', 'service_id', 'assignment_type_id')})
         rows.append(row)

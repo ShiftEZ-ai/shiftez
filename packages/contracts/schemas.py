@@ -6312,6 +6312,12 @@ PublicFixHints = Annotated[list[FindingFixHint], _fitting_rows('fix_hints')]
 FailureClass = Literal['data', 'configuration', 'code']
 RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
 EvidenceState = Literal['unknown', 'confirmed_ineligible']  # No record at all, or a record that rules the person out.
+EffectiveRecordState = Literal['current', 'future', 'historical', 'inactive', 'missing']
+
+
+class EffectiveRecordInterval(Schema):
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
 
 
 class FindingSummary(Schema):
@@ -11512,6 +11518,9 @@ class PlanningRecordReference(Schema):
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
     evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_state: EffectiveRecordState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_interval: EffectiveRecordInterval | None = Field(default=None, exclude_if=lambda value: value is None)
     failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
@@ -11534,6 +11543,9 @@ class PlanningCandidate(Schema):
 
 class ReadinessGroup(SolverExclusionCount):
     evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_state: EffectiveRecordState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_interval: EffectiveRecordInterval | None = Field(default=None, exclude_if=lambda value: value is None)
     assignment_type_id: str
     start: datetime
     end: datetime
@@ -11547,6 +11559,10 @@ class ReadinessRecordIssue(Schema):
     code: PlanningExclusionCode
     finding_key: str | None = None
     evidence_state: EvidenceState | None = None
+    effective_state: EffectiveRecordState | None = None
+    effective_reason: str | None = None
+    effective_interval: EffectiveRecordInterval | None = None
+    effective_state_counts: dict[EffectiveRecordState, int] = Field(default_factory=dict)
     failure_class: FailureClass = 'data'
     remediation_type: RemediationType = 'data'
     service_id: str | None = None

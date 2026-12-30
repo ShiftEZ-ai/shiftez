@@ -87,7 +87,7 @@ def test_health_lists_no_problem_whose_setup_step_is_not_done(browser, live_serv
           return [dataHealth(ctx({people: [person]}), open).map(i => i.title),
                   dataHealth(ctx({people: [person], categories: [{id: 'r'}], services: [{id: 's', name: 'Clinic', calendar_id: 'c'}]}), open).map(i => i.title)]; }""")
         assert titles[0] == []  # no ranks or clinics yet: those steps say so, not Data health
-        assert titles[1] == ['People without a current rank', 'People not eligible for any clinic']
+        assert titles[1] == ['People missing rank records', 'People missing clinic eligibility records']
     finally:
         context.close()
 
@@ -109,7 +109,7 @@ def test_setup_and_data_health_counts_follow_the_department_directory(browser, l
         navigate(page, 'configuration/setup')
         people_step = page.locator('.setup-step').filter(has=page.get_by_text('People & eligibility', exact=True))
         expect(people_step.get_by_text(f'{directory_count} people', exact=True)).to_be_visible()
-        for index, title in enumerate(('People without a current rank', 'People not eligible for any clinic')):
+        for index, title in enumerate(('People missing rank records', 'People missing clinic eligibility records')):
             if index:
                 navigate(page, 'configuration/setup')
             item = page.locator('.setup-health').get_by_role('listitem').filter(has_text=title)

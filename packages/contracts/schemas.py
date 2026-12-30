@@ -9673,7 +9673,6 @@ class SupportGrantView(Schema):
 
 class SupportGrantList(Schema):
     grants: list[SupportGrantView]
-    next_cursor: str | None = None
 
 
 class SupportDepartment(Schema):
@@ -9682,6 +9681,7 @@ class SupportDepartment(Schema):
 
 
 class PlatformSupport(SupportGrantList):
+    next_cursor: str | None = None
     departments: list[SupportDepartment]
 
 

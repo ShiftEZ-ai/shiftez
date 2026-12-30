@@ -60,6 +60,9 @@ _PASSWORD_SESSION_REFUSALS = {
     "UNPROVISIONED_IDENTITY": (403, NO_DEPARTMENT_ACCESS),
     "FORBIDDEN": (403, "No access to this department"),
     ORGANISATION_PAUSED: (403, ORGANISATION_PAUSED_MESSAGE),
+    "MFA_REQUIRED": (401, "Multi-factor authentication is required"),
+    "MFA_INVALID": (401, "Multi-factor authentication could not be verified"),
+    "MFA_RECOVERY_INVALID": (401, "The recovery code is invalid or already used"),
 }
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
 log = logging.getLogger("rota.auth")
@@ -579,7 +582,7 @@ def allowed_departments(db, identity: Identity):
 
 
 def issue_session(db, identity: Identity, department_id: str | None, settings, *, user_agent=None, peer=None,
-                  correlation_id=None, id_token=None, method="oidc", remember_me=False):
+                  correlation_id=None, id_token=None, method="oidc", remember_me=False, mfa_verified=False):
     allowed = allowed_departments(db, identity)
     if department_id is None:
         names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
@@ -587,6 +590,11 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                 {"departments": [{"id": d, "name": names[d]} for d in allowed]})
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
+    if not mfa_verified:
+        from .services.enterprise_auth import effective_policy
+        require(not effective_policy(db, db.get(Department, department_id).organisation_id,
+                                     db.get(Department, department_id), settings)["mfa_required"],
+                "MFA_REQUIRED", "Multi-factor authentication is required", 401)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     idle, hours = session_limits_for(db, db.get(Department, department_id), settings)
     if remember_me:
@@ -1179,13 +1187,22 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         values, problem = None, Problem(401, "INVALID_LOGIN", "Unable to sign in with these credentials")
         if current:
             try:
+                from .services import enterprise_auth
+                department = db.get(Department, data.department_id) if data.department_id else None
+                if department is None:
+                    allowed = allowed_departments(db, current_identity)
+                    department = db.get(Department, allowed[0]) if len(allowed) == 1 else None
+                if department is not None:
+                    enterprise_auth.authenticate_login_mfa(db, current_identity, department, data, settings)
                 values = issue_session(db, current_identity, data.department_id, settings, user_agent=user_agent, peer=peer,
-                                       correlation_id=correlation_id, method="password", remember_me=data.remember_me)
+                                       correlation_id=correlation_id, method="password", remember_me=data.remember_me,
+                                       mfa_verified=True)
             except Problem as exc:
                 refusal = _PASSWORD_SESSION_REFUSALS.get(exc.code)
                 if refusal is not None:
                     status, message = refusal
-                    details = ({"departments": [{"id": d["id"], "name": d["name"]} for d in exc.details["departments"]]}
+                    details = (exc.details if exc.code.startswith("MFA_") else
+                               {"departments": [{"id": d["id"], "name": d["name"]} for d in exc.details["departments"]]}
                                if exc.code == "DEPARTMENT_REQUIRED" and isinstance(exc.details, dict)
                                and isinstance(exc.details.get("departments"), list) else None)
                     problem = Problem(status, exc.code, message, details)

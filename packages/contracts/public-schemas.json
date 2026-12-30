@@ -41502,6 +41502,63 @@
         "default": null,
         "title": "Department Id"
       },
+      "mfa_factor_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Factor Id"
+      },
+      "mfa_code": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "minLength": 6,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Code"
+      },
+      "mfa_challenge": {
+        "anyOf": [
+          {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Challenge"
+      },
+      "mfa_assertion": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Assertion"
+      },
       "remember_me": {
         "default": false,
         "title": "Remember Me",

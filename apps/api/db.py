@@ -1903,7 +1903,16 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                 setup = _SQLiteSetupWithinDeadline(connection, deadline, settings.command_lock_timeout_ms)
                 connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             try:
-                setup.execute("PRAGMA journal_mode=WAL")
+                # journal_mode=WAL is a database-wide write and takes an exclusive lock. Running it on every
+                # pooled connection made disposable fixtures contend with their first writer. Read the mode first
+                # and only perform the one-time transition for legacy databases still in DELETE mode.
+                with closing(setup.execute("PRAGMA journal_mode")) as cursor:
+                    journal_mode = cursor.fetchone()[0].lower()
+                if journal_mode != "wal":
+                    with closing(setup.execute("PRAGMA journal_mode=WAL")) as cursor:
+                        require_wal = cursor.fetchone()[0].lower()
+                    if require_wal != "wal":
+                        raise RuntimeError("SQLite WAL mode could not be enabled")
                 setup.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
                                "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
                 initialize_sqlite(setup, engine.dialect)

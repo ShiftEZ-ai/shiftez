@@ -1,10 +1,16 @@
 """Organisation authentication policy, MFA lifecycle, sessions, and context changes."""
 import base64
+import json
 import hashlib
 import hmac
 import secrets
 import struct
 import time
+from urllib.parse import urlsplit
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+from cryptography.exceptions import InvalidSignature
 
 from sqlalchemy import select, update
 
@@ -12,9 +18,130 @@ from apps.api import models as m
 from apps.api.auth import (allowed_departments, digest, replace_session, reconcile_session_limits, revoke_session,
                            session_limits, session_limits_for)
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 
 RECOVERY_COUNT = 10
+WEBAUTHN_CHALLENGE_TTL_SECONDS = 300
+
+
+def _b64decode(value):
+    require(isinstance(value, str) and value, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    try:
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (ValueError, TypeError):
+        require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+
+
+def _b64encode(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+class _Cbor:
+    """Small strict CBOR reader for WebAuthn's authenticator and COSE key shapes."""
+    def __init__(self, value):
+        self.value, self.offset = value, 0
+
+    def read(self, size=1):
+        end = self.offset + size
+        require(end <= len(self.value), "MFA_INVALID", "The passkey assertion is invalid", 401)
+        out = self.value[self.offset:end]
+        self.offset = end
+        return out
+
+    def item(self):
+        initial = self.read()[0]
+        major, additional = initial >> 5, initial & 31
+        if additional < 24:
+            length = additional
+        elif additional == 24:
+            length = self.read()[0]
+        elif additional == 25:
+            length = int.from_bytes(self.read(2), "big")
+        elif additional == 26:
+            length = int.from_bytes(self.read(4), "big")
+        elif additional == 27:
+            length = int.from_bytes(self.read(8), "big")
+        else:
+            require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+        if major == 0:
+            return length
+        if major == 1:
+            return -1 - length
+        if major == 2:
+            return self.read(length)
+        if major == 3:
+            return self.read(length).decode("utf-8")
+        if major == 4:
+            return [self.item() for _ in range(length)]
+        if major == 5:
+            result = {}
+            for _ in range(length):
+                key, value = self.item(), self.item()
+                result[key] = value
+            return result
+        require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+
+
+def _cbor(value):
+    reader = _Cbor(value)
+    result = reader.item()
+    require(reader.offset == len(value), "MFA_INVALID", "The passkey assertion is invalid", 401)
+    return result
+
+
+def _public_key(value):
+    """Load a stored PEM/DER key or a base64url encoded COSE key."""
+    require(isinstance(value, str) and value, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    raw = value.encode()
+    if value.startswith("-----BEGIN"):
+        try:
+            return serialization.load_pem_public_key(raw)
+        except (ValueError, TypeError):
+            require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    try:
+        raw = _b64decode(value)
+        try:
+            return serialization.load_der_public_key(raw)
+        except (ValueError, TypeError):
+            cose = _cbor(raw)
+    except Exception:
+        require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    require(isinstance(cose, dict), "MFA_INVALID", "The passkey assertion is invalid", 401)
+    try:
+        kind, algorithm = cose[1], cose[3]
+        if kind == 2:  # EC2
+            curve = {1: ec.SECP256R1(), 2: ec.SECP384R1(), 3: ec.SECP521R1()}[cose[-1]]
+            point = b"\x04" + cose[-2] + cose[-3]
+            return ec.EllipticCurvePublicKey.from_encoded_point(curve, point)
+        if kind == 3:  # RSA
+            return rsa.RSAPublicNumbers(int.from_bytes(cose[-1], "big"), int.from_bytes(cose[-2], "big")).public_key()
+        if kind == 1 and algorithm == -8:  # OKP/Ed25519
+            return ed25519.Ed25519PublicKey.from_public_bytes(cose[-2])
+    except (KeyError, ValueError, TypeError):
+        pass
+    require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+
+
+def _origin_and_rp(settings):
+    origin = getattr(settings, "public_origin", "")
+    parsed = urlsplit(origin)
+    require(parsed.scheme in {"http", "https"} and parsed.netloc and not parsed.path.rstrip("/"),
+            "MFA_CONFIG", "Passkey verification requires a valid public origin", 503)
+    return origin.rstrip("/"), parsed.hostname
+
+
+def _assertion_parts(assertion):
+    if isinstance(assertion, str):
+        try:
+            assertion = json.loads(assertion)
+        except (TypeError, ValueError):
+            require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    require(isinstance(assertion, dict), "MFA_INVALID", "The passkey assertion is invalid", 401)
+    response = assertion.get("response")
+    require(assertion.get("type") == "public-key" and isinstance(response, dict),
+            "MFA_INVALID", "The passkey assertion is invalid", 401)
+    return (_b64decode(response.get("clientDataJSON")), _b64decode(response.get("authenticatorData")),
+            _b64decode(response.get("signature")), assertion.get("id") or assertion.get("rawId"))
 
 
 def _policy(db, organisation_id):
@@ -75,6 +202,76 @@ def _audit(db, actor, action, target_id, detail):
                         correlation_id=db.info.get("correlation_id") or "mfa"))
 
 
+def _audit_identity(db, identity, department_id, action, target_id, detail):
+    db.add(m.AuditEvent(department_id=department_id, actor_id=identity.id, action=action,
+                        target_id=target_id, reason=action.replace("auth.", "").replace("_", " ").title(),
+                        detail={"identity_id": identity.id, **detail},
+                        correlation_id=db.info.get("correlation_id") or "mfa-login"))
+
+
+def login_challenge(identity_id, settings, at=None):
+    """A short-lived, server-authenticated challenge avoids storing unauthenticated login state."""
+    moment = int((at if at is not None else time.time()) // WEBAUTHN_CHALLENGE_TTL_SECONDS)
+    from apps.api.auth import purpose_key
+    payload = f"{identity_id}:{moment}".encode()
+    return _b64encode(hmac.digest(purpose_key(settings, b"webauthn-login-challenge:v1"), payload, "sha256"))
+
+
+def _valid_login_challenge(identity_id, supplied, settings):
+    require(isinstance(supplied, str), "MFA_REQUIRED", "Multi-factor authentication is required", 401)
+    now = time.time()
+    return any(hmac.compare_digest(supplied, login_challenge(identity_id, settings, now - offset))
+               for offset in (0, WEBAUTHN_CHALLENGE_TTL_SECONDS))
+
+
+def authenticate_login_mfa(db, identity, department, data, settings):
+    """Verify the second factor before issue_session creates a usable login session."""
+    policy = effective_policy(db, department.organisation_id, department, settings)
+    if not policy["mfa_required"]:
+        return None
+    methods = set(policy["mfa_methods"])
+    challenge = login_challenge(identity.id, settings)
+    details = {"challenge": challenge, "methods": sorted(methods)}
+    factor = None
+    if data.mfa_factor_id:
+        factor = db.scalar(select(m.MfaFactor).where(m.MfaFactor.id == data.mfa_factor_id,
+            m.MfaFactor.organisation_id == department.organisation_id, m.MfaFactor.identity_id == identity.id,
+            m.MfaFactor.revoked_at.is_(None), m.MfaFactor.verified_at.is_not(None)).with_for_update())
+        require(factor is not None, "MFA_INVALID", "The selected authentication factor is invalid", 401)
+    if data.mfa_code:
+        if "recovery" in methods and len(data.mfa_code) >= 10:
+            row = db.scalar(select(m.MfaRecoveryCode).where(
+                m.MfaRecoveryCode.organisation_id == department.organisation_id,
+                m.MfaRecoveryCode.identity_id == identity.id,
+                m.MfaRecoveryCode.code_hash == digest(data.mfa_code.upper()),
+                m.MfaRecoveryCode.used_at.is_(None)).with_for_update())
+            require(row is not None, "MFA_RECOVERY_INVALID", "The recovery code is invalid or already used", 401)
+            row.used_at, row.revision = m.now(), row.revision + 1
+            _audit_identity(db, identity, department.id, "auth.mfa_recovery_use", row.id, {"login": True})
+            return "recovery"
+        require("totp" in methods and factor is not None and factor.kind == "totp", "MFA_INVALID",
+                "A valid TOTP factor is required", 401)
+        try:
+            secret = decrypt_secret(factor.secret_encrypted, f"mfa:{department.organisation_id}:{identity.id}", settings)
+        except RuntimeError:
+            require(False, "MFA_STORAGE_UNAVAILABLE", "MFA data cannot be decrypted", 503)
+        require(any(hmac.compare_digest(_totp(secret, time.time() + offset), data.mfa_code)
+                    for offset in (-30, 0, 30)), "MFA_INVALID", "The verification code is invalid", 401)
+        factor.last_used_at, factor.revision = m.now(), factor.revision + 1
+        _audit_identity(db, identity, department.id, "auth.mfa_verify", factor.id, {"kind": "totp", "login": True})
+        return "totp"
+    if data.mfa_assertion is not None:
+        require("webauthn" in methods and factor is not None and factor.kind == "webauthn", "MFA_INVALID",
+                "A valid passkey factor is required", 401)
+        require(_valid_login_challenge(identity.id, data.mfa_challenge, settings), "MFA_INVALID",
+                "The passkey assertion is invalid", 401)
+        verify_webauthn(db, type("LoginActor", (), {"organisation_id": department.organisation_id,
+            "identity_id": identity.id, "department_id": department.id})(), factor.id, data.mfa_assertion,
+                        settings=settings, challenge=data.mfa_challenge)
+        return "webauthn"
+    raise Problem(401, "MFA_REQUIRED", "Multi-factor authentication is required", details)
+
+
 def _factor(db, actor, factor_id):
     factor = db.scalar(select(m.MfaFactor).where(m.MfaFactor.id == factor_id,
         m.MfaFactor.organisation_id == actor.organisation_id, m.MfaFactor.identity_id == actor.identity_id,
@@ -120,26 +317,64 @@ def verify_totp(db, actor, factor_id, code, settings):
     return {"verified": True, "id": factor.id}
 
 
-def enroll_webauthn(db, actor, credential_id, public_key, label="Passkey"):
+def enroll_webauthn(db, actor, credential_id, public_key, label="Passkey", settings=None):
     require(credential_id and public_key, "MFA_CREDENTIAL", "A passkey credential and public key are required", 422)
+    require(isinstance(credential_id, str) and len(credential_id) <= 512,
+            "MFA_CREDENTIAL", "The passkey credential is invalid", 422)
+    _public_key(public_key)
+    origin, rp_id = _origin_and_rp(settings) if settings is not None else (None, None)
     exists = db.scalar(select(m.MfaFactor).where(m.MfaFactor.organisation_id == actor.organisation_id,
         m.MfaFactor.identity_id == actor.identity_id, m.MfaFactor.credential_id == credential_id,
         m.MfaFactor.revoked_at.is_(None)))
     require(exists is None, "MFA_CREDENTIAL_EXISTS", "This passkey is already enrolled", 409)
     factor = m.MfaFactor(organisation_id=actor.organisation_id, identity_id=actor.identity_id, kind="webauthn",
-                         label=label, credential_id=credential_id, public_key=public_key, verified_at=m.now())
+                         label=label, credential_id=credential_id, public_key=public_key, origin=origin, rp_id=rp_id,
+                         verified_at=m.now())
     db.add(factor)
     db.flush()
     _audit(db, actor, "auth.mfa_enroll", factor.id, {"kind": "webauthn"})
     return {"id": factor.id, "kind": "webauthn", "label": label, "verified": True}
 
 
-def verify_webauthn(db, actor, factor_id, assertion, sign_count):
+def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=None, challenge=None):
     factor = _factor(db, actor, factor_id)
     require(factor.kind == "webauthn", "MFA_KIND", "This factor is not a passkey", 409)
-    require(isinstance(assertion, str) and assertion and isinstance(sign_count, int) and sign_count > factor.sign_count,
+    client_data, authenticator_data, signature, credential_id = _assertion_parts(assertion)
+    require(credential_id == factor.credential_id, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    require(len(authenticator_data) >= 37, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    origin, rp_id = _origin_and_rp(settings) if settings is not None else (factor.origin, factor.rp_id)
+    require(origin and rp_id, "MFA_CONFIG", "Passkey verification requires a valid origin and RP ID", 503)
+    try:
+        client = json.loads(client_data)
+    except (ValueError, UnicodeDecodeError):
+        require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    require(client.get("type") == "webauthn.get" and client.get("origin") == origin,
             "MFA_INVALID", "The passkey assertion is invalid", 401)
-    factor.sign_count, factor.last_used_at, factor.revision = sign_count, m.now(), factor.revision + 1
+    require(isinstance(challenge, str) and challenge and hmac.compare_digest(client.get("challenge", ""), challenge),
+            "MFA_INVALID", "The passkey assertion is invalid", 401)
+    require(hmac.compare_digest(authenticator_data[:32], hashlib.sha256(rp_id.encode()).digest()),
+            "MFA_INVALID", "The passkey assertion is invalid", 401)
+    flags, observed_count = authenticator_data[32], int.from_bytes(authenticator_data[33:37], "big")
+    require(flags & 0x01, "MFA_INVALID", "The passkey assertion is invalid", 401)  # user present
+    require(isinstance(observed_count, int) and observed_count >= 0 and observed_count > factor.sign_count,
+            "MFA_REPLAY", "The passkey assertion has already been used", 401)
+    assertion_hash = hashlib.sha256(client_data + authenticator_data + signature).hexdigest()
+    require(assertion_hash != factor.last_assertion_hash, "MFA_REPLAY", "The passkey assertion has already been used", 401)
+    key = _public_key(factor.public_key)
+    signed = authenticator_data + hashlib.sha256(client_data).digest()
+    try:
+        if isinstance(key, ec.EllipticCurvePublicKey):
+            key.verify(signature, signed, ec.ECDSA(hashes.SHA256()))
+        elif isinstance(key, rsa.RSAPublicKey):
+            key.verify(signature, signed, padding.PKCS1v15(), hashes.SHA256())
+        elif isinstance(key, ed25519.Ed25519PublicKey):
+            key.verify(signature, signed)
+        else:
+            require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    except InvalidSignature:
+        require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
+    factor.sign_count, factor.last_assertion_hash = observed_count, assertion_hash
+    factor.last_used_at, factor.revision = m.now(), factor.revision + 1
     _audit(db, actor, "auth.mfa_verify", factor.id, {"kind": "webauthn"})
     return {"verified": True, "id": factor.id}
 

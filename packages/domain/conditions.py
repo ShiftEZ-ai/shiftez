@@ -576,11 +576,18 @@ def with_tags(data, *, explain=False):
 
     def tagged(p, binding):
         tags = binding.get('tags') or {}
-        d = p['definition']
-        if (d.get('rule') or {}).get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
-            return {**p, 'definition': {**d, 'rule': {**d['rule'],
-                'settings': {kind: _tagged_rule(binding, values, kind) for kind, values in (d['rule'].get('settings') or {}).items()},
-                'lines': [_tagged_line(binding, line, explain=explain) for line in d['rule'].get('lines') or []]}}}
+        d = p.get('definition')
+        if not isinstance(d, dict):
+            return p
+        rule = d.get('rule')
+        if isinstance(rule, dict) and rule.get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
+            raw_settings = rule.get('settings')
+            raw_lines = rule.get('lines')
+            return {**p, 'definition': {**d, 'rule': {**rule,
+                **({'settings': {kind: _tagged_rule(binding, values, kind) for kind, values in raw_settings.items()}}
+                   if isinstance(raw_settings, dict) else {}),
+                **({'lines': [_tagged_line(binding, line, explain=explain) for line in raw_lines]}
+                   if isinstance(raw_lines, list) else {})}}}
         orig_rows = d.get('per_person')
         rows = None
         rows_changed = False
@@ -628,27 +635,31 @@ def with_tags(data, *, explain=False):
 def _tagged_line(data, line, *, explain=False):
     """A catalogue line with the tags its who and where name read as their members. A who naming people by a tag is a
     group (`_who_group`), not a person: a person's own line is more specific than it."""
+    if not isinstance(line, dict):
+        return line
     tags = data.get('tags') or {}
     out = dict(line)
     for side in ('who', 'where'):
-        if line.get(side):
+        if isinstance(line.get(side), dict):
             out[side] = tag_scope(data, {'conditions': line[side]})['conditions']
     if explain:
         # Tag members are evaluation inputs. Keep the authored selectors for prose.
         authored = {side: line[side] for side in ('who', 'where') if line.get(side) != out.get(side)}
         if authored:
             out['_authored_selectors'] = authored
-    if line.get('settings'):
+    if isinstance(line.get('settings'), dict):
         out['settings'] = {kind: _tagged_rule(data, values, kind) for kind, values in line['settings'].items()}
-    if line.get('source_default'):
+    if isinstance(line.get('source_default'), dict):
         out['source_default'] = _tagged_line(data, line['source_default'], explain=explain)
-    if any(v in tags for values in necessary_person_values(line.get('who')) for v in values):
+    if isinstance(line.get('who'), dict) and any(v in tags for values in necessary_person_values(line.get('who')) for v in values):
         out['_who_group'] = True
     return out
 
 
 def _tagged_rule(data, rule, kind=None):
     """Embedded selectors use the same tag expansion as the rule's scope."""
+    if not isinstance(rule, dict):
+        return rule
     fields = PRIMITIVE_CONDITION_FIELDS.get(kind or rule.get('kind'))
     if not fields:
         return rule

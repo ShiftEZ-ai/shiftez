@@ -91,7 +91,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 124: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 126: submit, approve and publish check live room and area capacity (#5012).
 # 127: both duties of an overlap count against limit excuses (#5283).
-ENGINE_VERSION = "manual-core-127"
+# 129: weekly duty strength is anchored at the duty start (#5097).
+ENGINE_VERSION = "manual-core-129"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2466,6 +2467,16 @@ def _focal_workload_windows(data, rule, selected, focal, zone):
     week_start = data['organisation']['week_start']
     windows = {window for _, _, a, b in selected
                for window in workload_windows(a, b, rule, zone, week_start)}
+    if rule.get('kind') == 'max_duties':
+        # Duty limits count work by start. Keep every selected duty as a window
+        # anchor, but only inspect a window when a focused duty starts inside it.
+        focal_starts = sorted(aware(a) for _, _, a, _ in focal)
+        index = 0
+        for a, b in sorted(windows):
+            index = bisect_left(focal_starts, a, index)
+            if index < len(focal_starts) and focal_starts[index] < b:
+                yield a, b
+        return
     intervals = iter(sorted((aware(a), aware(b)) for _, _, a, b in focal))
     interval = next(intervals, None)
     for a, b in sorted(windows):

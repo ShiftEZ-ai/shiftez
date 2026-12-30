@@ -63,6 +63,35 @@ console.log(JSON.stringify({{got, constant: api.SIGNIN_UNAVAILABLE_MESSAGE}}));
     assert 'save may have committed' not in result['got']['message'].lower()
 
 
+def test_signin_mfa_proof_is_serialized_for_password_and_oidc(client_modules):
+    """Both redemption endpoints carry the factor proof without losing their organisation-bound context."""
+    api_url = (client_modules / 'api.js').as_uri()
+    script = f"""
+globalThis.document = {{cookie: 'rota_csrf=synthetic'}};
+const requests = [];
+globalThis.fetch = async (path, options = {{}}) => {{
+  requests.push({{path: String(path), body: JSON.parse(options.body)}});
+  const payload = String(path).startsWith('/auth/oidc/')
+    ? {{expires_at: null, display_name: 'Synthetic', return_to: '/#home'}}
+    : {{expires_at: null, display_name: 'Synthetic'}};
+  return new Response(JSON.stringify(payload), {{status: 200, headers: {{'Content-Type': 'application/json'}}}});
+}};
+const api = await import({json.dumps(api_url)});
+const proof = {{mfa_factor_id: 'factor-1', mfa_code: '123456', mfa_challenge: 'challenge-1'}};
+await api.login('staff', 'password', 'department-1', true, proof);
+await api.oidcChoose('continuation-1', 'department-1', proof);
+console.log(JSON.stringify(requests));
+"""
+    assert _run_node(script) == [
+        {'path': '/auth/login', 'body': {'username': 'staff', 'password': 'password', 'department_id': 'department-1',
+                                         'remember_me': True, **{'mfa_factor_id': 'factor-1', 'mfa_code': '123456',
+                                                                 'mfa_challenge': 'challenge-1'}}},
+        {'path': '/auth/oidc/department', 'body': {'continuation': 'continuation-1', 'department_id': 'department-1',
+                                                   **{'mfa_factor_id': 'factor-1', 'mfa_code': '123456',
+                                                      'mfa_challenge': 'challenge-1'}}},
+    ]
+
+
 @pytest.mark.parametrize(
     'path,method,expected_code,expected_message',
     [

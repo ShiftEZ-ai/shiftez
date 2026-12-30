@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.auth import (allowed_departments, digest, replace_session, reconcile_session_limits, revoke_session,
-                           session_limits, session_limits_for)
+                           session_limits)
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.errors import Problem, require
 

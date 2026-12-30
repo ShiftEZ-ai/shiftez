@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0193_rotation_type_service_grants"
+revision = "0193_rotation_service_grants"
 down_revision = "0192_eligibility_composite_scope"
 branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"

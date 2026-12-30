@@ -34,6 +34,67 @@ class Base(DeclarativeBase):
     pass
 
 
+def _published_rota_tenant_keys(session, _flush_context, _instances):
+    """Fill the published-rota composite key once per flush.
+
+    The database migration also has a PostgreSQL transaction-setting default for
+    direct SQL writers.  ORM callers historically supplied only the parent id,
+    so this batched hook keeps those callers explicit before the composite FKs
+    run.  A supplied key is checked against its parent and is never overwritten.
+    """
+    pending = session.new
+    workspaces = [row for row in pending if row.__class__.__name__ == "Workspace"]
+    publications = [row for row in pending if row.__class__.__name__ == "Publication"]
+    shifts = [row for row in pending if row.__class__.__name__ == "Shift"]
+    assignments = [row for row in pending if row.__class__.__name__ == "Assignment"]
+    publication_people = [row for row in pending if row.__class__.__name__ == "PublicationPerson"]
+    if not (workspaces or publications or shifts or assignments or publication_people):
+        return
+
+    def values(model_name, ids):
+        model = globals()[model_name]
+        ids = {value for value in ids if value}
+        result = {}
+        for row in session.identity_map.values():
+            if isinstance(row, model) and row.id in ids:
+                result[row.id] = row.organisation_id
+        missing = ids - result.keys()
+        if missing:
+            result.update(session.execute(
+                select(model.id, model.organisation_id).where(model.id.in_(missing))
+            ).all())
+        return result
+
+    departments = values("Department", [row.department_id for row in (*workspaces, *publications)])
+    workspaces_by_id = values("Workspace", [row.workspace_id for row in (*shifts, *publications)])
+    shifts_by_id = values("Shift", [row.shift_id for row in assignments])
+    publications_by_id = values("Publication", [row.publication_id for row in publication_people])
+
+    def assign(rows, parent_values, parent_attr):
+        for row in rows:
+            expected = parent_values.get(getattr(row, parent_attr))
+            if expected is None:
+                continue
+            if row.organisation_id is None:
+                row.organisation_id = expected
+            elif row.organisation_id != expected:
+                raise ValueError(f"{row.__class__.__name__} organisation_id does not match {parent_attr}")
+
+    assign(workspaces, departments, "department_id")
+    assign(publications, departments, "department_id")
+    # A publication can be created in the same flush as its workspace.  Refresh
+    # the small in-memory map after the parent assignments above.
+    workspaces_by_id.update({row.id: row.organisation_id for row in workspaces if row.id})
+    publications_by_id.update({row.id: row.organisation_id for row in publications if row.id})
+    assign(shifts, workspaces_by_id, "workspace_id")
+    shifts_by_id.update({row.id: row.organisation_id for row in shifts if row.id})
+    assign(assignments, shifts_by_id, "shift_id")
+    assign(publication_people, publications_by_id, "publication_id")
+
+
+event.listen(OrmSession, "before_flush", _published_rota_tenant_keys)
+
+
 SUPERSESSION_CURSOR_KEY = 'generation_supersessions'
 SUPERSESSION_DONE = 'done'
 
@@ -1465,6 +1526,11 @@ class TraineeNote(InsertionOrdered, Record, DepartmentRecord, Base):
 
 class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "workspaces"
+    # The organisation key is kept beside the department so PostgreSQL can enforce the
+    # parent pair.  The migration supplies the runtime default from the transaction
+    # context for older callers that only name a department.
+    department_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     access_version_id: Mapped[str | None] = mapped_column(ForeignKey("workspace_access_versions.id", use_alter=True))
     access_version: Mapped['WorkspaceAccessVersion | None'] = relationship(
         'WorkspaceAccessVersion', foreign_keys=[access_version_id], lazy='joined')
@@ -1503,7 +1569,11 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     # "Replace from a date": this draft replaces that publication from its own first day; on publish the old one stays
     # in force only until then (Publication.effective_until).
     replaces_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id", use_alter=True))
-    __table_args__ = (Index("ix_workspaces_archived_id", "archived_at", "id"),
+    __table_args__ = (ForeignKeyConstraint(["organisation_id", "department_id"],
+                                           ["departments.organisation_id", "departments.id"],
+                                           name="fk_workspaces_organisation_department"),
+                     Index("uq_workspaces_organisation_id_id", "organisation_id", "id", unique=True),
+                     Index("ix_workspaces_archived_id", "archived_at", "id"),
                      Index("uq_workspaces_department_id_id", "department_id", "id", unique=True),
                      CheckConstraint("ends_on > starts_on"),
                      CheckConstraint("origin IN ('planner','auto','import')", name="ck_workspaces_origin"),
@@ -1744,7 +1814,8 @@ class ScoreSettingsVersion(Record, DepartmentRecord, Base):
 
 class Shift(Record, Base):
     __tablename__ = "shifts"
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    workspace_id: Mapped[str] = mapped_column(String(36), index=True)
+    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     lineage_id: Mapped[str | None] = mapped_column(String(36))
     assignment_type_id: Mapped[str] = mapped_column(ForeignKey("assignment_types.id"))
     type_revision: Mapped[int] = mapped_column(Integer)
@@ -1765,7 +1836,11 @@ class Shift(Record, Base):
     occurrence_on: Mapped[date | None] = mapped_column(Date, index=True)
     series_modified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     template_skipped: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
-    __table_args__ = (CheckConstraint('"end" > start'),
+    __table_args__ = (ForeignKeyConstraint(["organisation_id", "workspace_id"],
+                                           ["workspaces.organisation_id", "workspaces.id"],
+                                           name="fk_shifts_organisation_workspace"),
+                     Index("uq_shifts_organisation_id_id", "organisation_id", "id", unique=True),
+                     CheckConstraint('"end" > start'),
                      Index("uq_series_occurrence", "workspace_id", "series_id", "occurrence_on", unique=True),
                      Index("ix_shifts_series_occurrence", "series_id", "occurrence_on"),
                      Index("ix_shifts_occurrence_series", "occurrence_on", "series_id"))
@@ -1818,8 +1893,9 @@ class ShiftService(Base):
 
 class Assignment(Record, Base):
     __tablename__ = "assignments"
-    shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id", ondelete="CASCADE"), index=True)
-    person_id: Mapped[str] = mapped_column(ForeignKey("people.id"), index=True)
+    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    shift_id: Mapped[str] = mapped_column(String(36), index=True)
+    person_id: Mapped[str] = mapped_column(String(36), index=True)
     start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     participation: Mapped[str] = mapped_column(String(20), default="staff")
@@ -1830,10 +1906,20 @@ class Assignment(Record, Base):
     source_actor_id: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
     source_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     override_reason: Mapped[str | None] = mapped_column(String(500))
-    supervisor_person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id"))
+    supervisor_person_id: Mapped[str | None] = mapped_column(String(36))
     team_lead: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     segments: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
-    __table_args__ = (CheckConstraint('"end" > start'), UniqueConstraint("shift_id", "person_id"),
+    __table_args__ = (ForeignKeyConstraint(["organisation_id", "shift_id"],
+                                           ["shifts.organisation_id", "shifts.id"],
+                                           ondelete="CASCADE", name="fk_assignments_organisation_shift"),
+                     ForeignKeyConstraint(["organisation_id", "person_id"],
+                                          ["people.organisation_id", "people.id"],
+                                          name="fk_assignments_organisation_person"),
+                     ForeignKeyConstraint(["organisation_id", "supervisor_person_id"],
+                                          ["people.organisation_id", "people.id"],
+                                          name="fk_assignments_organisation_supervisor"),
+                     Index("uq_assignments_organisation_id_id", "organisation_id", "id", unique=True),
+                     CheckConstraint('"end" > start'), UniqueConstraint("shift_id", "person_id"),
                      CheckConstraint("participation IN ('staff','trainee','supervisor')"),
                      Index("ix_assignments_shift_end", "shift_id", "end"))
 
@@ -1858,7 +1944,9 @@ class Approval(InsertionOrdered, Record, Base):
 
 class Publication(Record, DepartmentRecord, Base):
     __tablename__ = "publications"
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), unique=True)
+    department_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    workspace_id: Mapped[str] = mapped_column(String(36), unique=True)
     sequence: Mapped[int] = mapped_column(Integer)
     starts_on: Mapped[date] = mapped_column(Date, index=True)
     ends_on: Mapped[date] = mapped_column(Date)
@@ -1872,7 +1960,14 @@ class Publication(Record, DepartmentRecord, Base):
     # First day this publication is no longer in force because a later rota replaced it from that day (None: in force
     # through ends_on). The only field besides `current` that may change; it only ever moves earlier (database guard).
     effective_until: Mapped[date | None] = mapped_column(Date)
-    __table_args__ = (UniqueConstraint("department_id", "sequence"),
+    __table_args__ = (ForeignKeyConstraint(["organisation_id", "department_id"],
+                                           ["departments.organisation_id", "departments.id"],
+                                           name="fk_publications_organisation_department"),
+                     ForeignKeyConstraint(["organisation_id", "workspace_id"],
+                                          ["workspaces.organisation_id", "workspaces.id"],
+                                          name="fk_publications_organisation_workspace"),
+                     Index("uq_publications_organisation_id_id", "organisation_id", "id", unique=True),
+                     UniqueConstraint("department_id", "sequence"),
                      Index("ix_publication_current_period", "department_id", "current", "starts_on", "ends_on"),
                      Index("uq_publications_department_id_id", "department_id", "id", unique=True))
 
@@ -2834,8 +2929,17 @@ class SelfApprovalPermission(InsertionOrdered, Record, DepartmentRecord, Base):
 class PublicationPerson(Base):
     """Who is on a publication: lets staff find their own rotas without reading every snapshot."""
     __tablename__ = "publication_people"
-    publication_id: Mapped[str] = mapped_column(ForeignKey("publications.id"), primary_key=True)
+    organisation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    publication_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     person_id: Mapped[str] = mapped_column(String(36), primary_key=True, index=True)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "publication_id"],
+                             ["publications.organisation_id", "publications.id"],
+                             name="fk_publication_people_organisation_publication"),
+        ForeignKeyConstraint(["organisation_id", "person_id"],
+                             ["people.organisation_id", "people.id"],
+                             name="fk_publication_people_organisation_person"),
+    )
 
 
 class PublicationRules(DepartmentRecord, Base):

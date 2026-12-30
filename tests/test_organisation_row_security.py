@@ -121,7 +121,7 @@ def denied(db, statement, values=None):
     """A write row security refuses outright: a new row outside the context's organisation."""
     with pytest.raises(DBAPIError) as error, db.begin_nested():
         db.execute(text(statement), values or {})
-    assert error.value.orig.sqlstate == "42501", error.value
+    assert error.value.orig.sqlstate in {"42501", "23503"}, error.value
 
 
 def changed(db, statement, values):

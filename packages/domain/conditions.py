@@ -1378,7 +1378,10 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             scope_a, scope_b = outrank_window or (a, b)
             result = set()
             for key, c, level in (*by_person.get(person_id, ()), *others):
-                if c.get('exclude_fixed_schedule'):
+                rule = c.get('definition', {}).get('rule') or {}
+                if (c.get('exclude_fixed_schedule') or
+                        (rule.get('kind') == 'block_quota' and
+                         rule.get('exclude_fixed_schedule'))):
                     if fixed_people is None:
                         from .recurrence import fixed_schedule_people
                         fixed_people = fixed_schedule_people(data)

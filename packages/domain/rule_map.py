@@ -793,7 +793,10 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 projected_views[key] = {**view, '_project_clinic_skills': project, '_line_index_cache': {}}
             view = projected_views[key]
         fixed_people = None
-        if copy.get('exclude_fixed_schedule'):
+        rule = copy.get('definition', {}).get('rule') or {}
+        if (copy.get('exclude_fixed_schedule') or
+                (rule.get('kind') == 'block_quota' and
+                 rule.get('exclude_fixed_schedule'))):
             from .recurrence import fixed_schedule_people
             fixed_people = fixed_schedule_people(data)
         out = {}
@@ -908,7 +911,6 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             window = dated(copy)
             held, view = person_masks(copy, pool)
             held = {pid: m & window for pid, m in held.items() if m & window}
-            rule = copy['definition']['rule']
             buffered = rule['kind'] == 'restriction' and rule.get('leave_buffer_days')
             if buffered:  # only the days within the buffer of each person's own leave
                 held = {pid: near for pid, m in held.items() if (near := m & near_leave(copy, view, pid))}

@@ -82,14 +82,15 @@ def test_rule_map_places_fixed_people_on_broader_line_only():
     fixed, other = data['people']
     data['shifts'][0]['series_snapshot'] = {
         'definition': {'usual_assignees_fixed': True, 'default_person_ids': [fixed]}}
-    who = {'conditions': [{'field': 'person_ids', 'values': [other]}]}
+    who = {'conditions': [{'field': 'person_ids', 'values': [fixed, other]}]}
     block = {'exclude_fixed_schedule': True, 'metric': 'scheduled_hours',
              'window_alignment': 'calendar_week', 'starts_on': '2027-06-15',
              'ends_on': '2027-06-22'}
-    line = lambda name, scope=None, settings=None: {
-        'id': uid(name), 'numbers': {'max': {'value': 16, 'level': 'mandatory'}},
-        **({'who': scope} if scope else {}),
-        **({'settings': settings} if settings else {})}
+    def line(name, scope=None, settings=None):
+        return {'id': uid(name),
+                'numbers': {'max': {'value': 16, 'level': 'mandatory'}},
+                **({'who': scope} if scope else {}),
+                **({'settings': settings} if settings else {})}
     data['policies'] = [{
         'id': uid('weekly-workload'), 'name': 'Synthetic weekly workload',
         'kind': 'catalogue', 'department_id': data['workspace']['department_id'],
@@ -97,14 +98,47 @@ def test_rule_map_places_fixed_people_on_broader_line_only():
         'starts_on': '2020-01-01', 'ends_on': None,
         'definition': PolicyDefinition.model_validate({'rule': {
             'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2,
-            'settings': {'block_quota': block},
-            'lines': [line('broad'), line('narrow', who, {'block_quota': {
-                'metric': 'scheduled_hours', 'window_alignment': 'calendar_week'}})]
+                'settings': {},
+                'lines': [line('broad', settings={'block_quota': {
+                              'metric': 'scheduled_hours',
+                              'window_alignment': 'calendar_week',
+                              'starts_on': '2027-06-15', 'ends_on': '2027-06-22'}}),
+                          line('narrow', who, {'block_quota': block})]
         }}).model_dump(mode='json')
     }]
     mapped = rule_map(data)
+    rule = next(item for item in mapped['rules']
+                if item['id'] == uid('weekly-workload'))
+    line_people = rule['line_people']
+    assert {span[2] for span in line_people[fixed]} == {0}
+    assert {span[2] for span in line_people[other]} == {1}
     marker = next(item for item in mapped['markers'] if item['kind'] == 'narrower_line')
     assert marker['people'] == [other]
+
+
+def test_rule_map_excludes_fixed_people_from_standalone_block_quota():
+    data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-15', 'people': 2,
+                     'duties': [(0, 'day')], 'cover': {'day': [0, None]},
+                     'rules': [], 'leave': [], 'placed': [[0, 0], [0, 1]]})
+    fixed, other = data['people']
+    data['shifts'][0]['series_snapshot'] = {
+        'definition': {'usual_assignees_fixed': True, 'default_person_ids': [fixed]}}
+    data['policies'] = [{
+        'id': uid('standalone-block-quota'), 'name': 'Synthetic standalone quota',
+        'kind': 'block_quota', 'department_id': data['workspace']['department_id'],
+        'status': 'active', 'active': True, 'revision': 1,
+        'starts_on': '2027-06-15', 'ends_on': '2027-06-22',
+        'definition': PolicyDefinition.model_validate({
+            'scope': {'person_ids': [fixed, other]},
+            'rule': {'kind': 'block_quota', 'starts_on': '2027-06-15',
+                     'ends_on': '2027-06-22',
+                     'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 16,
+                     'window_alignment': 'calendar_week',
+                     'exclude_fixed_schedule': True}
+        }).model_dump(mode='json')
+    }]
+    mapped = rule_map(data)
+    assert set(mapped['rules'][0]['people']) == {other}
 
 
 def test_fixed_session_units_ignore_presence_segments():

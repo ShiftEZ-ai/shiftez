@@ -571,6 +571,35 @@ def test_continue_creates_new_attempt_reuses_frozen_preparation_and_keeps_histor
     assert rejected['error']['code'] == 'RUN_SUPERSEDED'
 
 
+@pytest.mark.parametrize('requeue', [False, True], ids=['new_attempt', 'conflict_requeue'])
+def test_continue_refuses_new_attempt_or_requeue_when_organisation_heavy_queue_is_full(budget_h, requeue):
+    h = budget_h
+    workspace, job = start(h)
+    exhausted(h, job, {'model': 'private-checkpoint'} if requeue else None)
+    with transaction(h.app.state.engine, write=True) as db:
+        if requeue:
+            row = db.get(m.Job, job['id'])
+            row.result = {**row.result, 'status': 'requirements_conflict'}
+            row.input_snapshot = {**row.input_snapshot, 'generation_options': {
+                **row.input_snapshot['generation_options'], 'on_conflict': 'report'}}
+        settings = db.scalar(select(m.OrganisationSettings).where(
+            m.OrganisationSettings.organisation_id == h.seed['organisation_id']))
+        values = dict(settings.values) if settings else {}
+        values['worker_fair_share'] = {'heavy_queued_cap': 1, 'heavy_running_cap': 1, 'weight': 1}
+        if settings is None:
+            db.add(m.OrganisationSettings(organisation_id=h.seed['organisation_id'], values=values))
+        else:
+            settings.values = values
+        db.add(m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                     requested_by=h.seed['identities']['coordinator'], kind='generation',
+                     input_fingerprint='b' * 64, input_snapshot={}, status='queued'))
+    refused = h.command('coordinator', 'job.continue', {'minutes': 1, 'reason': 'Continue at a full queue'},
+                        job['id'], status=429)
+    assert refused['error']['code'] == 'HEAVY_QUEUE_CAP'
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Job, job['id']).status == 'succeeded'
+
+
 @pytest.mark.parametrize('change,code', [('inputs', None), ('compiler', 'STALE_SCHEDULER'),
                                       ('result_compiler', 'STALE_SCHEDULER'),
                                       ('semantic_defaults_department_only', None),

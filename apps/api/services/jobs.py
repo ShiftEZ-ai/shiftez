@@ -252,7 +252,9 @@ def _legacy_proposal_engine(db, actor, workspace):
 
 def create_job(db, actor, command, settings):
     value, workspace = _job_request(db, actor, command)
-    if is_heavy_kind(value.kind):
+    # The generation admission reader is intentionally read-only. The writer repeats this locked check below;
+    # skipping it during the capture avoids issuing SELECT FOR UPDATE in that read transaction.
+    if is_heavy_kind(value.kind) and '_generation_admission_capture' not in db.info:
         admission = heavy_queue_admission(db, workspace.department_id)
         require(admission['allowed'], 'HEAVY_QUEUE_CAP',
                 'This organisation has reached its heavy-job queue limit. Wait for a run to finish or ask an operator to raise the limit.',
@@ -772,6 +774,10 @@ def continue_generation(db, actor, command, settings):
             'STALE_INPUTS', 'Scheduling population roles changed; start a fresh run', 409)
     if '_generation_admission_capture' in db.info:
         return {}
+    admission = heavy_queue_admission(db, workspace.department_id)
+    require(admission['allowed'], 'HEAVY_QUEUE_CAP',
+            'This organisation has reached its heavy-job queue limit. Wait for a run to finish or ask an operator to raise the limit.',
+            429, {key: admission[key] for key in ('queued', 'queued_cap', 'running', 'running_cap')})
     snapshot['_generation_request'] = request
     if scope.get('_generation_authority_pending'):
         snapshot['_generation_authority_pending'] = True

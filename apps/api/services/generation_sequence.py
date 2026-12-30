@@ -18,6 +18,7 @@ from packages.domain.solver_control import SolverControl
 from . import generation_reconciliation as reconciliation, jobs
 from .common import scoped
 from .generation_resume import damaged_generation_result
+from .job_slots import heavy_queue_admission
 from .planning import chunks, draft
 from .workspace_access import require_edit, require_visible
 
@@ -108,6 +109,10 @@ def start(db, actor, command, settings):
     for earlier, later in zip(workspaces, workspaces[1:]):
         reconciliation.require_context_link(earlier, later, contexts.get(later.id, {}))
     payload = value.model_dump(mode='json', exclude={'reason'}, exclude_unset=True, exclude_none=True)
+    admission = heavy_queue_admission(db, actor.department_id)
+    require(admission['allowed'], 'HEAVY_QUEUE_CAP',
+            'This organisation has reached its heavy-job queue limit. Wait for a run to finish or ask an operator to raise the limit.',
+            429, {key: admission[key] for key in ('queued', 'queued_cap', 'running', 'running_cap')})
     if db.info.get('private_workspace_ids'):
         payload['private'] = True
     sequence = m.Job(department_id=actor.department_id, workspace_id=workspaces[0].id,

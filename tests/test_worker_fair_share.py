@@ -1,8 +1,10 @@
 """Deterministic tenant admission and weighted worker fairness tests."""
 from datetime import UTC, datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -85,3 +87,33 @@ def test_database_queue_cap_reports_a_safe_actionable_refusal(h):
 
     assert not admission['allowed']
     assert admission['queued'] == 1 and admission['queued_cap'] == 1
+
+
+@pytest.mark.postgres
+def test_concurrent_heavy_enqueue_allows_only_one_row_at_a_full_cap(pg):
+    engine = pg.app.state.engine
+    workspace = pg.workspace()
+    with transaction(engine, write=True) as db:
+        settings = db.scalar(select(m.OrganisationSettings).where(
+            m.OrganisationSettings.organisation_id == pg.seed['organisation_id']))
+        values = dict(settings.values) if settings else {}
+        values['worker_fair_share'] = {'heavy_queued_cap': 1, 'heavy_running_cap': 1, 'weight': 1}
+        if settings is None:
+            db.add(m.OrganisationSettings(organisation_id=pg.seed['organisation_id'], values=values))
+        else:
+            settings.values = values
+
+    def enqueue(index):
+        with Session(engine) as db, db.begin():
+            admission = heavy_queue_admission(db, pg.seed['department_id'])
+            if not admission['allowed']:
+                return False
+            db.add(m.Job(department_id=pg.seed['department_id'], workspace_id=workspace['id'],
+                         requested_by=pg.seed['identities']['coordinator'], kind='generation',
+                         input_fingerprint=f'{index:064d}', input_snapshot={}, status='queued'))
+            db.flush()
+            return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(enqueue, range(2)))
+    assert sorted(results) == [False, True]

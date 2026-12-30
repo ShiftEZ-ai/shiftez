@@ -90,12 +90,13 @@ def test_new_collections_are_tenant_scoped_and_revision_bound(h):
 
     stale = h.command("admin", "bulk.apply", {"item_kind": "planning_group.update", "items": [{
         "target_id": planning_group["group_id"], "expected_revision": planning_group["revision"],
-        "payload": {"definition": updated}}], "reason": reason}, status=409)
+        "payload": {"definition": {**updated, "name": "Stale overwrite"}}}], "reason": reason}, status=409)
     assert stale["error"]["code"] == "STALE_REVISION"
     with transaction(h.app.state.engine) as db:
         latest = db.scalar(select(m.PlanningGroupVersion).where(
             m.PlanningGroupVersion.group_id == planning_group["group_id"]).order_by(m.PlanningGroupVersion.revision.desc()))
-        assert latest.definition["name"] == "Bulk parity group"
+        assert latest.definition["name"] == restored.definition["name"]
+        assert latest.revision == restored.revision
 
 
 def test_bulk_closures_and_planning_groups_reject_cross_department_targets(h):
@@ -121,22 +122,25 @@ def test_bulk_closures_and_planning_groups_reject_cross_department_targets(h):
         assert resolved.json()["count"] == 0
     with transaction(h.app.state.engine) as db:
         closure_revision = db.get(m.LocationClosure, foreign_closure["id"]).revision
+        group_revision = db.scalar(select(m.PlanningGroupVersion).where(
+            m.PlanningGroupVersion.group_id == foreign_group["group_id"]).order_by(m.PlanningGroupVersion.revision.desc())).revision
     refused = h.command("coordinator", "bulk.apply", {"item_kind": "closure.update", "items": [{
         "target_id": foreign_closure["id"], "expected_revision": closure_revision,
         "payload": {"location_id": other_location["id"], "start": foreign_closure["start"],
                     "end": foreign_closure["end"], "reason": "Cross-department write"}}],
-        "reason": "Cross-department write"}, status=403)
-    assert refused["error"]["code"] == "FORBIDDEN"
-    refused = h.command("coordinator", "bulk.apply", {"item_kind": "planning_group.update", "items": [{
+        "reason": "Cross-department write"}, status=404)
+    assert refused["error"]["code"] == "NOT_FOUND"
+    refused = h.command("admin", "bulk.apply", {"item_kind": "planning_group.update", "items": [{
         "target_id": foreign_group["group_id"], "expected_revision": foreign_group["revision"],
         "payload": {"definition": {**foreign_group["definition"], "name": "Cross-department write"}}}],
-        "reason": "Cross-department write"}, status=403)
-    assert refused["error"]["code"] == "FORBIDDEN"
+        "reason": "Cross-department write"}, status=404)
+    assert refused["error"]["code"] == "NOT_FOUND"
     with transaction(h.app.state.engine) as db:
         assert db.get(m.LocationClosure, foreign_closure["id"]).revision == closure_revision
         latest = db.scalar(select(m.PlanningGroupVersion).where(
             m.PlanningGroupVersion.group_id == foreign_group["group_id"]).order_by(m.PlanningGroupVersion.revision.desc()))
         assert latest.definition["name"] == "Foreign department group"
+        assert latest.revision == group_revision
 
 
 def test_bulk_tag_parent_traversal_and_policy_tag_undo(h):

@@ -22,6 +22,7 @@ from sqlalchemy.sql.visitors import replacement_traverse
 
 from packages.contracts import schemas as s
 from packages.domain import rule_catalogue_migration as migration
+from packages.domain.rule_lines import with_blocks
 from packages.domain.rule_serialization import stored_definition
 from packages.domain.input_manifest import digest
 from apps.api import models as m
@@ -1482,41 +1483,6 @@ def _line_replaces(row, would, *, by_number=None, today=None):
 def _gives_way(line_overlaps):
     """How many lines give way to a more specific one."""
     return sum(any(o["winner"] not in (line, None) for o in items) for line, items in line_overlaps.items())
-
-
-def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None, *, block_starts=None):
-    """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates. `block_start`:
-    where a line counted over one block begins, when that is not `start`."""
-    from datetime import date, timedelta
-    from packages.contracts.rule_catalogue import catalogue_entry
-    from packages.domain.rule_lines import BLOCK_YEAR, _settings, undated_quota
-    rule, out = {"id": catalogue_id, "settings": settings or {}, "catalogue_version": catalogue_version}, []
-    for n, line in enumerate(lines or []):
-        try:
-            own_block_start = block_starts[n] if block_starts is not None else block_start
-            if catalogue_version == 2 and line.get("measure") is not None:
-                # A typed Workload line (measure × period) is read as the settings it stands for, as validation reads it.
-                line = s.RuleLine.model_validate(line).model_dump(mode="json", exclude_unset=True)
-            block = _settings(rule, line).get('block_quota', {})
-            if block.get('repeat') and not (line.get('starts_on') or block.get('starts_on')):
-                line = {**line, 'starts_on': str(start), 'ends_on': line.get('ends_on')}
-            if undated_quota(rule, line):
-                first = line.get("starts_on") or str(start)
-                defaults = catalogue_entry(catalogue_id, catalogue_version)['default_settings'].get('block_quota', {})
-                block = {**defaults, **_settings(rule, line).get('block_quota', {})}
-                alignment = block.get('window_alignment', 'rolling')
-                repeating = alignment in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
-                if repeating and 'repeat' not in block:
-                    own = {**defaults, **(line.get('settings') or {}).get('block_quota', {}), 'repeat': True}
-                    line = {**line, 'starts_on': first, 'ends_on': line.get('ends_on'),
-                            'settings': {**(line.get('settings') or {}), 'block_quota': own}}
-                elif not repeating:
-                    first = line.get("starts_on") or str(own_block_start or start)
-                    line = {**line, "starts_on": first, "ends_on": line.get("ends_on") or (date.fromisoformat(str(first)) + timedelta(days=BLOCK_YEAR)).isoformat()}
-        except (KeyError, TypeError, ValueError, AttributeError):
-            pass
-        out.append(line)
-    return out
 
 
 def _diff(old, new):

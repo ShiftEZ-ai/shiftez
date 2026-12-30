@@ -2991,7 +2991,7 @@ def source_lines(policy):
 @lru_cache(maxsize=64)
 def _sources(text):
     policy = json.loads(text)
-    return _source_lines(policy)
+    return _source_lines(_with_block_dates(policy))
 
 
 def _source_lines(policy):
@@ -3041,6 +3041,9 @@ def _expand(policy, outrank=True, stored_goal=True):
     rule = d['rule']
     if not rule.get('on', True):
         return []
+    policy = _with_block_dates(policy)
+    d = policy['definition']
+    rule = d['rule']
     entry = _entry(rule)
     lines = rule.get('lines') or []
     sources = _source_lines(policy)
@@ -3793,6 +3796,61 @@ def _quota_block(rule, line):
 
 def _repeats(block):
     return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
+
+
+def _line_with_block(rule, line, start, own_block_start):
+    """Apply `with_blocks` to one line; return `line` unchanged when malformed so validation reports it."""
+    from datetime import date, timedelta
+
+    try:
+        if rule.get('catalogue_version', 1) == 2 and line.get('measure') is not None:
+            # A typed Workload line (measure × period) is read as the settings it stands for, as validation reads it.
+            line = RuleLine.model_validate(line).model_dump(mode='json', exclude_unset=True)
+        block = _settings(rule, line).get('block_quota', {})
+        if block.get('repeat') and not (line.get('starts_on') or block.get('starts_on')) and start is not None:
+            line = {**line, 'starts_on': str(start), 'ends_on': line.get('ends_on')}
+        if undated_quota(rule, line):
+            first = line.get('starts_on') or (str(start) if start is not None else None)
+            defaults = _entry(rule)['default_settings'].get('block_quota', {})
+            block = {**defaults, **_settings(rule, line).get('block_quota', {})}
+            repeating = _repeats(block)
+            if repeating and 'repeat' not in block and first is not None:
+                own = {**defaults, **(line.get('settings') or {}).get('block_quota', {}), 'repeat': True}
+                line = {**line, 'starts_on': first, 'ends_on': line.get('ends_on'),
+                        'settings': {**(line.get('settings') or {}), 'block_quota': own}}
+            elif not repeating:
+                origin = own_block_start or start
+                first = line.get('starts_on') or (str(origin) if origin is not None else None)
+                if first is not None:
+                    end = line.get('ends_on') or (date.fromisoformat(str(first)) + timedelta(days=BLOCK_YEAR)).isoformat()
+                    line = {**line, 'starts_on': first, 'ends_on': end}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return line
+    return line
+
+
+def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None, *, block_starts=None):
+    """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates. `block_start`:
+    where a line counted over one block begins, when that is not `start`."""
+    rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': catalogue_version}
+    return [_line_with_block(rule, line, start, block_starts[n] if block_starts is not None else block_start)
+            for n, line in enumerate(lines or [])]
+
+
+def _with_block_dates(policy):
+    """Fill missing counting-block dates from the rule's start without mutating stored rows."""
+    start = policy.get('starts_on')
+    if not start or policy.get('ends_on'):
+        return policy
+    d = policy['definition']
+    rule = d['rule']
+    lines = rule.get('lines')
+    if not isinstance(lines, list) or not lines:
+        return policy
+    dated = with_blocks(rule['id'], rule.get('settings'), lines, start, rule.get('catalogue_version', 1))
+    if dated == lines:
+        return policy
+    return {**policy, 'definition': {**d, 'rule': {**rule, 'lines': dated}}}
 
 
 def one_block(rule, line):

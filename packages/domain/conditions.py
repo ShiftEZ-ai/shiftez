@@ -1330,21 +1330,22 @@ def _val():
     return _VAL_MOD
 
 
-NOTHING, LINES, PERSON = range(3)  # what a quota reads at a duty's start besides placement; the rest holds for the whole duty
+NOTHING, LINES, HELD, PERSON = 0, 1, 2, 3  # what a quota reads at a duty's start besides placement; PERSON = LINES | HELD
 
 
 def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, role_bindings=None,
                duty_bounds=None):
     """Values throughout [a, b). A quota names the duty's start (`rotation_at`), at which the person's placement is always read.
-    `at_start`: what else is read there. LINES: which narrower line has the duty, with the strength it has then. PERSON: the
-    person's ranks, groups and skills too. NOTHING: a day of a share, which must hold for the whole duty."""
+    `at_start`: what else is read there. LINES: which narrower line has the duty, with the strength it has then. HELD: the
+    person's ranks, groups and skills at `rotation_at` while replacement guards (`OUTRANKED`/`OVERRIDDEN`/`OWN_LINE`) are
+    checked on `[a, b)`. PERSON (`LINES | HELD`): both. NOTHING: a day of a share, which must hold for the whole duty."""
     v = _val()
     ancestor_ids, capabilities_for, categories_for, person_rows, valid_dates = (
         v.ancestor_ids, v.capabilities_for, v.categories_for, v.person_rows, v.valid_dates)
     zone = data['organisation']['timezone']
     start_a, start_b = (rotation_at, rotation_at + timedelta(microseconds=1)) if rotation_at is not None else (a, b)
-    held_a, held_b = (start_a, start_b) if at_start >= PERSON else (a, b)
-    line_a, line_b = (start_a, start_b) if at_start >= LINES else (a, b)
+    held_a, held_b = (start_a, start_b) if at_start & HELD else (a, b)
+    line_a, line_b = (start_a, start_b) if at_start & LINES else (a, b)
 
     def date_sets(set_ids=None, entry_names=None):
         if shift is None:
@@ -1427,13 +1428,14 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             outrank_window = shift.get('_outrank_window') if shift is not None else None
             date_a, date_b = outrank_window or (line_a, line_b)
             scope_a, scope_b = outrank_window or (a, b)
+            line_start = bool(at_start & LINES)
             return {key for key, c, level in (*by_person.get(person_id, ()), *others)
                     if valid_dates(c, date_a, date_b, zone)
                     and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, scope_a, scope_b,
                                                  rotation_at=None if outrank_window else rotation_at,
-                                                 at_start=NOTHING if outrank_window else PERSON if at_start else NOTHING,
+                                                 at_start=NOTHING if outrank_window else PERSON if line_start else NOTHING,
                                                  duty_bounds=None if outrank_window else duty_bounds)
-                    and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if at_start else None)
+                    and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if line_start else None)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
             return {value for value in values if _inherited_level(

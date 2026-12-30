@@ -63,18 +63,20 @@ def test_companion_cover_preview_changes_one_line_and_persists_siblings_unchange
     conditional = line(numbers={'min': {'value': 1, 'level': 'mandatory'}},
                        where={'conditions': [{'field': 'service_ids', 'values': [s1, s2]}]},
                        settings={'minimum_cover': {'when_person_ids': [alice]}})
-    current = v2_rule(h, 'companion_cover', [broad, conditional])
+    settings = {'minimum_cover': {'when_person_ids': [alice]}}
+    current = v2_rule(h, 'companion_cover', [broad, conditional], settings=settings)
     before = deepcopy(current['definition']['rule']['lines'])
     narrowed = [before[0], {**before[1], 'where': {'conditions': [{'field': 'service_ids', 'values': [s1]}]}}]
 
     response = h.client('coordinator').post('/api/rules/catalogue/companion_cover/check',
-                                            json={'catalogue_version': 2, 'lines': narrowed})
+                                            json={'catalogue_version': 2, 'lines': narrowed, 'settings': settings})
     assert response.status_code == 200, response.text
     found = response.json()['leavers']
     assert found['complete']
     assert [(row['line_id'], row['person_ids']) for row in found['leave']] == [(before[1]['id'], [alice])]
 
-    proposed = propose(h, 'companion_cover', narrowed, revision=current['revision'], policy_id=current['id'], catalogue_version=2)
+    proposed = propose(h, 'companion_cover', narrowed, revision=current['revision'], policy_id=current['id'], catalogue_version=2,
+                       settings=settings)
     saved = approve(h, proposed['record'])
     after = saved['definition']['rule']['lines']
     assert after[0] == before[0]

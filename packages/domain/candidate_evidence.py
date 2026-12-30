@@ -3,12 +3,12 @@
 from copy import deepcopy
 from collections import Counter, defaultdict
 from datetime import date, timedelta
-import hashlib
-import json
+import math
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
-from .validation import (_effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
+from .validation import (_effective_type_definition_view, _qualification_key,
+                          qualification_failures, qualified, within_dates, blocking_restrictions,
                           capabilities_for, is_trainee, person_rows, is_open_extra_cover,
                           coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                           finding_observations, rule_coverage_people)
@@ -183,10 +183,29 @@ def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
     if not series_placement_allowed(data, shift, person_id):
         return False
+    a, b = aware(shift['start']), aware(shift['end'])
+    if candidate_evidence is not _CANDIDATE_EVIDENCE_IMPL:
+        definition = _effective_type_definition_view(data, shift)
+        return (qualified(data, person_id, shift, definition, a, b)
+                and candidate_evidence(data, person_id, shift)['eligible_and_available'])
+    evidence_cache = (data.get('_candidate_evidence_cache')
+                      if '_candidate_evidence_policy_source' in data else None)
+    if evidence_cache is not None:
+        policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
+        cache_key = (id(policy_source), shift['id'], person_id, a, b)
+        known = evidence_cache.get(cache_key)
+        if known is not None and known[0] is policy_source:
+            return bool(known[1]['eligible_and_available'])
     definition = _effective_type_definition_view(data, shift)
-    return (qualified(data, person_id, shift, definition,
-                      aware(shift['start']), aware(shift['end']))
-            and candidate_evidence(data, person_id, shift)['eligible_and_available'])
+    if not qualified(data, person_id, shift, definition, a, b):
+        return False
+    if definition.get('extra_cover', False):
+        from .generation import allocation_overtime_allowed
+        if not allocation_overtime_allowed(data, shift, person_id):
+            return False
+    if _absence_exclusions(data, person_id, a, b):
+        return False
+    return next(blocking_restrictions(data, person_id, shift, a, b), None) is None
 
 
 def _absence_exclusions(data, person_id, a, b):
@@ -270,8 +289,42 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     return result
 
 
-def _detail_hash(value: dict) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+_CANDIDATE_EVIDENCE_IMPL = candidate_evidence
+
+
+_MEASURE_DETAIL_KEYS = frozenset({
+    'amount', 'actual', 'expected', 'low', 'high', 'required', 'available',
+    'available_upper_bound', 'required_hours', 'actual_hours', 'maximum',
+    'scheduled', 'capacity', 'scheduled_sessions', 'trainees', 'qualified_supervisors',
+})
+
+
+def _freeze_identity(value):
+    """Fast hashable normalization equivalent to snapshot_hash for finding detail keys."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return tuple((k, _freeze_identity(v)) for k, v in sorted(value.items()))
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_identity(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted((_freeze_identity(item) for item in value), key=repr))
+    return repr(value)
+
+
+def _has_missing_measure(finding):
+    if finding.get('proven') is False or finding.get('implementation_error'):
+        return True
+    detail = finding.get('detail')
+    if not isinstance(detail, dict):
+        return False
+    if any(detail[k] is None or (type(detail[k]) is float and not math.isfinite(detail[k]))
+           for k in _MEASURE_DETAIL_KEYS if k in detail):
+        return True
+    if finding.get('code') == 'BALANCE_PAIR' and 'partners' in detail:
+        return any(p.get(k) is None or (type(p.get(k)) is float and not math.isfinite(p.get(k)))
+                   for p in detail['partners'] for k in ('expected', 'actual'))
+    return False
 
 
 def quota_balance_finding(finding):
@@ -335,7 +388,7 @@ def candidate_finding_key(finding):
     shift_id = None if cited else finding.get('shift_id')
     return (finding.get('code'), finding.get('rule_id'), shift_id, finding.get('person_id'),
             finding.get('start'), finding.get('end'), detail.get('line'), detail.get('slot'),
-            counting_key(detail), _detail_hash(detail_identity))
+            counting_key(detail), _freeze_identity(detail_identity))
 
 
 def new_candidate_findings(before, after):
@@ -344,6 +397,18 @@ def new_candidate_findings(before, after):
     from .generation import COVERAGE_CODES
     before_rows = list(finding_observations(before))
     after_rows = list(finding_observations(after))
+    if not after_rows:
+        return []
+    key_memo = {}
+
+    def fkey(row):
+        rid = id(row)
+        cached = key_memo.get(rid)
+        if cached is None:
+            cached = candidate_finding_key(row)
+            key_memo[rid] = cached
+        return cached
+
     coverage = lambda row: row.get('code') in COVERAGE_CODES and row.get('severity') == 'error'
 
     def compared_together(row):
@@ -360,17 +425,24 @@ def new_candidate_findings(before, after):
                                         if key not in {'trainees', 'qualified_supervisors'}}}
             yield row
 
-    originals = {candidate_finding_key(row): row for row in after_rows if coverage(row)}
+    originals = {fkey(row): row for row in after_rows if coverage(row)}
     shared_after = list(shared_rows(after_rows))
-    # These comparisons keep the session ID even when attendance splits an interval.
-    shared_sessions = {row.get('shift_id') for row in shared_after}
-    # Coverage intervals may split or merge when a leave boundary disappears. Compare their measures over the
-    # complete constraint span so a partial improvement is not mistaken for a new safety problem.
-    shared = compare_findings(
-        {'findings': list(shared_rows(row for row in before_rows if row.get('shift_id') in shared_sessions)),
-         '_plain_findings': True},
-        {'findings': shared_after, '_plain_findings': True},
-        severities=('error', 'warning'), protect_intervals=True)['new_or_worse_findings']
+    if shared_after:
+        # These comparisons keep the session ID even when attendance splits an interval.
+        shared_sessions = {row.get('shift_id') for row in shared_after}
+        shared_before = list(shared_rows(row for row in before_rows if row.get('shift_id') in shared_sessions))
+        if (len(shared_after) == len(shared_before)
+                and all(a == b and not _has_missing_measure(a) for a, b in zip(shared_after, shared_before))):
+            shared = []
+        else:
+            # Coverage intervals may split or merge when a leave boundary disappears. Compare their measures over the
+            # complete constraint span so a partial improvement is not mistaken for a new safety problem.
+            shared = compare_findings(
+                {'findings': shared_before, '_plain_findings': True},
+                {'findings': shared_after, '_plain_findings': True},
+                severities=('error', 'warning'), protect_intervals=True)['new_or_worse_findings']
+    else:
+        shared = []
     remaining = {}
     measured_remaining = defaultdict(list)
     subjects = {(row['code'], row.get('person_id')) for row in after_rows}
@@ -379,7 +451,7 @@ def new_candidate_findings(before, after):
         if ((row['code'], row.get('person_id')) not in subjects or compared_together(row)
                 or severity not in {'error', 'warning'}):
             continue
-        key = candidate_finding_key(row), severity
+        key = fkey(row), severity
         if quota_finding(row):
             measured_remaining[key].append(row)
         else:
@@ -401,6 +473,14 @@ def new_candidate_findings(before, after):
             observations.sort(key=deficit)
 
     def worsens(old, finding, key):
+        if (old is finding or (
+                old.get('code') == finding.get('code')
+                and old.get('severity') == finding.get('severity')
+                and old.get('rule_id') == finding.get('rule_id')
+                and old.get('start') == finding.get('start')
+                and old.get('end') == finding.get('end')
+                and old.get('detail') == finding.get('detail'))) and not _has_missing_measure(finding):
+            return False
         return compare_findings(
             {'findings': [{**old, 'shift_id': key[0][2]}]},
             {'findings': [{**finding, 'shift_id': key[0][2]}]},
@@ -412,7 +492,7 @@ def new_candidate_findings(before, after):
             continue
         if compared_together(finding):
             continue
-        key = (candidate_finding_key(finding), finding.get('severity'))
+        key = (fkey(finding), finding.get('severity'))
         if quota_finding(finding):
             matches = measured_remaining.get(key, [])
             match = next((i for i, previous in enumerate(matches) if not worsens(previous, finding, key)), None)

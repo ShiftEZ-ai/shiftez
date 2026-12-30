@@ -962,7 +962,10 @@ def _verified_baseline(db, workspace):
     preparation = db.info.get('_planning_preparation') or {}
     row_key = (workspace.id, None if preparation.get('kind') == 'shift.update' else workspace.revision)
     baseline = rows.get(row_key)
-    if row_key not in rows or (baseline is not None and object_session(baseline) is not db):
+    if (row_key not in rows
+            or (baseline is not None
+                and (object_session(baseline) is not db
+                     or 'canonical_payload' in inspect(baseline).unloaded))):
         dept = db.get(m.Department, workspace.department_id)
         org_id = dept.organisation_id if dept is not None else None
         baseline = rows[row_key] = latest_for_verified(db, workspace.id, org_id)
@@ -2898,6 +2901,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         and lead_balance is None
         and not rule_map_bindings
         and _event_now is None
+        and not published_qualifications
+        and published_lists is None
         and workspace.status == 'draft'
         and workspace.archived_at is None
         and not workspace.base_publication_id
@@ -3256,9 +3261,10 @@ def clear_preview_edit_base_cache():
 
 
 def _in_write_transaction(db) -> bool:
-    if db.new or db.dirty or db.deleted:
+    if getattr(db, 'new', None) or getattr(db, 'dirty', None) or getattr(db, 'deleted', None):
         return True
-    if db.info.get('_snapshot_input_revisions'):
+    info = getattr(db, 'info', None)
+    if info and info.get('_snapshot_input_revisions'):
         return True
     if getattr(db, 'in_nested_transaction', None) and db.in_nested_transaction():
         return True

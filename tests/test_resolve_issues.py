@@ -628,3 +628,145 @@ def test_replacement_apply_reports_resolved_keys_for_the_seven_issue_browser_fix
                        workspace['id'], result['workspace']['revision'])
     assert set(keys) <= {issue_key(f) for f in undone['issues']['added']}
     assert {issue_key(f) for f in issues(h, undone['workspace'])} == before
+
+
+def test_replace_preview_warm_plan_cache_sql_budget_and_invalidation(h):
+    """Warm replace-preview hits currency-keyed PLANS with low SQL and invalidates on availability/rota edits."""
+    from sqlalchemy import event as sa_event
+    from apps.api.services import issues as issues_svc, staffing
+
+    w = leave_rota(h)
+    keys = [issue_key(f) for f in issues(h, w, 'UNAVAILABLE')]
+    assert len(keys) == 2
+
+    def timed_preview():
+        sqls = []
+        def rec(conn, cursor, stmt, params, ctx, executemany):
+            sqls.append(' '.join(stmt.split()))
+        sa_event.listen(h.app.state.engine, 'before_cursor_execute', rec)
+        try:
+            res = preview(h, w, keys)
+        finally:
+            sa_event.remove(h.app.state.engine, 'before_cursor_execute', rec)
+        return res, sqls
+
+    issues_svc.PLANS.clear()
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_res, cold_sqls = timed_preview()
+    warm_res, warm_sqls = timed_preview()
+    assert warm_res == cold_res
+    assert len(warm_sqls) <= 14, (len(warm_sqls), warm_sqls)
+    assert len(warm_sqls) < len(cold_sqls)
+
+    # Recording leave on the chosen replacement must invalidate the warm plan immediately.
+    chosen_id = cold_res['plan'][0]['replacement_id']
+    assert chosen_id is not None
+    h.command('coordinator', 'availability.record', {'person_id': chosen_id, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00',
+        'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Cache invalidation test'}, hydrate_validation=False)
+    after_leave = preview(h, w, keys)
+    assert after_leave['plan'][0]['replacement_id'] != chosen_id
+    assert after_leave['plan_hash'] != cold_res['plan_hash']
+
+
+def test_plan_replacements_isolates_distinct_engines_and_pools(h, tmp_path, monkeypatch):
+    """Both normal and fast PLANS entries must be isolated by engine/pool identity and pruned on disposal."""
+    import gc
+    import shutil
+    from apps.api import models as m
+    from apps.api.auth import Actor
+    from apps.api.db import make_engine, transaction
+    from apps.api.services import issues as issues_svc, staffing
+
+    w = leave_rota(h)
+    keys = [issue_key(f) for f in issues(h, w, 'UNAVAILABLE')]
+    assert len(keys) == 2
+
+    actor = Actor(
+        identity_id=h.seed['identities']['coordinator'],
+        organisation_id=h.seed['organisation_id'],
+        department_id=h.seed['department_id'],
+        roles={'coordinator'},
+        display_name='Coordinator',
+        person_id=None,
+        session_id='test-plan-engine-isolation',
+    )
+
+    # Clone the live SQLite DB into a second file so both engines hold identical IDs and fingerprints.
+    src_path = h.app.state.engine.url.database
+    dst_path = tmp_path / 'cloned_second.db'
+    h.app.state.engine.dispose()
+    shutil.copy2(src_path, dst_path)
+    engine_a = h.app.state.engine
+    engine_b = make_engine(f'sqlite:///{dst_path}')
+
+    calls = [0]
+    real_best = issues_svc.best_replacements
+
+    def counted_best(*args, **kwargs):
+        calls[0] += 1
+        return real_best(*args, **kwargs)
+
+    monkeypatch.setattr(issues_svc, 'best_replacements', counted_best)
+    try:
+        # 1. Fast-entry fallback isolation across engines with identical inputs hash.
+        issues_svc.PLANS.clear()
+        staffing._STAFFING_INDEX_CACHE.clear()
+        with transaction(engine_a) as db:
+            ws_a = db.get(m.Workspace, w['id'])
+            plan_a, _ = issues_svc.plan_replacements(db, actor, ws_a, keys, read_only_preview=True)
+        assert calls[0] == 1 and len(issues_svc.PLANS) == 1
+        fast_key_a = next(iter(issues_svc.PLANS))
+        assert fast_key_a[0] == 'fast'
+        orig_name = plan_a[0]['replacement_name']
+        issues_svc.PLANS[fast_key_a][0][0]['replacement_name'] = 'ENGINE_A_FAST_SENTINEL'
+
+        # Same-engine Apply (`read_only_preview=False`) still reuses engine A's fast entry.
+        with transaction(engine_a, write=True) as db:
+            ws_a = db.get(m.Workspace, w['id'])
+            reused_a, _ = issues_svc.plan_replacements(db, actor, ws_a, keys, read_only_preview=False)
+        assert calls[0] == 1
+        assert reused_a[0]['replacement_name'] == 'ENGINE_A_FAST_SENTINEL'
+
+        # Engine B with identical IDs & fingerprint must NOT reuse engine A's fast entry.
+        with transaction(engine_b, write=True) as db:
+            ws_b = db.get(m.Workspace, w['id'])
+            fresh_b, _ = issues_svc.plan_replacements(db, actor, ws_b, keys, read_only_preview=False)
+        assert calls[0] == 2
+        assert fresh_b[0]['replacement_name'] == orig_name
+
+        # 2. Normal `('plan', ...)` entry isolation across engines with identical inputs hash.
+        issues_svc.PLANS.clear()
+        calls[0] = 0
+        with transaction(engine_a, write=True) as db:
+            ws_a = db.get(m.Workspace, w['id'])
+            issues_svc.plan_replacements(db, actor, ws_a, keys, read_only_preview=False)
+        assert calls[0] == 1 and len(issues_svc.PLANS) == 1
+        plan_key_a = next(iter(issues_svc.PLANS))
+        assert plan_key_a[0] == 'plan'
+        issues_svc.PLANS[plan_key_a][0]['replacement_name'] = 'ENGINE_A_NORMAL_SENTINEL'
+
+        with transaction(engine_a, write=True) as db:
+            ws_a = db.get(m.Workspace, w['id'])
+            hit_a, _ = issues_svc.plan_replacements(db, actor, ws_a, keys, read_only_preview=False)
+        assert calls[0] == 1 and hit_a[0]['replacement_name'] == 'ENGINE_A_NORMAL_SENTINEL'
+
+        with transaction(engine_b, write=True) as db:
+            ws_b = db.get(m.Workspace, w['id'])
+            miss_b, _ = issues_svc.plan_replacements(db, actor, ws_b, keys, read_only_preview=False)
+        assert calls[0] == 2 and miss_b[0]['replacement_name'] == orig_name
+
+        # 3. Engine disposal invalidates pool weakref and prunes dead entries on next write.
+        old_b_keys = [k for k in issues_svc.PLANS if k != plan_key_a]
+        assert len(old_b_keys) == 1
+        engine_b.dispose()
+        gc.collect()
+        assert issues_svc._plan_key_dead(old_b_keys[0])
+        with transaction(engine_b, write=True) as db:
+            ws_b = db.get(m.Workspace, w['id'])
+            after_dispose, _ = issues_svc.plan_replacements(db, actor, ws_b, keys, read_only_preview=False)
+        assert calls[0] == 3 and after_dispose[0]['replacement_name'] == orig_name
+        assert old_b_keys[0] not in issues_svc.PLANS
+    finally:
+        engine_b.dispose()
+        issues_svc.PLANS.clear()

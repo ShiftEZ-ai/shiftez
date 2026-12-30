@@ -74,7 +74,7 @@ function listen(){
 /** One shell-level strip for support access and organisation state. Re-rendering replaces the same logical strip. */
 export function globalStatusStrip(me:Me,timezone:string,onLeave:()=>void):HTMLElement{
   account=me;zone=timezone||'UTC';leave=onLeave;listen();
-  strip=el('div',{class:'support-bar global-status-strip',role:'region','aria-label':'Organisation status',hidden:true});
+  strip=el('div',{class:'support-bar global-status-strip',role:'region','aria-label':me.support?'Support access':'Organisation status',hidden:true});
   draw();
   return strip;
 }

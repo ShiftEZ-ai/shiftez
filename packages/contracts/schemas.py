@@ -3403,6 +3403,62 @@ def validate_attributes(definition: TypeDefinition, values: dict) -> dict:
     return values
 
 
+class RoleEquivalenceSource(Schema):
+    """Person-side evidence that may satisfy a target rank on a scoped session."""
+    category_ids: list[ID] = Field(default_factory=list, max_length=100)
+    tags: list[Tag] = Field(default_factory=list, max_length=30)
+    capability_ids: list[ID] = Field(default_factory=list, max_length=100)
+    conditions: Conditions | None = None
+
+    @model_validator(mode='after')
+    def explicit_matcher(self):
+        if not (self.category_ids or self.tags
+                or self.capability_ids or self.conditions):
+            raise ValueError('Choose a source rank, tag, capability or condition')
+        if len(self.category_ids) != len(set(self.category_ids)):
+            raise ValueError('Select each source rank once')
+        if len(self.capability_ids) != len(set(self.capability_ids)):
+            raise ValueError('Select each source capability once')
+        if len({tag.lower() for tag in self.tags}) != len(self.tags):
+            raise ValueError('Select each source tag once')
+        if self.conditions is not None:
+            only_fields(self.conditions, LEAD_FIELDS, 'Role equivalence source')
+        return self
+
+
+class RoleEquivalencePolicy(Schema):
+    """Versioned, dated and service-scoped evidence that satisfies one target rank."""
+    schema_version: Literal[1] = 1
+    source_evidence: RoleEquivalenceSource
+    target_rank_id: ID
+    service_ids: list[ID] = Field(min_length=1, max_length=32)
+    duty_type_ids: list[ID] = Field(default_factory=list, max_length=100)
+    location_ids: list[ID] = Field(default_factory=list, max_length=100)
+    starts_on: date
+    ends_on: date | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def accept_source_alias(cls, value):
+        if (isinstance(value, dict) and 'source' in value
+                and 'source_evidence' not in value):
+            return {key: item for key, item in value.items() if key != 'source'} | {
+                'source_evidence': value['source']}
+        return value
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        for name in ('service_ids', 'duty_type_ids', 'location_ids'):
+            values = getattr(self, name)
+            if len(values) != len(set(values)):
+                label = name.removesuffix('_ids').replace('_', ' ')
+                raise ValueError(f'Select each {label} once')
+        if self.ends_on is not None and self.ends_on <= self.starts_on:
+            raise ValueError(
+                'The equivalence effective interval must end after it starts')
+        return self
+
+
 class Scope(Schema):
     rotation_type_id: ID | None = None
     person_id: ID | None = None
@@ -3980,8 +4036,9 @@ class MaximumParticipants(Schema):
 
 SupervisionMode = Literal['allowed_ranks', 'capacity']
 SpreadHolder = Literal['supervisors']
-SpreadPeriod = Literal['session', 'calendar_week']
-SpreadMode = Literal['levelled', 'maximum_gap']
+SpreadPeriod = Literal['session', 'calendar_week', 'week', 'rota']
+SpreadMode = Literal['levelled', 'maximum_gap', 'round_robin']
+SpreadTieBreaker = Literal['person_id', 'display_name', 'short_code']
 LEVELLED_GAP = 1
 
 
@@ -4016,11 +4073,18 @@ class SpreadEvenly(Schema):
     within: SpreadPeriod = 'session'
     mode: SpreadMode = 'levelled'
     maximum_gap: int = Field(default=LEVELLED_GAP, ge=0, le=100, strict=True)
+    supervisor_conditions: Conditions | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(LEAD_FIELDS)})
+    tie_breaker: SpreadTieBreaker = Field(default='person_id', exclude_if=lambda value: value == 'person_id')  # noqa: E501
 
     @model_validator(mode='after')
     def supported_scope(self):
         if self.mode == 'levelled' and self.maximum_gap > LEVELLED_GAP:
-            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')
+            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')  # noqa: E501
+        if self.mode == 'round_robin' and self.maximum_gap != LEVELLED_GAP:
+            raise ValueError('Round-robin spread uses a maximum gap of 1')
+        only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
         return self
 
 
@@ -4877,9 +4941,9 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
+LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],  # noqa: E501
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
-                 'spread_evenly': ['holder', 'within', 'mode'],
+                 'spread_evenly': ['holder', 'within', 'mode', 'supervisor_conditions', 'tie_breaker'],  # noqa: E501
                  'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions'],
                  'block_quota': ['maximum_amount', 'target_amount']}
 # Kinds whose every line may set its own settings (a quota line's own at-most and target), not only a rule for its lines.
@@ -5378,8 +5442,9 @@ class LineSettings(Schema):
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: SupervisionMode | SpreadMode | None = None
-    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)
+    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)  # noqa: E501
     within: SpreadPeriod | None = Field(default=None, exclude_if=lambda value: value is None)
+    tie_breaker: SpreadTieBreaker | None = None
     trainee_category_ids: list[ID] | None = Field(default=None, max_length=100)
     overflow_maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
     overflow_category_ids: list[ID] | None = Field(default=None, max_length=100)
@@ -5458,6 +5523,9 @@ MAX_MERGED_RULES = 2000
 class PolicyDefinition(Schema):
     legacy_lead_conversion: LegacyLeadConversion | None = None
     schema_version: Literal[1] = 1
+    # Optional, explicitly scoped rank evidence stored with the existing policy JSON.
+    role_equivalence_policies: list[RoleEquivalencePolicy] = Field(
+        default_factory=list, max_length=200, exclude_if=lambda value: not value)
     scope: Scope = Field(default_factory=Scope)
     severity: Literal["mandatory", "advisory"] = "mandatory"
     # How much an advisory rule weighs; only a Fair share goal may exclude its audience with off.

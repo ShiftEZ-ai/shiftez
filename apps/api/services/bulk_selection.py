@@ -1428,6 +1428,7 @@ def rows(db, actor, payload):
     cached = _cached_rows(db, key)
     if cached and not _current_refs(db, actor, collection, cached["refs"]):
         cached = None
+    fresh_records = None
     if cached is None:
         result = resolve_targets(db, actor, selection)
         records = [_own_columns(row, collection) for row in result["records"]]
@@ -1445,6 +1446,7 @@ def rows(db, actor, payload):
             for index, row in enumerate(records):
                 value = json.dumps(row.get(group), sort_keys=True)
                 groups.setdefault(value, [index, 0])[1] += 1
+        fresh_records = records
         cached = {"refs": tuple(_row_ref(row, collection) for row in records), "token": result["token"],
                   "groups": tuple(tuple(value) for value in groups.values())}
         _cached_rows(db, key, cached)
@@ -1452,9 +1454,14 @@ def rows(db, actor, payload):
     page_refs = refs[offset:offset + limit]
     group_refs = [refs[index] for index, _ in cached["groups"]]
     requested = list(dict.fromkeys([*page_refs, *group_refs]))
-    loaded = _load_page(db, actor, collection, requested, day)
-    require(len(loaded) == len(requested), "BULK_ROWS_STALE", "Records changed while this page loaded; refresh it", 409)
-    related = _related(db, actor, collection, loaded, day, columns=set(columns) | ({group} if group else set()) if columns else None)
+    if fresh_records is not None:
+        fresh_by_ref = {_row_ref(row, collection): row for row in fresh_records}
+        loaded = [fresh_by_ref[ref] for ref in requested if ref in fresh_by_ref]
+    else:
+        loaded = _load_page(db, actor, collection, requested, day)
+        require(len(loaded) == len(requested), "BULK_ROWS_STALE", "Records changed while this page loaded; refresh it", 409)
+    related = {} if fresh_records is not None else _related(
+        db, actor, collection, loaded, day, columns=set(columns) | ({group} if group else set()) if columns else None)
     found = {}
     for row in loaded:
         _own_columns(row, collection)

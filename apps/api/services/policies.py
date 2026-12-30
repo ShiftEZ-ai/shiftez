@@ -1,4 +1,5 @@
 import time
+import uuid
 from datetime import time as clock_time
 
 from .workspace_access import shared_clause
@@ -17,7 +18,8 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
-from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules, tier
+from packages.domain.rule_lines import (cross_policy_rule_findings, mandatory_safety_copies,
+                                        trainee_place_editor_definition, weakens_safety_rules, tier)
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_role, person_access, current_roles
@@ -1004,7 +1006,8 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True,
+                 lifecycle_candidate=None, replaces_ids=(), activating=False):
     """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
@@ -1017,23 +1020,89 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False, rea
         def validate():
             value = s.PolicyDefinition.model_validate(definition, context={"stored_quota": stored_quota})
             policy_references(db, actor, value)
+            dumped = value.model_dump(mode='json')
+            candidate = lifecycle_candidate or {
+                'id': 'preview', 'revision': 1, 'department_id': actor.department_id,
+                'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+                'starts_on': None, 'ends_on': None,
+                'definition': dumped,
+            }
+            candidate = {**candidate, 'definition': dumped, 'organisation_id': actor.organisation_id}
+            candidate_workspace_id = dumped.get('workspace_id')
+            visible_workspace_ids = set(db.scalars(select(m.Workspace.id).where(
+                m.Workspace.department_id == actor.department_id,
+                m.Workspace.archived_at.is_(None),
+                or_(shared_clause(), m.Workspace.created_by == actor.identity_id))))
+            policy_rows = []
+            for row in db.scalars(select(m.Policy).where(
+                    m.Policy.department_id == actor.department_id,
+                    m.Policy.status.in_(('active', 'proposed')))):
+                policy = {**record(row), 'organisation_id': actor.organisation_id}
+                row_workspace_id = (policy.get('definition') or {}).get('workspace_id')
+                if row_workspace_id is not None and (
+                        row_workspace_id != candidate_workspace_id or row_workspace_id not in visible_workspace_ids):
+                    continue
+                policy_rows.append(policy)
+            if lifecycle_candidate is None:
+                matches = [row for row in policy_rows if row.get('definition') == candidate['definition']]
+                if len(matches) == 1:
+                    existing = matches[0]
+                    candidate = {**candidate, 'id': existing['id'],
+                                 'revision': existing.get('revision', 1),
+                                 'starts_on': existing.get('starts_on'),
+                                 'ends_on': existing.get('ends_on')}
+            policy_rows = [row for row in policy_rows if row.get('id') != candidate.get('id')]
+            from .org_floors import active_rows as active_floor_rows
+            lifecycle_rows = [*policy_rows, *active_floor_rows(db, actor.organisation_id)]
+            lifecycle = cross_policy_rule_findings(
+                [*lifecycle_rows, candidate], candidate_id=candidate['id'],
+                tenant_id=actor.organisation_id, department_id=actor.department_id,
+                workspace_id=candidate_workspace_id,
+                replaces_ids=tuple(replaces_ids) + tuple(dumped.get('overrides') or ()))
+            lifecycle = [finding for finding in lifecycle
+                         if candidate['id'] in (finding['predecessor_id'], finding['successor_id'])]
+            result['lifecycle_findings'] = lifecycle
+            if preview:
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] in {'duplicate', 'precedence_conflict', 'weakens_mandatory_floor'}]
+            else:
+                # A weaker copy can coexist with a stricter mandatory rule. Runtime
+                # evaluation still binds the strictest applicable floor, so activation
+                # must reject only a narrow weakening of a broader predecessor (or an
+                # immutable organisation floor). Preview continues to report every
+                # lifecycle warning for operators.
+                candidate_scope = (dumped.get('scope') or {}) if isinstance(dumped, dict) else {}
+                person_copy = bool(candidate_scope.get('person_id') or candidate_scope.get('person_ids'))
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] == 'weakens_mandatory_floor'
+                            and (finding.get('predecessor_org_floor')
+                                 or (finding.get('predecessor_strictly_broader')
+                                     and (not person_copy or finding.get('explicit_replacement'))))]
+            if blocking:
+                issues.extend({
+                    'code': f"RULE_LIFECYCLE_{finding['category'].upper()}",
+                    'message': 'This rule conflicts with an effective predecessor or mandatory floor',
+                    **finding,
+                } for finding in blocking)
+                result['compatible'] = False
             if not preview:
                 # Activation needs the admission checks; reach details belong to the operator's preview.
-                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
+                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, dumped)
                 return result
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
-            check_definition_count_budget(data, value.model_dump(mode='json'))
+            check_definition_count_budget(data, dumped)
             from packages.domain.rule_map import reach
-            preview_record = {'id': 'preview', 'department_id': actor.department_id, 'status': 'active', 'active': True,
-                              'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
+            preview_record = {'id': candidate['id'], 'department_id': actor.department_id, 'status': 'active', 'active': True,
+                              'starts_on': candidate.get('starts_on'), 'ends_on': candidate.get('ends_on'),
+                              'definition': dumped}
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
             found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
             if reach_details:
-                result['reach_details'] = found.get('preview', {'lines': []})
+                result['reach_details'] = found.get(candidate['id'], {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result
@@ -1109,7 +1178,14 @@ def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None
     require(catalogue or value.definition.rule.kind != "catalogue", "USE_RULE_CATALOGUE", "Propose catalogue rules from the rule catalogue", 422)
     require_policy_version(db, actor, value.definition.model_dump(mode='json'))
     # The writer is held here: only what admits the rule, never the editor's preview of whom it reaches.
-    checked = check_policy(db, actor, value.definition, preview=False)
+    candidate_id = str(uuid.uuid4())
+    checked = check_policy(db, actor, value.definition, preview=False, lifecycle_candidate={
+        'id': candidate_id, 'revision': 1, 'department_id': actor.department_id,
+        'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+        'starts_on': value.starts_on.isoformat(),
+        'ends_on': value.ends_on.isoformat() if value.ends_on else None,
+        'definition': value.definition.model_dump(mode='json'),
+    })
     require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
             "Adjust the highlighted rule settings before saving", 422, checked['issues'])
     values = value.model_dump()
@@ -1119,7 +1195,7 @@ def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None
         sources = value.definition.merged_ids + ([value.definition.replaces_id] if value.definition.replaces_id else [])
         values['definition']['seeded_line_ids'] = sorted(seed_line_ids(db, sources))
     provenance = blueprint_provenance if blueprint_provenance is not None else inherited_provenance
-    row = m.Policy(department_id=actor.department_id, kind=value.definition.rule.kind,
+    row = m.Policy(id=candidate_id, department_id=actor.department_id, kind=value.definition.rule.kind,
                     status="proposed", created_by=actor.identity_id, **values)
     db.add(row)
     db.flush()
@@ -1137,6 +1213,7 @@ def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None
     from .common import outbox
     outbox(db, actor, f"rule:{row.id}:{row.revision}", "rule", {"policy_id": row.id})
     return {"record": {**record(row), **provenance} if provenance else record(row),
+            "lifecycle_findings": checked.get('lifecycle_findings', []),
             "message": "Proposed policy saved; it is not active until independently approved."}
 
 
@@ -1526,7 +1603,8 @@ def _activation_inputs(db, actor, commands):
             rule_numbers.require_number(db, actor, policy, sources)
             require(seed_line_ids(db, sources) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
-        checked = check_policy(db, actor, policy.definition, preview=False)
+        checked = check_policy(db, actor, policy.definition, preview=False, lifecycle_candidate=record(policy),
+                               replaces_ids=value.replaces_ids, activating=True)
         require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
                 "Adjust the rule settings before activation", 422, checked['issues'])
         pending.append((policy, value.reason))
@@ -1864,10 +1942,10 @@ def activate_many(db, actor, command):
     return activate_policies(db, actor, _activation_commands(command))
 
 
-def transition_approval_state(db, actor, policy, *, excluded=(), signer=None):
+def transition_approval_state(db, actor, policy, *, excluded=(), signer=None, include_creator=False):
     """Replay eligible votes, or one signer's votes for Undo even if their authority changed."""
     proposers = set(excluded)
-    if policy.created_by:
+    if policy.created_by and not include_creator:
         proposers.add(independence.person_key(db, policy.created_by))
     kind = "policy_transition_approval"
     H = m.DefinitionHistory
@@ -1915,24 +1993,46 @@ def transition_approvals_required(configured, policy, action):
     return max(configured, 2) if action == 'retire' and _safety_retirement(policy) else configured
 
 
+def _retirement_effects(restoring, *, retirement_reason=None):
+    return {"restoring": [(old.id, old.revision) for old, _ in restoring],
+            "retirement_reason": retirement_reason}
+
+
+def retirement_decision_hash(restoring, *, retirement_reason=None):
+    return snapshot_hash(_retirement_effects(restoring, retirement_reason=retirement_reason))
+
+
 def transition_approval(db, actor, policy, action, reason, effects, *, excluded=(), minimum=1, start_only=False):
     configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
     view = record(policy)
     required = max(minimum, transition_approvals_required(configured, view, action))
-    proposers = set(excluded)
-    if policy.created_by:
-        proposers.add(independence.person_key(db, policy.created_by))
+    explicit_excluded = set(excluded)
+    proposers = set(explicit_excluded)
+    creator_person = independence.person_key(db, policy.created_by) if policy.created_by else None
+    if creator_person:
+        proposers.add(creator_person)
     reviewer = independence.person_key(db, actor.identity_id)
     safety = s.safety_rule(policy.definition)
-    if action == 'retire' and reviewer in proposers and _safety_retirement(view):
+    safety_multi_approval = action == 'retire' and required >= 2 and _safety_retirement(view)
+    creator_can_approve = (
+        safety_multi_approval
+        and creator_person is not None
+        and reviewer == creator_person
+        and reviewer not in explicit_excluded
+    )
+    if action == 'retire' and reviewer in proposers and _safety_retirement(view) and not creator_can_approve:
         _require_independent_safety_change(True)
-    independence.ensure(db, actor, "rule.activate", reviewer not in proposers,
-        "The rule proposer cannot approve its retirement or restoration", reason, policy.id,
-        allow_self_approval=required == 1 and (
-            not safety or independence.permission_for(db, actor, "rule.activate") is not None))
+    if creator_can_approve:
+        require("approver" in current_roles(db, actor.identity_id, actor.department_id), "ROLE_REQUIRED",
+                "An approver role is required to record a safety-rule retirement approval", 403)
+    else:
+        independence.ensure(db, actor, "rule.activate", reviewer not in proposers,
+            "You created this rule, so another distinct approver is required", reason, policy.id,
+            allow_self_approval=required == 1 and (
+                not safety or independence.permission_for(db, actor, "rule.activate") is not None))
     if not start_only and (trial := db.info.get("bulk", {}).get("policy_undo_trial")):
         trial["required"] = max(trial["required"], required)
-        trial["excluded"].update(proposers)
+        trial["excluded"].update(explicit_excluded if safety_multi_approval else proposers)
         trial["effects"].append(effects)
         return None
     if not start_only and (approval := db.info.get("bulk", {}).get("policy_undo_approval")):
@@ -1940,12 +2040,14 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
     if required == 1:
         return None
     decision_hash = snapshot_hash(effects)
-    last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded)
+    last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded,
+                                                     include_creator=safety_multi_approval)
     approved = {key[1]: row.actor_id for key, row in votes.items()
         if key[0] == action and row.snapshot["decision_hash"] == decision_hash}
     recorded_vote = {}
     if not start_only or not approved:
-        require(reviewer not in approved, "DUPLICATE_REVIEWER", "Each approval must represent a different person", 409)
+        require(reviewer not in approved, "DUPLICATE_REVIEWER",
+                f"You already recorded {len(approved)} of {required} approvals", 409)
         from apps.api.version import release_evidence
         definition = policy.definition if isinstance(policy.definition, dict) else {}
         scope = definition.get("scope") if isinstance(definition.get("scope"), dict) else {}
@@ -1978,22 +2080,159 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
             **recorded_vote}
 
 
+def _project_pending_retirement(votes, required, policy_revision, *, decision_hash=None):
+    groups = {}
+    for (action, person), row in votes.items():
+        if action != "retire":
+            continue
+        group_hash = row.snapshot.get("decision_hash")
+        approved, latest = groups.setdefault(group_hash, ({}, 0))
+        approved[person] = row.actor_id
+        groups[group_hash] = (approved, max(latest, row.object_revision))
+    incomplete = [
+        (latest, group_hash, approved)
+        for group_hash, (approved, latest) in groups.items()
+        if 0 < len(approved) < required
+    ]
+    if not incomplete:
+        return None
+    if decision_hash is not None:
+        chosen = next((approved for _, group_hash, approved in incomplete if group_hash == decision_hash), None)
+    else:
+        _, _, chosen = max(incomplete, key=lambda item: (item[0], item[1] or ""))
+    if not chosen:
+        return None
+    return {
+        "action": "retire",
+        "approvals_received": len(chosen),
+        "approvals_required": required,
+        "approved_by": sorted(chosen.values()),
+        "policy_revision": policy_revision,
+    }
+
+
+def pending_transition_approvals(db, actor, policies, *, decision_hashes=None):
+    """Return current incomplete retirement votes keyed by policy id in batched queries."""
+    active_policies = [policy for policy in policies if policy.status == "active"]
+    if not active_policies:
+        return {}
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    candidates = {}
+    for policy in active_policies:
+        view = record(policy)
+        required = transition_approvals_required(configured, view, "retire")
+        if required >= 2:
+            candidates[policy.id] = (policy, required, _safety_retirement(view))
+    if not candidates:
+        return {}
+    H = m.DefinitionHistory
+    kind = "policy_transition_approval"
+    by_policy = {policy_id: [] for policy_id in candidates}
+    base_query = select(H).where(
+        H.department_id == actor.department_id,
+        H.kind == kind,
+    ).order_by(H.object_id, H.object_revision)
+    chunk_size = common.sql_in_read_chunk_size(db)
+    for batch in common.chunked_ids(sorted(candidates), chunk_size, db=db):
+        for row in db.scalars(base_query.where(H.object_id.in_(batch))):
+            policy, _, _ = candidates[row.object_id]
+            if row.snapshot.get("policy_revision") == policy.revision:
+                by_policy[row.object_id].append(row)
+    pending_new = [
+        row for row in db.new
+        if isinstance(row, H) and row.department_id == actor.department_id and row.kind == kind
+        and row.object_id in candidates
+    ]
+    for row in sorted(pending_new, key=lambda item: item.object_revision):
+        policy, _, _ = candidates[row.object_id]
+        if row.snapshot.get("policy_revision") == policy.revision:
+            by_policy[row.object_id].append(row)
+    with_rows = {pid: rows for pid, rows in by_policy.items() if rows}
+    if not with_rows:
+        return {}
+    voter_ids = set()
+    identity_ids = set()
+    for pid, rows in with_rows.items():
+        policy, _, include_creator = candidates[pid]
+        if policy.created_by and not include_creator:
+            identity_ids.add(policy.created_by)
+        for row in rows:
+            voter = row.snapshot["approved_by"] if row.snapshot.get("withdrawn") else row.actor_id
+            voter_ids.add(voter)
+            identity_ids.add(voter)
+    identities = {}
+    for batch in common.chunked_ids(sorted(identity_ids), chunk_size, db=db):
+        for ident in db.scalars(select(m.Identity).where(m.Identity.id.in_(batch))):
+            identities[ident.id] = ident
+    for row in db.new:
+        if isinstance(row, m.Identity) and row.id in identity_ids:
+            identities[row.id] = row
+
+    def _person_key(ident_id):
+        ident = identities.get(ident_id)
+        return "person:" + ident.person_id if ident and ident.person_id else "identity:" + ident_id
+
+    from apps.api.auth import roles_of
+    roles_by_voter = {}
+    for batch in common.chunked_ids(sorted(voter_ids), chunk_size, db=db):
+        roles_by_voter.update(roles_of(db, actor.department_id, batch))
+    hashes = decision_hashes or {}
+    result = {}
+    for pid, rows in with_rows.items():
+        policy, required, include_creator = candidates[pid]
+        proposers = set()
+        if policy.created_by and not include_creator:
+            proposers.add(_person_key(policy.created_by))
+        approved = {}
+        for row in rows:
+            value = row.snapshot
+            voter = value["approved_by"] if value.get("withdrawn") else row.actor_id
+            ident = identities.get(voter)
+            person = _person_key(voter)
+            key = (value["action"], person)
+            if value.get("withdrawn"):
+                if (key in approved and approved[key].actor_id == voter
+                        and approved[key].snapshot["decision_hash"] == value["decision_hash"]):
+                    approved.pop(key)
+            elif (ident is not None and not ident.disabled and person not in proposers
+                    and "approver" in roles_by_voter.get(voter, frozenset())):
+                approved[key] = row
+        pending = _project_pending_retirement(
+            approved, required, policy.revision, decision_hash=hashes.get(pid))
+        if pending is not None:
+            result[pid] = pending
+    return result
+
+
+def pending_transition_approval(db, actor, policy, *, decision_hash=None):
+    """Return the current incomplete retirement vote, if one is recorded for this revision."""
+    hashes = {policy.id: decision_hash} if decision_hash is not None else None
+    return pending_transition_approvals(db, actor, [policy], decision_hashes=hashes).get(policy.id)
+
+
 def withdraw_transition_approval(db, actor, command, *, activation_vote=None):
     """Withdraw one's own pending vote, or the exact vote bound to an authorized activation Undo."""
     require_role(actor, "approver")
     value = s.Decision.model_validate(command.payload)
     policy = scoped(db, m.Policy, command.target_id, actor)
     action = {"active": "retire", "retired": "restore"}.get(policy.status)
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    include_creator = (
+        action == "retire"
+        and transition_approvals_required(configured, record(policy), action) >= 2
+        and _safety_retirement(record(policy))
+    )
     if activation_vote is None:
         expected(policy, command.expected_revision)
-        last_revision, votes = transition_approval_state(db, actor, policy)
+        last_revision, votes = transition_approval_state(db, actor, policy, include_creator=include_creator)
         vote = next((row for key, row in votes.items() if key[0] == action and row.actor_id == actor.identity_id), None)
         require(vote is not None, "WORKFLOW_STATE", "There is no approval of yours waiting to withdraw", 409)
     else:
         if action != "retire":
             return None
         signer, revision = activation_vote
-        last_revision, votes = transition_approval_state(db, actor, policy, signer=signer)
+        last_revision, votes = transition_approval_state(db, actor, policy, signer=signer,
+                                                         include_creator=include_creator)
         vote = next((row for key, row in votes.items() if key[0] == action and row.object_revision == revision), None)
         if vote is None:
             return None
@@ -2055,7 +2294,7 @@ def policy_transition(db, actor, command, *, start_retirement=False):
         nothing=retirement_reason is not None and value.brings_back is None,
         own_only=bool((db.info.get("bulk") or {}).get("undo_source")))
     approval = transition_approval(db, actor, policy, "retire", value.reason,
-        {"restoring": [(old.id, old.revision) for old, _ in restoring], "retirement_reason": retirement_reason},
+        _retirement_effects(restoring, retirement_reason=retirement_reason),
         minimum=2 if start_retirement else 1, start_only=start_retirement)
     if approval and (start_retirement or not approval["complete"]):
         return {"record": record(policy), "impact": [], "restored_ids": [], "restored": [], "approval": approval}

@@ -1005,6 +1005,15 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
   // Retire, as on every rule (an approver's action): the rule stops applying to rotas being planned.
   const live=e.rule?.status==='active'?e.rule:null;
+  const pending=live?.pending_approval as {action?:string;approvals_received:number;approvals_required:number;approved_by?:string[];policy_revision?:number}|null|undefined;
+  const pendingLabel=pending?.action==='retire'
+    ?`Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals`:'';
+  const withdraw=pending&&pending.action==='retire'&&pending.approved_by?.includes(ctx.me.identity_id)
+    ?button('Withdraw approval',async()=>{
+        await command('policy.withdraw_approval',{reason:'Withdraw retirement approval'},live!.id,live!.revision);
+        notify('Retirement approval withdrawn.','success');await refresh();
+      },'secondary small'):'';
+  const pendingNode=pendingLabel?el('span',{class:'rc-pending-approval','role':'status'},pendingLabel,' ',withdraw):'';
   // What the retire brings back is the server's answer (retireConfirmation), as on app.ts's rule sheet.
   const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',async()=>{
     // The returning version by what changes back to it (as History lists each version's changes).
@@ -1022,11 +1031,11 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const about=[e.description,whoWins(e),balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   const settingsShown=balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?settingsBtn:'',history=()=>button('History',()=>historyDialog(ctx,e,names),'secondary');
   const impact=live&&o.impact&&maySeeImpact(ctx)?compact(formButton('Preview impact',()=>o.impact!(live),'secondary'),'chart'):'';
-  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft,held:refusal}):[
+  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText,pendingNode],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft,held:refusal}):[
     sectionHead(e.name,'',settingsShown,moreActions('More actions for this rule',[compact(history(),'clock'),impact,reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
-    el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts)]),
+    el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,pendingNode,headFacts)]),
     // Whether "Allow once…" can ever appear on the Schedule for this rule, and what it is checked against.
     // Two short facts on one line (label beside value), not four stacked lines before the rule's lines.
     // Person lines go through approval like any line; a safety rule's never weaken it.
@@ -3522,14 +3531,17 @@ export const unlistedRules=(ctx:Context,data:Catalogue):Row[]=>{
 export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||labelOf(p);
 /** The rules that count but have no row here, in short: "3 more rules in force: …" (each opens its page), and those
  *  waiting (each opens its detail, where it is reviewed); '' when there is none. */
-export function unlistedNote(ctx:Context,rules:Row[],o:Options):HTMLElement|''{
+export function unlistedNote(_ctx:Context,rules:Row[],o:Options):HTMLElement|''{
   if(!rules.length||!o.openSheet)return '';
-  const inForce=rules.filter(p=>p.status==='active'),waiting=rules.filter(p=>p.status!=='active'),box=note('');
-  // Someone who may not read the rule's page keeps the detail.
-  const names=(list:Row[],page:boolean)=>list.flatMap((p,i)=>[i?', ':'',page?button(unlistedName(p),()=>o.navigate(`rules/${encodeURIComponent(p.definition.rule.id)}`),'',{class:'link-button'})
-    :button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);
-  if(inForce.length)box.append(`${plural(inForce.length,'more rule')} in force: `,...names(inForce,readsRules(ctx)&&o.parts[0]!==inForce[0].definition.rule.id),'.');
-  if(waiting.length)box.append(inForce.length?' ':'',waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting,false),` (${WAITING.toLowerCase()}).`);
+  // Active v2 rows are rendered inline in the Rules list. Only pending rows
+  // belong in this supplementary note, so no active rule is hidden behind a
+  // "more rules in force" count.
+  const waiting=rules.filter(p=>p.status!=='active');
+  if(!waiting.length)return '';
+  const box=note('');
+  const names=(list:Row[])=>list.flatMap((p,i)=>[i?', ':'',
+    button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);
+  box.append(waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting),` (${WAITING.toLowerCase()}).`);
   return box;}
 const recordName=(ctx:Context)=>(kind:string,id:string)=>{const r=(ctx.catalogues[kind]||[]).find(r=>r.id===id);return r?labelOf(r):tagLabel(ctx,id)||labelOf(r);};
 /** What an older rule does, in words (its Effect in Other pending rules). */

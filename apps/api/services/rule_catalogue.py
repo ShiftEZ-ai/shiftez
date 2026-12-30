@@ -231,13 +231,15 @@ def migrate_to_catalogue(db, actor, command):
 
 def _rows(db, actor, data, *, with_versions=True):
     from .scoring_defaults import seeded_rows
-    from .policies import policy_versions, reads_retired_policies
+    from .policies import pending_transition_approvals, policy_versions, reads_retired_policies
     # Retired versions connect converted source bindings to their current replacement. Without a binding or fact
     # source reference no reader uses them, and a long edit history would otherwise dominate this read.
     query = select(m.Policy).where(m.Policy.department_id == actor.department_id,
         *([] if can_read_rules(actor) else [m.Policy.status != 'proposed']),
         *([] if reads_retired_policies(data) else [m.Policy.status != 'retired']))
-    rows = [record(p) for p in db.scalars(query)]
+    stored_policies = list(db.scalars(query))
+    stored_by_id = {policy.id: policy for policy in stored_policies}
+    rows = [record(p) for p in stored_policies]
     rows = seeded_rows(db, rows)
     for row in rows:
         rule = row["definition"]["rule"]
@@ -249,6 +251,11 @@ def _rows(db, actor, data, *, with_versions=True):
     if not with_versions:
         return rows
     current = {row['id']: row for row in policy_versions(db, actor, [row for row in rows if row['status'] in ('active', 'proposed')])}
+    pending = pending_transition_approvals(
+        db, actor, [stored_by_id[row['id']] for row in rows if row['status'] == 'active' and row['id'] in current])
+    for row in rows:
+        if row['status'] == 'active' and row['id'] in current:
+            current[row['id']] = {**current[row['id']], 'pending_approval': pending.get(row['id'])}
     return [{**current.get(row['id'], row), 'safety': s.safety_rule(row['definition'])} for row in rows]
 
 
@@ -2160,12 +2167,19 @@ def _catalogue_stamp(db, actor):
             m.RuleAcknowledgement.department_id == actor.department_id)).one()
     facts = db.execute(select(func.count(m.SchedulingFact.id), func.coalesce(func.sum(m.SchedulingFact.revision), 0),
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
+    approvals = db.execute(select(
+        func.count(m.DefinitionHistory.id),
+        func.coalesce(func.sum(m.DefinitionHistory.object_revision), 0),
+        func.max(m.DefinitionHistory.object_revision),
+        func.max(m.DefinitionHistory.created_at)).where(
+            m.DefinitionHistory.department_id == actor.department_id,
+            m.DefinitionHistory.kind == "policy_transition_approval")).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
     # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577, #4628).
-    return ('rules-in-force-v16-4585-4587-4647-4772-4887-5474-4628', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v16-4585-4587-4647-4772-4887-5474-4628-5891', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
-            tuple(acknowledgements), tuple(facts))
+            tuple(acknowledgements), tuple(facts), tuple(approvals))
 
 
 def catalogue_stamp(db, actor):
@@ -3382,7 +3396,8 @@ def propose(db, actor, command):
         # refuse it next, except for a line entry beside a native rule.
         alone = state.native and value.catalogue_id in NATIVE_LINE_ENTRIES
         raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED',
-                      older_form_refusal(db, actor, [record(current)] if alone else state.older))
+                      older_form_refusal(db, actor, [record(current)] if alone else state.older,
+                                         allow_move=not (state.native and command.payload.get('consolidates'))))
     if value.catalogue_id in NATIVE_LINE_ENTRIES:
         require(not current or current_rule.get('catalogue_version', 1) == version,
                 'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)
@@ -3393,7 +3408,8 @@ def propose(db, actor, command):
         elif version == 2 and state.version == 1 and not (state.native and value.catalogue_id in NATIVE_LINE_ENTRIES):
             # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
             if 'catalogue_version' not in inherited or catalogue_entry(value.catalogue_id, value.catalogue_version) is None:
-                raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED', older_form_refusal(db, actor, state.older))
+                raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED', older_form_refusal(
+                    db, actor, state.older, allow_move=not (state.native and command.payload.get('consolidates'))))
             inherited.pop('catalogue_version')
     if inherited:
         value = s.RuleProposalInput.model_validate({**inherited, **command.payload})

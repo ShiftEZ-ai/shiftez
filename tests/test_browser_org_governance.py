@@ -69,7 +69,8 @@ def test_org_admin_governance_floor_and_blueprint_lifecycle(browser, live_server
         save_dialog(first.get_by_role('dialog', name='Publish policy blueprint', exact=True), 'Publication')
         first.get_by_role('tab', name='Published', exact=True).click()
         published = first.locator('.gov-row').filter(has_text='Browser rest blueprint')
-        expect(published).to_contain_text('v1 · #')
+        # Editing a draft is a revisioned update, so the first published content is v2.
+        expect(published).to_contain_text('v2 · #')
         published.get_by_role('button', name='New revision', exact=True).click()
         revision = first.get_by_role('dialog', name='Revise policy blueprint', exact=True)
         revision.get_by_label('Primary value', exact=True).fill('14')
@@ -79,6 +80,7 @@ def test_org_admin_governance_floor_and_blueprint_lifecycle(browser, live_server
         first.locator('.gov-row').filter(has_text='Browser rest blueprint').get_by_role('button', name='Publish', exact=True).click()
         save_dialog(first.get_by_role('dialog', name='Publish policy blueprint', exact=True), 'Publication')
         first.get_by_role('tab', name='Published', exact=True).click()
+        expect(first.locator('.gov-row').filter(has_text='Browser rest blueprint')).to_contain_text('v3 · #')
         first.locator('.gov-row').filter(has_text='Browser rest blueprint').get_by_role('button', name='Archive', exact=True).click()
         save_dialog(first.get_by_role('dialog', name='Archive policy blueprint', exact=True), 'Archive')
         first.get_by_role('tab', name='Archived', exact=True).click()

@@ -1,5 +1,6 @@
 """Static guards for credentialed agent_access workflow jobs."""
 
+import re
 from pathlib import Path
 
 import yaml
@@ -8,6 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = ROOT / ".github/workflows/ci.yml"
 RELEASE_WORKFLOW = ROOT / ".github/workflows/release.yml"
+PROBE_SCRIPT = re.compile(r"\bpython(?:3(?:\.\d+)?)?\s+(scripts/[A-Za-z0-9_.-]+\.py)\b")
 
 
 def workflow(path):
@@ -50,6 +52,19 @@ def test_every_credentialed_agent_access_checkout_is_trusted():
         ref = checkout_step(job)["with"]["ref"]
         assert "github.sha" in ref and "github.event.repository.default_branch" in ref
         assert "github.event.pull_request" not in ref
+
+
+def test_every_enabled_agent_access_probe_script_exists():
+    for path in (CI_WORKFLOW, RELEASE_WORKFLOW):
+        job = workflow(path)["jobs"]["agent_access"]
+        scripts = {
+            script
+            for step in job["steps"]
+            for script in PROBE_SCRIPT.findall(step.get("run", ""))
+        }
+        assert scripts, f"{path} must invoke an agent access probe"
+        missing = [script for script in scripts if not (ROOT / script).is_file()]
+        assert not missing, f"{path} invokes missing probe scripts: {missing}"
 
 
 def test_ci_gate_accepts_agent_access_skip_only_for_untrusted_events():

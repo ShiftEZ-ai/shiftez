@@ -1993,9 +1993,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         return tuple(sorted(credited.items()))
 
     def _interval_signature(shift, a, b, shift_staffing, combo_policies, pair_reader_policies,
-                            has_round_members, has_local_lead):
+                            has_round_members, has_local_lead, req_bounds):
         sid = shift['id']
-        start, end = aware(shift['start']), aware(shift['end'])
         definition = effective_definitions[sid]
         is_editable = sid in editable
         if (is_editable or combo_policies) and (
@@ -2003,11 +2002,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return ('subminute', a, b)
         present = tuple(present_at(shift, a, b))
         available = tuple(present_at(shift, a, b, True))
-        req_indices = tuple(
-            i for i, r in enumerate(definition['requirements'])
-            if start + timedelta(minutes=r['from_minute']) <= a
-            and b <= (start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)
-        )
+        req_indices = tuple(i for i, (lo, hi) in enumerate(req_bounds) if lo <= a and b <= hi)
         combo_sig = ()
         if combo_policies:
             parts = []
@@ -2127,11 +2122,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     authority_bounds = set(coverage_inputs[0])
 
     def _merge_intervals(shift, raw_intervals, shift_staffing, combo_policies, pair_reader_policies,
-                         has_round_members, has_local_lead):
+                         has_round_members, has_local_lead, req_bounds):
         if len(raw_intervals) <= 1:
             return raw_intervals
         sigs = [_interval_signature(shift, a, b, shift_staffing, combo_policies, pair_reader_policies,
-                                    has_round_members, has_local_lead)
+                                    has_round_members, has_local_lead, req_bounds)
                 for a, b in raw_intervals]
         merged = []
         i, n = 0, len(raw_intervals)
@@ -2143,14 +2138,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 merged.append(raw_intervals[i])
             elif _interval_signature(shift, raw_intervals[i][0], raw_intervals[j - 1][1],
                                      shift_staffing, combo_policies, pair_reader_policies,
-                                     has_round_members, has_local_lead) == sigs[i]:
+                                     has_round_members, has_local_lead, req_bounds) == sigs[i]:
                 merged.append((raw_intervals[i][0], raw_intervals[j - 1][1]))
             else:
                 cur_a, cur_b = raw_intervals[i]
                 for k in range(i + 1, j):
                     nxt_b = raw_intervals[k][1]
                     if _interval_signature(shift, cur_a, nxt_b, shift_staffing, combo_policies,
-                                           pair_reader_policies, has_round_members, has_local_lead) == sigs[i]:
+                                           pair_reader_policies, has_round_members, has_local_lead,
+                                           req_bounds) == sigs[i]:
                         cur_b = nxt_b
                     else:
                         merged.append((cur_a, cur_b))
@@ -2196,9 +2192,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     bounds.update(participation_coverage_boundaries(
                         data, peer, participant, start, end,
                         intervals=presence(peer['id'], participant['person_id'])))
-        for r in definition['requirements']:
-            bounds.update(t for t in (start + timedelta(minutes=r['from_minute']),
-                start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end) if start < t < end)
+        req_bounds = tuple(
+            (start + timedelta(minutes=r['from_minute']),
+             start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)
+            for r in definition['requirements']
+        )
+        for lo, hi in req_bounds:
+            bounds.update(t for t in (lo, hi) if start < t < end)
         for pid in by_shift[sid]:
             for a, b in presence(sid, pid):
                 bounds.update(t for t in (a, b) if start < t < end)
@@ -2222,7 +2222,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         has_local_lead = sid in editable and leadership.summary(data, shift) is not None
         duty_intervals_by_shift[sid] = _merge_intervals(
             shift, raw_intervals, shift_staffing, combo_policies, pair_reader_policies,
-            has_round_members, has_local_lead)
+            has_round_members, has_local_lead, req_bounds)
         if sid in editable:
             for policy, selector in shift_staffing:
                 rule = policy['definition']['rule']

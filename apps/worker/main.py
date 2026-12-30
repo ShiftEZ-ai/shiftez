@@ -2143,6 +2143,11 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             "search_control": job.search_control, "progress": job.progress}
 
 
+def _claim_trace(claim):
+    """Prefer the validated durable trace column, with legacy input fallback."""
+    return extract_trace_refs(claim.get('trace')) or extract_trace_refs(claim.get('input'))
+
+
 def check_inputs_unchanged(db, workspace, stamp):
     """True when the inputs a check read are provably the writer's, so its manifest needs no rebuild.
 
@@ -3637,7 +3642,7 @@ def _process_one(
         # to the job's organisation.
         pass_writer = engine.execution_options(rota_defer_busy_writer=False)
         engine = organisation_engine(pass_writer, claim['organisation_id'])
-        trace_token = bind_trace(extract_trace_refs(claim.get('input')))
+        trace_token = bind_trace(_claim_trace(claim))
         update_trace(
             organisation_id=claim.get('organisation_id'),
             actor_id=claim.get('requested_by'),

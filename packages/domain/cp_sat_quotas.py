@@ -97,7 +97,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     closed_const = model.new_constant(1)
                 closed_by_person[participant['person_id']].append(
                     (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
-    readings, limits, answers = {}, [], {}
+    readings, limits, answers, beside_loss = {}, [], {}, None
     for row in report['rows']:
         if row.get('amount') is not None and (policy := row.pop('_evaluation_policy', None)) is not None:
             # One for everybody a limit takes: what is worked out for it is kept by it.
@@ -110,14 +110,14 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         pid = row['person_id']
         scored = score_items is not None and (row['severity'] == 'advisory' or row['comparison'] == 'target')
-        if '_beside' in policy and not scored and not numbers_beside(data, policy, pid):
+        if '_beside' in policy and not numbers_beside(data, policy, pid):
             continue  # no other number can hold for this person: the limit for all of the work says it already
         if scored:
             score_strength = row.get('strength', policy['definition'].get('strength', 'medium'))
             score_weight = strengths[score_strength]
         a, b = period_bounds(policy, data['organisation']['timezone'])
         if exception_for(data, policy, pid, a, b):
-            if scored:
+            if scored and '_beside' not in policy:
                 score_items.append((score_weight, 0, 1))
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
@@ -263,7 +263,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 if target_group:
                     priority_terms.append((weight, present, [(key, x) for x, key in covering]))
         if own is not None and not decides:
-            if scored:
+            if scored and '_beside' not in policy:
                 score_items.append((score_weight, 0, 1))
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
@@ -396,11 +396,17 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             denominator //= divisor
             clipped = scoring.minimum([deviation, denominator], denominator)
             loss = scoring.ratio(clipped, denominator)
-            score_items.append((score_weight, loss, 1))
-            if staffing_targets is not None and row['comparison'] in {'minimum', 'target'}:
-                staffing_targets.append(score_weight * loss)
-            if score_strengths is not None:
-                score_strengths.append(score_strength)
+            if '_beside' in policy:
+                beside_loss = (row, loss)
+            else:
+                if beside_loss is not None and beside_loss[0] is row:
+                    loss = loss + beside_loss[1]
+                    beside_loss = None
+                score_items.append((score_weight, loss, 1))
+                if staffing_targets is not None and row['comparison'] in {'minimum', 'target'}:
+                    staffing_targets.append(score_weight * loss)
+                if score_strengths is not None:
+                    score_strengths.append(score_strength)
     for rows in targets.values():
         if len(rows) < 2:
             continue

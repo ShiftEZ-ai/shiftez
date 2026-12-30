@@ -3,18 +3,28 @@
 A quota: on each day one number holds, the most specific one. A duty belongs to the day it starts, hours to the day on which they are
 worked. The number of the last work in a period counts all work there, one before it the work done while it held. Hours and duties a week are limits for safety: there each number with dates counts as it
 always did, and only a number that ends or begins with a rank, a skill or a programme is read like that of a quota."""
+import copy
 import random
 from collections import Counter
+from datetime import UTC, datetime
 
 import pytest
+from ortools.sat.python import cp_model
 
 from packages.domain.conditions import active_rules
+from packages.domain.cp_sat import generate as cp_sat
+from packages.domain.cp_sat_quotas import add_quotas
+from packages.domain.generation import generate as basic
+from packages.domain.input_manifest import manifest
 from packages.domain.rota_summary import fix_list_context
 from packages.domain.rule_explainer import explain_rules
+from packages.domain.rule_map import reach
+from packages.domain.rule_migration_proof import _retained_rules, strict_expanded
+from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 
-from .rota_strategies import policy
-from .test_blank_dated import DAYS, MUST, RANK, rule, world
+from .rota_strategies import CLINIC, policy, uid
+from .test_blank_dated import ADVICE, DAYS, MUST, RANK, rule, world
 from .test_numbers_by_day import HOW, KINDS, TIMES, WEEKS_AS_QUOTA, named, written
 from .test_numbers_by_day import world as shared
 from .test_replaced_limits import all_of, one_of
@@ -114,12 +124,19 @@ NIGHT = 'night'  # 20:00 to 08:00; `rule` takes a number of hours as so many dut
     ([everyone(5), own(1.5, THU)], [WED], OK),
     ([everyone(5), own(.75, THU)], [MON, WED], '24 of 6'),
     ([everyone(5), own(0, THU)], [TUE], OK),
-    ([everyone(1), own(5, THU)], [WED], '12 of 8'),
+    ([everyone(1), own(None, THU)], [WED], OK),
+    ([everyone(1), own(5, THU)], [WED], OK),
+    ([everyone(5), own(1, None, THU)], [WED], OK),
+    ([everyone(1), own(None, THU)], [TUE, WED], '16 of 8'),
+    ([everyone(.75), own(None, None, THU)], [WED], '8 of 6'),
+    ([everyone(1), own(None, None, THU)], [WED], OK),
     ([everyone(.75), own(5, None, THU)], [WED], '12 of 6'),
     ([own(.75, None, THU)], [WED], OK),
     ([own(.75, THU)], [WED], '8 of 6'),
-], ids=['6 from Thursday', '12 from Thursday', '6 from Thursday, two nights', 'none from Thursday, a night before', '8 until Thursday', 'everyone 6 again from Thursday',
-        'no number after Wednesday', 'no number before Thursday'])
+], ids=['6 from Thursday', '12 from Thursday', '6 from Thursday, two nights', 'none from Thursday, a night before',
+        '8 until no limit from Thursday', '8 until 40 from Thursday', '8 until Thursday, everyone 40',
+        '8 until no limit from Thursday, two nights', '6 after no limit until Thursday', '8 after no limit until Thursday',
+        'everyone 6 again from Thursday', 'no number after Wednesday', 'no number before Thursday'])
 def test_the_hours_of_a_night_belong_to_the_days_on_which_they_are_worked(lines, days, found):
     """A quota of hours a week. The night of Wednesday has four hours there and eight on Thursday, the last day of work."""
     assert told(WEEK, lines, days, hours=True, duty=NIGHT) == found
@@ -134,16 +151,24 @@ def test_a_rule_from_a_day_says_nothing_of_a_duty_that_began_before_it():
 
 
 def as_before(kind, work, number, own_number, rules=False, dates=(-99, 99)):
-    """{(last day of the week, number broken)} without this change, each number by itself: a quota counts what starts on its days;
-    hours and duties a week count each duty that touches one of its days, or, for a person's own number, then all of that week.
-    So does a quota whose own number is a rule beside the first one (`rules`). A quota of hours counts for a line with `dates` the hours on them."""
+    """{(last day of the week, number broken)} without this change, each number by itself: a quota of duties counts what starts on
+    its days, a quota of hours counts the hours worked on each day (#5573); hours and duties a week count each duty that touches
+    one of its days, or, for a person's own number, then all of that week. So does a quota whose own number is a rule beside the
+    first one (`rules`), while hours after midnight stay with the day on which they are worked."""
     duties, broken = [(day * 24 + TIMES[time][0], day * 24 + TIMES[time][1]) for day, time, *_ in work], set()
     for monday in range(-7, 14 if 'quota' in kind else 28, 7):  # a quota is read for the periods of the rota
+        days = range(monday, monday + 7)
         amount = {(a, b): max(0, min(b, (monday + 7) * 24) - max(a, monday * 24)) if 'hours' in kind else int(monday <= a // 24 < monday + 7)
                   for a, b in duties}
         here = [duty for duty in duties if amount[duty]]
         near = [(a, b) for a, b in duties if a < (monday + 7) * 24 and monday * 24 < b]  # also a night from the week before
         for n in {number(day) for day in range(-7, 28)} - {None}:
+            if kind == 'a quota of hours':
+                own_hours = sum(max(0, min(b, (d + 1) * 24) - max(a, d * 24))
+                                for a, b in duties for d in days if number(d) == n)
+                if own_hours > n:
+                    broken.add((monday + 6, n))
+                continue
             its_own = [(a, b) for a, b in near if n in ({number(a // 24)} if 'quota' in kind else {number(day) for day in range(a // 24, (b - 1) // 24 + 1)})]
             if sum(amount[duty] for duty in (here if its_own and n == own_number and ('quota' not in kind or rules) else its_own)) > n:
                 broken.add((monday + 6, n))
@@ -212,3 +237,171 @@ def test_nothing_that_was_broken_before_goes_unsaid(kind):
             assert before == found, (how, first, second, day, work)
         seen[how == 'a rank', bool(before)] += 1
     assert seen[False, True] > 40 and seen[True, True] > 8
+
+
+@pytest.mark.parametrize('lines,expected_rows', [
+    ([everyone(1), own(None, THU)], [(8.0, 4.0, 'met')]),
+    ([everyone(1), own(5, THU)], [(8.0, 4.0, 'met'), (40.0, 12.0, 'met')]),
+    ([everyone(5), own(1, None, THU)], [(40.0, 12.0, 'met'), (8.0, 4.0, 'met')]),
+], ids=['everyone 8 then no limit', 'everyone 8 then 40', '8 until Thursday then everyone 40'])
+def test_overnight_quota_hours_three_way_parity(lines, expected_rows):
+    """Issue #5573 table: all three rows pass in validation, CP-SAT and basic scheduler without mutating the snapshot."""
+    quota = rule(WEEK, lines, hours=True)
+    data = {**world([WED], duty=NIGHT), 'policies': [quota]}
+    snapshot_before = copy.deepcopy(data)
+    result = evaluate(data)
+    assert data == snapshot_before
+    week_rows = [(r['amount'], r['actual'], r['status'])
+                 for r in result['quota_report']['rows']
+                 if r['starts_on'] <= '2027-07-01' < r['ends_on']]
+    assert sorted(week_rows) == sorted(expected_rows)
+    assert not [f for f in finding_observations(result) if f['rule_id'] == quota['id'] and f['severity'] == 'error']
+
+    empty = {**world([WED], duty=NIGHT, placed=False), 'policies': [copy.deepcopy(quota)]}
+    for engine in (cp_sat, basic):
+        before_engine = copy.deepcopy(empty)
+        planned = engine(empty, 5, deterministic=True)
+        assert empty == before_engine
+        assert len(planned.get('additions') or ()) == 1, engine.__module__
+
+
+@pytest.mark.parametrize('how', HOW)
+def test_overnight_quota_hours_all_rule_forms_credit_pre_midnight_only(how):
+    """8 until Thursday, 40 from Thursday: Wed 20:00-Thu 08:00 counts 4h of 8 and 12h of 40 across all five rule forms."""
+    limits, changes = written(how, *WEEKS_AS_QUOTA[:2], 8, 40, 3)
+    data = shared([(2, 'night', 'elsewhere', ('p0',))], limits, changes)
+    result = evaluate(data)
+    assert named(data) == set()
+    week_rows = sorted((float(r['amount']), r['actual'], r['status'])
+                       for r in result['quota_report']['rows']
+                       if r['actual'] > 0 or r['status'] != 'met')
+    assert week_rows == [(8.0, 4.0, 'met'), (40.0, 12.0, 'met')]
+
+
+@pytest.mark.parametrize('second_value', [None, 5], ids=['advisory no limit', 'advisory 40'])
+def test_advisory_line_from_midnight_never_relaxes_mandatory_overnight_quota(second_value):
+    """Mandatory 8 for everyone stays 12 of 8 when the Thursday line is advisory."""
+    quota = rule(WEEK, [everyone(1), (3, second_value, ADVICE, THU, None)], hours=True)
+    assert told(WEEK, [everyone(1), (3, second_value, ADVICE, THU, None)], [WED], hours=True, duty=NIGHT) == '12 of 8'
+    empty = {**world([WED], duty=NIGHT, placed=False), 'policies': [quota]}
+    for engine in (cp_sat, basic):
+        assert len(engine(copy.deepcopy(empty), 5, deterministic=True).get('additions') or ()) == 0, engine.__module__
+
+
+@pytest.mark.parametrize('zone,first_day,end_day,start_iso,end_iso,change_day,expected_total', [
+    ('Europe/London', '2027-03-22', '2027-04-05', '2027-03-27T20:00:00+00:00', '2027-03-28T08:00:00+01:00', '2027-03-28', 11.0),
+    ('Europe/London', '2027-10-25', '2027-11-08', '2027-10-30T20:00:00+01:00', '2027-10-31T08:00:00+00:00', '2027-10-31', 13.0),
+    ('America/Santiago', '2027-08-30', '2027-09-13', '2027-09-04T20:00:00-04:00', '2027-09-05T08:00:00-03:00', '2027-09-05', 11.0),
+], ids=['spring forward', 'fall back', 'skipped midnight'])
+@pytest.mark.parametrize('second_value', [None, 5], ids=['no limit', '40 from next day'])
+def test_overnight_quota_hours_across_dst_transitions(zone, first_day, end_day, start_iso, end_iso, change_day, expected_total, second_value):
+    """Overnight shifts across spring-forward, fall-back and skipped-midnight DST boundaries count 4h pre-midnight."""
+    quota = rule(WEEK, [everyone(1), (3, second_value, MUST, None, None)], hours=True)
+    for line in quota['definition']['rule']['lines']:
+        line['settings']['block_quota'].update(starts_on=first_day, ends_on=end_day)
+    quota['definition']['rule']['lines'][1]['starts_on'] = change_day
+    data = world([WED], duty=NIGHT)
+    data['organisation']['timezone'] = zone
+    data['workspace'].update(starts_on=first_day, ends_on=end_day)
+    data['quota_context'].update(start='2027-01-01T00:00:00+00:00', end='2027-12-31T23:59:59+00:00')
+    shift = data['shifts'][0]
+    shift.update(start=start_iso, end=end_iso)
+    shift['participants'][0].update(start=start_iso, end=end_iso)
+    data['policies'] = [quota]
+    result = evaluate(data)
+    assert not [f for f in finding_observations(result) if f['rule_id'] == quota['id'] and f['severity'] == 'error']
+    week_rows = sorted((r['amount'], r['actual'], r['status'])
+                       for r in result['quota_report']['rows']
+                       if r['starts_on'] <= change_day < r['ends_on'])
+    expected = [(8.0, 4.0, 'met')] if second_value is None else [(8.0, 4.0, 'met'), (40.0, expected_total, 'met')]
+    assert week_rows == expected
+
+
+def test_multiday_duty_excludes_middle_no_limit_day_hours():
+    """A 36h shift Wed 20:00-Fri 08:00 with "No limit" on Thursday only counts 4h Wed + 8h Fri = 12h (not 36h)."""
+    quota = rule(WEEK, [everyone(2), own(None, THU, FRI)], hours=True)
+    data = {**world([WED], duty=NIGHT), 'policies': [quota]}
+    shift = data['shifts'][0]
+    shift.update(start='2027-06-30T20:00:00+00:00', end='2027-07-02T08:00:00+00:00')
+    shift['participants'][0].update(start='2027-06-30T20:00:00+00:00', end='2027-07-02T08:00:00+00:00')
+    result = evaluate(data)
+    week_rows = [(r['amount'], r['actual'], r['status'])
+                 for r in result['quota_report']['rows']
+                 if r['starts_on'] <= '2027-07-01' < r['ends_on']]
+    assert week_rows == [(16.0, 12.0, 'met')]
+
+
+def test_manifest_keeps_both_by_rank_readings_under_distinct_keys():
+    """Small point 1 (#5573): the two _by_rank readings of a rule do not overwrite each other in input_manifest."""
+    limit = rule(WEEK, [everyone(5), rank(2)])
+    data = {**world([MON, THU, FRI], rank_from=THU), 'policies': [limit]}
+    built = manifest(data)
+    policy_keys = sorted(key for key in built['sources'] if key.startswith(f'policies:{limit["id"]}:'))
+    assert len(policy_keys) == 4
+    assert sum(key.endswith(':none') for key in policy_keys) == 2
+    assert sum(key.endswith(':any') for key in policy_keys) == 2
+
+
+def test_reach_details_count_cache_keys_include_rule_and_numbers_beside_it():
+    """Small point 2 (#5573): two workload rules with identical scope but different numbers beside them keep separate counts."""
+    rule_with_beside = rule(LIMIT, [everyone(5), rank(2)])
+    rule_with_beside['id'] = uid('rule-with-beside')
+    rule_alone = rule(LIMIT, [everyone(5)])
+    rule_alone['id'] = uid('rule-alone')
+    data = {**world([MON, TUE, THU, FRI], rank_from=THU), 'policies': [rule_with_beside, rule_alone]}
+    a, b = datetime(2027, 6, 14, tzinfo=UTC), datetime(2027, 7, 12, tzinfo=UTC)
+    found = reach(data, [rule_with_beside, rule_alone], a, b, details=True)['details']
+    # With rank changing on Thursday, rule_with_beside line 0 counts only Mon-Tue (2) while rule_alone counts all 4.
+    beside_actuals = {c['actual'] for row in found[rule_with_beside['id']]['lines'] if row['line'] == 0
+                      for p in row['people'] for c in p['counts'] if c['starts_on'].startswith('2027-06-28')}
+    alone_actuals = {c['actual'] for row in found[rule_alone['id']]['lines'] if row['line'] == 0
+                     for p in row['people'] for c in p['counts'] if c['starts_on'].startswith('2027-06-28')}
+    assert beside_actuals == {2} and alone_actuals == {4}
+
+
+@pytest.mark.parametrize('days', [[THU, FRI], [MON, TUE, THU, FRI]], ids=['without own work', 'with own work'])
+def test_cp_sat_advisory_quota_with_others_adds_one_score_term_per_row(days):
+    """Small point 3 (#5573): an advisory quota with _others adds one score term per report row, never two."""
+    quota = rule(WEEK, [(1, 1, ADVICE, None, None), (3, 5, ADVICE, THU, None)])
+    data = {**world(days, placed=False), 'policies': [quota]}
+    model = cp_model.CpModel()
+    pid = data['memberships'][0]['person_id']
+    by_person = {pid: [(s, {'id': f'p-{n}', 'person_id': pid, 'start': s['start'], 'end': s['end'],
+                            'participation': 'staff', 'overtime': False},
+                        aware(s['start']), aware(s['end']), model.new_bool_var(f'x_{n}'))
+                       for n, s in enumerate(data['shifts'])]}
+    items, strengths = [], []
+    add_quotas(model, data, by_person, lambda *a, **k: None, score_items=items, score_strengths=strengths)
+    # 5 quota report rows across the 4-week block -> exactly 5 score items and 5 strengths.
+    assert len(items) == len(strengths) == 5
+
+
+def test_rule_migration_proof_retains_numbers_beside_by_rank_copies_after_cutoff():
+    """Small point 4 (#5573): _retained_rules keeps _others on _by_rank copies when ended lines are omitted."""
+    with_ended = rule(WEEK, [everyone(5), rank(2), own(1, None, 0)])
+    without_ended = rule(WEEK, [everyone(5), rank(2)])
+    without_ended['id'] = with_ended['id']
+    without_ended['definition']['rule']['lines'][0]['id'] = with_ended['definition']['rule']['lines'][0]['id']
+    without_ended['definition']['rule']['lines'][1]['id'] = with_ended['definition']['rule']['lines'][1]['id']
+    base = world([MON, THU, FRI], rank_from=THU)
+    before = {**copy.deepcopy(base), 'policies': [with_ended]}
+    after = {**copy.deepcopy(base), 'policies': [without_ended]}
+    retained = _retained_rules(before, '2027-06-14')
+    any_copies = [c for c in retained if c.get('_by_rank') == 'any']
+    assert len(any_copies) == 2 and all('_others' in c and len(c['_others']) == 1 for c in any_copies)
+    assert strict_expanded(before, after, retirement_cutoff='2027-06-14')['equal']
+
+
+def test_older_each_rule_with_changing_rank_keeps_authored_reach_path_depth():
+    """Small point 5 (#5573): an older rule with count='each' and a rank change shows matched_paths at the authored depth."""
+    older_each = policy('older-each', {'kind': 'max_duties', 'maximum': 2, 'window': 'week'},
+                        all_of(one_of('category_ids', RANK),
+                               {'field': 'service_ids', 'op': 'any', 'values': [CLINIC], 'count': 'each'}))
+    a, b = datetime(2027, 6, 14, tzinfo=UTC), datetime(2027, 7, 12, tzinfo=UTC)
+    no_change = reach({**world([MON, THU, FRI], rank_from=None), 'policies': [older_each]},
+                      [older_each], a, b, details=True)['details'][older_each['id']]['lines']
+    with_change = reach({**world([MON, THU, FRI], rank_from=THU), 'policies': [older_each]},
+                        [older_each], a, b, details=True)['details'][older_each['id']]['lines']
+    assert [(r['bucket'], r['people'][0]['matched_paths'], r['clinics'][0]['matched_paths']) for r in with_change] == [
+        (r['bucket'], r['people'][0]['matched_paths'], r['clinics'][0]['matched_paths']) for r in no_change
+    ] == [([['0.1:service_ids', CLINIC]], ['0.0', '0.1'], ['0.1'])]

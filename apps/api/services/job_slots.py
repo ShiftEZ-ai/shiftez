@@ -15,6 +15,10 @@ from packages.domain.time import aware
 INTERACTIVE_KINDS = frozenset({'fill_options', 'planner_preview'})
 CHECK_KINDS = frozenset({'validation', 'feasibility', 'swap_audience'})
 SHORT_KINDS = INTERACTIVE_KINDS | CHECK_KINDS
+# A linked scheduling sequence is a durable coordinator for one child generation job. The child reserves the
+# organisation's heavy slot, so counting the wrapper as a second heavy row would make a cap of one self-block.
+SEQUENCE_KIND = 'generation_sequence'
+COUNTED_HEAVY_EXCLUDED_KINDS = SHORT_KINDS | {SEQUENCE_KIND}
 # Short checks that still share the heavy-job slot with catalogue proofs.
 PROOF_SLOT_KINDS = frozenset({'feasibility', 'swap_audience'})
 STARVATION_SECONDS = 30
@@ -56,7 +60,7 @@ def heavy_job_counts(db, organisation_id, now=None):
     rows = db.execute(select(Job.status, func.count()).join(
         m.Department, m.Department.id == Job.department_id).where(
             m.Department.organisation_id == organisation_id,
-            ~Job.kind.in_(SHORT_KINDS),
+            ~Job.kind.in_(COUNTED_HEAVY_EXCLUDED_KINDS),
             or_(Job.status == 'queued', and_(Job.status == 'running', expired_lease(now).is_not(True)))).group_by(Job.status)).all()
     counts = dict(rows)
     return {'queued': counts.get('queued', 0), 'running': counts.get('running', 0)}
@@ -89,7 +93,7 @@ def organisation_heavy_usage(db, organisation_id, now=None):
     now = now or m.now()
     rows = db.execute(select(Job.status, func.count(), func.min(Job.created_at)).join(
         m.Department, m.Department.id == Job.department_id).where(
-            m.Department.organisation_id == organisation_id, ~Job.kind.in_(SHORT_KINDS),
+            m.Department.organisation_id == organisation_id, ~Job.kind.in_(COUNTED_HEAVY_EXCLUDED_KINDS),
             or_(Job.status == 'queued', and_(Job.status == 'running', expired_lease(now).is_not(True)))).group_by(Job.status)).all()
     grouped = {status: (count, oldest) for status, count, oldest in rows}
     policy = organisation_worker_policy(db, organisation_id)

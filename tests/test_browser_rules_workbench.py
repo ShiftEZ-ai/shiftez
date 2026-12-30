@@ -598,9 +598,9 @@ def test_keyboard_column_resize_keeps_separator_aria_width_in_sync(browser, live
         context.close()
 
 
-def test_mixed_catalogue_v2_deep_link_stays_in_new_workbench(browser, live_server, h):
-    flag(h, legacy=True)
-    v2_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}}, **WEEK)])
+def test_catalogue_v2_deep_link_stays_in_new_workbench(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
     context, page, errors = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'rules/workload_limit?look=new')

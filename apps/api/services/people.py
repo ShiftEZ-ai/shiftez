@@ -250,6 +250,7 @@ def visible_person(actor, person, contacts=()):
     person = {key: value for key, value in person.items() if key not in CONTACT_FIELDS | {'contacts'}}
     if not actor.permits('admin', 'coordinator'):
         fields = {'id', 'revision', 'display_name', 'given_name', 'family_name', 'active', 'title', 'tags', 'display_title',
+                  'tag_ids',
                   'current_category_ids', 'current_programme_ids', 'current_rotation_type_ids', 'current_cohort_ids',
                   'colour', 'short_code', 'rota_name', 'rota_aliases', 'aliases', 'employee_number_redacted', 'directory_order'}
         if actor.permits('approver'):

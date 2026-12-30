@@ -434,6 +434,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
             response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
             response.headers["X-Server-Time"] = m.now().isoformat()
+        # This is deliberately the redacted release name only. It lets operators bind a response to the
+        # immutable application release without exposing deployment URLs, credentials, or customer data.
+        response.headers["X-ShiftEZ-Release"] = build()["release"]
         response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
@@ -1840,6 +1843,24 @@ def create_app(settings: Settings | None = None, engine=None):
                     person['configured_active'] = person['active']
                 person.update(current.get(person['id'], {}))
                 person['employee_number_redacted'] = employee_number_redacted
+            # ``tags`` is retained as the display-name field used by older
+            # clients.  Ordered staffing conditions are authored with tag IDs,
+            # so expose the canonical membership IDs beside it for clients that
+            # evaluate those conditions locally.
+            tag_names = dict(db.execute(select(m.Tag.id, m.Tag.name).where(m.Tag.department_id == actor.department_id)).all())
+            tag_ids_by_name = {name.lower(): ident for ident, name in tag_names.items()}
+            tag_ids_by_person = {}
+            if out:
+                for tag_id, person_id in db.execute(select(m.TagMember.tag_id, m.TagMember.member_id).where(
+                        m.TagMember.department_id == actor.department_id,
+                        m.TagMember.kind == 'people',
+                        m.TagMember.member_id.in_([person['id'] for person in out]))):
+                    tag_ids_by_person.setdefault(person_id, set()).add(tag_id)
+            for person in out:
+                person['tag_ids'] = sorted(tag_ids_by_person.get(person['id'], set()) | {
+                    tag_ids_by_name[name.lower()] for name in person.get('tags') or ()
+                    if name.lower() in tag_ids_by_name
+                })
             from .services.people import visible_people
             out = visible_people(db, actor, out)
         if kind == "tags":
@@ -2217,8 +2238,11 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == status).order_by(m.Policy.id).offset(offset).limit(limit + 1)))
             has_more, rows = len(rows) > limit, rows[:limit]
             from .services.scoring_defaults import seeded_rows
-            from .services.policies import policy_versions
-            result = {"policies": policy_versions(db, actor, seeded_rows(db, [record(r) for r in rows])),
+            from .services.policies import pending_transition_approvals, policy_versions
+            projected = policy_versions(db, actor, seeded_rows(db, [record(r) for r in rows]))
+            pending = pending_transition_approvals(db, actor, rows)
+            result = {"policies": [{**row, "pending_approval": pending.get(row["id"])}
+                                    for row in projected],
                       'has_more': has_more, 'offset': offset, 'limit': limit}
             if effective:
                 from .services.policies import effective_sources
@@ -3962,6 +3986,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.schedule_view import publication_session_flags
                 projection['shifts'] = mark_absent(publication_session_flags(
                     db, actor, pub, projection['shifts'], projection['timezone']), person_id)
+            if format in {'print', 'assignments', 'json', 'csv', 'quotas'}:
+                from .snapshots import publication_closure_context
+                report_projection = publication_closure_context(db, pub, projection)
+            else:
+                report_projection = projection
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 from packages.domain.rota_summary import normalized_check
@@ -3989,13 +4018,13 @@ def create_app(settings: Settings | None = None, engine=None):
                         db, actor, raw_findings, own_shift_ids=own_shift_ids, person_id=person_id)
                 else:
                     print_findings = raw_findings
-                return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
+                return Response(schedule_print(report_projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
                                                findings=print_findings, stylesheet_url=asset_url('print.css', WEB)),
                                 media_type='text/html')
             require(grouping in {None, 'week', 'month'}, 'REPORT_GROUPING', 'Choose week or month grouping')
             headers = {"Content-Disposition": f'attachment; filename="rota-publication-{pub.sequence}.{ "ics" if format == "ics" else "csv"}"'}
             if format == "assignments":
-                return Response(assignments_csv(projection, pub.id, pub.sequence, person_id), media_type="text/csv", headers=headers)
+                return Response(assignments_csv(report_projection, pub.id, pub.sequence, person_id), media_type="text/csv", headers=headers)
             if format == "ics":
                 require(bool(person_id), "PERSON_REQUIRED", "Choose a person for a calendar export")
                 department = db.get(m.Department, pub.department_id)
@@ -4006,9 +4035,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, ics and print")
             if grouping:
                 from packages.domain.reports import workload_breakdown
-                result = workload_breakdown(projection, person_id, grouping)
+                result = workload_breakdown(report_projection, person_id, grouping)
             else:
-                result = workload(projection, person_id)
+                result = workload(report_projection, person_id)
             if actor.permits("coordinator", "approver", "programme_lead", "auditor") and not person_id:
                 from packages.domain.resources import resource_report
                 result["resources"] = resource_report(projection, projection['timezone'])
@@ -4193,7 +4222,26 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
             form = s.PolicyReply.model_validate({'reply': body.get('reply', 'full')})
-            return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full')
+            lifecycle_candidate = None
+            if body.get('policy_id'):
+                from .services.common import scoped
+                policy = scoped(db, m.Policy, body['policy_id'], actor)
+                lifecycle_candidate = record(policy)
+            if body.get('starts_on') is not None or body.get('ends_on') is not None:
+                base = dict(lifecycle_candidate) if lifecycle_candidate is not None else {
+                    'id': 'preview', 'revision': 1, 'department_id': actor.department_id,
+                    'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+                    'starts_on': None, 'ends_on': None,
+                }
+                for field in ('starts_on', 'ends_on'):
+                    if body.get(field) is not None:
+                        try:
+                            base[field] = date.fromisoformat(str(body[field])).isoformat()
+                        except ValueError:
+                            require(False, 'INVALID_DATE', f'Use YYYY-MM-DD for {field}', 422)
+                lifecycle_candidate = base
+            return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full',
+                                lifecycle_candidate=lifecycle_candidate)
 
     @app.get("/api/policies/groups")
     def policy_groups(request: Request):
@@ -4530,7 +4578,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def retirement(policy_id: str, request: Request):
         """What an ordinary retire of this rule brings back, as the retire itself decides (its confirmation reads this
         and sends the versions back: the retire refuses to do otherwise)."""
-        from .services.policies import retirement_plan
+        from .services.policies import pending_transition_approval, retirement_decision_hash, retirement_plan
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'approver')
@@ -4541,8 +4589,11 @@ def create_app(settings: Settings | None = None, engine=None):
             restoring, before, numberless = retirement_plan(db, actor, policy, None)
             back = [old for old, _ in restoring]
             # Each comes back as approved before its retirement: in force, or inactive (as the retire sets it).
+            pending = pending_transition_approval(
+                db, actor, policy, decision_hash=retirement_decision_hash(restoring))
             return {"brings_back": policy_version_rows(db, actor, back,
                                                        {old.id: before[old.id].snapshot["active"] for old in back}),
+                    **({"pending_approval": pending} if pending is not None else {}),
                     **({"stays_retired": s.NO_NUMBER_RETURN} if numberless else {})}
 
     @app.get("/api/policies/{policy_id}/restoration")
@@ -6224,8 +6275,9 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope='leave-file-check')
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
-            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
-                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
+            from .services import bulk_settings
+            maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
+            require(len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose at most {maximum} lines to check.')
             return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
@@ -6305,14 +6357,17 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import bulk_settings
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return {"settings": bulk_settings.limits(db, actor, settings),
+            effective = bulk_settings.limits(db, actor, settings)
+            return {"settings": effective, "limits": bulk_settings.guardrails(effective),
                     "department_revision": db.get(m.Department, actor.department_id).revision}
 
     @app.get("/api/bulk/staged")
-    def bulk_staged_list(request: Request):
+    def bulk_staged_list(request: Request, offset: int = Query(0, ge=0, le=s.BULK_RESOLVE_MAX),
+                         limit: int | None = Query(None, ge=1, le=5_000)):
         from .services import bulk_staged
         admit_before_writer(request)
-        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings))
+        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings,
+                                                                    offset=offset, limit=limit))
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")
     def bulk_staged_reopen(staged_id: s.ID, request: Request):

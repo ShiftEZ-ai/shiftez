@@ -109,7 +109,7 @@ class MetricsRegistry:
             definitions = list(self._definitions.items())
             values = dict(self._values)
         lines: list[str] = []
-        for name, (kind, labels, buckets) in definitions:
+        for name, (kind, _labels, buckets) in definitions:
             exposed = name if kind == "gauge" else name + "_total" if kind == "counter" else name
             lines.append(f"# TYPE {exposed} {kind}")
             rows = [(key[1], value) for key, value in values.items() if key[0] == name]

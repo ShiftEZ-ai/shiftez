@@ -146,7 +146,7 @@ TABLES = {
         "generation_defaults wish_settings display_settings bulk_settings weekend_days "
         "swap_kinds_allowed cover_alert_lead_hours email_settings"),
     "display_settings_versions": Table(DEPARTMENT, "definition"),
-    "eligibilities": Table(DEPARTMENT),
+    "eligibilities": Table(DEPARTMENT, "scope_service_ids"),
     "email_deliveries": Table(DEPARTMENT),
     "event_occurrences": Table(DEPARTMENT, "data"),
     "event_stream_leases": Table(platform("Short-lived per-identity SSE stream leases")),
@@ -231,7 +231,7 @@ TABLES = {
     "rotation_attachments": Table(via("rotation_id", "rotations")),
     "rotation_templates": Table(DEPARTMENT, "blocks"),
     "rotation_types": Table(DEPARTMENT),
-    "rotations": Table(DEPARTMENT),
+    "rotations": Table(DEPARTMENT, "include_service_ids exclude_service_ids"),
     "rule_acknowledgements": Table(DEPARTMENT),
     "rule_source_bindings": Table(DEPARTMENT, "data"),
     "scheduling_facts": Table(DEPARTMENT, "data"),
@@ -376,7 +376,7 @@ CACHES = {
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
         _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
-        bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
+        bulk_department_people bulk_relationship_references bulk_staged_authorized bulk_settings_limits bulk_selection_organisation bulk_selection_today condition_contexts
         condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots
     """, scoped("departments")),

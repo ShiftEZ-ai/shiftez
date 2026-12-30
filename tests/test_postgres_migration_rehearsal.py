@@ -18,6 +18,7 @@ from alembic import command
 from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import MetaData, text
+from sqlalchemy.exc import DBAPIError
 
 from apps.api.db import make_engine
 from migrations import safety
@@ -51,6 +52,7 @@ NEW_TENANT_RLS_TABLES = (
     "billing_invoices",
     "billing_payments",
     "support_grants",
+    "support_audit_events",
     "billing_checkouts",
 )
 SEED_MOMENT = datetime(2026, 10, 3, 7, 0, tzinfo=timezone.utc)
@@ -323,6 +325,8 @@ def _seed_baseline_rows(engine) -> tuple[dict[str, list[str]], dict[str, str]]:
         "sub_paused_id": sub_paused_id,
         "session_active_id": session_active_id,
         "session_revoked_id": session_revoked_id,
+        "admin_identity_id": admin_identity_id,
+        "dept_active_id": dept_active_id,
     }
 
 
@@ -466,6 +470,74 @@ def test_postgres_production_live_head_migration_rehearsal():
                     )
                 )
                 assert set(NEW_TENANT_RLS_TABLES) <= policy_tables
+                immutable_trigger = db.scalar(
+                    text(
+                        "SELECT 1 FROM pg_trigger t "
+                        "JOIN pg_class c ON c.oid = t.tgrelid "
+                        "WHERE c.relname = 'support_audit_events' "
+                        "AND t.tgname = 'support_audit_events_guard' AND NOT t.tgisinternal"
+                    )
+                )
+                assert immutable_trigger == 1
+
+                grant_id = str(uuid.uuid4())
+                audit_id = str(uuid.uuid4())
+                db.commit()
+                with db.begin():
+                    db.execute(text("SELECT set_config('rota.organisation_id', :org_id, true)"),
+                               {"org_id": ids["org_active_id"]})
+                    db.execute(text(
+                        "INSERT INTO support_grants "
+                        "(id, revision, created_at, department_id, requested_by, reason, hours, duration_minutes, ticket, "
+                        "scope, scoped_actions, write_enabled, decided_by, decided_at, expires_at) "
+                        "VALUES (:id, 1, :created_at, :department_id, :identity_id, 'Synthetic support', 1, 15, "
+                        "'CASE-SYNTHETIC-3659', 'read_only', '[]', false, :identity_id, :created_at, :expires_at)"
+                    ), {"id": grant_id, "created_at": SEED_MOMENT, "department_id": ids["dept_active_id"],
+                        "identity_id": ids["admin_identity_id"], "expires_at": SEED_MOMENT + timedelta(minutes=15)})
+                    db.execute(text(
+                        "INSERT INTO support_audit_events "
+                        "(id, department_id, support_grant_id, action, operator_id, target_org_id, requester, ticket, "
+                        "scope, justification, created_at) VALUES "
+                        "(:id, :department_id, :grant_id, 'request', :identity_id, :org_id, :identity_id, "
+                        "'CASE-SYNTHETIC-3659', 'read_only', 'Synthetic support justification', :created_at)"
+                    ), {"id": audit_id, "department_id": ids["dept_active_id"], "grant_id": grant_id,
+                        "identity_id": ids["admin_identity_id"], "org_id": ids["org_active_id"],
+                        "created_at": SEED_MOMENT})
+
+            with pytest.raises(DBAPIError):
+                with engine.begin() as db:
+                    db.execute(text("UPDATE support_audit_events SET justification = 'tampered' WHERE id = :id"),
+                               {"id": audit_id})
+            with pytest.raises(DBAPIError):
+                with engine.begin() as db:
+                    db.execute(text("DELETE FROM support_audit_events WHERE id = :id"), {"id": audit_id})
+            with pytest.raises(DBAPIError):
+                with engine.begin() as db:
+                    db.execute(text("UPDATE support_grants SET scope = 'scoped_action' WHERE id = :id"),
+                               {"id": grant_id})
+            with pytest.raises(DBAPIError):
+                with engine.begin() as db:
+                    db.execute(text("UPDATE support_grants SET write_enabled = true WHERE id = :id"),
+                               {"id": grant_id})
+            with engine.connect() as db:
+                with db.begin():
+                    db.execute(text("SELECT set_config('rota.organisation_id', :org_id, true)"),
+                               {"org_id": ids["org_paused_id"]})
+                    assert db.scalar(text("SELECT count(*) FROM support_audit_events WHERE id = :id"),
+                                     {"id": audit_id}) == 0
+            with pytest.raises(DBAPIError):
+                with engine.begin() as db:
+                    db.execute(text("SELECT set_config('rota.organisation_id', :org_id, true)"),
+                               {"org_id": ids["org_paused_id"]})
+                    db.execute(text(
+                        "INSERT INTO support_audit_events "
+                        "(id, department_id, support_grant_id, action, operator_id, target_org_id, requester, ticket, "
+                        "scope, justification, created_at) VALUES "
+                        "(:id, :department_id, :grant_id, 'request', :identity_id, :org_id, :identity_id, "
+                        "'CASE-CROSS-TENANT', 'read_only', 'Cross-tenant attempt', :created_at)"
+                    ), {"id": str(uuid.uuid4()), "department_id": ids["dept_active_id"], "grant_id": grant_id,
+                        "identity_id": ids["admin_identity_id"], "org_id": ids["org_paused_id"],
+                        "created_at": SEED_MOMENT})
         finally:
             engine.dispose()
 

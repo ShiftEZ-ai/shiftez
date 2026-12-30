@@ -336,10 +336,10 @@ def support_grant(h, there, asker, *, approved=False):
     with transaction(h.app.state.engine, write=True) as db:
         bind_organisation(db, there['organisation_id'])
         grant = m.SupportGrant(department_id=there['department_id'], requested_by=h.seed['identities'][asker],
-                               reason=REASON, hours=4)
+                               reason=REASON, hours=1, duration_minutes=30, ticket='CASE-SYNTHETIC-3659')
         if approved:
             grant.decided_by, grant.decided_at = h.seed['identities']['b_admin'], m.now()
-            grant.expires_at = m.now() + timedelta(hours=4)
+            grant.expires_at = m.now() + timedelta(minutes=30)
         db.add(grant)
         db.flush()
         return {'organisation_id': there['organisation_id'], 'grant_id': grant.id}
@@ -350,7 +350,8 @@ def support_grant(h, there, asker, *, approved=False):
 def _(h, method, path):
     there = h.seed['neighbours']['organisation']
     if path.endswith('support'):
-        return Send('operator', {'department_id': there['department_id'], 'hours': 4, 'reason': REASON},
+        return Send('operator', {'department_id': there['department_id'], 'duration_minutes': 30,
+                                 'ticket': 'CASE-SYNTHETIC-3659', 'justification': REASON},
                     path={'organisation_id': there['organisation_id']})
     ids = support_grant(h, there, 'operator', approved=path.endswith('open'))
     return Send('operator', {'reason': REASON} if path.endswith('end') else None, path=ids)

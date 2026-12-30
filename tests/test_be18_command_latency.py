@@ -639,6 +639,16 @@ def test_unclaimed_check_expires_across_disconnect_and_only_explicit_retry_reque
     status = h.get('coordinator', job + '/status')['job']
     assert (status['status'], status['error_code']) == ('failed', 'CHECK_NOT_STARTED')
     assert status['delta'] is None and status['result'] is None and not status['started_at']
+    with transaction(h.app.state.engine) as db:
+        expired = db.get(m.Job, queued['id'])
+        assert expired.first_failed_at is not None
+        assert expired.dead_lettered_at == expired.first_failed_at
+        assert expired.terminal_failure_code == 'CHECK_NOT_STARTED'
+    dead_letters = h.get('operator', '/api/operator/dead-letters')
+    expired_rows = [row for row in dead_letters['jobs'] if row['id'] == queued['id']]
+    assert len(expired_rows) == 1
+    assert expired_rows[0]['error_code'] == 'CHECK_NOT_STARTED'
+    assert expired_rows[0]['first_failed_at'] and expired_rows[0]['dead_lettered_at']
     assert h.get('coordinator', job)['job']['error_code'] == 'CHECK_NOT_STARTED'
     after = client.get(jobs, headers={'If-None-Match': before.headers['etag']})
     assert after.status_code == 200 and after.json()['jobs'][0]['error_code'] == 'CHECK_NOT_STARTED'

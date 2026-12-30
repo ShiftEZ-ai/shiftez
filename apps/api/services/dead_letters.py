@@ -7,6 +7,13 @@ from apps.api.errors import require
 from apps.api.serialization import json_value
 
 
+def mark_job_dead_letter(job, code, *, failed_at):
+    """Persist the durable marker shared by every terminal job failure path."""
+    job.first_failed_at = job.first_failed_at or failed_at
+    job.dead_lettered_at = job.dead_lettered_at or failed_at
+    job.terminal_failure_code = code
+
+
 def _job_row(job):
     return {
         "id": job.id, "kind": job.kind, "status": job.status,

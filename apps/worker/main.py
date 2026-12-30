@@ -58,6 +58,7 @@ from apps.api.services.generation_resume import (clear_candidate_evidence, clear
                                                  attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
+from apps.api.services.dead_letters import mark_job_dead_letter
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
 from packages.domain.generation import generate
@@ -1761,9 +1762,7 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
     resolved_error = job.error_code if error_code is ... else error_code
     if resolved_status == 'failed':
         failed_at = resolved_completed or m.now()
-        job.first_failed_at = job.first_failed_at or failed_at
-        job.dead_lettered_at = job.dead_lettered_at or failed_at
-        job.terminal_failure_code = resolved_error or job.error_code or 'JOB_FAILED'
+        mark_job_dead_letter(job, resolved_error or job.error_code or 'JOB_FAILED', failed_at=failed_at)
     entry = {
         "attempt": int(job.attempts or 0),
         "worker_id": resolved_worker,

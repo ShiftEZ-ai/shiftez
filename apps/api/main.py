@@ -5418,6 +5418,119 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return organisation_settings.overview(db, actor_for(request, db))
 
+    @app.get("/api/webhooks/catalog", response_model=s.PublicEventCatalogList)
+    def webhook_catalog(request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "coordinator", "auditor")
+            rows = db.scalars(select(m.PublicEventCatalog).where(m.PublicEventCatalog.status == "active").order_by(
+                m.PublicEventCatalog.event_type, m.PublicEventCatalog.version))
+            return {"events": [{"event_type": row.event_type, "version": row.version, "schema": row.schema_json,
+                                 "status": row.status} for row in rows]}
+
+    @app.get("/api/webhooks/endpoints", response_model=s.WebhookEndpointList)
+    def webhook_endpoints(request: Request):
+        from .services import webhooks
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "coordinator", "auditor")
+            return webhooks.list_endpoints(db, actor)
+
+    def webhook_writer(request):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+
+    @app.post("/api/webhooks/endpoints")
+    def create_webhook_endpoint(value: s.WebhookEndpointInput, request: Request):
+        from .services import webhooks
+        webhook_writer(request)
+        def create(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.create_endpoint(db, actor, value, settings, request.state.correlation_id)
+        return retry_write(engine, create)
+
+    @app.put("/api/webhooks/endpoints/{endpoint_id}")
+    def update_webhook_endpoint(endpoint_id: s.ID, value: s.WebhookEndpointInput, request: Request):
+        from .services import webhooks
+        webhook_writer(request)
+        def update(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.update_endpoint(db, actor, endpoint_id, value, settings, request.state.correlation_id)
+        return retry_write(engine, update)
+
+    @app.delete("/api/webhooks/endpoints/{endpoint_id}")
+    def disable_webhook_endpoint(endpoint_id: s.ID, request: Request):
+        from .services import webhooks
+        webhook_writer(request)
+        def disable(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.disable_endpoint(db, actor, endpoint_id, request.state.correlation_id)
+        return retry_write(engine, disable)
+
+    @app.post("/api/webhooks/endpoints/{endpoint_id}/rotate")
+    def rotate_webhook_secret(endpoint_id: s.ID, request: Request):
+        from .services import webhooks
+        webhook_writer(request)
+        def rotate(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.rotate_secret(db, actor, endpoint_id, settings, correlation_id=request.state.correlation_id)
+        return retry_write(engine, rotate)
+
+    @app.post("/api/webhooks/endpoints/{endpoint_id}/subscriptions")
+    def create_webhook_subscription(endpoint_id: s.ID, value: s.WebhookSubscriptionInput, request: Request):
+        from .services import webhooks
+        webhook_writer(request)
+        def subscribe(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.subscribe(db, actor, endpoint_id, value, request.state.correlation_id)
+        return retry_write(engine, subscribe)
+
+    @app.get("/api/webhooks/endpoints/{endpoint_id}/subscriptions")
+    def webhook_subscriptions(endpoint_id: s.ID, request: Request):
+        from .services import webhooks
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "coordinator", "auditor")
+            return {"subscriptions": webhooks.subscriptions(db, actor, endpoint_id)}
+
+    @app.delete("/api/webhooks/subscriptions/{subscription_id}")
+    def disable_webhook_subscription(subscription_id: s.ID, request: Request):
+        from .services import webhooks
+        webhook_writer(request)
+        def disable(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.disable_subscription(db, actor, subscription_id, request.state.correlation_id)
+        return retry_write(engine, disable)
+
+    @app.post("/api/webhooks/endpoints/{endpoint_id}/ping", response_model=s.WebhookPingReply)
+    def ping_webhook_endpoint(endpoint_id: s.ID, request: Request):
+        from .services import webhooks
+        webhook_writer(request)
+        def ping(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.ping(db, actor, endpoint_id, settings)
+        return retry_write(engine, ping)
+
+    @app.post("/api/webhooks/deliveries/{delivery_id}/replay")
+    def replay_webhook_delivery(delivery_id: s.ID, request: Request):
+        webhook_writer(request)
+        def replay_route(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            from apps.worker.webhook_delivery import replay
+            require(replay(db, actor, delivery_id), "NOT_FOUND", "Webhook delivery not found", 404)
+            return {"status": "queued", "delivery_id": delivery_id}
+        return retry_write(engine, replay_route)
+
     @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
     def organisation_members(request: Request):
         from .services import organisation_settings

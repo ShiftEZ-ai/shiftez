@@ -654,7 +654,9 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         result = retain_issued_checks(db, workspace, data, result)
         result["scope"] = "published_changes"
         if away := only_absences(db, workspace, data):
-            result = with_absences_alone(result, away)
+            own_shifts = [row for row in data['shifts'] if row.get('workspace_id') == workspace.id]
+            named_supervisors = {(p['person_id'], sh['id']) for sh in own_shifts for p in sh['participants'] if p.get('supervisor_person_id')}
+            result = with_absences_alone(result, away, named_supervisors=named_supervisors, policies=data.get('policies'))
         result = with_older_problems_setting(workspace, result)
         result["base_publication_id"] = workspace.base_publication_id
         base_until = db.get(m.Publication, workspace.base_publication_id).effective_until
@@ -5110,11 +5112,15 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     review_organisation = None
     if action == 'approve' and 'rejected_review_item_ids' in value.model_fields_set:
         current_items = acknowledged_gaps.review_items(workspace)
+        if any(item['kind'] == 'absence_open_point' for item in current_items):
+            require(False, 'REVIEW_DECISIONS_REQUIRED',
+                    'Confirm or reject each open point from this absence explicitly with its evidence hash', 409)
         rejected = set(value.rejected_review_item_ids)
         require(rejected <= {item['id'] for item in current_items}, 'REVIEW_ITEM_CHANGED',
                 'Select current review items once each', 409)
         value = value.model_copy(update={'decisions': [s.RotaItemDecision(
-            item_id=item['id'], kind='gap' if item['kind'] == 'acknowledged_gap' else 'adjustment',
+            item_id=item['id'],
+            kind='gap' if item['kind'] == 'acknowledged_gap' else 'adjustment',
             accept=item['id'] not in rejected, reason=value.recorded_reason if item['id'] in rejected else None)
             for item in current_items]})
     from .workspace_access import access_record
@@ -5188,9 +5194,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if receipt is not None:
             check['wish_receipt'] = receipt
         workspace.validation = check
-        # The setting that holds now, as the change is sent, decides on Approve and Publish too; the rules are always today's.
-        from .published_changes import older_problems_stop
-        sent_with = ({'older_problems_stop': older_problems_stop(workspace)} if check.get('scope') == 'published_changes' else {})
+        # The settings that hold now, as the change is sent, decide on Approve and Publish too; the rules are always today's.
+        from .published_changes import published_change_settings_for
+        sent_with = (published_change_settings_for(workspace, db) if check.get('scope') == 'published_changes' else {})
         workspace.review_snapshot = {**reviews.resolve_route(db, workspace), **sent_with}
         workspace.submitted_at = m.now()
         workspace.status = "submitted"

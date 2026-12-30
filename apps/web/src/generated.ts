@@ -2040,6 +2040,7 @@ export type DepartmentSettingsInput = {
   "print_min_scale"?: number | null;
   "offline_duties_ttl_hours"?: number | null;
   "older_problems_stop"?: boolean | null;
+  "absence_can_publish_uncovered"?: boolean | null;
   "bulk_settings"?: BulkSettings | null;
   "generation_defaults"?: GenerationOptions | null;
   "inherit_generation_mode"?: boolean;
@@ -3030,6 +3031,7 @@ export type FixListCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: Record<string, unknown> | null;
   "workflow_effect"?: Record<string, unknown> | null;
@@ -3107,6 +3109,7 @@ export type FixListLeanCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "new": boolean;
   "detail_line"?: string;
   "supervisor_shortfalls"?: Array<SupervisorShortfallItem>;
@@ -3953,9 +3956,10 @@ export type LineSettings = {
   "when_person_ids"?: Array<string> | null;
   "supervisor_ids"?: Array<string> | null;
   "supervisor_conditions"?: Conditions | null;
-  "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | null;
+  "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | "round_robin" | null;
   "holder"?: "supervisors" | null;
-  "within"?: "session" | "calendar_week" | null;
+  "within"?: "session" | "calendar_week" | "week" | "rota" | null;
+  "tie_breaker"?: "person_id" | "display_name" | "short_code" | null;
   "trainee_category_ids"?: Array<string> | null;
   "overflow_maximum"?: number | null;
   "overflow_category_ids"?: Array<string> | null;
@@ -5357,6 +5361,7 @@ export type PolicyActivationDecision = {
 export type PolicyDefinition = {
   "legacy_lead_conversion"?: LegacyLeadConversion | null;
   "schema_version"?: 1;
+  "role_equivalence_policies"?: Array<RoleEquivalencePolicy>;
   "scope"?: Scope;
   "severity"?: "mandatory" | "advisory";
   "strength"?: "low" | "medium" | "high" | "critical" | "off";
@@ -6376,6 +6381,24 @@ export type RevisionRef = {
   "revision": number;
 };
 
+export type RoleEquivalencePolicy = {
+  "schema_version"?: 1;
+  "source_evidence": RoleEquivalenceSource;
+  "target_rank_id": string;
+  "service_ids": Array<string>;
+  "duty_type_ids"?: Array<string>;
+  "location_ids"?: Array<string>;
+  "starts_on": string;
+  "ends_on"?: string | null;
+};
+
+export type RoleEquivalenceSource = {
+  "category_ids"?: Array<string>;
+  "tags"?: Array<string>;
+  "capability_ids"?: Array<string>;
+  "conditions"?: Conditions | null;
+};
+
 export type RoleInput = {
   "identity_id": string;
   "role": "staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing";
@@ -6494,9 +6517,10 @@ export type RotaExtractionWarning = {
 
 export type RotaItemDecision = {
   "item_id": string;
-  "kind": "adjustment" | "gap";
+  "kind": "adjustment" | "gap" | "absence_open_point";
   "accept": boolean;
   "reason"?: string | null;
+  "evidence_hash"?: string | null;
 };
 
 export type RotaRepairCounts = {
@@ -6525,7 +6549,7 @@ export type RotaReviewItem = {
   "sentence"?: string | null;
   "rule_id"?: string | null;
   "id": string;
-  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap";
+  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap" | "absence_open_point";
   "reason": string | null;
   "name"?: string | null;
   "source": Record<string, unknown>;
@@ -8313,9 +8337,11 @@ export type SolverExclusionCount = {
 export type SpreadEvenly = {
   "kind": "spread_evenly";
   "holder"?: "supervisors";
-  "within"?: "session" | "calendar_week";
-  "mode"?: "levelled" | "maximum_gap";
+  "within"?: "session" | "calendar_week" | "week" | "rota";
+  "mode"?: "levelled" | "maximum_gap" | "round_robin";
   "maximum_gap"?: number;
+  "supervisor_conditions"?: Conditions | null;
+  "tie_breaker"?: "person_id" | "display_name" | "short_code";
 };
 
 export type StaffAccessBulkInput = {
@@ -9737,7 +9763,8 @@ export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;
 export const OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168} as const;
-export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false} as const;
+export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false, "absence_can_publish_uncovered": true} as const;
+export const ABSENCE_OPEN_POINT_KINDS = ["supervision", "team_lead", "skill", "place"] as const;
 export const WHEREABOUTS_DEFAULTS = {"area_share": 25, "max_areas": 2} as const;
 export const WHEREABOUTS_LIMITS = {"area_share": [1, 100], "max_areas": [1, 5]} as const;
 export const TIMES_OF_DAY_DEFAULTS = [{"name": "Morning", "code": "M", "start": "06:00", "colour": "blue"}, {"name": "Afternoon", "code": "A", "start": "12:00", "colour": "amber"}, {"name": "Evening", "code": "E", "start": "17:00", "colour": "coral"}, {"name": "Night", "code": "N", "start": "21:00", "colour": "indigo"}] as const;
@@ -9747,7 +9774,7 @@ export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allo
 export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_continuity", "supervision_limit"];
 export const NEVER_OVERRIDDEN: readonly string[] = ["forbidden_transition", "handover_overlap", "max_consecutive_duty_days", "maximum_participants", "min_rest", "minimum_cover", "rest_after_duty_run", "restriction", "spread_evenly", "supervision_limit", "team_lead_requirement"];
 export const LINE_NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["priority", "session_priority"], "block_quota": ["amount"], "max_consecutive_days": ["maximum"], "max_consecutive_duty_days": ["maximum"], "max_consecutive_weekends": ["maximum"], "max_duties": ["maximum"], "max_hours": ["hours"], "maximum_participants": ["maximum"], "min_rest": ["hours"], "minimum_cover": ["minimum"], "rest_after_duty_run": ["hours"], "spread_evenly": ["maximum_gap"], "supervision_continuity": ["minimum_pairings"], "supervision_limit": ["maximum"]};
-export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_continuity": ["period_days", "same_supervisor", "chain_rotations", "supervisor_conditions"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
+export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode", "supervisor_conditions", "tie_breaker"], "supervision_continuity": ["period_days", "same_supervisor", "chain_rotations", "supervisor_conditions"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
 export const ANY_LINE_SETTINGS: readonly string[] = ["block_quota"];
 export const QUOTA_AMOUNT_MAX = 100000 as const;
 export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "handover_overlap": ["minutes", "minutes", "higher"], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_duty_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "rest_after_duty_run": ["hours", "hours", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "supervision_continuity": ["minimum_pairings", "pairings", "higher"], "travel_buffer": ["minutes", "minutes", "higher"]};
@@ -9757,7 +9784,7 @@ export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = {"team
 export const QUESTION_GROUP_ORDER: readonly string[] = ["A Who may work where", "B Staffing in each session", "C Supervision", "D Workload per person", "E Workload limits for ranks/groups", "F Fairness and preferences"];
 export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;
 fix_template: {sentence: string; meta: string; [variant: string]: string};
-  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;
+  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean; combining?: string}[]>;
   levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;
   suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;
   safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;

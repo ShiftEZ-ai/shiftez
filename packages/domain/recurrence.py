@@ -444,7 +444,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
                 if req['distinct_capability_seats']:
                     add('capability', 'Distinct qualified people', sum(c['minimum'] for c in req['capabilities']))
         if supervision := definition.get('supervision'):
-            trainees = sum(is_trainee(data, supervision, p, a, b) for p in
+            trainees = sum(is_trainee(data, supervision, p, a, b, shift) for p in
                            rule_coverage_people(data, shift, a, b, presence=presence, definition=definition))
             capacity = trainee_cap(supervision['trainees_per_supervisor'], trainees)
             add('supervision', 'Qualified supervision', required_supervisors(trainees, capacity))

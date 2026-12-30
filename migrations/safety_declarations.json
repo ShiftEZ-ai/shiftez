@@ -871,5 +871,10 @@
     "class": "destructive",
     "sha256": "fc453181983e9c464905e19ee5a3e9571e56832f502a620159c774df4d791d91",
     "review": "Adds forward-only organisation closure state and append-only retained closure evidence. No existing rows are rewritten and no migration-time purge runs. The deferred worker purge is separately gated by a customer export and a grace period."
+  },
+  "0192_organisation_closure_export_artifact": {
+    "class": "additive",
+    "sha256": "2c1c2fba29124c0572f160707777306c8bae740e81e85224ec4dd5f833038a9d",
+    "review": "Adds a nullable binary column to retain the verified tenant snapshot artifact on the existing closure tombstone. Existing rows and closure evidence remain unchanged."
   }
 }

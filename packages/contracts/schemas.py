@@ -9642,20 +9642,18 @@ class PlatformOrganisationChanged(Schema):
 # hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
 SUPPORT_LIMITS = {'minutes': 30, 'minimum_minutes': 1, 'hours': 30, 'pending_days': 7, 'rows': 50}
 # Kept as a compatibility export for clients that still render the old selector. New clients must use minutes.
-SUPPORT_HOURS = [1, 4, 8, 24, 72]
+SUPPORT_MINUTES = [15, 20, 25, 30]
+# Compatibility export for generated clients while the contract name migrates to minutes.
+SUPPORT_HOURS = SUPPORT_MINUTES
 # What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
 SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
 
 
 class SupportRequest(Schema):
     department_id: ID
-    duration_minutes: int | None = Field(default=None, ge=1, le=30, strict=True)
-    ticket: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=160)] | None = None
-    justification: Reason | None = None
-    # Legacy clients used hours/reason. They are accepted only as a bounded compatibility form and receive the safe
-    # 30-minute ceiling plus a synthetic ticket marker. New clients must send ticket and justification explicitly.
-    hours: int | None = Field(default=None, ge=1, le=30, strict=True)
-    reason: Reason | None = None
+    duration_minutes: int = Field(ge=15, le=30, strict=True)
+    ticket: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=160)]
+    justification: Reason
     scope: Literal['read_only', 'scoped_action'] = 'read_only'
     scoped_actions: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]] = Field(
         default_factory=list, max_length=20)
@@ -9663,13 +9661,6 @@ class SupportRequest(Schema):
 
     @model_validator(mode='after')
     def safe_scope(self):
-        legacy = self.duration_minutes is None and self.hours is not None
-        if legacy:
-            object.__setattr__(self, 'duration_minutes', 30)
-            object.__setattr__(self, 'ticket', self.ticket or 'legacy-support-request')
-            object.__setattr__(self, 'justification', self.justification or self.reason)
-        if self.duration_minutes is None or not self.ticket or not self.justification:
-            raise ValueError('ticket, justification and duration_minutes are required')
         if self.scope == 'read_only' and (self.scoped_actions or self.write_enabled):
             raise ValueError('read_only support cannot declare actions or enable writes')
         if self.scope == 'scoped_action' and not self.scoped_actions:
@@ -9690,7 +9681,6 @@ class SupportGrantView(Schema):
     scope: Literal['read_only', 'scoped_action']
     scoped_actions: list[str]
     write_enabled: bool
-    hours: int
     state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
     created_at: AwareDatetime
     decided_by: str | None

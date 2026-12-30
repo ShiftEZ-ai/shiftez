@@ -3,16 +3,16 @@
 import {area,badge,button,confirmAction,el,field,formButton,formDialog,formatDate,formatTime,notify,plural,select,type BadgeTone} from './dom.js';
 import {get,request} from './api.js';
 import {dataTable} from './table_view.js';
-import {SUPPORT_HOURS,type PlatformSupport,type SupportGrantList,type SupportGrantView,type SupportRequest} from './generated.js';
+import {SUPPORT_MINUTES,type PlatformSupport,type SupportGrantList,type SupportGrantView,type SupportRequest} from './generated.js';
 
 const STATES:Record<SupportGrantView['state'],[string,BadgeTone]>={pending:['Waiting for an answer','warn'],lapsed:['Not answered',''],
   declined:['Declined',''],active:['Approved','ok'],expired:['Expired',''],ended:['Ended','']};
 const when=(value:string,zone:string)=>`${formatDate(value,zone)} ${formatTime(value,zone)}`;
-const length=(hours:number)=>plural(hours,'hour');
+const length=(minutes:number)=>plural(minutes,'minute');
 const stateBadge=(g:SupportGrantView)=>badge(...STATES[g.state]);
 /** What the time says in each state: how long was asked for, until when it is open, or when it closed. */
 const time=(g:SupportGrantView,zone:string)=>g.state==='active'?`Until ${when(g.expires_at!,zone)}`
-  :g.ended_at?`Ended ${when(g.ended_at,zone)}`:g.state==='expired'?`Expired ${when(g.expires_at!,zone)}`:length(g.hours);
+  :g.ended_at?`Ended ${when(g.ended_at,zone)}`:g.state==='expired'?`Expired ${when(g.expires_at!,zone)}`:length(g.duration_minutes);
 const ours='/api/support-access';
 const send=<T,>(path:string,body?:unknown)=>request<T>(path,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
 
@@ -23,10 +23,12 @@ export async function platformSupport(organisation:{id:string;name:string},zone:
   const load=async()=>draw(await get<PlatformSupport>(path));
   const ask=(data:PlatformSupport)=>formDialog('Request support access',`An administrator of ${organisation.name} must approve it. You can then read one department, and change nothing.`,form=>{
     const department=select('Department',data.departments.map(d=>({value:d.id,label:d.name})));
-    const hours=select('For',SUPPORT_HOURS.map(n=>({value:String(n),label:length(n)})),'4'),reason=area('Reason');
-    reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    form.append(department.wrap,hours.wrap,reason.wrap);
-    return async()=>{const body:SupportRequest={department_id:department.input.value,hours:Number(hours.input.value),reason:reason.input.value.trim()};
+    const duration=select('For',SUPPORT_MINUTES.map(n=>({value:String(n),label:length(n)})),'30');
+    const ticket=field('Ticket or case reference'),justification=area('Justification');
+    ticket.input.required=true;ticket.input.minLength=3;ticket.input.maxLength=160;
+    justification.input.required=true;justification.input.minLength=3;justification.input.maxLength=500;
+    form.append(department.wrap,duration.wrap,ticket.wrap,justification.wrap);
+    return async()=>{const body:SupportRequest={department_id:department.input.value,duration_minutes:Number(duration.input.value),ticket:ticket.input.value.trim(),justification:justification.input.value.trim()};
       await send<SupportGrantList>(path,body);
       await load();notify('Request sent. It shows on their Access & approvals page.');};
   },'Send request');
@@ -35,7 +37,7 @@ export async function platformSupport(organisation:{id:string;name:string},zone:
       const open=g.state==='active'&&g.mine?button('Open',async()=>{await send(`${path}/${encodeURIComponent(g.id)}/open`);moved();},'primary'):null;
       const end=g.state==='active'||g.state==='pending'?formButton(g.state==='active'?'End access':'Withdraw',()=>confirmAction(g.state==='active'?'End this support access?':'Withdraw this request?',
         g.state==='active'?'It closes at once. Reading again needs a new request.':'',async reason=>{await send(`${path}/${encodeURIComponent(g.id)}/end`,{reason});await load();},g.state==='active'?'End access':'Withdraw'),'secondary'):null;
-      return el('li',{},el('strong',{},g.department,' ',stateBadge(g)),el('span',{},g.reason),el('small',{},g.requested_by,' · ',time(g,zone)),
+      return el('li',{},el('strong',{},g.department,' ',stateBadge(g)),el('span',{},g.justification),el('small',{},g.requested_by,' · ',g.ticket,' · ',time(g,zone)),
         open||end?el('div',{class:'actions'},open,end):null);}))]:[]),
     el('div',{class:'form-footer'},formButton('Request access',()=>ask(data),'secondary')));
   await load();
@@ -59,7 +61,7 @@ export async function supportAccessPage(target:HTMLElement,zone:string,refresh:(
       {key:'decided',label:'Answered by',text:g=>g.decided_by||'',cell:g=>g.decided_by||''},
     ],
     rowButtons:g=>g.state==='active'?[decide(g,'end','End this support access?',`${g.requested_by} loses access at once.`,'End access','Support access ended.')]
-      :g.state==='pending'?[decide(g,'approve',`Let ${g.requested_by} read ${g.department}?`,`For ${length(g.hours)}. They see names, rotas and drafts, wishes, rules, events, announcements, reports, feedback with its screenshots, and the audit log. They see that someone is away, not why: the kind of leave and the typed reasons stay hidden. Of an event for certain people they see the time and, if it blocks duties, its title and who is busy. They see nothing about your plan or billing. They can change nothing, and you can end it at any time.`,'Approve','Support access approved.'),
+      :g.state==='pending'?[decide(g,'approve',`Let ${g.requested_by} read ${g.department}?`,`For ${length(g.duration_minutes)}. They see names, rotas and drafts, wishes, rules, events, announcements, reports, feedback with its screenshots, and the audit log. They see that someone is away, not why: the kind of leave and the typed reasons stay hidden. Of an event for certain people they see the time and, if it blocks duties, its title and who is busy. They see nothing about your plan or billing. They can change nothing, and you can end it at any time.`,'Approve','Support access approved.'),
         decide(g,'decline','Decline this request?','They get no access.','Decline','Request declined.')]:[],
   }).root);
 }

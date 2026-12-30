@@ -1970,10 +1970,29 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
     recorded_vote = {}
     if not start_only or not approved:
         require(reviewer not in approved, "DUPLICATE_REVIEWER", "Each approval must represent a different person", 409)
+        from apps.api.version import release_evidence
+        definition = policy.definition if isinstance(policy.definition, dict) else {}
+        scope = definition.get("scope") if isinstance(definition.get("scope"), dict) else {}
+        from packages.domain.input_manifest import digest
+        approval_evidence = {
+            "release": release_evidence(),
+            "rule": {
+                "version": policy.revision, "revision": policy.revision,
+                "effective": {"starts_on": policy.starts_on.isoformat(),
+                              "ends_on": policy.ends_on.isoformat() if policy.ends_on else None},
+                "scope_digest": digest(scope),
+                "predecessor_ids": sorted({ident for ident in (definition.get("replaces_id"), *(definition.get("merged_ids") or ())) if isinstance(ident, str)}),
+                "successor_ids": [],
+                "impact_summary": {"action": action, "kind": policy.kind,
+                                   "severity": definition.get("severity"),
+                                   "safety": bool(s.safety_rule(definition))},
+                "source": {"kind": "policy", "id": policy.id},
+            },
+        }
         db.add(m.DefinitionHistory(department_id=actor.department_id, kind="policy_transition_approval", object_id=policy.id,
             object_revision=last_revision + 1,
             snapshot={"policy_revision": policy.revision, "action": action, "decision_hash": decision_hash,
-                      "approved_by": actor.identity_id}, actor_id=actor.identity_id, reason=reason,
+                      "approved_by": actor.identity_id, "approval_evidence": approval_evidence}, actor_id=actor.identity_id, reason=reason,
             batch_id=db.info.get("bulk", {}).get("batch_id")))
         approved[reviewer] = actor.identity_id
         if start_only:

@@ -17,6 +17,7 @@ from packages.domain.solver_control import SolverControl
 
 from . import generation_reconciliation as reconciliation, jobs
 from .common import scoped
+from .dead_letters import mark_job_dead_letter
 from .generation_resume import damaged_generation_result
 from .planning import chunks, draft
 from .workspace_access import require_edit, require_visible
@@ -133,6 +134,8 @@ def signal(db, sequence):
 def stop(db, sequence, status, code, reason, **evidence):
     sequence.status = 'cancelled' if status == 'cancelled' else 'failed'
     sequence.error_code, sequence.completed_at = code, m.now()
+    if sequence.status == 'failed':
+        mark_job_dead_letter(sequence, code, failed_at=sequence.completed_at)
     sequence.result = {**sequence.result, 'outcome': status, 'reason': reason, **evidence}
     signal(db, sequence)
 

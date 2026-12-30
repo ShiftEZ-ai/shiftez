@@ -229,6 +229,48 @@ def test_missing_address_records_failed_recipient_without_provider_call(h, monke
     assert queued(h, parent_id) == 1
     assert dispatch(h) == set()
     assert evidence(h) == [("failed", "EMAIL_ADDRESS_MISSING", "failed", 0)]
+    with transaction(h.app.state.engine) as db:
+        child = db.scalar(select(m.Outbox).where(m.Outbox.kind == "email"))
+        assert child.first_failed_at is not None
+        assert child.dead_lettered_at is not None
+        assert child.dead_letter_reason == "EMAIL_ADDRESS_MISSING"
+
+
+def test_missing_email_delivery_records_terminal_failure(h):
+    configuration(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        child = m.Outbox(department_id=h.seed["department_id"], event_key=m.uid(), kind="email", payload={})
+        db.add(child)
+        db.flush()
+        child_id = child.id
+
+    with transaction(h.app.state.engine, write=True) as db:
+        assert email.dispatch(db, h.settings, children=[db.get(m.Outbox, child_id)]) == set()
+
+    with transaction(h.app.state.engine) as db:
+        child = db.get(m.Outbox, child_id)
+        assert db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child_id)) is None
+        assert child.state == "failed"
+        assert child.last_error == child.dead_letter_reason == "EMAIL_DELIVERY_MISSING"
+        assert child.first_failed_at is not None and child.dead_lettered_at is not None
+
+
+def test_after_fault_at_attempt_limit_records_terminal_failure(h):
+    configuration(h, max_attempts=1)
+    _, parent_id = source(h)
+    assert queued(h, parent_id) == 1
+    with transaction(h.app.state.engine) as db:
+        outbox_id = db.scalar(select(m.EmailDelivery.outbox_id))
+
+    email._after_fault(h.app.state.engine, outbox_id, RuntimeError("synthetic"))
+
+    with transaction(h.app.state.engine) as db:
+        child = db.get(m.Outbox, outbox_id)
+        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == outbox_id))
+        assert (child.state, child.last_error, child.attempts) == ("failed", "EMAIL_DELIVERY_ERROR", 1)
+        assert child.first_failed_at is not None and child.dead_lettered_at is not None
+        assert child.dead_letter_reason == "EMAIL_DELIVERY_ERROR"
+        assert (delivery.state, delivery.error_code) == ("failed", "EMAIL_DELIVERY_ERROR")
 
 
 @pytest.mark.parametrize('cloud, graph', [

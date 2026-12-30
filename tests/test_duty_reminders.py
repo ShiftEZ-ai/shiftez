@@ -378,6 +378,14 @@ def test_recheck_after_claim_before_any_network_send(ready, monkeypatch, change)
     [note] = notes(h)
     [claim] = claims(h)
     assert not claims(h)
+    # Claiming a timed-duty push fences it as terminal before any provider I/O.
+    # These markers must survive a worker crash before _send starts.
+    with transaction(engine) as db:
+        child = db.get(m.Outbox, claim['outbox_id'])
+        assert child.state == 'failed'
+        assert child.first_failed_at is not None
+        assert child.dead_lettered_at == child.first_failed_at
+        assert child.dead_letter_reason == child.last_error == notification_audiences.TIMED_DUTY_UNCONFIRMED[KIND]
     if change == 'off':
         with transaction(engine) as db:
             child = db.get(m.Outbox, claim['outbox_id'])

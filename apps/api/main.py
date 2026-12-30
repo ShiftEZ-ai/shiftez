@@ -59,7 +59,7 @@ from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
-from .services.job_slots import expired_validation, reported_job_status
+from .services.job_slots import expire_validation, expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
@@ -559,18 +559,43 @@ def create_app(settings: Settings | None = None, engine=None):
             return JSONResponse(body, status_code=status_code)
 
         if app.state.process_warmed is None:
-            return answer({"status": "unavailable"}, 503)
+            return answer({"status": "unavailable", "dependencies": {"process": {"status": "warming"}}}, 503)
+        dependencies = {}
         try:
             with transaction(engine) as db:
-                if not schema_ready(db):
-                    return answer({"status": "unavailable"}, 503)
-                if service:
+                schema_ok = schema_ready(db)
+                dependencies["database"] = {"status": "ready"}
+                dependencies["migrations"] = {"status": "ready" if schema_ok else "unavailable",
+                                               "reason": None if schema_ok else "SCHEMA_NOT_CURRENT"}
+                if not schema_ok:
+                    for name in ("worker", "queue", "mail", "payment"):
+                        dependencies[name] = {"status": "not_checked", "reason": "SCHEMA_NOT_CURRENT", "optional": True}
+                else:
                     from .services.operations import worker_state
-                    if worker_state(db, m.now())["worker_liveness"] != "running":
-                        return answer({"status": "unavailable"}, 503)
+                    if service:
+                        worker = worker_state(db, m.now())
+                        dependencies["worker"] = {
+                            "status": "ready" if worker["worker_liveness"] == "running" else "unavailable",
+                            "reason": worker.get("worker_health_reason"),
+                            "fresh": worker["worker_liveness"] == "running",
+                        }
+                        dependencies["queue"] = dependencies["worker"].copy()
+                    else:
+                        dependencies["worker"] = {"status": "not_required", "optional": True}
+                        dependencies["queue"] = {"status": "not_checked", "optional": True}
+                    # Tenant mail and payment settings are intentionally not scanned by a public probe.
+                    # Their detailed readiness belongs to authenticated operator diagnostics.
+                    dependencies["mail"] = {"status": "not_checked", "reason": "TENANT_SCOPED", "optional": True}
+                    dependencies["payment"] = {"status": "not_checked", "reason": "TENANT_SCOPED", "optional": True}
         except SQLAlchemyError:
-            return answer({"status": "unavailable"}, 503)
-        return answer({"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"})
+            return answer({"status": "unavailable", "dependencies": {"database": {"status": "unavailable",
+                                                                                         "reason": "DATABASE_UNAVAILABLE"}}}, 503)
+        blocked = any(item["status"] == "unavailable" for name, item in dependencies.items()
+                      if name in ({"database", "migrations", "worker"} if service else {"database", "migrations"}))
+        body = {"status": "unavailable" if blocked else "ready", "dependencies": dependencies}
+        if app.state.process_warmed == "failed":
+            body["warm"] = "failed"
+        return answer(body, 503 if blocked else 200)
 
     @app.get("/health/ready")
     async def ready():
@@ -4790,6 +4815,23 @@ def create_app(settings: Settings | None = None, engine=None):
                 "limit": limit, "offset": offset, "has_more": len(rows) > limit,
                 "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
 
+    @app.get('/api/operator/dead-letters')
+    def operator_dead_letters(request: Request, limit: int = Query(100, ge=1, le=500)):
+        from .services import dead_letters
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'operator')
+            return dead_letters.list_rows(db, actor, limit)
+
+    @app.post('/api/operator/dead-letters/{kind}/{item_id}/{action}')
+    def operator_dead_letter_action(kind: str, item_id: s.ID, action: str, request: Request,
+                                    expected_revision: int | None = Query(None, ge=1)):
+        request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        from .services import dead_letters
+        return retry_write(engine, lambda db: dead_letters.change(
+            db, actor_for(request, db, write=True), kind, item_id, action, expected_revision))
+
     @app.get('/api/jobs/{job_id}/input-changes')
     def job_input_changes(job_id: str, request: Request, limit: int = Query(100, ge=1, le=100),
                           offset: int = Query(0, ge=0, le=1_000_000)):
@@ -4839,9 +4881,15 @@ def create_app(settings: Settings | None = None, engine=None):
                                .where(m.Job.id == job_id).options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
+            expired = bool(found[2])
             from .services.generation_sequence import KIND as SEQUENCE_KIND
             require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
+            if expired:
+                # A status poll is a writer for an abandoned validation. Materialize the
+                # derived expiry while the tenant-scoped row is authorized, so the
+                # terminal state and dead-letter marker survive the read transaction.
+                expired = bool(expire_validation(db, m.Job.id == job.id, m.now()))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
             if job.kind == 'fill_options':
                 # Candidate read metadata is already small, and contains no generated rota evidence.
@@ -4856,7 +4904,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
-            value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
+            value = job_record(job, expired=expired, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
                                input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':

@@ -533,6 +533,8 @@ def test_real_planner_edit_commands_queue_edit_priority_without_leaking_progress
     with transaction(engine) as db:
         superseded = db.get(m.Job, superseded_id)
         assert (superseded.status, superseded.error_code) == ('failed', 'STALE_INPUTS')
+        assert superseded.dead_lettered_at is not None
+        assert superseded.terminal_failure_code == 'STALE_INPUTS'
         assert superseded.progress is None
     verify_edit_priority_and_clean_reads(latest_queued_validation(), bg_id)
 

@@ -37,6 +37,17 @@ def _sendable(event, delivery):
         and event.state == 'failed' and event.last_error == TIMED_DUTY_UNCONFIRMED[delivery.event_id])
 
 
+def _mark_dead_letter(event, reason, *, failed_at=None):
+    failed_at = failed_at or m.now()
+    event.first_failed_at = event.first_failed_at or failed_at
+    event.dead_lettered_at = event.dead_lettered_at or failed_at
+    event.dead_letter_reason = reason
+
+
+def _clear_dead_letter(event):
+    event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
+
+
 def _cancel(event, delivery, reason):
     event.state, event.last_error, delivery.failure_code = 'superseded', reason, reason
     event.revision += 1
@@ -204,7 +215,11 @@ def claim_batch(db, settings, event_ids):
         event.attempts += 1; event.revision += 1
         if delivery.event_id in TIMED_DUTY_UNCONFIRMED:
             # An expired lease cannot replay a timed alert after uncertain provider acceptance.
-            event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
+            # Persist the marker in this claim transaction before the terminal state
+            # is committed, so a crash before the send cannot lose the dead letter.
+            reason = TIMED_DUTY_UNCONFIRMED[delivery.event_id]
+            _mark_dead_letter(event, reason)
+            event.state, event.last_error = 'failed', reason
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
             'organisation_id': db.get(m.Department, delivery.department_id).organisation_id,
@@ -283,6 +298,10 @@ def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
         if status in (401, 403):
             provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
             provider.paused = True
+    if event.state == 'failed':
+        _mark_dead_letter(event, event.last_error or outcome)
+    else:
+        _clear_dead_letter(event)
     delivery.service_status, delivery.failure_code = status, None if outcome == 'accepted' else outcome
     delivery.revision += 1; event.revision += 1
     from apps.api import live

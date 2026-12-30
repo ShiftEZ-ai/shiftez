@@ -58,6 +58,7 @@ from apps.api.services.generation_resume import (clear_candidate_evidence, clear
                                                  attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
+from apps.api.services.dead_letters import mark_job_dead_letter
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
 from packages.domain.generation import generate
@@ -916,6 +917,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 from .email_delivery import queue
                 queue(db, event)
             event.state, event.last_error = "available_in_app", None
+            event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
             event.attempts += 1
         except Exception as exc:
             if organisation_faults.everyones(exc):
@@ -924,6 +926,12 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.attempts += 1
             event.state = "failed" if event.attempts >= 5 else "retry"
             event.last_error = type(exc).__name__
+            if event.state == "failed":
+                event.first_failed_at = event.first_failed_at or m.now()
+                event.dead_lettered_at = m.now()
+                event.dead_letter_reason = event.last_error
+            else:
+                event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})
@@ -1752,6 +1760,9 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
     resolved_completed = job.completed_at if completed_at is ... else completed_at
     resolved_status = job.status if status is None else status
     resolved_error = job.error_code if error_code is ... else error_code
+    if resolved_status == 'failed':
+        failed_at = resolved_completed or m.now()
+        mark_job_dead_letter(job, resolved_error or job.error_code or 'JOB_FAILED', failed_at=failed_at)
     entry = {
         "attempt": int(job.attempts or 0),
         "worker_id": resolved_worker,
@@ -2444,6 +2455,10 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             completed_at = m.now()
             completed_at_iso = aware(completed_at).isoformat()
             job.completed_at = completed_at
+            if values['error_code'] is not None:
+                # Preparation runs on a detached reader object. Stamp the locked writer row too,
+                # before its terminal failure is committed, so a crash cannot lose the marker.
+                mark_job_dead_letter(job, values['error_code'], failed_at=completed_at)
             if prepared is None:
                 _record_attempt(job)
                 if 'input_snapshot' in values:

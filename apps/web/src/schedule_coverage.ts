@@ -1,6 +1,6 @@
 /** Coverage: places filled of places needed, one row for each duty, time and place inside the view's groups, one column
  *  for each day (or week, weekday …). A cell says what is wrong in words as well as colour, and opens its sessions. */
-import {el,button,nameByShown,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
+import {bidi,el,button,nameByShown,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
 import {columnSizing} from './table_menu.js';
 import {wbIcon} from './wb_icons.js';
 import {ABSENT_WORD,coverageRowsOf,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
@@ -64,8 +64,9 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
   const table=el('table',{class:'wl-cover '+b.density+(o.totals?' with-total':'')}),groups=b.groups(shown);table.style.setProperty('--cols',String(o.columns.length));
   const words=(c:CoverSum)=>[c.need?`${c.have} of ${c.need} places filled`:plural(c.have,'person','people'),...c.words.map(w=>w===openWord(c.open)?plural(c.open,'open place'):w),c.old&&c.tone!=='unchecked'?waitWords(b,c.old):'',c.beside?`${plural(c.beside,'published session')} not counted`:''].filter(Boolean).join(', ');
   const list=(anchor:HTMLElement,sessions:Row[],title:string)=>popover(anchor,(panel,close)=>{
-    panel.append(el('strong',{class:'wl-pop-title'},title),...sessions.map(s=>{
-      const f=facts.of(s),row=el('button',{type:'button',class:'wl-pop-row'},el('b',{},`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`),el('span',{class:'grow'},(s.participants as Row[]).map(p=>b.name(String(p.person_id))).join(', ')||'No one yet'),f.trouble?el('span',{class:f.state==='fix'?'err':'warn'},troublesOn(b,f)):null,lockOf(b,[s]),waitOf(b,[s]));
+    panel.append(el('strong',{class:'wl-pop-title'},bidi(title)),...sessions.map(s=>{
+      const f=facts.of(s),who=(s.participants as Row[]).flatMap((p,i)=>[i?', ':'',bidi(b.name(String(p.person_id)))]);
+      const row=el('button',{type:'button',class:'wl-pop-row'},el('b',{},`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`),el('span',{class:'grow'},...(who.length?who:['No one yet'])),f.trouble?el('span',{class:f.state==='fix'?'err':'warn'},troublesOn(b,f)):null,lockOf(b,[s]),waitOf(b,[s]));
       row.addEventListener('click',()=>{close();b.open('session',String(s.id),sessions.map(x=>String(x.id)));});
       return el('div',{class:'wl-pop-line'},row,f.open&&b.fill?withIcon(button('Fill',()=>{close();b.fill!(s);},'secondary small',{'aria-label':`Fill ${plural(f.open,'open place')}, ${formatTime(s.start,b.zone)}`}),'plus'):null);}));
   },{label:title,placement:'below'});
@@ -89,7 +90,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     td.append(btn);
     // Paper has no card to open: who is absent is written, as on every sheet, and how many fill no place.
     if(o.still){const gone=new Set(sessions.flatMap(s=>[...facts.of(s).away])),out=sessions.reduce((n,s)=>n+Number(s.uncounted_people||0),0);
-      td.append(...[...gone].map(id=>el('small',{class:'wl-cell-absent'},`${b.name(id)} ${ABSENT_WORD}`)),...out?[uncountedNote(key,out)]:[]);}
+      td.append(...[...gone].map(id=>el('small',{class:'wl-cell-absent'},bidi(b.name(id)),' ',ABSENT_WORD)),...out?[uncountedNote(key,out)]:[]);}
     return td;};
   const total=(sessions:readonly Row[]|undefined,label:string,cls='',tag:'td'|'th'='td')=>{
     if(!sessions?.length)return el(tag,{class:cls});
@@ -101,14 +102,14 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     if(c.day){const n=dayNumbers(b,mine),btn=el('button',{type:'button',class:'wl-dh','data-details':'day:'+c.day,'aria-label':dayHeadWords(b,c.day,n)},weekdayName(c.day));
       heads.push(()=>{btn.replaceChildren(...dayHead(b,c.day!,n,{narrow:true}));nameDayHead(b,btn,c.day!,n);});
       markAround(b,th,c.day);btn.addEventListener('click',()=>b.open('day',c.day!,b.days));if(b.hooks){hoverCard(btn,()=>dayCard(b,c.day!,mine),400);withMenu(b,btn,'Actions for '+formatDate(c.day,b.zone),()=>dayEntries(b,c.day!,mine));}if(c.day===b.today)markToday(key,th);th.append(btn);heads.push(()=>{const marks=dateMarks(b.data.date_set_markers?.[c.day!]);if(marks)btn.after(marks);});}
-    else th.append(headed(b,c,el('b',{},c.head)),...(c.sub?[el('small',{},' '+c.sub)]:[]));
+    else th.append(headed(b,c,el('b',{},bidi(c.head))),...(c.sub?[el('small',{},' ',bidi(c.sub))]:[]));
     return th;}),o.totals?el('th',{scope:'col',class:'wl-cover-total'},'Total'):null)));
   const body=el('tbody',{});
   for(const {shown:g,sessions} of groups){
     const shut=!!o.shut?.(g.key),grouped=groups.length>1||!!b.groupLabel,byColumn=(list:readonly Row[])=>{const m=new Map<string,Row[]>();for(const s of list){const k=o.columnOf(s),l=m.get(k);if(l)l.push(s);else m.set(k,[s]);}return m;};
     if(grouped){
       const sums=byColumn(sessions),name=headed(b,g,el(o.toggle?'button':'span',{class:'wl-cover-group'+(o.toggle?' group-toggle':''),...(o.toggle?{type:'button','aria-expanded':String(!shut),'data-focus-key':'group:'+g.key}:{})},o.toggle?wbIcon(shut?'chevron-right':'chevron-down',14):null,
-        g.icon()?el('span',{class:'wl-ico duty-'+g.hue,'aria-hidden':'true'},g.icon()):null,el('b',{},g.name),shut?fixCount(key,facts.toFix(sessions)):null,shut?waitOf(b,sessions):null));
+        g.icon()?el('span',{class:'wl-ico duty-'+g.hue,'aria-hidden':'true'},g.icon()):null,el('b',{},bidi(g.name)),shut?fixCount(key,facts.toFix(sessions)):null,shut?waitOf(b,sessions):null));
       name.addEventListener('click',()=>o.toggle?.(g.key));
       body.append(el('tr',{class:'wl-cover-head'},el('th',{scope:'rowgroup'},name),...o.columns.map(c=>total(sums.get(c.key),`${g.name}, ${c.label}`,weak(c)?'weekend':'')),o.totals?total(ofDraft(sessions),g.name):null));
     }
@@ -117,7 +118,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     for(const l of lines){const k=l.duty.key+'|'+l.time,set=places.get(k)||new Set();set.add(l.place);places.set(k,set);}
     for(const l of lines){
       const cells=byColumn(l.sessions),where=places.get(l.duty.key+'|'+l.time)!.size>1?l.place:'',name=[l.duty.name,l.time,where].filter(Boolean).join(', ');
-      body.append(el('tr',{},el('th',{scope:'row',class:grouped?'in':''},el('span',{class:'wl-cover-name'},l.duty.icon()?el('span',{class:'wl-ico duty-'+l.duty.hue,'aria-hidden':'true'},l.duty.icon()):null,el('span',{},el('b',{},l.duty.name),' ',l.time?el('small',{},l.time):null,where?el('small',{class:'wl-where'},where):null))),
+      body.append(el('tr',{},el('th',{scope:'row',class:grouped?'in':''},el('span',{class:'wl-cover-name'},l.duty.icon()?el('span',{class:'wl-ico duty-'+l.duty.hue,'aria-hidden':'true'},l.duty.icon()):null,el('span',{},el('b',{},bidi(l.duty.name)),' ',l.time?el('small',{},l.time):null,where?el('small',{class:'wl-where'},bidi(where)):null))),
         ...o.columns.map(c=>cell(cells.get(c.key),c,`${g.name&&grouped?g.name+', ':''}${name}`)),o.totals?total(ofDraft(l.sessions),name):null));
     }
   }

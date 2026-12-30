@@ -130,16 +130,28 @@ def test_bulk_settings_and_undo_preserve_the_independent_rule_approval_count(h):
 
 def test_one_approval_requires_independence_or_audited_self_approval_for_safety_rule(h):
     row = active(h)
+    preference = transition(h, "approver", "policy.activate", proposal(h, name="Weekly duty preference",
+        definition={"severity": "advisory", "rule": {"kind": "max_duties", "maximum": 5}}))["record"]
     h.command("admin", "role.grant", {"identity_id": row["created_by"], "role": "approver",
         "starts_on": "2020-01-01", **REASON})
-    refused = transition(h, "coordinator", "policy.retire", row, status=403)
+    # Non-safety retirement still requires independence (403 SELF_APPROVAL) without permission.
+    refused = transition(h, "coordinator", "policy.retire", preference, status=403)
     assert refused["error"]["code"] == "SELF_APPROVAL"
+    # Mandatory safety retirement allows the creator to cast 1 of 2, but leaves the rule active
+    # and never triggers self_approval audit/outbox even after a self_approval permission is granted.
+    first = transition(h, "coordinator", "policy.retire", row)
+    assert first["record"] == row
+    assert first["approval"] == {
+        "approvals_required": 2, "approvals_received": 1, "complete": False,
+        "policy_revision": row["revision"], "action": "retire",
+        "approved_by": [h.seed["identities"]["coordinator"]],
+    }
     permission = h.command("admin", "self_approval.grant", {"identity_id": row["created_by"],
         "actions": ["rule.activate"], "starts_on": "2026-01-01",
         "reason": "Temporary sole approver coverage"})["permission"]
     for payload in ({"reason": "Routine update"}, REASON):
-        refused = transition(h, "coordinator", "policy.retire", row, payload=payload, status=403)
-        assert refused["error"]["code"] == "SELF_APPROVAL"
+        duplicate = transition(h, "coordinator", "policy.retire", row, payload=payload, status=409)
+        assert duplicate["error"]["code"] == "DUPLICATE_REVIEWER"
     events = h.get("auditor", f"/api/audit?target_id={row['id']}")["events"]
     assert all("self_approved" not in event["detail"] for event in events)
     with transaction(h.app.state.engine) as db:
@@ -147,19 +159,16 @@ def test_one_approval_requires_independence_or_audited_self_approval_for_safety_
         assert (current.status, current.active, current.revision) == ("active", True, row["revision"])
         assert not list(db.scalars(select(m.Outbox).where(m.Outbox.kind == "self_approval")))
 
-    pending = transition(h, "approver", "policy.retire", row)
-    assert pending["record"] == row and pending["approval"]["approvals_required"] == 2
-    assert not pending["approval"]["complete"]
-    retired = retirement_vote(h, row, REASON["reason"])
+    retired = transition(h, "approver", "policy.retire", row)
     assert retired["approval"]["complete"] and retired["record"]["active"] is False
+    assert set(retired["approval"]["approved_by"]) == {
+        h.seed["identities"]["coordinator"], h.seed["identities"]["approver"]}
     restored = transition(h, "coordinator", "policy.restore", retired["record"],
                           payload={"reason": "Routine update"}, status=422)
     assert restored["error"]["code"] == "SELF_APPROVAL_REASON"
     restored = transition(h, "coordinator", "policy.restore", retired["record"])
     assert restored["record"]["active"] is True and "approval" not in restored
 
-    preference = transition(h, "approver", "policy.activate", proposal(h, name="Weekly duty preference",
-        definition={"severity": "advisory", "rule": {"kind": "max_duties", "maximum": 5}}))["record"]
     refused = transition(h, "coordinator", "policy.retire", preference,
                          payload={"reason": "Routine update"}, status=422)
     assert refused["error"]["code"] == "SELF_APPROVAL_REASON"
@@ -174,6 +183,52 @@ def test_one_approval_requires_independence_or_audited_self_approval_for_safety_
         notices = list(db.scalars(select(m.Outbox.payload).where(m.Outbox.kind == "self_approval")))
         assert len(notices) == 2
         assert {notice["target_id"] for notice in notices} == {row["id"], preference["id"]}
+
+
+def test_safety_retirement_allows_creator_as_one_of_two_distinct_approvers_and_projects_pending(h):
+    settings(h, 2)
+    second = identity(h, "hf13_second_approver", ["approver"])
+    h.command("admin", "role.grant", {"identity_id": h.seed["identities"]["coordinator"], "role": "approver",
+        "starts_on": "2020-01-01", **REASON})
+
+    def approve_in_order(first, second_role):
+        row = active(h)
+        pending = h.command(first, "policy.retire", REASON, row["id"], row["revision"])
+        assert pending["approval"] == {
+            "approvals_required": 2, "approvals_received": 1, "complete": False,
+            "policy_revision": row["revision"], "action": "retire", "approved_by": [
+                h.seed["identities"][first]],
+        }
+        listed = next(p for p in h.get(first, "/api/policies?status=active")["policies"] if p["id"] == row["id"])
+        assert listed["pending_approval"]["approvals_received"] == 1
+        retirement = h.get(first, f"/api/policies/{row['id']}/retirement")
+        assert retirement["pending_approval"]["approvals_required"] == 2
+        h.command(first, "policy.withdraw_approval", REASON, row["id"], row["revision"])
+        assert next(p for p in h.get(first, "/api/policies?status=active")["policies"] if p["id"] == row["id"])["pending_approval"] is None
+        pending = h.command(first, "policy.retire", REASON, row["id"], row["revision"])
+        assert pending["approval"]["approvals_received"] == 1
+        duplicate = h.command(first, "policy.retire", REASON, row["id"], row["revision"], status=409)
+        assert "already recorded 1 of 2 approvals" in duplicate["error"]["message"]
+        completed = h.command(second_role, "policy.retire", REASON, row["id"], row["revision"])
+        assert completed["approval"]["complete"] and completed["record"]["status"] == "retired"
+        assert next(p for p in h.get(second_role, "/api/policies?status=retired")["policies"] if p["id"] == row["id"])["pending_approval"] is None
+
+    creator = "coordinator"
+    approve_in_order(creator, "hf13_second_approver")
+
+    row = active(h)
+    first = h.command("hf13_second_approver", "policy.retire", REASON, row["id"], row["revision"])
+    assert not first["approval"]["complete"]
+    second = h.command("coordinator", "policy.retire", REASON, row["id"], row["revision"])
+    assert second["approval"]["complete"] and second["record"]["status"] == "retired"
+
+    advisory = h.command("coordinator", "policy.create", {
+        "name": "HF13 advisory rule", "owner": "Synthetic owner", "source": "Synthetic test rule",
+        "starts_on": "2026-10-01", "definition": {"severity": "advisory", "scope": {},
+        "rule": {"kind": "max_duties", "maximum": 5}}})["record"]
+    advisory = h.command("approver", "policy.activate", REASON, advisory["id"], advisory["revision"])["record"]
+    refused = h.command("coordinator", "policy.retire", REASON, advisory["id"], advisory["revision"], status=403)
+    assert refused["error"]["code"] == "SELF_APPROVAL"
 
 
 @pytest.mark.parametrize("count", [1, 2])
@@ -256,14 +311,36 @@ def test_multiple_approvals_exclude_rule_proposer_aliases_and_duplicate_people_e
     author = identity(h, "author_approver", ["approver"], person=author_person)
     identity(h, "reviewer_alias", ["approver"], person=reviewer_person)
     identity(h, "independent_approver", ["approver"])
+    h.command("admin", "role.grant", {"identity_id": h.seed["identities"]["coordinator"], "role": "approver",
+        "starts_on": "2020-01-01", **REASON})
     h.command("admin", "self_approval.grant", {"identity_id": author, "actions": ["rule.activate"],
         "starts_on": "2020-01-01", "reason": "Synthetic permission cannot waive independent retirement"})
-    assert transition(h, "author_approver", kind, row, status=403)["error"]["code"] == "SELF_APPROVAL"
-    first = transition(h, "approver", kind, row)
-    assert not first["approval"]["complete"]
-    for role in ("approver", "reviewer_alias"):
-        assert transition(h, role, kind, row, status=409)["error"]["code"] == "DUPLICATE_REVIEWER"
-    assert transition(h, "independent_approver", kind, row)["approval"]["complete"]
+    if kind == "policy.restore":
+        assert transition(h, "author_approver", kind, row, status=403)["error"]["code"] == "SELF_APPROVAL"
+        first = transition(h, "approver", kind, row)
+        assert not first["approval"]["complete"]
+        for role in ("approver", "reviewer_alias"):
+            assert transition(h, role, kind, row, status=409)["error"]["code"] == "DUPLICATE_REVIEWER"
+        assert transition(h, "independent_approver", kind, row)["approval"]["complete"]
+    else:
+        # Creator alias can cast 1 of 2 on mandatory safety retirement, but neither creator nor alias can complete it.
+        first = transition(h, "author_approver", kind, row)
+        assert first["record"] == row and first["approval"]["approvals_received"] == 1
+        assert not first["approval"]["complete"]
+        for role in ("author_approver", "coordinator"):
+            assert transition(h, role, kind, row, status=409)["error"]["code"] == "DUPLICATE_REVIEWER"
+        with transaction(h.app.state.engine) as db:
+            assert not list(db.scalars(select(m.Outbox).where(m.Outbox.kind == "self_approval")))
+        h.command("author_approver", "policy.withdraw_approval", REASON, row["id"], row["revision"])
+        first = transition(h, "approver", kind, row)
+        assert not first["approval"]["complete"]
+        for role in ("approver", "reviewer_alias"):
+            assert transition(h, role, kind, row, status=409)["error"]["code"] == "DUPLICATE_REVIEWER"
+        assert transition(h, "author_approver", kind, row)["approval"]["complete"]
+        # Non-safety retirements still refuse the proposer and their aliases with 403 SELF_APPROVAL.
+        advisory = transition(h, "approver", "policy.activate", proposal(h, name="Advisory max duties",
+            definition={"severity": "advisory", "rule": {"kind": "max_duties", "maximum": 5}}))["record"]
+        assert transition(h, "author_approver", kind, advisory, status=403)["error"]["code"] == "SELF_APPROVAL"
 
 
 def test_pending_approval_cannot_be_reused_after_revision_changes(h):
@@ -460,3 +537,106 @@ def test_safety_activation_undo_waits_before_restoring_the_rule_it_replaced(h):
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, replacement["id"]).status == "retired"
         assert db.get(m.Policy, original["id"]).status == "active"
+
+
+@pytest.mark.parametrize("required", [2, 3])
+def test_pending_retirement_projection_groups_votes_by_decision_hash(h, required):
+    original = active(h)
+    grouped = transition(h, "approver", "policy.activate", proposal(h,
+        definition={**original["definition"], "merged_ids": [original["id"]]}))["record"]
+    settings(h, required)
+    second = identity(h, "hash_second_approver", ["approver"])
+    ended = transition(h, "approver", "policy.retire", grouped, payload={"reason": ENDED_REASON + ": synthetic end"})
+    assert not ended["approval"]["complete"] and ended["approval"]["approvals_received"] == 1
+    # Ordinary retirement has a different decision_hash (it restores `original`): /retirement must not mix in the ended vote.
+    assert h.get("approver", f"/api/policies/{grouped['id']}/retirement").get("pending_approval") is None
+    listed_ended = next(p for p in h.get("approver", "/api/policies?status=active")["policies"] if p["id"] == grouped["id"])
+    assert listed_ended["pending_approval"] == {
+        "action": "retire", "approvals_received": 1, "approvals_required": required,
+        "approved_by": [h.seed["identities"]["approver"]], "policy_revision": grouped["revision"],
+    }
+    ordinary = transition(h, "hash_second_approver", "policy.retire", grouped)
+    assert not ordinary["approval"]["complete"] and ordinary["approval"]["approvals_received"] == 1
+    expected_ordinary = {
+        "action": "retire", "approvals_received": 1, "approvals_required": required,
+        "approved_by": [second], "policy_revision": grouped["revision"],
+    }
+    # Neither endpoint sums across distinct decision hashes (no false None at required=2, no false 2-of-3 at required=3).
+    listed = next(p for p in h.get("hash_second_approver", "/api/policies?status=active")["policies"] if p["id"] == grouped["id"])
+    assert listed["pending_approval"] == expected_ordinary
+    retirement = h.get("hash_second_approver", f"/api/policies/{grouped['id']}/retirement")
+    assert retirement["pending_approval"] == expected_ordinary
+    # Withdrawing the ordinary vote restores the ended vote in list projection and clears /retirement.
+    h.command("hash_second_approver", "policy.withdraw_approval", REASON, grouped["id"], grouped["revision"])
+    assert h.get("approver", f"/api/policies/{grouped['id']}/retirement").get("pending_approval") is None
+    listed_after = next(p for p in h.get("approver", "/api/policies?status=active")["policies"] if p["id"] == grouped["id"])
+    assert listed_after["pending_approval"] == {
+        "action": "retire", "approvals_received": 1, "approvals_required": required,
+        "approved_by": [h.seed["identities"]["approver"]], "policy_revision": grouped["revision"],
+    }
+
+
+def test_catalogue_etag_and_cache_invalidate_on_retirement_vote_and_withdrawal(h):
+    from .test_rule_catalogue_api import approve, line, propose
+
+    settings(h, 2)
+    h.command("admin", "role.grant", {"identity_id": h.seed["identities"]["coordinator"], "role": "approver",
+        "starts_on": "2020-01-01", **REASON})
+    rule = approve(h, propose(h, "rest_between_duties", [line(numbers={"min": {"value": 11, "level": "mandatory"}})])["record"])
+    client = h.client("approver")
+    warm = client.get("/api/rules/catalogue")
+    assert warm.status_code == 200
+    etag1 = warm.headers["etag"]
+    entry1 = next(e for e in warm.json()["entries"] if e["id"] == "rest_between_duties")
+    assert entry1["rule"]["id"] == rule["id"] and entry1["rule"]["pending_approval"] is None
+
+    # Creator casts 1-of-2 retirement vote: conditional ETag and cache must invalidate immediately.
+    first = h.command("coordinator", "policy.retire", REASON, rule["id"], rule["revision"])
+    assert not first["approval"]["complete"] and first["approval"]["approvals_received"] == 1
+    after_vote = client.get("/api/rules/catalogue", headers={"If-None-Match": etag1})
+    assert after_vote.status_code == 200
+    etag2 = after_vote.headers["etag"]
+    assert etag2 != etag1
+    entry2 = next(e for e in after_vote.json()["entries"] if e["id"] == "rest_between_duties")
+    assert entry2["rule"]["pending_approval"] == {
+        "action": "retire", "approvals_received": 1, "approvals_required": 2,
+        "approved_by": [h.seed["identities"]["coordinator"]], "policy_revision": rule["revision"],
+    }
+
+    # Withdrawing the vote invalidates ETag/cache again.
+    h.command("coordinator", "policy.withdraw_approval", REASON, rule["id"], rule["revision"])
+    after_withdraw = client.get("/api/rules/catalogue", headers={"If-None-Match": etag2})
+    assert after_withdraw.status_code == 200
+    assert after_withdraw.headers["etag"] != etag2
+    entry3 = next(e for e in after_withdraw.json()["entries"] if e["id"] == "rest_between_duties")
+    assert entry3["rule"]["pending_approval"] is None
+
+
+def test_bulk_undo_safety_retirement_respects_creator_and_explicit_exclusions(h):
+    other_author = identity(h, "other_author", ["coordinator", "approver"])
+    third_approver = identity(h, "third_approver", ["approver"])
+    h.command("admin", "role.grant", {"identity_id": h.seed["identities"]["coordinator"], "role": "approver",
+        "starts_on": "2020-01-01", **REASON})
+    # Case 1: Original created by `other_author`, replacement safety rule created by `coordinator`.
+    original = transition(h, "approver", "policy.activate", h.command("other_author", "policy.create", {
+        "name": "Original rest rule", "owner": "Synthetic owner", "source": "Synthetic rule",
+        "starts_on": "2026-10-01", "definition": {"rule": {"kind": "min_rest", "hours": 11}}})["record"])["record"]
+    replacement = transition(h, "approver", "policy.activate", proposal(h,
+        definition={**original["definition"], "replaces_id": original["id"]}))
+    undo = replacement["undo"]
+    # `other_author` created the rule being restored, so they remain excluded from the batch undo.
+    assert h.command("other_author", **undo, status=403)["error"]["code"] == "SELF_APPROVAL"
+    # `coordinator` created only the safety rule being retired, so they can cast 1 of 2 and another approver completes it.
+    waiting = h.command("coordinator", **undo)
+    assert [item["result"] for item in waiting["items"]] == ["waiting", "waiting"]
+    assert h.command("coordinator", **undo, status=409)["error"]["code"] == "DUPLICATE_REVIEWER"
+    completed = h.command("third_approver", **undo)
+    assert [item["result"] for item in completed["items"]] == ["changed", "changed"]
+    assert third_approver in completed["items"][0]["results"][0]["approval"]["approved_by"]
+
+    # Case 2: `coordinator` created BOTH the restored rule and the retired safety rule: restore exclusion still blocks them.
+    own_original = active(h)
+    own_replacement = transition(h, "approver", "policy.activate", proposal(h,
+        definition={**own_original["definition"], "replaces_id": own_original["id"]}))
+    own_undo = own_replacement["undo"]
+    assert h.command("coordinator", **own_undo, status=403)["error"]["code"] == "SELF_APPROVAL"

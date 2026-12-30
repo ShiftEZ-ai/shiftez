@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .conditions import active_rules, counting_key, trainee_place_placement
 from .recurrence import inactive
-from .time import aware
+from .time import aware, week_start_of
 
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
 
@@ -175,7 +175,7 @@ def trainee_place_source(policy):
 def allocation_week(data, shift):
     org = data['organisation']
     day = aware(shift['start']).astimezone(ZoneInfo(org['timezone'])).date()
-    return day - timedelta(days=(day.weekday() - org['week_start']) % 7)
+    return day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)
 
 
 def counts_distinct_trainees(policy):
@@ -1817,7 +1817,8 @@ def _companion_demands(data, policy, shift, a, b, eligible, present, group):
         return
     possible = staffing_credit(data, policy, shift, a, b, {
         pid: 1 for pid in eligible if is_trainee(data, supervision,
-            present.get(pid, {'person_id': pid, 'participation': 'staff'}), a, b)})
+            present.get(pid, {'person_id': pid, 'participation': 'staff'}), a, b,
+            shift)})
     for supervisor, paired in credits.items():
         yield _Demand((sid,), {(sid, pid) for pid in possible if pid != supervisor},
                       {(sid, pid) for pid in paired}, policy['definition']['rule']['minimum'], group)

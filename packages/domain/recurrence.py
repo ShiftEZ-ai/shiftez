@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, DutySeriesDefinition, ParticipantInput, SeriesDefinition
 from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_clock, local_stamp, local_midnight,
-                                  merge_intervals, overlaps)
+                                  merge_intervals, overlaps, timezone_of, week_start_of)
 
 SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailability')
 
@@ -195,6 +195,16 @@ def _has_absence_closure_policies(data):
     return False
 
 
+def _with_organisation(data):
+    """Ensure a snapshot mapping carries `organisation.timezone` without mutating caller data."""
+    zone = timezone_of(data)
+    org = data.get('organisation')
+    if isinstance(org, dict) and org.get('timezone') == zone:
+        return data, zone
+    merged_org = {**(org if isinstance(org, dict) else {}), 'timezone': zone, 'week_start': week_start_of(data)}
+    return {**data, 'organisation': merged_org}, zone
+
+
 def active_absence_closure_policies(data):
     """Return active expanded absence_closure policies without mutating caller data."""
     if not _has_absence_closure_policies(data):
@@ -202,8 +212,9 @@ def active_absence_closure_policies(data):
     from .conditions import active_rules
     resolved = data.get('_active_policies')
     if resolved is None:
+        context, _ = _with_organisation(data)
         # Only this catalogue rule makes these copies; every other one would be expanded and dropped again.
-        resolved = active_rules(data.get('policies') or (), context=data, catalogue_ids=('absence_closure',))
+        resolved = active_rules(data.get('policies') or (), context=context, catalogue_ids=('absence_closure',))
     return tuple(p for p in resolved
                  if p.get('status', 'active') == 'active'
                  and (p.get('definition') or {}).get('rule', {}).get('kind') == 'absence_closure')
@@ -286,11 +297,11 @@ def absence_closure_policy_for(data, shift, *, policies=None):
     from .validation import session_scope, within_dates
 
     a, b = aware(shift['start']), aware(shift['end'])
-    zone = data['organisation']['timezone']
+    eval_base, zone = _with_organisation(data)
     types = data.get('types') or {}
     dept_id = (types.get(shift['assignment_type_id']) or {}).get('department_id') or (data.get('workspace') or {}).get('department_id')
-    eval_data = data if policies is not None else {
-        **data, '_scope_interval_cache': {}, '_line_index_cache': {}, '_bucket_keys_cache': {},
+    eval_data = eval_base if policies is not None else {
+        **eval_base, '_scope_interval_cache': {}, '_line_index_cache': {}, '_bucket_keys_cache': {},
     }
     matched = []
     for policy in active:
@@ -433,7 +444,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
                 if req['distinct_capability_seats']:
                     add('capability', 'Distinct qualified people', sum(c['minimum'] for c in req['capabilities']))
         if supervision := definition.get('supervision'):
-            trainees = sum(is_trainee(data, supervision, p, a, b) for p in
+            trainees = sum(is_trainee(data, supervision, p, a, b, shift) for p in
                            rule_coverage_people(data, shift, a, b, presence=presence, definition=definition))
             capacity = trainee_cap(supervision['trainees_per_supervisor'], trainees)
             add('supervision', 'Qualified supervision', required_supervisors(trainees, capacity))

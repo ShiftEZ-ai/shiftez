@@ -21,6 +21,8 @@ ADVISORY = LEVELS[1:]
 # The numbers a line can set, in the order checks read them (a quota's minimums, then maximums, then targets).
 NUMBER_ORDER = ('min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply')
 LINE_COMPARISONS = ('minimum', 'exact', 'maximum', 'range', 'target')
+SLOT_COMBINING_OVERLAP = 'overlap'
+SLOT_COMBINING_ADDITIVE_ADVISORY = 'additive_advisory'
 
 
 def line_comparison(numbers):
@@ -61,8 +63,11 @@ def staffing_pool_message(name, required, eligible):
             f'; only {eligible} ' + ('matches' if eligible == 1 else 'match') + ' the eligible pool')
 
 
-def _slot(kind, field=None, advisory=False, **fixed):
-    return {'kind': kind, 'field': field, 'fixed': fixed, 'advisory': advisory}
+def _slot(kind, field=None, advisory=False, combining=SLOT_COMBINING_OVERLAP, **fixed):
+    slot = {'kind': kind, 'field': field, 'fixed': fixed, 'advisory': advisory}
+    if combining != SLOT_COMBINING_OVERLAP:
+        slot['combining'] = combining
+    return slot
 
 
 def _quota(metric=None):
@@ -88,7 +93,8 @@ def _entry(id, family, name, description, unit, numbers, levels=LEVELS, settings
 
 
 _COVER = {'min': [_slot('minimum_cover', 'minimum')], 'max': [_slot('maximum_participants', 'maximum')],
-          'target': [_slot('minimum_cover', 'minimum', True)],
+          'target': [_slot('minimum_cover', 'minimum', True,
+                           combining=SLOT_COMBINING_ADDITIVE_ADVISORY)],
           'apply': [_slot('staffing_combinations', advisory=True)]}
 
 
@@ -249,7 +255,8 @@ _MODELS = {get_args(m.model_fields['kind'].annotation)[0]: m for m in get_args(g
 # Embedded selector fields and their list cardinality come from the primitive contracts, never their names.
 PRIMITIVE_CONDITION_FIELDS = {
     kind: {name: get_origin(field.annotation) is list for name, field in model.model_fields.items()
-           if field.annotation is Conditions or Conditions in get_args(field.annotation)}
+           if (field.annotation is Conditions or Conditions in get_args(field.annotation))  # noqa: E501
+           and not (kind == 'spread_evenly' and name == 'supervisor_conditions')}
     for kind, model in _MODELS.items()}
 
 
@@ -282,6 +289,25 @@ def slot_for_number(entry, key, rule, line, keys):
     forced = {entry['numbers'][k][0]['kind'] for k in keys if len(entry['numbers'][k]) == 1}
     return max(slots, key=lambda s: (s['kind'] in (line.get('settings') or {}), s['kind'] in forced,
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
+
+
+def slot_combining_semantics(entry, key, rule, line, keys):
+    """Return canonical overlap semantics for one authored catalogue number."""
+    slot = slot_for_number(entry, key, rule, line, keys)
+    return slot.get('combining', SLOT_COMBINING_OVERLAP)
+
+
+def additive_advisory_slot(entry, key, rule, line, keys):
+    """Whether a populated number is an independent, soft additive target."""
+    number = (line.get('numbers') or {}).get(key) or {}
+    slot = slot_for_number(entry, key, rule, line, keys)
+    additive = (slot_combining_semantics(entry, key, rule, line, keys)
+                == SLOT_COMBINING_ADDITIVE_ADVISORY)
+    return (additive
+            and slot['advisory'] and number.get('value') is not None
+            and number.get('level') in ADVISORY and all(
+                k == key or (value or {}).get('value') is None
+                for k, value in (line.get('numbers') or {}).items()))
 
 
 # A limit counts all of a person's work, here and elsewhere; a quota counts this department's rota only.
@@ -549,12 +575,17 @@ _V2_ENTRIES['spread_evenly'] = _entry(
     {'max': [_slot('spread_evenly', 'maximum_gap')]})
 _V2_ENTRIES['spread_evenly'].update(
     default_line=_line('max', _MODELS['spread_evenly'].model_fields['maximum_gap'].default, level='medium'),
-    default_settings={'spread_evenly': _MODELS['spread_evenly'](kind='spread_evenly').model_dump(exclude={'kind', 'maximum_gap'})},
-    setting_labels={'holder': 'Across', 'within': 'Within', 'mode': 'How even', 'maximum_gap': 'Maximum gap'},
-    setting_help={'maximum_gap': 'Levelled means a maximum gap of one; a supervision adjustment may only tighten the configured gap.'},
+    default_settings={
+        'spread_evenly': _MODELS['spread_evenly'](kind='spread_evenly').model_dump(
+            exclude={'kind', 'maximum_gap'})},
+    setting_labels={'holder': 'Across', 'within': 'Within', 'mode': 'How even', 'maximum_gap': 'Maximum gap',  # noqa: E501
+                    'supervisor_conditions': 'Eligible supervisors', 'tie_breaker': 'Tie-breaker'},  # noqa: E501
+    setting_help={'maximum_gap': 'Levelled means a maximum gap of one; round-robin assigns one trainee to each eligible supervisor before any receives a second.'},  # noqa: E501
     setting_option_labels={'holder': {'supervisors': 'Supervisors in each session'},
-                           'within': {'session': 'Each session', 'calendar_week': 'Each session and calendar week'},
-                           'mode': {'levelled': 'Levelled', 'maximum_gap': 'Maximum gap'}})
+                           'within': {'session': 'Each session', 'calendar_week': 'Each session and calendar week',  # noqa: E501
+                                      'week': 'Each calendar week', 'rota': 'Whole rota'},  # noqa: E501
+                           'mode': {'levelled': 'Levelled', 'maximum_gap': 'Maximum gap', 'round_robin': 'Round-robin'},  # noqa: E501
+                           'tie_breaker': {'person_id': 'Stable person ID', 'display_name': 'Person name', 'short_code': 'Short code'}})  # noqa: E501
 _V2_ENTRIES['supervision_continuity'] = _entry(
     'supervision_continuity', 'staffing', 'Supervision continuity',
     'Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.',

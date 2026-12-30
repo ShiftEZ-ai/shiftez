@@ -978,7 +978,9 @@ def _working_days(data, department_id, clinics):
 
 
 def _rotation_clinics(current, department_id):
-    return {row["service_id"] for row in current.get("rotations") or () if row["department_id"] == department_id and row.get("service_id")}
+    return {service_id for row in current.get("rotations") or () if row["department_id"] == department_id  # noqa: E501
+            for service_id in (row.get("include_service_ids") or ((row["service_id"],) if row.get("service_id") else ()))  # noqa: E501
+            if service_id not in set(row.get("exclude_service_ids") or ())}
 
 
 def _moved_working_days(frozen, current, department_id, date_sets):
@@ -1090,8 +1092,14 @@ def sized_by_working_days(policy, moved):
     if rule["kind"] != "catalogue":
         return sized(rule, {"minimum", "maximum"} if rule["comparison"] == "range" else {rule["comparison"]})
     sides = {"min": "minimum", "max": "maximum"}
-    return any(sized((line.get("settings") or {}).get("block_quota") or {}, {sides[key] for key in line.get("numbers") or {} if key in sides})
-               for line in rule.get("lines") or ())
+    def block_quota_settings(line):
+        settings = line.get("settings") if isinstance(line, dict) else None
+        block = settings.get("block_quota") if isinstance(settings, dict) else None
+        return block if isinstance(block, dict) else {}
+
+    return any(sized(block_quota_settings(line),
+                     {sides[key] for key in (line.get("numbers") if isinstance(line.get("numbers"), dict) else ()) if key in sides})
+               for line in (rule.get("lines") if isinstance(rule.get("lines"), list) else ()) if isinstance(line, dict))
 
 
 def _needs_todays_lists(policy, memberships, changes, tag_views):
@@ -1313,10 +1321,15 @@ def _destination_referenced(workspace, current, target_ids):
         return True
 
     def references_target(line):
-        pins = (line.get("source_bindings") or {}).values()
-        settings = (line.get("settings") or {}).values()
-        return (any(pin.get("policy_id") in target_ids for pin in pins)
-                or any(target_ids.intersection(rule.get("required_policy_ids") or ()) for rule in settings))
+        if not isinstance(line, dict):
+            return False
+        raw_pins = line.get("source_bindings")
+        pins = raw_pins.values() if isinstance(raw_pins, dict) else ()
+        raw_settings = line.get("settings")
+        settings = raw_settings.values() if isinstance(raw_settings, dict) else ()
+        return (any(isinstance(pin, dict) and pin.get("policy_id") in target_ids for pin in pins)
+                or any(isinstance(rule, dict) and target_ids.intersection(rule.get("required_policy_ids") or ())
+                       for rule in settings))
 
     for fact in current.get("scheduling_facts", ()):
         if fact.get("status") != "active" or not fact.get("on", True):
@@ -3021,7 +3034,8 @@ _SETTING_FIELDS["display_settings"] = {**_SETTING_FIELDS["display_settings"],
     "autoschedule_animation": s.DepartmentSettingsInput.model_fields["autoschedule_animation"],
     "print_min_scale": s.DepartmentSettingsInput.model_fields["print_min_scale"],
     "offline_duties_ttl_hours": s.DepartmentSettingsInput.model_fields["offline_duties_ttl_hours"],
-    "older_problems_stop": s.DepartmentSettingsInput.model_fields["older_problems_stop"]}
+    "older_problems_stop": s.DepartmentSettingsInput.model_fields["older_problems_stop"],
+    "absence_can_publish_uncovered": s.DepartmentSettingsInput.model_fields["absence_can_publish_uncovered"]}
 _MISSING = object()
 
 
@@ -3135,6 +3149,8 @@ def _review_fields(before, after, draft, fields, *, path=(), known=True, referen
             label = "Offline duties copy (hours)"
         elif path == ("display_settings", "older_problems_stop"):
             label = "Older problems stop a change"
+        elif path == ("display_settings", "absence_can_publish_uncovered"):
+            label = "An absence can be published before cover"
         if references:
             raw_values = values
             names_by_side = references(path, raw_values)

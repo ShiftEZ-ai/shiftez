@@ -9642,16 +9642,17 @@ class PlatformOrganisationChanged(Schema):
 
 
 # hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
-SUPPORT_LIMITS = {'hours': 72, 'pending_days': 7, 'rows': 50}
-SUPPORT_HOURS = [1, 4, 8, 24, 72]  # what the request form offers
+SUPPORT_LIMITS = {'minutes': 30, 'minimum_minutes': 15, 'hours': 30, 'pending_days': 7, 'rows': 50}
+SUPPORT_MINUTES = [15, 20, 25, 30]
 # What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
 SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
 
 
 class SupportRequest(Schema):
     department_id: ID
-    hours: int = Field(ge=1, le=SUPPORT_LIMITS['hours'], strict=True)
-    reason: Reason
+    duration_minutes: int = Field(ge=SUPPORT_LIMITS['minimum_minutes'], le=SUPPORT_LIMITS['minutes'], strict=True)
+    ticket: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=160)]
+    justification: Reason
 
 
 class SupportGrantView(Schema):
@@ -9661,7 +9662,12 @@ class SupportGrantView(Schema):
     # Asked for by the reader: only they can open it.
     mine: bool
     reason: str
-    hours: int
+    justification: str
+    ticket: str
+    duration_minutes: int
+    scope: Literal['read_only', 'scoped_action']
+    scoped_actions: list[str]
+    write_enabled: bool
     state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
     created_at: AwareDatetime
     decided_by: str | None

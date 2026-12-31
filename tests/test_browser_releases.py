@@ -148,9 +148,10 @@ def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server,
 
         # 1 click opens #releases with all bundled versions and clears the unread dot immediately.
         pill.click()
-        expect(page.locator('#main .rel-note')).to_have_count(4)
+        versions = [entry.version for entry in releases.load_bundled_notes()]
+        expect(page.locator('#main .rel-note')).to_have_count(len(versions))
         expect(page.get_by_text(f'Running v{__version__}', exact=True)).to_be_visible()
-        for version in ('0.1.9', '0.1.8', '0.1.7', '0.1.6'):
+        for version in versions:
             expect(page.locator(f'.rel-note[data-version="{version}"]')).to_be_visible()
         expect(page.get_by_text('No release notes yet')).to_have_count(0)
         expect(pill).not_to_have_attribute('data-unread', 'true')
@@ -182,7 +183,7 @@ def test_version_pill_seen_state_is_isolated_per_account_and_clears_via_direct_r
         expect(dot).to_be_visible()
         # Direct route navigation (not only clicking the pill) clears the unread dot.
         navigate(page, 'releases')
-        expect(page.locator('.rel-note[data-version="0.1.9"]')).to_be_visible()
+        expect(page.locator(f'.rel-note[data-version="{__version__}"]')).to_be_visible()
         expect(dot).to_be_hidden()
 
         # Sign in as a different account in the same browser context: its own unread dot must still appear.
@@ -258,9 +259,11 @@ def test_calver_pill_tooltip_date_grouped_timeline_and_signal_only_dot(
         inline = page.locator('.topbar [style], .app-footer [style], #main [style]')
         assert inline.count() == 0
 
-        # Click pill -> date-grouped #releases timeline with backfilled 0.1.6-0.1.9.
+        # Click pill -> date-grouped #releases timeline with backfilled bundled releases.
         pill.click()
-        expect(page.locator('#main .rel-day')).to_have_count(4)
+        bundled = releases.load_bundled_notes()
+        expected_days = len({entry.published_at.date().isoformat() for entry in bundled} | {'2026-12-30'})
+        expect(page.locator('#main .rel-day')).to_have_count(expected_days)
         expect(page.locator('#main .rel-day-head').first).to_have_text('Dec 30, 2026')
         running_badge = page.get_by_text('Running 2026.12.30.1', exact=True)
         expect(running_badge).to_be_visible()
@@ -279,7 +282,7 @@ def test_calver_pill_tooltip_date_grouped_timeline_and_signal_only_dot(
         expect(sec_badge).to_have_text('Fixed')
         expect(sec_badge).to_have_class(re.compile(r'\bwarn\b'))
         expect(sec_badge).to_have_attribute('data-tip', 'Security fix')
-        for version in ('0.1.9', '0.1.8', '0.1.7', '0.1.6'):
+        for version in ('0.1.10', '0.1.9', '0.1.8', '0.1.7', '0.1.6'):
             expect(page.locator(f'.rel-note[data-version="{version}"]')).to_be_visible()
         expect(dot).to_be_hidden()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

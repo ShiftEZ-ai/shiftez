@@ -9,7 +9,7 @@ from weakref import WeakKeyDictionary
 from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import TYPED_LEAVE_TEXT, record
 from packages.domain.time import local_midnight
 
 
@@ -70,10 +70,11 @@ CATALOGUES = {
     "mentorships": m.Mentorship,
     "programme_calendar_entries": m.ProgrammeCalendarEntry,
     "rotation_templates": m.RotationTemplate,
+    "rotation_type_service_grants": m.RotationTypeServiceGrant,
 }
 # Training records: admins, coordinators and programme leads keep them (commands.command_roles, catalogue.write_catalogue).
 PROGRAMME_CATALOGUES = frozenset({"rotation_types", "programmes", "cohorts", "rotations", "programme_memberships", "mentorships",
-                                  "programme_calendar_entries", "rotation_templates"})
+                                  "programme_calendar_entries", "rotation_templates", "rotation_type_service_grants"})
 
 
 def is_department_content_write(kind, payload):
@@ -305,7 +306,7 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
 
 
 def _history_snapshot(row):
-    return record(row, exclude=("private_reason",) if isinstance(row, m.Availability) else ())
+    return record(row, exclude=TYPED_LEAVE_TEXT if isinstance(row, m.Availability) else ())
 
 
 def history_version(db, actor, kind, object_id, revision=None):

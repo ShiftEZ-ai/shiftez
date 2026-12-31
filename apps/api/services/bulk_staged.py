@@ -8,7 +8,7 @@ from sqlalchemy import String, and_, cast, or_, select
 from apps.api import models as m
 from apps.api.auth import can_read_rules, department_roles
 from apps.api.errors import Problem, require
-from apps.api.serialization import bulk_result_rows, record
+from apps.api.serialization import TYPED_LEAVE_TEXT, bulk_result_rows, record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .bulk_settings import limits
@@ -93,7 +93,7 @@ def _project(db, actor, row, value, details=None):
     from .bulk import PRIVATE
     if details is None:
         details = row.owner_id == actor.identity_id or _recorded_details(db, actor)
-    hidden = PRIVATE - ({"private_reason"} if details else set())
+    hidden = PRIVATE - (set(TYPED_LEAVE_TEXT) if details else set())
 
     def redact(part):
         if isinstance(part, dict):

@@ -138,6 +138,7 @@ class OpposingMaximum:
             for policy in applicable_policies(self.data) if catalogue is None else catalogue:
                 definition = policy['definition']
                 if (definition['severity'] == 'mandatory' and definition['rule']['comparison'] == 'maximum'
+                        and not definition['rule'].get('adjust_mode')  # its number depends on the rota: no proof
                         and definition['rule']['metric'] in metrics):
                     named = named_people(definition['scope'])
                     for person in (None,) if named is None else named:

@@ -382,6 +382,8 @@ NOT_THE_ROTA = {
     **dict.fromkeys(('publication_people', 'publication_rules', 'fairness_ledger', 'wish_ledger', 'workspace_read_projections', 'job_candidate_evidence'), DERIVED),
     **dict.fromkeys(('workspace_baselines', 'workspace_baseline_manifests'),
                     'The settings a draft was made with: every key adds the id and hash of the newest one'),
+    'capacity_slot_absence_closures': "Evidence beside a session, with its own revision. Each write moves the organisation's input "
+                                      'revision, which the answers hold: test_route_freshness.py',
 }
 # Columns that may change while the revision stays, by exact name, each with its reason.
 NOT_CONTENT = {

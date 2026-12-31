@@ -24,6 +24,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / "packages/contracts/release_notes.json"
+EXPECTED_VERSIONS = [__version__, "0.1.9", "0.1.8", "0.1.7", "0.1.6"]
 
 
 def test_extract_changelog_parses_formats_and_skips_none():
@@ -78,7 +79,7 @@ def test_bundled_release_notes_json_is_valid_and_clean():
     raw = json.loads(BUNDLE.read_text(encoding="utf-8"))
     bundle = s.ReleaseNotesBundle.model_validate(raw)
     gen.validate_bundle_data(raw)
-    assert [entry.version for entry in bundle.releases] == ["0.1.9", "0.1.8", "0.1.7", "0.1.6"]
+    assert [entry.version for entry in bundle.releases] == EXPECTED_VERSIONS
     for entry in bundle.releases:
         assert entry.summary and entry.items
         for text in (entry.title, entry.summary, *(i.text for i in entry.items)):
@@ -97,10 +98,10 @@ def test_generate_release_notes_cli_subcommands(tmp_path):
     prs_path, temp_bundle = tmp_path / "prs.json", tmp_path / "bundle.json"
     prs_path.write_text(json.dumps([{"title": "feat: new report", "body": "Changelog: Added monthly summary report.", "labels": ["kind:gap"], "author": "dev"}]), encoding="utf-8")
     temp_bundle.write_text(BUNDLE.read_text(encoding="utf-8"), encoding="utf-8")
-    assert gen.main(["update-bundle", "--version", "0.1.10", "--bundle", str(temp_bundle), "--prs-json", str(prs_path),
+    assert gen.main(["update-bundle", "--version", "0.1.11", "--bundle", str(temp_bundle), "--prs-json", str(prs_path),
                      "--title", "Monthly summary reporting", "--published-at", "2026-12-30T12:00:00Z"]) == 0
     updated = gen.load_bundle(temp_bundle)
-    assert updated["releases"][0]["version"] == "0.1.10"
+    assert updated["releases"][0]["version"] == "0.1.11"
     assert updated["releases"][0]["items"] == [{"kind": "new", "text": "Added monthly summary report."}]
 
 
@@ -157,10 +158,11 @@ def test_lifespan_startup_and_manage_cli_sync_release_notes(h):
     with TestClient(h.app, base_url=h.settings.public_origin):
         pass
     with transaction(h.app.state.engine) as db:
-        assert sorted(db.scalars(select(m.ReleaseNote.version)), key=releases._order, reverse=True) == ["0.1.9", "0.1.8", "0.1.7", "0.1.6"]
+        assert sorted(db.scalars(select(m.ReleaseNote.version)), key=releases._order, reverse=True) == EXPECTED_VERSIONS
     result = subprocess.run([sys.executable, "scripts/manage.py", "sync-release-notes", "--database-url", h.settings.database_url],
                             cwd=ROOT, capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout) == {"created": 0, "updated": 0, "unchanged": 4, "preserved": 0, "skipped_upcoming": 0}
+    assert json.loads(result.stdout) == {"created": 0, "updated": 0, "unchanged": len(EXPECTED_VERSIONS),
+                                       "preserved": 0, "skipped_upcoming": 0}
 
 
 def test_release_seen_semver_and_per_account_storage(client_modules):

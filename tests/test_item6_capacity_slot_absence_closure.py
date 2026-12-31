@@ -618,7 +618,6 @@ def solved(snapshot, people, *, empty=None, locked=None, mode=None):
             result.get('removals', []))
 
 
-@pytest.mark.invariant
 @pytest.mark.parametrize('scope', ['person_capacity', 'whole_session'])
 @pytest.mark.parametrize('rule,code,minimum', [
     ({'kind': 'min_rest', 'hours': 12}, 'MIN_REST', 1),

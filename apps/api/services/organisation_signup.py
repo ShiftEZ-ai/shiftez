@@ -14,7 +14,7 @@ from . import accounts
 from .common import history
 from .organisations import provision
 
-SIGNUP_TOKEN_INVALID = "The signup link is invalid or has expired"
+INVALID_SIGNUP_LINK = "The signup link is invalid or has expired"
 
 
 def _email(value: str) -> str:
@@ -141,13 +141,13 @@ def verify(db, token, settings, correlation_id):
     token_hash = digest(token)
     signup = db.scalar(select(m.OrganisationSignup).where(m.OrganisationSignup.token_hash == token_hash)
                        .with_for_update())
-    require(signup is not None, "SIGNUP_TOKEN_INVALID", SIGNUP_TOKEN_INVALID, 404)
+    require(signup is not None, "SIGNUP_TOKEN_INVALID", INVALID_SIGNUP_LINK, 404)
     if signup.status == "promoted" or signup.token_used_at is not None:
         require(False, "SIGNUP_TOKEN_USED", "This signup link has already been used", 409)
     if signup.status == "expired" or aware(signup.token_expires_at) <= m.now():
         signup.status, signup.revision = "expired", signup.revision + 1
         _audit(db, signup, "expired", correlation_id, settings)
-        require(False, "SIGNUP_TOKEN_EXPIRED", SIGNUP_TOKEN_INVALID, 404)
+        require(False, "SIGNUP_TOKEN_EXPIRED", INVALID_SIGNUP_LINK, 404)
     signup.token_used_at, signup.revision = m.now(), signup.revision + 1
     return promote(db, signup, settings, correlation_id)
 

@@ -8,7 +8,7 @@ import {wbIcon,type WbIcon} from './wb_icons.js';
 
 type Kid=Node|string|number|null|undefined|false|Kid[];
 type View='grid'|'staff'|'cover';
-interface State{view:View;span:'week'|'month';group:string;people:string;names:'full'|'short'|'last';colour:'service'|'duty';max:number;sort:string;sort2:string;then:string;gthen:string;lines:string;cover:string;two:'half'|'stack';/** Orders of the reader's own, by what they order: marks, never names. */mine:Record<string,string[]>;/** The view chosen: one that comes with the page, or one of the reader's own. */tab:string;cells:'full'|'medium'|'compact';wrap:'wrap'|'line';phone:'list'|'table';rows:'roomy'|'dense';hide:string[];quick:string;q:string;on:Record<string,string[]>}
+interface State{view:View;span:'week'|'month';group:string;people:string;names:'full'|'short'|'last';colour:'service'|'duty';max:number;sort:string;sort2:string;then:string;gthen:string;lines:string;cover:string;two:'half'|'stack';clock:'off'|'on';/** Orders of the reader's own, by what they order: marks, never names. */mine:Record<string,string[]>;/** The view chosen: one that comes with the page, or one of the reader's own. */tab:string;cells:'full'|'medium'|'compact';wrap:'wrap'|'line';phone:'list'|'table';rows:'roomy'|'dense';hide:string[];quick:string;q:string;on:Record<string,string[]>}
 
 /** The whole program: its page is asked for only when it runs, so the module loads without one (not indented, one function is the file). */
 function page():void{
@@ -74,7 +74,7 @@ const FACETS=([['service','Service',(s:PageSession)=>[service(s)]],['duty','Duty
   .map(([key,label,of])=>({key,label,of,values:[...new Set(D.sessions.flatMap(of))].filter(Boolean).sort(collate.compare)})).filter(f=>f.values.length>1);
 
 // ---- What the reader chose ----
-const FIRST:State={view:'grid',span:D.days.length>14?'month':'week',group:D.services.length?'service':'none',people:has.rank?'rank':'none',names:'full',colour:D.services.length?'service':'duty',max:4,sort:'name',sort2:'none',then:'none',gthen:'none',lines:'time',cover:'name',two:'half',mine:{},tab:'grid',cells:'full',wrap:'wrap',phone:'list',rows:'roomy',hide:[],quick:'',q:'',on:{}};
+const FIRST:State={view:'grid',span:D.days.length>14?'month':'week',group:D.services.length?'service':'none',people:has.rank?'rank':'none',names:'full',colour:D.services.length?'service':'duty',max:4,sort:'name',sort2:'none',then:'none',gthen:'none',lines:'time',cover:'name',two:'half',clock:'off',mine:{},tab:'grid',cells:'full',wrap:'wrap',phone:'list',rows:'roomy',hide:[],quick:'',q:'',on:{}};
 const views:View[]=['grid',...(has.people?['staff' as const]:[]),...(has.cover?['cover' as const]:[])];
 const quicks:[string,string,(s:PageSession)=>boolean][]=[['','Everything',()=>true],...(has.open?[['open','Open places',(s:PageSession)=>!!s.o] as [string,string,(s:PageSession)=>boolean]]:[]),
   ...GAPS.map(g=>['gap:'+g,g,(s:PageSession)=>s.g===g] as [string,string,(s:PageSession)=>boolean]),
@@ -86,7 +86,7 @@ const PARTS=([['time','Times',has.time],['place','Locations',D.places.length>0],
 const one=<T>(v:unknown,of:readonly T[],or:T):T=>of.includes(v as T)?v as T:or;
 /** Every choice a reader has over how it is drawn, in one table: the View window offers it, Reset restores it, and what a
  *  browser kept is checked against it. A row is offered while it changes something in the view shown (`when`). */
-interface Setting{key:'span'|'phone'|'cells'|'wrap'|'group'|'gthen'|'lines'|'cover'|'people'|'then'|'sort'|'sort2'|'two'|'names'|'max'|'colour'|'rows';label:string;options:[string|number,string][];when:()=>boolean;/** A choice another row has taken already. */taken?:()=>string}
+interface Setting{key:'span'|'phone'|'cells'|'wrap'|'group'|'gthen'|'lines'|'cover'|'people'|'then'|'sort'|'sort2'|'two'|'clock'|'names'|'max'|'colour'|'rows';label:string;options:[string|number,string][];when:()=>boolean;/** A choice another row has taken already. */taken?:()=>string}
 /** The words of the app's own sorts; *My order* is by hand. */
 const PEOPLE_SORTS:[string,string][]=[['name','Name A–Z'],['name_desc','Name Z–A'],...(has.hours?[['hours_desc','Most hours first'],['hours_asc','Fewest hours first']] as [string,string][]:[]),['duties_desc','Most duties first'],['first','First on duty']],MINE:[string,string]=['own','My order'],NONE:[string,string]=['none','None'];
 const SETTINGS:Setting[]=[
@@ -102,6 +102,7 @@ const SETTINGS:Setting[]=[
   {key:'sort',label:'Sort by',options:[...PEOPLE_SORTS,MINE],when:()=>U.view==='staff'},
   {key:'sort2',label:'Then sort by',options:[...PEOPLE_SORTS,NONE],when:()=>U.view==='staff'&&U.sort!=='own',taken:()=>U.sort},
   {key:'two',label:'Two in a day',options:has.time?[['half','Morning, afternoon'],['stack','One after another']]:[],when:()=>U.view==='staff'&&!listed()},
+  {key:'clock',label:'Start times',options:has.time?[['off','Hidden'],['on','Shown']]:[],when:()=>U.view==='staff'&&!listed()&&!tight()},
   {key:'names',label:'Names',options:[['full','Full name'],['short','A. Surname'],['last','Surname']],when:()=>has.people&&U.view!=='cover'},
   {key:'max',label:'Names in a session',options:[[1,'1'],[2,'2'],[4,'4'],[99,'All']],when:()=>U.view==='grid'&&has.people&&!tight()&&!listed()},
   {key:'colour',label:'Colour',options:D.services.length&&D.kinds.length?[['service','Service'],['duty','Duty']]:[],when:()=>U.view!=='cover'},
@@ -247,12 +248,12 @@ function staff(ds=shownDays()):HTMLElement{
     const make=(p:number)=>{const out:HTMLElement[]=[],l=loads[p],rots=(rotOf.get(p)||[]).filter(r=>r[1]<=end&&r[2]>=first),skip=new Set<number>();
       out.push(el('button',{type:'button',class:'r',...movable('people',D.people[p].n,at),on:{click:()=>personWindow(p)}},grip(),el('b',{},name(p))));
       const on=(d:number)=>byPerson[p].filter(x=>x.s.d===d),halved=U.two==='half'&&ds.some(d=>{const hs=on(d).map(halfOf);return hs.length>1&&hs.includes(1)&&hs.includes(2)&&!hs.includes(3)&&!hs.includes(0);});
-      const chip_=({s,w}:Duty,many:boolean)=>{const off=gone(w),said=[off?MARKS.A[1]:'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];return el('button',{type:'button',class:`k ${tone(s)}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${narrowed&&!passes(s)?' dim':''}`,'data-of':s.d,'data-tip':[duty(s),service(s),time(s,w),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(s.d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},
-        !mo&&many&&shows('time')&&spansOf(s,w)[0]?el('small',{},spansOf(s,w)[0].a):null,el('bdi',{},mo?code(s):duty(s)),off&&!mo?el('em',{},MARKS.A[0]):null,w.n&&!mo?el('em',{},w.n):null);};
+      const chip_=({s,w}:Duty)=>{const off=gone(w),said=[off?MARKS.A[1]:'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];return el('button',{type:'button',class:`k ${tone(s)}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${narrowed&&!passes(s)?' dim':''}${!mo&&(off||w.n)?' tall':''}`,'data-of':s.d,'data-tip':[duty(s),service(s),time(s,w),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(s.d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},
+        el('bdi',{},!mo&&U.clock==='on'&&spansOf(s,w)[0]?el('small',{},spansOf(s,w)[0].a+' '):null,mo?code(s):duty(s)),off&&!mo?el('em',{},MARKS.A[0]):null,w.n&&!mo?el('em',{},w.n):null);};
       // Who has a morning and an afternoon on one day has both halves on every day, so a free one is seen.
-      const cell=(xs:Duty[]):Kid=>{const hs=xs.map(halfOf);if(!halved||!xs.length)return xs.length>1?el('span',{class:'joined'},xs.map(x=>chip_(x,true))):xs.map(x=>chip_(x,false));
-        if(hs.some(h=>!h||h===3))return el('span',{class:xs.length>1?'joined':'whole'},xs.map(x=>chip_(x,xs.length>1)));
-        return [1,2].map(h=>el('span',{class:'half'},xs.filter((_,i)=>hs[i]===h).map(x=>chip_(x,true))));};
+      const cell=(xs:Duty[]):Kid=>{const hs=xs.map(halfOf);if(!halved||!xs.length)return xs.map(chip_);
+        if(hs.some(h=>!h||h===3))return el('span',{class:'whole'},xs.map(chip_));
+        return [1,2].map(h=>el('span',{class:'half'},xs.filter((_,i)=>hs[i]===h).map(chip_)));};
       // A rotation is a band over its days, drawn from the cell it begins in; every cell of the row leaves it its room.
       const runs=(d:number,over_:number)=>rots.filter(r=>Math.max(first,r[1])>=d&&Math.max(first,r[1])<d+over_).map(r=>{const a=Math.max(first,r[1]),b=Math.min(end,r[2]);return el('span',{class:`rot ${r[4]}${r[1]<first?' before':''}${r[2]>end?' after':''}`,'data-tip':`Rotation · ${r[3]}`,vars:{'--l':(a-d)/over_*100+'%','--w':(b-a+1)/over_*100+'%'}},el('bdi',{},r[3]));});
       const room=rots.length?' rr':'';
@@ -301,7 +302,7 @@ function keys():[string,HTMLElement[]][]{const mo=tight(),table=!listed(),ds=new
       // In the compact squares the edge alone says it; everywhere else the mark or the words do.
       has.gap&&at!=='staff'&&table?mark('openkey'+(month?at==='cover'?' soft':' firm':''),month&&at==='grid'?'3':'!',GAPS.join(' · ')):null,
       at==='staff'&&month&&xs.some(s=>s.w?.some(w=>w.n))?mark('code need','D','Supervisor missing or over their limit'):null,
-      at==='staff'&&table&&D.away?el('span',{},el('i',{class:'hatch'}),'Away'):null,at==='staff'&&table&&main.querySelector('.half')?el('span',{},el('i',{class:'halfkey'}),`Above: before ${NOON} · below: after`):null,at==='staff'&&table&&D.rot?el('span',{},el('i',{class:'rule'}),'Rotation'):null,at==='staff'&&D.goal?el('span',{},el('i',{class:'aim'}),'Target'):null].flat().filter((x):x is HTMLElement=>!!x);
+      at==='staff'&&table&&D.away?el('span',{},el('i',{class:'hatch'}),'Away'):null,at==='staff'&&table&&main.querySelector('.half')?el('span',{},el('i',{class:'halfkey'}),`Above: before ${NOON} · below: after · between: both`):null,at==='staff'&&table&&D.rot?el('span',{},el('i',{class:'rule'}),'Rotation'):null,at==='staff'&&D.goal?el('span',{},el('i',{class:'aim'}),'Target'):null].flat().filter((x):x is HTMLElement=>!!x);
   return ([['Marks',marks],['Duties',sorted(codes)],['Services',sorted(hues)]] as [string,HTMLElement[]][]).filter(x=>x[1].length);}
 /** The key is opened from the foot and stands beside the schedule, which can still be read and moved; paper has all of it. */
 function key():void{const parts=keys();keyRow.replaceChildren(...parts.map(([,xs])=>el('div',{},xs)));

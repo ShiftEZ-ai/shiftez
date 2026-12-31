@@ -74,6 +74,7 @@ def _sign_in_v2(browser, origin, role, viewport=None):
     )
     assert response.ok, f"Sign-in failed for {role} (HTTP {response.status})"
     page = context.new_page()
+    _install_observers(page)
     page.goto(f"{origin}/v2/", wait_until="domcontentloaded")
     return context, page
 

@@ -109,12 +109,17 @@ def replaced_bookings(shift, removed):
     return {p['person_id']: p for p in shift['participants'] if p['id'] in removed}
 
 
-def written_source(replaced, participant):
-    """The source of a place that a proposal writes. Where somebody stays on the duty with the role a planner chose for them
-    (only their supervisor or the lead changes), it stays a chosen one; every other role came from rank and skill.
-    `replaced`: `replaced_bookings` of the duty."""
+def written_role(replaced, participant):
+    """The participation and source of a place that a proposal writes. Where the same person stays on the duty, a role
+    that a planner chose stays as a chosen one, whatever role the proposal brings; every other role came from rank and
+    skill. `replaced`: `replaced_bookings` of the duty."""
     chosen = chosen_role(replaced.get(participant['person_id']) or {})
-    return 'manual' if chosen and chosen == participant['participation'] else 'auto_schedule'
+    return (chosen, 'manual') if chosen else (participant['participation'], 'auto_schedule')
+
+
+def written_source(replaced, participant):
+    """The source of a place that a proposal writes."""
+    return written_role(replaced, participant)[1]
 
 
 def overlay(data, result, additions, removals, *, transient=False):
@@ -144,8 +149,15 @@ def overlay(data, result, additions, removals, *, transient=False):
         for p in changes[row['id']]:
             # Apply stores this too: a replaced booking keeps its reason only for the same person and times.
             p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
-        proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
-                    if p['id'] in removed and p['id'] in previous else {**p, 'source': written_source(replaced, p)} for p in changes[row['id']]]
+        proposed = []
+        for p in changes[row['id']]:
+            role, source = written_role(replaced, p)
+            if p['id'] in removed and p['id'] in previous:
+                prior = previous[p['id']]
+                proposed.append({**prior, **p, 'participation': role, 'source': source,
+                                 'revision': prior['revision'] + int(not transient)})
+            else:
+                proposed.append({**p, 'participation': role, 'source': source})
         row['participants'] = [p for p in row['participants'] if p['id'] not in removed
                                and p['person_id'] not in places.get(row['id'], ())] + proposed
         if not transient:
@@ -228,13 +240,15 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                         overtime_context, pid, shift, aware(shift['start']), aware(shift['end'])):
                     code = 'LEAD_NOT_QUALIFIED'
                     break
+                role, source = written_role(replaced, proposed)
+                effective = {**proposed, 'participation': role, 'source': source}
                 if retained:
                     if launch_overtime_context is None:
                         launch_overtime_context = resolved_rule_context(copy.deepcopy(frozen))
                     if not overtime_role_depends_on_lead(
-                            overtime_context, shift, pid, proposed, launch=launch_overtime_context):
+                            overtime_context, shift, pid, effective, launch=launch_overtime_context):
                         continue
-                if not allocation_overtime_allowed(overtime_context, shift, pid, participant=proposed):
+                if not allocation_overtime_allowed(overtime_context, shift, pid, participant=effective):
                     code = 'OVERTIME_NOT_ALLOWED'
                     break
         if code:
@@ -384,7 +398,11 @@ def _retain_bundles(current, result, bundles, control, options, deadline):
     for pair in base.keys() | desired.keys():
         control.check()
         represented = prepared['participants'].get(pair)
-        frozen_rows = [base.get(pair), desired.get(pair, (None, None))[1]]
+        desired_row = desired.get(pair, (None, None))[1]
+        if desired_row is not None and pair in base and base[pair]['id'] in removed:
+            role, _ = written_role({pair[1]: base[pair]}, desired_row)
+            desired_row = {**desired_row, 'participation': role}
+        frozen_rows = [base.get(pair), desired_row]
         for row in frozen_rows:
             if row is None:
                 continue

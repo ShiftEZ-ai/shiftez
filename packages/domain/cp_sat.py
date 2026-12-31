@@ -26,11 +26,12 @@ from .assignment_override import booking_stays_allowed
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
-                         staffing_peers, staffing_policy_key)
+from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition,
+                         forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
+                         said_role, staffing_peers, staffing_policy_key)
 from .participation import is_valid_contiguous_participant, presence_intervals
-from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
-                         keep_assignment,
+from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, chosen_role_for, duty_labels,
+                         assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
@@ -1746,6 +1747,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return series_allowed_cache[person_id]
 
         extra_cover = definition.get('extra_cover', False)
+        extra_cover_evidence = bool(extra_cover or effective_definition.get('extra_cover', False))
         for pid in candidate_people:
             control.check()
             if pid not in original and str(pid) in closed_capacity_people:
@@ -1759,10 +1761,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 # These checks need no exclusion detail. Fixed work enters
                 # below as booked, and failure of qualification is decisive.
                 continue
+            chosen = chosen_role_for(data, shift, pid, participant=original.get(pid))
             report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
-                    or report.get('end') != shift['end']):
-                if extra_cover:
+                    or report.get('end') != shift['end']
+                    or (extra_cover_evidence and chosen is not None)):
+                if extra_cover_evidence:
                     evidence_data = data
                     active_filter = None
                 else:
@@ -1855,7 +1859,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             and booking_stays_allowed(data, shift, orig_p, stay_exclusions))
                 if not can_place_anew and not can_stay:
                     continue
-                if not has_supervision:
+                chosen = chosen_role_for(data, shift, pid, participant=orig_p)
+                if (chosen == 'trainee' and not has_supervision
+                        and sid not in (data.get('_todays_supervision') or ())):
+                    continue
+                if chosen:
+                    role = chosen
+                elif not has_supervision:
                     role = 'staff'
                 elif role_index is not None:
                     role = role_index.participation_for(
@@ -1870,7 +1880,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 part_id = str(uuid.uuid5(uuid.NAMESPACE_URL, shift_prefix + pid))
                 participant = {'id': part_id,
                     'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-                    'participation': role, 'overtime': extra_cover if can_place_anew else bool(orig_p.get('overtime')),
+                    'participation': role, 'source': 'manual' if chosen else 'auto_schedule',
+                    'overtime': extra_cover if can_place_anew else bool(orig_p.get('overtime')),
                     'revision': 1, 'team_lead': bool(orig_p.get('team_lead')) if orig_p else False}
                 if orig_p and orig_p.get('segments'):
                     # Rebalance may move people; it does not edit an existing person's booked breaks.
@@ -2778,7 +2789,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         shift_people = by_shift[sid]
         single_whole = (len(intervals) == 1 and intervals[0] == (start, end)
                         and role_index is not None and len(role_index.authority_intervals(start, end)) == 1
-                        and not any(chosen_role(p) for p in shift['participants']))
+                        and not any(chosen_role(p) for p in shift['participants'])
+                        and not (snapshot.get('_chosen_roles') or {}).get(sid))
         all_uniform_limits = all(
             is_univ and rule['kind'] == 'supervision_limit' and 'count_bucket' not in policy
             and rule['mode'] == 'capacity' and not rule.get('overflow_maximum', 0)
@@ -4323,7 +4335,8 @@ def _translate_participants(data, shift, people, participants, pairs, overtime, 
         if key in leads:
             participant['team_lead'] = bool(leads[key])
         same = original and all(original.get(k) == participant.get(k) for k in
-            ('start', 'end', 'participation', 'overtime', 'supervisor_person_id')) and (
+            ('start', 'end', 'overtime', 'supervisor_person_id')) and (
+            said_role(original) == said_role(participant)) and (
             bool(original.get('team_lead')) == bool(participant.get('team_lead')))
         same = same and (original.get('segments') or []) == (participant.get('segments') or [])
         if same:

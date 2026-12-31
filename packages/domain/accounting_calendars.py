@@ -1,0 +1,383 @@
+"""Pure, immutable accounting calendars and shared calendar-fact resolution.
+
+This module deliberately keeps date-set expansion in :mod:`packages.domain.date_sets`.
+It only resolves the facts produced by that module into accounting windows and policy
+predicates, so a date set has one meaning for every caller.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from types import MappingProxyType
+from typing import Iterable, Mapping, NamedTuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .date_sets import resolve_date_sets
+
+
+_CADENCE_KINDS = frozenset({"fixed_cycle", "calendar_month", "weekly"})
+_WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+             "friday": 4, "saturday": 5, "sunday": 6}
+_ALIGNMENT_KINDS = {
+    "fixed": "fixed_cycle", "fixed_cycle": "fixed_cycle",
+    "calendar_month": "calendar_month", "month": "calendar_month",
+    "calendar_week": "weekly", "weekly": "weekly", "week": "weekly",
+}
+
+
+def _day(value: date | str, field: str = "day") -> date:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError as error:
+            raise ValueError(f"{field} must be an ISO date (YYYY-MM-DD)") from error
+    raise ValueError(f"{field} must be a date or ISO date string")
+
+
+def _zone(value: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("timezone must be a valid IANA timezone")
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise ValueError(f"Invalid IANA timezone: {value}") from error
+    return value
+
+
+def _weekday(value: int | str) -> int:
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized not in _WEEKDAYS:
+            raise ValueError("week_start must be Monday-Sunday or an integer from 0 to 6")
+        return _WEEKDAYS[normalized]
+    if isinstance(value, bool) or not isinstance(value, int) or value not in range(7):
+        raise ValueError("week_start must be Monday-Sunday or an integer from 0 to 6")
+    return value
+
+
+class AccountingWindow(NamedTuple):
+    """A half-open local-date accounting window."""
+
+    starts_on: date
+    ends_on: date
+
+
+@dataclass(frozen=True, slots=True)
+class AccountingCalendar:
+    """One immutable, effective-dated accounting cadence row."""
+
+    id: str
+    organisation_id: str
+    department_id: str | None
+    slug: str
+    kind: str
+    timezone: str
+    week_start: int | str
+    planning_cadence: str | None = None
+    cycle_days: int | None = None
+    anchor_on: date | str | None = None
+    payroll_calendar_id: str | None = None
+    effective_from: date | str = date.min
+    effective_to: date | str | None = None
+    revision: int = 1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("id must be a non-empty string")
+        if not isinstance(self.organisation_id, str) or not self.organisation_id:
+            raise ValueError("organisation_id must be a non-empty string")
+        if self.department_id is not None and (not isinstance(self.department_id, str) or not self.department_id):
+            raise ValueError("department_id must be a non-empty string or None")
+        if not isinstance(self.slug, str) or not self.slug.strip():
+            raise ValueError("slug must be a non-empty string")
+        if self.kind not in _CADENCE_KINDS:
+            raise ValueError("kind must be one of fixed_cycle, calendar_month, weekly")
+        object.__setattr__(self, "timezone", _zone(self.timezone))
+        object.__setattr__(self, "week_start", _weekday(self.week_start))
+        starts = _day(self.effective_from, "effective_from")
+        ends = None if self.effective_to is None else _day(self.effective_to, "effective_to")
+        object.__setattr__(self, "effective_from", starts)
+        object.__setattr__(self, "effective_to", ends)
+        if ends is not None and ends <= starts:
+            raise ValueError("effective_to must be after effective_from")
+        anchor = None if self.anchor_on is None else _day(self.anchor_on, "anchor_on")
+        object.__setattr__(self, "anchor_on", anchor)
+        if self.kind == "fixed_cycle":
+            if isinstance(self.cycle_days, bool) or not isinstance(self.cycle_days, int) or self.cycle_days <= 0:
+                raise ValueError("fixed_cycle requires a positive cycle_days")
+            if anchor is None:
+                raise ValueError("fixed_cycle requires anchor_on")
+        elif self.cycle_days is not None and (
+                isinstance(self.cycle_days, bool) or not isinstance(self.cycle_days, int) or self.cycle_days <= 0):
+            raise ValueError("cycle_days must be a positive integer when supplied")
+        if isinstance(self.revision, bool) or not isinstance(self.revision, int) or self.revision < 1:
+            raise ValueError("revision must be a positive integer")
+
+    def window_for_day(self, on: date | str) -> AccountingWindow:
+        day = _day(on)
+        if self.kind == "fixed_cycle":
+            offset = (day - self.anchor_on).days  # type: ignore[operator]
+            starts = self.anchor_on + timedelta(days=(offset // self.cycle_days) * self.cycle_days)  # type: ignore[operator]
+        elif self.kind == "calendar_month":
+            starts = day.replace(day=1)
+        else:
+            starts = day - timedelta(days=(day.weekday() - self.week_start) % 7)
+        if self.kind == "calendar_month":
+            ends = (starts.replace(day=28) + timedelta(days=4)).replace(day=1)
+        else:
+            ends = starts + timedelta(days=self.cycle_days if self.kind == "fixed_cycle" else 7)
+        return AccountingWindow(starts, ends)
+
+
+class CadenceResolver:
+    """Resolve department rows over organisation defaults without mutating rows."""
+
+    def __init__(self, calendars: Iterable[AccountingCalendar | Mapping]):
+        rows = tuple(row if isinstance(row, AccountingCalendar) else AccountingCalendar(**dict(row)) for row in calendars)
+        by_id: dict[str, AccountingCalendar] = {}
+        for row in rows:
+            if row.id in by_id:
+                raise ValueError(f"Duplicate accounting calendar id: {row.id}")
+            by_id[row.id] = row
+        for scope in {(row.organisation_id, row.department_id, row.slug) for row in rows}:
+            scoped = sorted((row for row in rows if (row.organisation_id, row.department_id, row.slug) == scope),
+                            key=lambda row: row.effective_from)
+            for previous, current in zip(scoped, scoped[1:]):
+                if previous.effective_to is None or current.effective_from < previous.effective_to:
+                    label = f"{scope[0]}/{scope[1] or 'organisation'}/{scope[2]}"
+                    raise ValueError(f"Overlapping effective ranges for accounting calendar scope {label}")
+        self._rows = rows
+        self._by_id = MappingProxyType(by_id)
+
+    def resolve_calendar_by_id(self, calendar_id: str) -> AccountingCalendar:
+        try:
+            return self._by_id[calendar_id]
+        except KeyError as error:
+            raise ValueError(f"Unknown accounting calendar id: {calendar_id}") from error
+
+    @staticmethod
+    def _active(rows: Iterable[AccountingCalendar], on: date) -> AccountingCalendar | None:
+        matches = [row for row in rows if row.effective_from <= on and
+                   (row.effective_to is None or on < row.effective_to)]
+        return max(matches, key=lambda row: (row.effective_from, row.revision), default=None)
+
+    def resolve_calendar_for_day(self, organisation_id: str, department_id: str | None,
+                                 slug: str, on: date | str) -> AccountingCalendar:
+        day = _day(on)
+        department = self._active((row for row in self._rows
+                                   if row.organisation_id == organisation_id and row.department_id == department_id
+                                   and row.slug == slug), day) if department_id is not None else None
+        if department is not None:
+            return department
+        organisation = self._active((row for row in self._rows
+                                     if row.organisation_id == organisation_id and row.department_id is None
+                                     and row.slug == slug), day)
+        if organisation is None:
+            raise ValueError(f"No accounting calendar for organisation {organisation_id}, slug {slug}, on {day}")
+        return organisation
+
+    def accounting_window_for_day(self, organisation_id: str, department_id: str | None,
+                                  slug: str, on: date | str) -> AccountingWindow:
+        return self.resolve_calendar_for_day(organisation_id, department_id, slug, on).window_for_day(on)
+
+    def accounting_windows_in_range(self, organisation_id: str, department_id: str | None,
+                                   slug: str, first: date | str, last: date | str) -> tuple[AccountingWindow, ...]:
+        start, end = _day(first, "first"), _day(last, "last")
+        if end <= start:
+            raise ValueError("last must be after first for a half-open date range")
+        windows: list[AccountingWindow] = []
+        cursor = start
+        while cursor < end:
+            calendar = self.resolve_calendar_for_day(organisation_id, department_id, slug, cursor)
+            window = calendar.window_for_day(cursor)
+            if not windows or windows[-1] != window:
+                windows.append(window)
+            # A cadence transition can occur inside a nominal window. Stop at the
+            # transition so the next row is resolved for the next segment.
+            boundary = calendar.effective_to or end
+            cursor = min(end, window.ends_on, boundary)
+        return tuple(windows)
+
+
+def _legacy_values(settings: Mapping, *names, default=None):
+    for name in names:
+        if name in settings and settings[name] is not None:
+            return settings[name]
+    return default
+
+
+def calendar_from_legacy_block_quota(settings: Mapping, *, id: str = "legacy-block-quota",
+                                     organisation_id: str = "organisation", department_id: str | None = None,
+                                     slug: str = "default", timezone: str = "UTC", week_start: int | str = 0,
+                                     planning_cadence: str | None = None, effective_from: date | str = date.min,
+                                     effective_to: date | str | None = None, revision: int = 1) -> AccountingCalendar:
+    """Project a legacy block-quota settings mapping into one canonical row."""
+    if not isinstance(settings, Mapping):
+        raise ValueError("legacy block quota settings must be a mapping")
+    kind = _legacy_values(settings, "kind", "window_alignment", "alignment")
+    if kind is None:
+        kind = _legacy_values(settings, "planning_cadence", "cadence", default=None)
+    if kind is None:
+        raise ValueError("Legacy quota settings require a supported window alignment")
+    try:
+        kind = _ALIGNMENT_KINDS[kind]
+    except KeyError as error:
+        raise ValueError(f"Unsupported legacy quota window alignment: {kind}") from error
+    anchor = _legacy_values(settings, "anchor_on", "window_anchor_on")
+    days = _legacy_values(settings, "cycle_days", "window_days")
+    if kind == "fixed_cycle" and anchor is None:
+        raise ValueError("fixed legacy quota windows require window_anchor_on")
+    if kind == "fixed_cycle" and days is None:
+        raise ValueError("fixed legacy quota windows require window_days")
+    return AccountingCalendar(id=id, organisation_id=organisation_id, department_id=department_id, slug=slug,
+                              kind=kind, timezone=timezone, week_start=week_start,
+                              planning_cadence=planning_cadence, cycle_days=days, anchor_on=anchor,
+                              payroll_calendar_id=_legacy_values(settings, "payroll_calendar_id"),
+                              effective_from=effective_from, effective_to=effective_to, revision=revision)
+
+
+def calendar_from_org_dept_settings(settings: Mapping, *, id: str = "organisation-department",
+                                    organisation_id: str | None = None, department_id: str | None = None,
+                                    slug: str = "default", effective_from: date | str = date.min,
+                                    effective_to: date | str | None = None, revision: int = 1) -> AccountingCalendar:
+    """Project organisation/department settings without modifying the source mapping."""
+    if not isinstance(settings, Mapping):
+        raise ValueError("organisation/department settings must be a mapping")
+    organisation = settings.get("organisation") if isinstance(settings.get("organisation"), Mapping) else settings
+    department = settings.get("department") if isinstance(settings.get("department"), Mapping) else settings
+    organisation_id = organisation_id or _legacy_values(organisation, "organisation_id", "id", default="organisation")
+    department_id = department_id if department_id is not None else _legacy_values(department, "department_id", default=None)
+    values = dict(organisation)
+    values.update(dict(department))
+    for nested in (organisation.get("settings"), department.get("settings")):
+        if isinstance(nested, Mapping):
+            values.update(dict(nested))
+    values.setdefault("timezone", _legacy_values(organisation, "timezone", default="UTC"))
+    values.setdefault("week_start", _legacy_values(organisation, "week_start", default=0))
+    if not any(name in values for name in ("kind", "window_alignment", "alignment")):
+        cadence = values.get("planning_cadence", "calendar_month")
+        values["kind"] = {"monthly": "calendar_month", "month": "calendar_month",
+                           "weekly": "weekly", "week": "weekly"}.get(cadence, cadence)
+    values.setdefault("id", id)
+    values.setdefault("organisation_id", organisation_id)
+    return calendar_from_legacy_block_quota(values, id=id, organisation_id=organisation_id,
+                                            department_id=department_id, slug=slug,
+                                            timezone=values["timezone"], week_start=values["week_start"],
+                                            planning_cadence=values.get("planning_cadence"),
+                                            effective_from=effective_from, effective_to=effective_to,
+                                            revision=revision)
+
+
+def _window_parts(window) -> tuple[str, str]:
+    if isinstance(window, Mapping):
+        return window["start_time"], window["end_time"]
+    if isinstance(window, (tuple, list)) and len(window) == 2:
+        return window[0], window[1]
+    raise ValueError("Opening windows must contain start_time and end_time")
+
+
+def _window_dict(start: str, end: str) -> dict[str, str]:
+    return {"start_time": start, "end_time": end}
+
+
+def _intersect_windows(left: Iterable, right: Iterable) -> tuple[dict[str, str], ...]:
+    result = []
+    for first in left:
+        a, b = _window_parts(first)
+        for second in right:
+            c, d = _window_parts(second)
+            start, end = max(a, c), min(b, d)
+            if start < end:
+                result.append(_window_dict(start, end))
+    return tuple(sorted(result, key=lambda item: (item["start_time"], item["end_time"])))
+
+
+class CalendarFactResolver:
+    """Resolve date-set facts once for operating windows and rule predicates."""
+
+    def __init__(self, resolved_sets: Mapping | None = None, *, data: Mapping | None = None):
+        source = data if data is not None else resolved_sets
+        source = source or {}
+        if isinstance(source, Mapping) and "date_sets" in source:
+            self._data = {"date_sets": source.get("date_sets") or {}}
+        elif isinstance(source, Mapping) and "set_ids" in source:
+            # A prepared date-set cache is useful when a caller already resolved
+            # the range. It has no catalogue rows, so membership still comes from
+            # the cache and references are checked against its set IDs.
+            self._data = {"date_sets": {set_id: {"id": set_id} for values in source["set_ids"].values()
+                                        for set_id in values}}
+        else:
+            self._data = {"date_sets": dict(source) if isinstance(source, Mapping) else {}}
+        self._set_ids = frozenset({*self._data["date_sets"], *(
+            value.get("id") for value in self._data["date_sets"].values()
+            if isinstance(value, Mapping) and value.get("id"))})
+        self._resolved = resolved_sets if isinstance(resolved_sets, Mapping) and "date_sets" not in resolved_sets else None
+
+    def _known(self, ids: Iterable[str]) -> None:
+        unknown = sorted(set(ids) - self._set_ids)
+        if unknown:
+            raise ValueError(f"Unknown date_set_id: {unknown[0]}")
+
+    def _memberships(self, on: date | str, resolved_sets=None, entry_names: Iterable[str] = ()) -> frozenset[str]:
+        day = _day(on)
+        names = tuple(entry_names)
+        facts = resolved_sets if resolved_sets is not None else self._resolved
+        if isinstance(facts, Mapping) and "set_ids" in facts:
+            memberships = facts["set_ids"].get(day, facts["set_ids"].get(day.isoformat(), ()))
+            return frozenset(memberships)
+        if isinstance(facts, Mapping) and facts and not ("date_sets" in facts):
+            memberships = set()
+            for set_id, days in facts.items():
+                if isinstance(days, Mapping):
+                    days = days.get("days", days.get("dates", ()))
+                if day in days or day.isoformat() in days:
+                    memberships.add(set_id)
+            return frozenset(memberships)
+        rows = resolve_date_sets(self._data, day, day, entry_names=names or None)
+        return frozenset(row["set_id"] for row in rows)
+
+    def rule_applies_on_day(self, on: date | str, include_date_set_ids: Iterable[str] = (),
+                            exclude_date_set_ids: Iterable[str] = (), resolved_sets=None) -> bool:
+        includes, excludes = tuple(include_date_set_ids), tuple(exclude_date_set_ids)
+        self._known((*includes, *excludes))
+        memberships = self._memberships(on, resolved_sets)
+        return (not includes or bool(memberships.intersection(includes))) and not memberships.intersection(excludes)
+
+    def _calendar_windows(self, calendar: Mapping | None, day: date, resolved_sets=None) -> tuple[dict[str, str], ...] | None:
+        if calendar is None:
+            return None
+        if not calendar.get("active", True):
+            return ()
+        if calendar.get("starts_on") and day < _day(calendar["starts_on"], "starts_on"):
+            return ()
+        if calendar.get("ends_on") and day >= _day(calendar["ends_on"], "ends_on"):
+            return ()
+        definition = calendar.get("definition", calendar)
+        references = [rule.get("date_set_id") for rule in definition.get("date_set_rules", [])]
+        self._known(reference for reference in references if reference is not None)
+        overrides = {str(row["on"]): row for row in definition.get("overrides", [])}
+        override = overrides.get(day.isoformat())
+        if override is not None:
+            return tuple(_window_dict(*_window_parts(window)) for window in override.get("windows", ()))
+        for rule in definition.get("date_set_rules", ()):
+            if rule.get("date_set_id") in self._memberships(day, resolved_sets, rule.get("entry_names", ())):
+                return tuple(_window_dict(*_window_parts(window)) for window in rule.get("windows", ()))
+        weekly = {int(row["weekday"]): row.get("windows", ()) for row in definition.get("week", ())}
+        return tuple(_window_dict(*_window_parts(window)) for window in weekly.get(day.weekday(), ()))
+
+    def operating_windows_for_day(self, on: date | str, service_calendar: Mapping | None = None,
+                                  location_calendar: Mapping | None = None, resolved_sets=None):
+        day = _day(on)
+        service = self._calendar_windows(service_calendar, day, resolved_sets)
+        location = self._calendar_windows(location_calendar, day, resolved_sets)
+        if service is None:
+            return location
+        if location is None:
+            return service
+        return _intersect_windows(service, location)
+
+    # Explicit aliases keep the fact resolver convenient at the two trust boundaries.
+    resolve_operating_windows = operating_windows_for_day
+    operating_calendar_windows = operating_windows_for_day

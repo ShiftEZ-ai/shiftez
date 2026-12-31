@@ -304,7 +304,10 @@ def preview_adopt(db, actor, blueprint_id: str, value=None) -> dict:
     primary = primary_pair[0] if primary_pair is not None else None
     payload = _adopt_payload(db, actor, blueprint, value, existing=primary if primary and primary.status == 'active' else None)
     parsed = s.PolicyInput.model_validate(payload)
-    checked = check_policy(db, actor, parsed.definition, preview=False)
+    lifecycle_candidate = ({**record(primary), 'definition': parsed.definition.model_dump(mode='json')}
+                           if primary is not None else None)
+    checked = check_policy(db, actor, parsed.definition, preview=False,
+                           lifecycle_candidate=lifecycle_candidate)
     return {
         'blueprint_id': blueprint.id,
         'blueprint_name': blueprint.name,

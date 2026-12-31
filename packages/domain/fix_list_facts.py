@@ -123,12 +123,16 @@ def presentation(context, check, evidence, shift_ids, person_ids, template, *, l
     where = where_label(context, shift_ids)
     missing, facts, many = [], {}, {}
     from .finding_causes import COVERAGE_CODES
+    raw_sources = context.get('sources') if isinstance(context, dict) else None
+    sources_map = raw_sources if isinstance(raw_sources, dict) else {}
     for row in evidence:
         if row['code'] not in COVERAGE_CODES:
             continue
         detail = row.get('detail') or {}
-        source = (context.get('sources') or {}).get(json.dumps(
+        source = sources_map.get(json.dumps(
             [row.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
+        if not isinstance(source, dict):
+            source = {}
         label, have = source.get('who_label'), detail.get('available')
         many[label] = source.get('who_many') or label
         need = detail.get('required', detail.get('target'))

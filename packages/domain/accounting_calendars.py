@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
-from typing import Iterable, Mapping, NamedTuple, Sequence
+from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .date_sets import resolve_date_sets
@@ -144,7 +145,7 @@ class CadenceResolver:
         for scope in {(row.organisation_id, row.department_id, row.slug) for row in rows}:
             scoped = sorted((row for row in rows if (row.organisation_id, row.department_id, row.slug) == scope),
                             key=lambda row: row.effective_from)
-            for previous, current in zip(scoped, scoped[1:]):
+            for previous, current in zip(scoped, scoped[1:], strict=False):
                 if previous.effective_to is None or current.effective_from < previous.effective_to:
                     label = f"{scope[0]}/{scope[1] or 'organisation'}/{scope[2]}"
                     raise ValueError(f"Overlapping effective ranges for accounting calendar scope {label}")
@@ -336,7 +337,7 @@ class CalendarFactResolver:
             return frozenset(row["set_id"] for row in facts if isinstance(row, Mapping)
                              and row.get("first_day") is not None and row.get("last_day") is not None
                              and _day(row["first_day"]) <= day <= _day(row["last_day"]))
-        if isinstance(facts, Mapping) and facts and not ("date_sets" in facts):
+        if isinstance(facts, Mapping) and facts and "date_sets" not in facts:
             memberships = set()
             for set_id, days in facts.items():
                 if isinstance(days, Mapping):

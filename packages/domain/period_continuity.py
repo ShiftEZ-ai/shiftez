@@ -6,7 +6,7 @@ half-open intervals, and all returned plans and reports are immutable snapshots.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 import hashlib
 import json
 from typing import Any
@@ -219,28 +219,138 @@ def _field(value: Any, key: str, default: Any = None) -> Any:
     return value.get(key, default) if isinstance(value, Mapping) else getattr(value, key, default)
 
 
+_MISSING = object()
+
+
+@dataclass(frozen=True, slots=True)
+class _AssignmentInterval:
+    organisation_id: Any
+    person_id: Any
+    starts_at: datetime
+    ends_at: datetime
+    assignment_id: Any
+    is_candidate: bool
+
+
+def _assignment_field(value: Any, key: str) -> Any:
+    return value.get(key, _MISSING) if isinstance(value, Mapping) else getattr(value, key, _MISSING)
+
+
+def _parse_assignment_instant(value: Any, *, assignment_id: Any, field_name: str) -> tuple[datetime, bool]:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, date):
+        parsed = datetime.combine(value, time.min)
+    elif isinstance(value, str):
+        text = value.strip()
+        if text.endswith(("Z", "z")):
+            text = f"{text[:-1]}+00:00"
+        try:
+            parsed_value = datetime.fromisoformat(text)
+        except ValueError as exc:
+            try:
+                parsed_date = date.fromisoformat(text)
+            except ValueError:
+                raise ValueError(
+                    f"assignment {assignment_id!r} has an invalid {field_name} instant"
+                ) from exc
+            parsed = datetime.combine(parsed_date, time.min)
+        else:
+            parsed = parsed_value
+    else:
+        raise ValueError(f"assignment {assignment_id!r} has an invalid {field_name} instant")
+
+    is_aware = parsed.tzinfo is not None and parsed.utcoffset() is not None
+    return parsed.astimezone(UTC) if is_aware else parsed, is_aware
+
+
+def _normalise_assignment_interval(value: Any, *, is_candidate: bool) -> tuple[_AssignmentInterval, bool]:
+    assignment_id = _field(value, "assignment_id", _field(value, "id"))
+    pairs = (("starts_at", "ends_at"), ("start", "end"), ("starts_on", "ends_on"))
+    selected: tuple[Any, Any, str, str] | None = None
+    for start_key, end_key in pairs:
+        start_value = _assignment_field(value, start_key)
+        end_value = _assignment_field(value, end_key)
+        if start_value is not _MISSING or end_value is not _MISSING:
+            if start_value is _MISSING or end_value is _MISSING:
+                raise ValueError(
+                    f"assignment {assignment_id!r} must provide both {start_key} and {end_key}"
+                )
+            selected = (start_value, end_value, start_key, end_key)
+            break
+    if selected is None:
+        raise ValueError(f"assignment {assignment_id!r} is missing assignment instants")
+
+    start_value, end_value, start_key, end_key = selected
+    starts_at, starts_aware = _parse_assignment_instant(
+        start_value, assignment_id=assignment_id, field_name=start_key
+    )
+    ends_at, ends_aware = _parse_assignment_instant(
+        end_value, assignment_id=assignment_id, field_name=end_key
+    )
+    if starts_aware != ends_aware:
+        raise ValueError(f"assignment {assignment_id!r} mixes naive and timezone-aware instants")
+    if starts_at >= ends_at:
+        raise ValueError(f"assignment {assignment_id!r} ends_at must follow starts_at")
+    return _AssignmentInterval(
+        organisation_id=_field(value, "organisation_id"),
+        person_id=_field(value, "person_id"),
+        starts_at=starts_at,
+        ends_at=ends_at,
+        assignment_id=assignment_id,
+        is_candidate=is_candidate,
+    ), starts_aware
+
+
 def validate_cross_department_published_overlap(candidate_assignments: Iterable[Any],
                                                  existing_published_assignments: Iterable[Any]) -> None:
     """Reject tenant-wide shared-person overlaps across published assignments."""
     incoming = tuple(candidate_assignments)
     existing = tuple(existing_published_assignments)
-    for left in incoming:
-        if _field(left, "status") != "published" or not _field(left, "blocks_person_time", False):
-            continue
-        for right in existing:
-            if _field(right, "status") != "published" or not _field(right, "blocks_person_time", False):
-                continue
-            if (_field(left, "organisation_id") != _field(right, "organisation_id") or
-                    _field(left, "person_id") != _field(right, "person_id")):
-                continue
-            if _overlaps(_field(left, "starts_on"), _field(left, "ends_on"),
-                         _field(right, "starts_on"), _field(right, "ends_on")):
+    intervals_by_scope: dict[tuple[Any, Any], list[_AssignmentInterval]] = {}
+    awareness: bool | None = None
+    for assignments, is_candidate in ((incoming, True), (existing, False)):
+        for assignment in assignments:
+            interval, is_aware = _normalise_assignment_interval(assignment, is_candidate=is_candidate)
+            if awareness is None:
+                awareness = is_aware
+            elif awareness != is_aware:
+                raise ValueError("assignment instants mix naive and timezone-aware values")
+            if (_field(assignment, "status") == "published" and
+                    _field(assignment, "blocks_person_time", False)):
+                scope = (interval.organisation_id, interval.person_id)
+                if None in scope:
+                    raise ValueError("published blocking assignments require organisation_id and person_id")
+                intervals_by_scope.setdefault(scope, []).append(interval)
+
+    for intervals in intervals_by_scope.values():
+        ordered = sorted(intervals, key=lambda item: (item.starts_at, item.ends_at, str(item.assignment_id)))
+        active_candidate: _AssignmentInterval | None = None
+        active_existing: _AssignmentInterval | None = None
+        for current in ordered:
+            conflict: _AssignmentInterval | None = None
+            if current.is_candidate:
+                if active_candidate is not None and active_candidate.ends_at > current.starts_at:
+                    conflict = active_candidate
+                elif active_existing is not None and active_existing.ends_at > current.starts_at:
+                    conflict = active_existing
+            elif active_candidate is not None and active_candidate.ends_at > current.starts_at:
+                conflict = active_candidate
+            if conflict is not None:
+                candidate, existing_assignment = (
+                    (current, conflict) if current.is_candidate else (conflict, current)
+                )
                 raise PeriodConflictError(
                     "OVERLAPPING_PUBLISHED_PERSON_TIME",
-                    details={"person_id": _field(left, "person_id"),
-                             "candidate_assignment_id": _field(left, "assignment_id", _field(left, "id")),
-                             "existing_assignment_id": _field(right, "assignment_id", _field(right, "id"))},
+                    details={"person_id": current.person_id,
+                             "candidate_assignment_id": candidate.assignment_id,
+                             "existing_assignment_id": existing_assignment.assignment_id},
                 )
+            if current.is_candidate:
+                if active_candidate is None or current.ends_at > active_candidate.ends_at:
+                    active_candidate = current
+            elif active_existing is None or current.ends_at > active_existing.ends_at:
+                active_existing = current
 
 
 def _horizons(value: Any) -> tuple[int, int]:

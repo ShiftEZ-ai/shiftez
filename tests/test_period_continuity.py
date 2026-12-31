@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -103,6 +103,56 @@ def test_cross_department_shared_staff_published_overlap_is_blocked():
              "starts_on": D(2026, 1, 11), "ends_on": D(2026, 1, 13), "status": "published", "blocks_person_time": True}
     with pytest.raises(PeriodConflictError, match="OVERLAPPING_PUBLISHED_PERSON_TIME"):
         validate_cross_department_published_overlap([left], [right])
+
+
+def test_cross_department_overlap_normalizes_assignment_instants_and_scopes_tenants():
+    candidate = {
+        "id": "candidate",
+        "organisation_id": "org",
+        "department_id": "d1",
+        "person_id": "person",
+        "starts_at": "2026-01-10T08:00:00",
+        "ends_at": "2026-01-10T16:00:00",
+        "status": "published",
+        "blocks_person_time": True,
+    }
+    adjacent = {
+        "id": "adjacent",
+        "organisation_id": "org",
+        "department_id": "d2",
+        "person_id": "person",
+        "start": datetime(2026, 1, 10, 16),
+        "end": datetime(2026, 1, 11),
+        "status": "published",
+        "blocks_person_time": True,
+    }
+    validate_cross_department_published_overlap([candidate], [adjacent])
+
+    overlapping = {**adjacent, "id": "overlapping", "start": "2026-01-10T15:00:00", "end": "2026-01-10T23:00:00"}
+    with pytest.raises(PeriodConflictError, match="OVERLAPPING_PUBLISHED_PERSON_TIME"):
+        validate_cross_department_published_overlap([candidate], [overlapping])
+
+    validate_cross_department_published_overlap(
+        [candidate],
+        [{**overlapping, "blocks_person_time": False}, {**overlapping, "organisation_id": "other"}],
+    )
+
+
+def test_cross_department_overlap_checks_newly_published_assignments_against_each_other():
+    first = {
+        "id": "first",
+        "organisation_id": "org",
+        "department_id": "d1",
+        "person_id": "person",
+        "starts_at": "2026-01-10T08:00:00",
+        "ends_at": "2026-01-10T16:00:00",
+        "status": "published",
+        "blocks_person_time": True,
+    }
+    second = {**first, "id": "second", "department_id": "d2", "starts_at": "2026-01-10T15:00:00",
+              "ends_at": "2026-01-10T23:00:00"}
+    with pytest.raises(PeriodConflictError, match="OVERLAPPING_PUBLISHED_PERSON_TIME"):
+        validate_cross_department_published_overlap([first, second], [])
 
 
 def test_solver_binding_is_stable_and_sensitive_to_each_contract_input():

@@ -1176,6 +1176,45 @@ def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_e
     assert h.client('operator').get('/api/audit/' + stored_other).status_code == 404
 
 
+def test_operator_session_revoke_requires_consistent_ownership(h):
+    ids = h.seed['identities']
+    department = h.seed['department_id']
+    for role in ('operator', 'staff'):
+        h.client(role)
+    with transaction(h.app.state.engine, write=True) as db:
+        def session_for(role):
+            return db.scalars(select(m.Session.id).where(
+                m.Session.department_id == department, m.Session.identity_id == ids[role])).first()
+
+        own, other = session_for('operator'), session_for('staff')
+        assert own and other
+
+        def revoke(target, *paired_owners, explicit=None):
+            ident = str(uuid4())
+            fields = dict(department_id=department, actor_id=ids['admin'], target_id=target,
+                          reason='Synthetic revoke', correlation_id=ident)
+            db.add(m.AuditEvent(**fields, id=ident, action='session.revoke',
+                                detail={'identity_id': ids[explicit]} if explicit else {}))
+            for role in paired_owners:
+                db.add(m.AuditEvent(**fields, action='auth.session_revoke', detail={'identity_id': ids[role]}))
+            return ident
+
+        hidden = {
+            revoke(other, 'operator'),
+            revoke(own, 'staff'),
+            revoke(str(uuid4()), 'operator', 'staff'),
+            revoke(str(uuid4()), 'staff', explicit='operator'),
+            revoke(other, explicit='operator'),
+        }
+        visible = {revoke(own, 'operator'), revoke(str(uuid4()), 'operator', 'operator')}
+
+    query = '/api/audit?action=session&people=false'
+    assert {row['id'] for row in h.get('admin', query)['events']} == visible | hidden
+    assert {row['id'] for row in h.get('operator', query)['events']} == visible
+    for ident in hidden:
+        assert h.client('operator').get('/api/audit/' + ident).status_code == 404
+
+
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     w = fast_shift(h, fast_workspace(h, 'CSV check'))['workspace']
     h.command('coordinator', 'workspace.submit', {'reason': '=HYPERLINK("x")'}, w['id'], w['revision'],

@@ -2485,7 +2485,7 @@ def available_for_coverage(data, pid, a, b, *, override_reason=None):
         rows = []
         for row in rotation_block_rows(data, pid, a, b):
             rows.append((('code', 'EXTERNAL_ROTATION'), ('record_id', row.get('id')),
-                         ('starts_on', row['starts_on']), ('ends_on', row.get('ends_on'))))
+                         ('starts_on', row.get('starts_on')), ('ends_on', row.get('ends_on'))))
         for row, _, _ in unavailability_overlaps(data, pid, a, b):
             rows.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
                          ('start', row['start']), ('end', row['end'])))

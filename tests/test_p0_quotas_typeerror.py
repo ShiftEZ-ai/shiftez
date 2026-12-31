@@ -1,7 +1,10 @@
 """Legacy rotation rows must not crash quota report, validation, or CP-SAT preparation."""
 import copy
 
+import pytest
+
 from packages.domain.cp_sat import generate
+from packages.domain.quotas import departmental_dates
 from packages.domain.validation import evaluate
 
 
@@ -41,8 +44,14 @@ def _open_ended_rotation_data(h):
 
 def test_open_ended_legacy_rotation_survives_report_validation_and_cp_sat(h):
     data = _open_ended_rotation_data(h)
+    away = data['rotations'][0]
+    away['department_available'] = False
+    away['starts_on'] = None
 
     # The quota report is the shared evaluator used by GET /quotas and workspace.validate.
+    assert departmental_dates(
+        data, data['rotations'][0]['person_id'], {}, '2026-10-01', '2026-11-01',
+    ) == ()
     checked = evaluate(copy.deepcopy(data))
     assert checked['quota_report']['complete']
 
@@ -51,8 +60,33 @@ def test_open_ended_legacy_rotation_survives_report_validation_and_cp_sat(h):
     assert generated['status'] != 'invalid_inputs'
 
 
+@pytest.mark.parametrize('missing_dates', [False, True])
+def test_away_rotation_with_open_or_missing_dates_survives_workspace_validate(h, monkeypatch, missing_dates):
+    data = _open_ended_rotation_data(h)
+    away = data['rotations'][0]
+    away['department_available'] = False
+    if missing_dates:
+        away.pop('starts_on')
+        away.pop('ends_on')
+    else:
+        away['starts_on'] = None
+        away['ends_on'] = None
+
+    from apps.api.services import planning
+
+    monkeypatch.setattr(planning, 'domain_snapshot', lambda *args, **kwargs: copy.deepcopy(data))
+    checked = h.command(
+        'coordinator', 'workspace.validate', {'reason': 'Check open-ended away rotation'},
+        data['workspace']['id'], data['workspace']['revision'], hydrate_validation=False,
+    )
+    assert checked['validation']['valid'] is not None
+    stored = h.detail(data['workspace'])['workspace']['validation']
+    assert stored['quota_report']['complete']
+
+
 def test_quotas_export_route_survives_open_ended_legacy_rotation(h, monkeypatch):
     data = _open_ended_rotation_data(h)
+    data['rotations'][0].update({'department_available': False, 'starts_on': None})
     from apps.api import snapshots
     from apps.api.services import planning
 

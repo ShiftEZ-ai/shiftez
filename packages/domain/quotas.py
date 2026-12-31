@@ -517,7 +517,7 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
     """
     from .conditions import rule_holds, _condition_points, override_date_points
     from .fairness import AWAY
-    from .validation import category_scope_ids, person_rows
+    from .validation import category_scope_ids, person_rows, rotation_active_on
     data = safety_scope_inputs(data, scope)
     ranks = category_scope_ids(scope)
     programme_id = scope.get('programme_id')
@@ -575,7 +575,7 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
                 exclude('not_a_member', day)
                 continue
             if any(not r.get('department_available', True)
-                   and r['starts_on'] <= day_text and (not r.get('ends_on') or day_text < r['ends_on'])
+                   and rotation_active_on(r, day)
                    for r in rotations):
                 exclude('rotation_away', day)
                 continue

@@ -8,7 +8,7 @@ import {wbIcon,type WbIcon} from './wb_icons.js';
 
 type Kid=Node|string|number|null|undefined|false|Kid[];
 type View='grid'|'staff'|'cover';
-interface State{view:View;span:'week'|'month';group:string;people:string;names:'full'|'short'|'last';colour:'service'|'duty';max:number;sort:string;sort2:string;then:string;gthen:string;lines:string;cover:string;two:'half'|'stack';clock:'off'|'on';/** Orders of the reader's own, by what they order: marks, never names. */mine:Record<string,string[]>;/** The view chosen: one that comes with the page, or one of the reader's own. */tab:string;cells:'full'|'medium'|'compact';wrap:'wrap'|'line';phone:'list'|'table';rows:'roomy'|'dense';hide:string[];quick:string;q:string;on:Record<string,string[]>}
+interface State{view:View;span:'week'|'month';group:string;people:string;names:'full'|'short'|'last';colour:'service'|'duty';max:number;sort:string;sort2:string;then:string;gthen:string;lines:string;cover:string;two:'half'|'stack';clock:'off'|'on';/** What the last column counts; which figures stand in the bar. */side:string;sum:string[];/** Two kinds of duty told apart: their names, and the duties of the first (null: those its name is in). */pair:[string,string];first:string[]|null;/** Orders of the reader's own, by what they order: marks, never names. */mine:Record<string,string[]>;/** The view chosen: one that comes with the page, or one of the reader's own. */tab:string;cells:'full'|'medium'|'compact';wrap:'wrap'|'line';phone:'list'|'table';rows:'roomy'|'dense';hide:string[];quick:string;q:string;on:Record<string,string[]>}
 
 /** The whole program: its page is asked for only when it runs, so the module loads without one (not indented, one function is the file). */
 function page():void{
@@ -74,46 +74,65 @@ const FACETS=([['service','Service',(s:PageSession)=>[service(s)]],['duty','Duty
   .map(([key,label,of])=>({key,label,of,values:[...new Set(D.sessions.flatMap(of))].filter(Boolean).sort(collate.compare)})).filter(f=>f.values.length>1);
 
 // ---- What the reader chose ----
-const FIRST:State={view:'grid',span:D.days.length>14?'month':'week',group:D.services.length?'service':'none',people:has.rank?'rank':'none',names:'full',colour:D.services.length?'service':'duty',max:4,sort:'name',sort2:'none',then:'none',gthen:'none',lines:'time',cover:'name',two:'half',clock:'off',mine:{},tab:'grid',cells:'full',wrap:'wrap',phone:'list',rows:'roomy',hide:[],quick:'',q:'',on:{}};
+const FIRST:State={view:'grid',span:D.days.length>14?'month':'week',group:D.services.length?'service':'none',people:has.rank?'rank':'none',names:'full',colour:D.services.length?'service':'duty',max:4,sort:'name',sort2:'none',then:'none',gthen:'none',lines:'time',cover:'name',two:'half',clock:'off',side:has.hours?'hours':'duties',sum:['services','one','two','covered'],pair:['Clinics','Shifts'],first:null,mine:{},tab:'grid',cells:'full',wrap:'wrap',phone:'list',rows:'roomy',hide:[],quick:'',q:'',on:{}};
 const views:View[]=['grid',...(has.people?['staff' as const]:[]),...(has.cover?['cover' as const]:[])];
 const quicks:[string,string,(s:PageSession)=>boolean][]=[['','Everything',()=>true],...(has.open?[['open','Open places',(s:PageSession)=>!!s.o] as [string,string,(s:PageSession)=>boolean]]:[]),
   ...GAPS.map(g=>['gap:'+g,g,(s:PageSession)=>s.g===g] as [string,string,(s:PageSession)=>boolean]),
   ...(D.kinds.some(k=>k.night)?[['night','Nights',(s:PageSession)=>!!kindOf(s)?.night] as [string,string,(s:PageSession)=>boolean]]:[]),...(D.sessions.some(s=>weekend(s.d))&&D.sessions.some(s=>!weekend(s.d))?[['weekend','Weekend',(s:PageSession)=>weekend(s.d)] as [string,string,(s:PageSession)=>boolean]]:[]),
   ...((r:string[])=>r.length>1&&r.length<6?r.map(k=>['rank:'+k,k,(s:PageSession)=>(s.w||[]).some(w=>D.people[w.p].r===k)] as [string,string,(s:PageSession)=>boolean]):[])([...new Set(D.people.map(p=>p.r||'').filter(Boolean))].sort(collate.compare))];
 /** What a reader may leave out of the view; what is open or missing always stays. */
-const PARTS=([['time','Times',has.time],['place','Locations',D.places.length>0],['marks','Roles',D.sessions.some(s=>s.w?.some(w=>/[LSTOE]/.test(w.m||'')))],['load',has.hours?'Hours':'Duties',has.people],['away','Away',!!D.away],['sum','Summary',true]] as [string,string,boolean][]).filter(p=>p[2]);
+const PARTS=([['time','Times',has.time],['place','Locations',D.places.length>0],['marks','Roles',D.sessions.some(s=>s.w?.some(w=>/[LSTOE]/.test(w.m||'')))],['away','Away',!!D.away]] as [string,string,boolean][]).filter(p=>p[2]);
+/** The two kinds: a duty is of the first when it is ticked, or, until any is, when the first's own name is in it. */
+const DUTIES=[...new Set(D.sessions.map(duty))].sort(collate.compare),stem=(w:string)=>fold(w.trim()).replace(/s$/,''),ofFirst=(name_:string)=>U.first?U.first.includes(name_):!!stem(U.pair[0])&&fold(name_).includes(stem(U.pair[0]));
+const isFirst=(s:PageSession)=>ofFirst(duty(s)),paired=()=>DUTIES.some(ofFirst)&&!DUTIES.every(ofFirst);
+/** What the last column can count of a person's duties. `split`: into two, this and the rest. */
+const SIDES:{key:string;label:string;ok:boolean;two?:()=>[string,string,(x:Duty)=>boolean]}[]=[{key:'hours',label:'Hours',ok:has.hours||!!D.goal},{key:'duties',label:'Duties',ok:true},{key:'services',label:'Services',ok:D.services.length>1},
+  {key:'pair',label:'Clinics and shifts',ok:DUTIES.length>1,two:()=>[...U.pair,x=>isFirst(x.s)]},{key:'nights',label:'Nights and days',ok:D.kinds.some(k=>k.night),two:()=>['Nights','Days',x=>nightOf(x.s,x.w)]},{key:'weekend',label:'Weekends and weekdays',ok:D.weekend.length>0,two:()=>['Weekend','Weekdays',x=>weekend(x.s.d)]},{key:'none',label:'None',ok:true}];
+/** The figures of the bar, each of the days and sessions shown: how many, and of how many where that is known. */
+const covered=(xs:PageSession[]):[number,number]=>{const known=xs.filter(s=>s.q);return [known.filter(s=>!lacks(s)&&s.q![0]>=s.q![1]).length,known.length];};
+const FIGURES:{key:string;label:()=>string;ok:boolean;of:(xs:PageSession[])=>[number,number?]|null}[]=[
+  {key:'services',label:()=>'Services',ok:D.services.length>0,of:xs=>[new Set(xs.map(s=>s.s).filter(x=>x!==undefined)).size]},
+  {key:'one',label:()=>U.pair[0],ok:DUTIES.length>1,of:xs=>{if(!paired())return null;const own=xs.filter(isFirst);return has.cover?covered(own):[own.length];}},
+  {key:'two',label:()=>U.pair[1],ok:DUTIES.length>1,of:xs=>{if(!paired())return null;const own=xs.filter(s=>!isFirst(s));return has.cover?covered(own):[own.length];}},
+  {key:'covered',label:()=>has.cover?'All sessions':'Sessions',ok:true,of:xs=>has.cover?covered(xs):[xs.length]},
+  {key:'open',label:()=>'Open places',ok:has.open,of:xs=>[xs.reduce((a,s)=>a+(s.o||0),0)]},
+  {key:'people',label:()=>'People on duty',ok:has.people,of:xs=>[new Set(xs.flatMap(s=>(s.w||[]).filter(w=>!gone(w)).map(w=>w.p))).size]},
+  {key:'away',label:()=>'People away',ok:!!D.away,of:()=>{const ds=shownDays();return [new Set(ds.flatMap(d=>awayOn(d))).size];}}];
 /** What a browser kept may be of another file, or damaged: each choice is taken only where this file has it. */
 const one=<T>(v:unknown,of:readonly T[],or:T):T=>of.includes(v as T)?v as T:or;
 /** Every choice a reader has over how it is drawn, in one table: the View window offers it, Reset restores it, and what a
  *  browser kept is checked against it. A row is offered while it changes something in the view shown (`when`). */
-interface Setting{key:'span'|'phone'|'cells'|'wrap'|'group'|'gthen'|'lines'|'cover'|'people'|'then'|'sort'|'sort2'|'two'|'clock'|'names'|'max'|'colour'|'rows';label:string;options:[string|number,string][];when:()=>boolean;/** A choice another row has taken already. */taken?:()=>string}
+interface Setting{key:'span'|'phone'|'cells'|'wrap'|'group'|'gthen'|'lines'|'cover'|'people'|'then'|'sort'|'sort2'|'two'|'clock'|'side'|'names'|'max'|'colour'|'rows';label:string;options:[string|number,string][];part:'Arrange'|'Look'|'Figures';when:()=>boolean;/** A choice another row has taken already. */taken?:()=>string}
 /** The words of the app's own sorts; *My order* is by hand. */
-const PEOPLE_SORTS:[string,string][]=[['name','Name A–Z'],['name_desc','Name Z–A'],...(has.hours?[['hours_desc','Most hours first'],['hours_asc','Fewest hours first']] as [string,string][]:[]),['duties_desc','Most duties first'],['first','First on duty']],MINE:[string,string]=['own','My order'],NONE:[string,string]=['none','None'];
+const PEOPLE_SORTS:[string,string][]=[['name','Name A–Z'],['name_desc','Name Z–A'],...(has.hours?[['hours_desc','Most hours first'],['hours_asc','Fewest hours first']] as [string,string][]:[]),['duties_desc','Most duties first'],['side_desc','Last column, most first'],['side_asc','Last column, fewest first'],['first','First on duty']],MINE:[string,string]=['own','My order'],NONE:[string,string]=['none','None'];
 const SETTINGS:Setting[]=[
-  {key:'span',label:'Period',options:D.days.length>7?[['week','Week'],['month','Month']]:[],when:()=>true},
-  {key:'phone',label:'Layout',options:[['list','List'],['table','Columns']],when:()=>phone.matches},
-  {key:'cells',label:'Columns',options:[['full','Wide'],['medium','Balanced'],['compact','Fit screen']],when:()=>!listed()&&(U.span==='month'||phone.matches)},
-  {key:'group',label:'Group by',options:groups(),when:()=>U.view!=='staff'},
-  {key:'gthen',label:'Then by',options:[...groups().slice(0,-1),NONE],when:()=>U.view==='grid'&&U.group!=='none'&&!listed(),taken:()=>U.group},
-  {key:'lines',label:'Sort by',options:[['time','Time'],['type','Duty type'],...(has.open||has.gap?[['open','Open places first']] as [string,string][]:[]),MINE],when:()=>U.view==='grid'&&!listed()},
-  {key:'cover',label:'Sort by',options:[['name','Name A–Z'],['open','Least filled first'],MINE],when:()=>U.view==='cover'&&!listed()},
-  {key:'people',label:'Group by',options:teams(),when:()=>U.view==='staff'},
-  {key:'then',label:'Then by',options:[...teams().slice(0,-1),NONE],when:()=>U.view==='staff'&&U.people!=='none',taken:()=>U.people},
-  {key:'sort',label:'Sort by',options:[...PEOPLE_SORTS,MINE],when:()=>U.view==='staff'},
-  {key:'sort2',label:'Then sort by',options:[...PEOPLE_SORTS,NONE],when:()=>U.view==='staff'&&U.sort!=='own',taken:()=>U.sort},
-  {key:'two',label:'Two in a day',options:has.time?[['half','Morning, afternoon'],['stack','One after another']]:[],when:()=>U.view==='staff'&&!listed()},
-  {key:'clock',label:'Start times',options:has.time?[['off','Hidden'],['on','Shown']]:[],when:()=>U.view==='staff'&&!listed()&&!tight()},
-  {key:'names',label:'Names',options:[['full','Full name'],['short','A. Surname'],['last','Surname']],when:()=>has.people&&U.view!=='cover'},
-  {key:'max',label:'Names in a session',options:[[1,'1'],[2,'2'],[4,'4'],[99,'All']],when:()=>U.view==='grid'&&has.people&&!tight()&&!listed()},
-  {key:'colour',label:'Colour',options:D.services.length&&D.kinds.length?[['service','Service'],['duty','Duty']]:[],when:()=>U.view!=='cover'},
-  {key:'rows',label:'Size',options:[['roomy','Normal'],['dense','Small']],when:()=>!listed()&&U.view!=='cover'},
-  {key:'wrap',label:'Long text',options:[['wrap','Wrap'],['line','One line']],when:()=>!listed()&&U.view!=='cover'&&!tight()}];
+  {key:'span',part:'Arrange',label:'Period',options:D.days.length>7?[['week','Week'],['month','Month']]:[],when:()=>true},
+  {key:'phone',part:'Arrange',label:'Layout',options:[['list','List'],['table','Columns']],when:()=>phone.matches},
+  {key:'cells',part:'Arrange',label:'Columns',options:[['full','Wide'],['medium','Balanced'],['compact','Fit screen']],when:()=>!listed()&&(U.span==='month'||phone.matches)},
+  {key:'group',part:'Arrange',label:'Group by',options:groups(),when:()=>U.view!=='staff'},
+  {key:'gthen',part:'Arrange',label:'Then by',options:[...groups().slice(0,-1),NONE],when:()=>U.view==='grid'&&U.group!=='none'&&!listed(),taken:()=>U.group},
+  {key:'lines',part:'Arrange',label:'Sort by',options:[['time','Time'],['type','Duty type'],...(has.open||has.gap?[['open','Open places first']] as [string,string][]:[]),MINE],when:()=>U.view==='grid'&&!listed()},
+  {key:'cover',part:'Arrange',label:'Sort by',options:[['name','Name A–Z'],['open','Least filled first'],MINE],when:()=>U.view==='cover'&&!listed()},
+  {key:'people',part:'Arrange',label:'Group by',options:teams(),when:()=>U.view==='staff'},
+  {key:'then',part:'Arrange',label:'Then by',options:[...teams().slice(0,-1),NONE],when:()=>U.view==='staff'&&U.people!=='none',taken:()=>U.people},
+  {key:'sort',part:'Arrange',label:'Sort by',options:[...PEOPLE_SORTS,MINE],when:()=>U.view==='staff'},
+  {key:'sort2',part:'Arrange',label:'Then sort by',options:[...PEOPLE_SORTS,NONE],when:()=>U.view==='staff'&&U.sort!=='own',taken:()=>U.sort},
+  {key:'two',part:'Look',label:'Two in a day',options:has.time?[['half','Morning, afternoon'],['stack','One after another']]:[],when:()=>U.view==='staff'&&!listed()},
+  {key:'side',part:'Figures',label:'Last column',options:has.people?SIDES.filter(x=>x.ok).map(x=>[x.key,x.label]):[],when:()=>U.view==='staff'},
+  {key:'clock',part:'Look',label:'Start times',options:has.time?[['off','Hidden'],['on','Shown']]:[],when:()=>U.view==='staff'&&!listed()&&!tight()},
+  {key:'names',part:'Look',label:'Names',options:[['full','Full name'],['short','A. Surname'],['last','Surname']],when:()=>has.people&&U.view!=='cover'},
+  {key:'max',part:'Look',label:'Names in a session',options:[[1,'1'],[2,'2'],[4,'4'],[99,'All']],when:()=>U.view==='grid'&&has.people&&!tight()&&!listed()},
+  {key:'colour',part:'Look',label:'Colour',options:D.services.length&&D.kinds.length?[['service','Service'],['duty','Duty']]:[],when:()=>U.view!=='cover'},
+  {key:'rows',part:'Look',label:'Size',options:[['roomy','Normal'],['dense','Small']],when:()=>!listed()&&U.view!=='cover'},
+  {key:'wrap',part:'Look',label:'Long text',options:[['wrap','Wrap'],['line','One line']],when:()=>!listed()&&U.view!=='cover'&&!tight()}];
 const settle=(kept_:unknown):State=>{const x=(kept_&&typeof kept_==='object'?kept_:{}) as Record<string,unknown>,chosen=(x.on&&typeof x.on==='object'?x.on:{}) as Record<string,unknown>,on:Record<string,string[]>={};
   for(const f of FACETS){const at=chosen[f.key],v=Array.isArray(at)?f.values.filter(y=>at.includes(y)):[];if(v.length)on[f.key]=v;}
   return {...FIRST,...Object.fromEntries(SETTINGS.map(s=>[s.key,one(x[s.key],s.options.map(o=>o[0]),FIRST[s.key])])),view:one(x.view,views,FIRST.view),
     hide:Array.isArray(x.hide)?PARTS.map(p=>p[0]).filter(k=>(x.hide as unknown[]).includes(k)):[],quick:one(x.quick,quicks.map(k=>k[0]),''),q:'',on,tab:typeof x.tab==='string'?x.tab:one(x.view,views,FIRST.view),
+    sum:Array.isArray(x.sum)?FIGURES.map(f=>f.key).filter(k=>(x.sum as unknown[]).includes(k)):FIRST.sum,first:Array.isArray(x.first)?DUTIES.filter(k=>(x.first as unknown[]).includes(k)):null,
+    pair:Array.isArray(x.pair)&&x.pair.length===2&&x.pair.every(w=>typeof w==='string'&&w.trim()&&w.length<=24)?x.pair as [string,string]:FIRST.pair,
     mine:Object.fromEntries(Object.entries(x.mine&&typeof x.mine==='object'?x.mine as Record<string,unknown>:{}).filter((e):e is [string,string[]]=>Array.isArray(e[1])&&e[1].length<5000&&e[1].every(k=>typeof k==='string')).slice(0,20))};};
-function groups():[string,string][]{return [...(D.services.length?[['service','Service'] as [string,string]]:[]),...(D.places.length?[['place','Location'] as [string,string]]:[]),...(D.kinds.length?[['duty','Duty'] as [string,string]]:[]),['none','No groups']];}
+function groups():[string,string][]{return [...(D.services.length?[['service','Service'] as [string,string]]:[]),...(D.places.length?[['place','Location'] as [string,string]]:[]),...(D.kinds.length?[['duty','Duty'] as [string,string]]:[]),...(D.kinds.length>1?[['pair','Clinics and shifts'] as [string,string]]:[]),['none','No groups']];}
 function teams():[string,string][]{return [...(has.rank?[['rank','Rank'] as [string,string]]:[]),...(has.programme?[['programme','Programme'] as [string,string]]:[]),...(has.tags?[['tag','Tag'] as [string,string]]:[]),...(D.services.length?[['service','Main service'] as [string,string]]:[]),['none','No groups']];}
 let U:State=settle(kept<unknown>('view',{}));
 const folded=new Set<string>(),phone=matchMedia('(max-width:700px)');
@@ -155,7 +174,7 @@ const teamOf=(kind:string,p:number)=>kind==='rank'?D.people[p].r||'No rank':kind
 /** People in the order chosen, over the days shown. */
 function byPeople(ds:Set<number>):(a:number,b:number)=>number{const loads=new Map<number,Load>(),of=(p:number)=>{let l=loads.get(p);if(!l)loads.set(p,l=loadOf(p,ds));return l;},hours=(p:number)=>{const l=of(p);return l.goal?l.goal[1]:l.h;};
   const first=(p:number)=>{const x=byPerson[p].find(y=>ds.has(y.s.d)&&!gone(y.w));return x?x.s.d*1e4+Number((spansOf(x.s,x.w)[0]?.a||'0').replace(':','')):1e9;},named=(a:number,b:number)=>collate.compare(label(a),label(b));
-  const ways:Record<string,(a:number,b:number)=>number>={name:named,name_desc:(a,b)=>named(b,a),hours_desc:(a,b)=>hours(b)-hours(a),hours_asc:(a,b)=>hours(a)-hours(b),duties_desc:(a,b)=>of(b).n-of(a).n,first:(a,b)=>first(a)-first(b),own:(a,b)=>placeOf('people',D.people[a].n)-placeOf('people',D.people[b].n)};
+  const ways:Record<string,(a:number,b:number)=>number>={name:named,name_desc:(a,b)=>named(b,a),hours_desc:(a,b)=>hours(b)-hours(a),hours_asc:(a,b)=>hours(a)-hours(b),duties_desc:(a,b)=>of(b).n-of(a).n,side_desc:(a,b)=>sideOf(b,ds).sort-sideOf(a,ds).sort,side_asc:(a,b)=>sideOf(a,ds).sort-sideOf(b,ds).sort,first:(a,b)=>first(a)-first(b),own:(a,b)=>placeOf('people',D.people[a].n)-placeOf('people',D.people[b].n)};
   return (a,b)=>ways[U.sort]?.(a,b)||ways[U.sort2]?.(a,b)||named(a,b);}
 const lineOf=(s:PageSession,kinds:string[])=>[s.a||'',duty(s),time(s),place(s),kinds.includes('service')?'':service(s)].join('|');
 
@@ -183,8 +202,10 @@ function heading(d:number,count:boolean):HTMLElement{const mo=tight(),xs=count?D
   return el('div',{class:'h'+(weekend(d)?' we':'')+(mo?' mo':'')+(d===today?' now':''),'data-day':d,role:'columnheader','aria-label':[fmt(d,{weekday:'long',day:'numeric',month:'long'}),...gaps].join(', '),'data-tip':gaps.join(' · ')||undefined},
     el('span',{class:'d'},el('b',{},fmt(d,{day:'numeric'})),fmt(d,{weekday:mo?'narrow':'short'}),!mo&&count&&open?el('span',{class:'lack'},String(open),el('span',{class:'said-open'},' open'),gaps.length?' !':''):!mo&&gaps.length?el('span',{class:'lack'},'!'):null),count&&need?el('div',{class:'fill'+(open?' short':gaps.length?' gap':''),vars:{'--p':Math.max(0,100-open/need*100)+'%'}}):null);}
 const firstCol=()=>phone.matches?116:212;
-const frame=(cls:string,first:number,col:number,last:number,corner:Kid,ds:number[],count:boolean)=>el('div',{class:'g '+cls+(last?' ends':'')+(tight()?' tight':'')+(U.rows==='dense'?' dense':'')+(U.wrap==='line'?' line1':'')+(wideOr(0,1)?' mid':''),role:'table',vars:{'--n':ds.length,'--first':first+'px','--col':col+'px','--last':last+'px'}},el('div',{class:'h c0',role:'columnheader'},corner),ds.map(d=>heading(d,count)));
-const groupKey=(s:PageSession,kind=U.group):[string,string]=>kind==='service'?[service(s)||'No service',s.s===undefined?'':D.services[s.s].h]:kind==='place'?[place(s)||'No location','']:kind==='duty'?[duty(s),kindOf(s)?.h||'']:['',''];
+/** As many whole days as there is room for: no column stands cut at the edge. */
+const whole=(least:number,rest:number)=>{const room=main.clientWidth-rest;return room<least?least:Math.floor(room/Math.max(1,Math.floor(room/least))*100)/100;};
+const frame=(cls:string,first:number,least:number,last:number,corner:Kid,ds:number[],count:boolean,col=whole(least,first+(phone.matches?0:last)))=>el('div',{class:'g '+cls+(last?' ends':'')+(tight()?' tight':'')+(U.rows==='dense'?' dense':'')+(U.wrap==='line'?' line1':'')+(col<128?' mid':''),role:'table',vars:{'--n':ds.length,'--first':first+'px','--col':col+'px','--last':last+'px'}},el('div',{class:'h c0',role:'columnheader'},corner),ds.map(d=>heading(d,count)));
+const groupKey=(s:PageSession,kind=U.group):[string,string]=>kind==='service'?[service(s)||'No service',s.s===undefined?'':D.services[s.s].h]:kind==='place'?[place(s)||'No location','']:kind==='duty'?[duty(s),kindOf(s)?.h||'']:kind==='pair'?[U.pair[isFirst(s)?0:1],'']:['',''];
 
 /** Rows drawn since the last choice, by what is in them: a search moves those that stay the same and draws only the others. */
 let rows=new Map<string,HTMLElement[]>(),rowsOf='';const numberOf=new Map(D.sessions.map((s,i)=>[s,i]));
@@ -228,6 +249,16 @@ function mix(l:Load,most=0):HTMLElement{const sum=loadSum(l)||1,have=l.goal?l.go
   const pieces=new Map<string,number>();l.parts.forEach((x,i)=>{const k=most?x.h:x.h+' '+i;pieces.set(k,(pieces.get(k)||0)+(has.hours?x.hours:x.n));});
   return el('div',{class:'mix','aria-hidden':'true'},[...pieces].map(([k,v])=>el('i',{class:k.split(' ')[0],vars:{'--w':v/sum*have/top*100+'%'}})),l.goal?el('u',{vars:{left:l.goal[2]/top*100+'%'}}):null);}
 const over=(l:Load)=>!!l.goal&&l.goal[1]-l.goal[2]>1e-9,round=(n:number)=>String(Math.round(n*10)/10);
+interface Side{/** The figures as they are written, one or two. */says:string[];/** The pieces of its bar. */bar:[string,number][];sort:number;tip:string}
+/** What the last column says of a person over the days asked for: hours as they are drawn everywhere, or a count of duties. */
+function sideOf(p:number,ds:Set<number>):Side{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],mine=byPerson[p].filter(({s,w})=>s.x!=='closed'&&!gone(w)&&ds.has(s.d)),hues=(of:(x:Duty)=>number):[string,number][]=>{const by=new Map<string,number>();for(const x of mine)by.set(hue(x.s),(by.get(hue(x.s))||0)+of(x));return [...by];};
+  if(kind.two){const [a,b,test]=kind.two(),n=mine.filter(test).length,m=mine.length-n;return {says:[String(n),String(m)],bar:[['one',n],['two',m]],sort:n+m/1e4,tip:`${n} ${a.toLowerCase()} · ${m} ${b.toLowerCase()}`};}
+  if(kind.key==='services'){const n=new Set(mine.map(x=>service(x.s)).filter(Boolean)).size;return {says:[String(n)],bar:hues(()=>1),sort:n,tip:plural(n,'service')};}
+  if(kind.key==='hours'){const l=loadOf(p,ds);return {says:[round(l.goal?l.goal[1]:l.h)],bar:hues(x=>hoursOf(x.s,x.w)),sort:l.goal?l.goal[1]:l.h,tip:l.goal?`${round(l.goal[1])} of ${round(l.goal[2])} h · ${l.goal[3]}`:round(l.h)+' h'};}
+  return {says:[String(mine.length)],bar:hues(()=>1),sort:mine.length,tip:plural(mine.length,'duty','duties')};}
+const barOf=(x:Side,most:number)=>el('div',{class:'mix','aria-hidden':'true'},x.bar.filter(b=>b[1]>0).map(([h,n])=>el('i',{class:h,vars:{'--w':n/Math.max(1e-9,most)*100+'%'}}))),barSum=(x:Side)=>x.bar.reduce((a,b)=>a+b[1],0);
+/** Its head: one word that sorts, or two, each beside its colour. */
+const sideHead=():Kid=>{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],two=kind.two?.();return sorter(two?[two[0],two[1]]:kind.key==='hours'&&D.goal?'Hours, target':kind.label,U.side==='hours'?['hours_desc','hours_asc']:['side_desc','side_asc']);};
 interface Team{k:string;sub:string;ps:number[];/** People in the whole group. */n:number}
 function staffList(days=shownDays()):Team[]{const q=fold(U.q.trim()),ds=new Set(days),narrowed=!!U.quick||Object.keys(U.on).length>0,by=new Map<string,Map<string,number[]>>(),then=U.people!=='none'&&U.then!==U.people?U.then:'none';
   D.people.forEach((_,p)=>{if(q&&!hit(p,q)&&!byPerson[p].some(({s})=>ds.has(s.d)&&finds(s,q)))return;if(narrowed&&!byPerson[p].some(({s})=>ds.has(s.d)&&passes(s)))return;
@@ -235,34 +266,37 @@ function staffList(days=shownDays()):Team[]{const q=fold(U.q.trim()),ds=new Set(
   const order=byPeople(ds);
   return [...by].sort((a,b)=>byGroup(U.people)(a[0],b[0])).flatMap(([k,subs])=>{const n=[...subs.values()].reduce((a,x)=>a+x.length,0);return [...subs].sort((a,b)=>byGroup(then)(a[0],b[0])).map(([sub_,ps])=>({k,sub:sub_,ps:ps.sort(order),n}));});}
 /** A head of the table that sorts by it: pressed again, the other way. */
-const sorter=(words:string,ways:[string,string])=>{const on=ways.indexOf(U.sort);return el('button',{type:'button',class:'sorter'+(on<0?'':' on'),'data-tip':'Sort by '+words.toLowerCase(),on:{click:()=>set({sort:ways[on===0?1:0]})}},words,on<0?null:icon(ways[on].endsWith('_desc')?'down':'up'));};
+const sorter=(words:string|[string,string],ways:[string,string])=>{const on=ways.indexOf(U.sort),name_=typeof words==='string'?words:words.join(', ');return el('button',{type:'button',class:'sorter'+(on<0?'':' on'),'data-tip':'Sort by '+name_.toLowerCase(),on:{click:()=>set({sort:ways[on===0?1:0]})}},typeof words==='string'?words:words.map((w,i)=>el('span',{class:'twin'},el('i',{class:i?'two':'one'}),w)),on<0?null:icon(ways[on].endsWith('_desc')?'down':'up'));};
 /** Which half of the day a duty is in: 1 before the afternoon begins, 2 after, 3 both (it goes on for two hours or more past it). */
 const NOON=D.noon||'12:00',LATE=String(Number(NOON.slice(0,2))+2).padStart(2,'0')+NOON.slice(2);
 const halfOf=({s,w}:Duty):0|1|2|3=>{const v=spansOf(s,w)[0];if(!v)return 0;return v.a>=NOON||v.f?2:(v.e||0)>(v.f||0)||v.b>LATE?3:1;};
 const CODE=Math.min(54,Math.max(30,12+8*Math.max(0,...D.kinds.map(k=>(k.c||'').length))));
 function staff(ds=shownDays()):HTMLElement{
-  const mo=tight(),first=ds[0],end=ds.at(-1)!,list=staffList(ds),inside=new Set(ds),loads=D.people.map((_,p)=>loadOf(p,inside)),most=Math.max(1,...loads.map(loadSum)),narrowed=!!U.quick||Object.keys(U.on).length>0;if(!list.length)return nothing();
-  const g=frame('staff',firstCol(),mo?(phone.matches?Math.min(CODE,32):CODE):wideOr(118,84),shows('load')?120:0,sorter('Person',['name','name_desc']),ds,false);if(shows('load'))g.append(el('div',{class:'h c9',role:'columnheader'},has.hours?sorter(D.goal?'Hours, target':'Hours',['hours_desc','hours_asc']):'Duties'));let last='\n';
+  const mo=tight(),first=ds[0],end=ds.at(-1)!,list=staffList(ds),inside=new Set(ds),sides=D.people.map((_,p)=>sideOf(p,inside)),most=Math.max(1,...sides.map(barSum)),last_=U.side!=='none',narrowed=!!U.quick||Object.keys(U.on).length>0;if(!list.length)return nothing();
+  const g=frame('staff',firstCol(),mo?(phone.matches?Math.min(CODE,32):CODE):wideOr(118,90),last_?(SIDES.find(x=>x.key===U.side)?.two?148:120):0,sorter('Person',['name','name_desc']),ds,false);if(last_)g.append(el('div',{class:'h c9',role:'columnheader'},sideHead()));let last='\n';
   for(const {k,sub:under,ps,n} of list){const at=under?k+'\n'+under:k;
     if(U.people!=='none'){if(last!==k){last=k;g.append(band(k,k,String(n),'',{kind:U.people}));}if(folded.has(U.view+k))continue;if(under){g.append(band(at,under,String(ps.length),'',{sub:true,kind:U.then,within:k}));if(folded.has(U.view+at))continue;}}
-    const make=(p:number)=>{const out:HTMLElement[]=[],l=loads[p],rots=(rotOf.get(p)||[]).filter(r=>r[1]<=end&&r[2]>=first),skip=new Set<number>();
+    const make=(p:number)=>{const out:HTMLElement[]=[],x9=sides[p],rots=(rotOf.get(p)||[]).filter(r=>r[1]<=end&&r[2]>=first);
       out.push(el('button',{type:'button',class:'r',...movable('people',D.people[p].n,at),on:{click:()=>personWindow(p)}},grip(),el('b',{},name(p))));
       const on=(d:number)=>byPerson[p].filter(x=>x.s.d===d),halved=U.two==='half'&&ds.some(d=>{const hs=on(d).map(halfOf);return hs.length>1&&hs.includes(1)&&hs.includes(2)&&!hs.includes(3)&&!hs.includes(0);});
-      const chip_=({s,w}:Duty)=>{const off=gone(w),said=[off?MARKS.A[1]:'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];return el('button',{type:'button',class:`k ${tone(s)}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${narrowed&&!passes(s)?' dim':''}${!mo&&(off||w.n)?' tall':''}`,'data-of':s.d,'data-tip':[duty(s),service(s),time(s,w),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(s.d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},
+      const chip_=({s,w}:Duty)=>{const off=gone(w),said=[off?MARKS.A[1]:offOn(s.d)?'Away on this day':'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];return el('button',{type:'button',class:`k ${tone(s)}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${narrowed&&!passes(s)?' dim':''}${!mo&&(off||w.n)?' tall':''}${offOn(s.d)&&!off?' clash':''}`,'data-of':s.d,'data-tip':[duty(s),service(s),time(s,w),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(s.d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},
         el('bdi',{},!mo&&U.clock==='on'&&spansOf(s,w)[0]?el('small',{},spansOf(s,w)[0].a+' '):null,mo?code(s):duty(s)),off&&!mo?el('em',{},MARKS.A[0]):null,w.n&&!mo?el('em',{},w.n):null);};
       // Who has a morning and an afternoon on one day has both halves on every day, so a free one is seen.
       const cell=(xs:Duty[]):Kid=>{const hs=xs.map(halfOf);if(!halved||!xs.length)return xs.map(chip_);
         if(hs.some(h=>!h||h===3))return el('span',{class:'whole'},xs.map(chip_));
         return [1,2].map(h=>el('span',{class:'half'},xs.filter((_,i)=>hs[i]===h).map(chip_)));};
+      // Over so many cells, with the lines between them.
+      const across=(n:number)=>`calc(${n*100}% + ${n-1}px)`;
       // A rotation is a band over its days, drawn from the cell it begins in; every cell of the row leaves it its room.
-      const runs=(d:number,over_:number)=>rots.filter(r=>Math.max(first,r[1])>=d&&Math.max(first,r[1])<d+over_).map(r=>{const a=Math.max(first,r[1]),b=Math.min(end,r[2]);return el('span',{class:`rot ${r[4]}${r[1]<first?' before':''}${r[2]>end?' after':''}`,'data-tip':`Rotation · ${r[3]}`,vars:{'--l':(a-d)/over_*100+'%','--w':(b-a+1)/over_*100+'%'}},el('bdi',{},r[3]));});
+      const runs=(d:number)=>rots.filter(r=>Math.max(first,r[1])===d).map(r=>{const b=Math.min(end,r[2]);return el('span',{class:`rot ${r[4]}${r[1]<first?' before':''}${r[2]>end?' after':''}`,'data-tip':`Rotation · ${r[3]}`,vars:{'--w':across(b-d+1)}},el('bdi',{},r[3]));});
       const room=rots.length?' rr':'';
-      for(const d of ds){if(skip.has(d))continue;const xs=on(d),z=(awayOf.get(p)||[]).find(([a,b])=>d>=a&&d<=b);
-        if(z&&!xs.length){let e=d;while(e<Math.min(z[1],end)&&!byPerson[p].some(x=>x.s.d===e+1))e++;for(let i=d;i<=e;i++)skip.add(i);
-          out.push(el('div',{class:'c'+room,role:'cell',vars:{'grid-column':'span '+(e-d+1)}},runs(d,e-d+1),el('div',{class:'rib','data-tip':'Away',role:'img','aria-label':`Away, ${fmt(d,{day:'numeric',month:'long'})} to ${fmt(e,{day:'numeric',month:'long'})}`},icon('leave'),e-d>(mo?2:0)?'Away':'')));continue;}
-        // A duty on a day away stays drawn, on the ground of the leave it is on.
-        out.push(el('div',{class:'c'+(weekend(d)?' we':'')+(z?' clash':'')+(halved?' halves':'')+room,role:'cell','data-tip':z?'Away on this day':undefined},runs(d,1),cell(xs)));}
-      if(shows('load'))out.push(el('div',{class:'load',role:'cell'},mix(l,most),el('b',{class:over(l)?'over':undefined,'data-tip':l.goal?`${round(l.goal[1])} of ${round(l.goal[2])} h · ${l.goal[3]}`:undefined},over(l)?icon('warn'):null,round(l.goal?l.goal[1]:has.hours?l.h:l.n))));return out;};
+      const offs=(awayOf.get(p)||[]).filter(([a,b])=>b>=first&&a<=end),offOn=(d:number)=>offs.some(([a,b])=>d>=a&&d<=b),free=(d:number)=>offOn(d)&&!byPerson[p].some(x=>x.s.d===d);
+      // A band for each run of days away without a duty; a duty on such a day keeps its own pill, marked.
+      const leave=(d:number):Kid=>{if(!free(d)||d>first&&free(d-1))return null;let e=d;while(e<end&&free(e+1))e++;const n=e-d+1;
+        return el('span',{class:'off',role:'img','data-tip':'Away','aria-label':`Away, ${fmt(d,{day:'numeric',month:'long'})} to ${fmt(e,{day:'numeric',month:'long'})}`,vars:{'--w':across(n)}},icon('leave'),n>(mo?2:0)?el('span',{},'Away'):null);};
+      for(const d of ds)out.push(el('div',{class:'c'+(weekend(d)?' we':'')+(halved?' halves':'')+room,role:'cell'},runs(d),leave(d),cell(on(d))));
+      if(last_){const l=U.side==='hours'?loadOf(p,inside):null,much=!!l&&over(l);out.push(el('div',{class:'load'+(x9.says.length>1?' pair':''),role:'cell','data-tip':x9.tip},l?.goal?mix(l):barOf(x9,most),x9.says.map((n,i)=>el('b',{class:much?'over':x9.says.length>1?i?'two':'one':undefined},much?icon('warn'):null,n))));}
+      return out;};
     for(const p of ps)g.append(...(narrowed?make(p):row(String(p),()=>make(p))));}
   return g;}
 
@@ -288,7 +322,7 @@ function agenda(d:number):HTMLElement{const box=el('div',{class:'list'}),all=D.s
     U.view==='cover'?el('span',{},s.q?`${s.q[0]} of ${s.q[1]} places filled`:'',s.g?[' ',el('b',{class:'open'},s.g)]:null):has.people||has.open||has.gap?names(s,99):null,shows('place')&&place(s)?el('small',{class:'at'},place(s)):null)));
   const off=U.quick||Object.keys(U.on).length||!shows('away')?[]:awayOn(d,fold(U.q.trim()));if(off.length)box.append(el('h3',{class:'leave'},icon('leave'),'Away',el('small',{},String(off.length))),el('div',{class:'outs'},off.map(p=>el('button',{type:'button',class:'who-out',on:{click:()=>personWindow(p)}},name(p)))));
   return all.length||off.length?box:nothing();}
-function roll():HTMLElement{const box=el('div',{class:'list'}),list=staffList(),inside=new Set(shownDays()),most=Math.max(1,...D.people.map((_,p)=>loadSum(loadOf(p,inside))));for(const {k,sub:under,ps} of list)box.append(k?el('h3',{},[k,under].filter(Boolean).join(' · '),el('small',{},String(ps.length))):'',...ps.map(p=>{const l=loadOf(p,inside);return el('button',{type:'button',class:'one',...movable('people',D.people[p].n,k+'\n'+under),on:{click:()=>personWindow(p)}},el('b',{},grip(),name(p)),mix(l,most),el('span',{class:over(l)?'over':undefined},over(l)?icon('warn'):null,l.goal?`${round(l.goal[1])} of ${round(l.goal[2])} h`:has.hours?round(l.h)+' h':plural(l.n,'duty','duties')));}));return list.length?box:nothing();}
+function roll():HTMLElement{const box=el('div',{class:'list'}),list=staffList(),inside=new Set(shownDays()),sides=D.people.map((_,p)=>sideOf(p,inside)),most=Math.max(1,...sides.map(barSum));for(const {k,sub:under,ps} of list)box.append(k?el('h3',{},[k,under].filter(Boolean).join(' · '),el('small',{},String(ps.length))):'',...ps.map(p=>{const x=sides[p],l=U.side==='hours'?loadOf(p,inside):null,much=!!l&&over(l);return el('button',{type:'button',class:'person',...movable('people',D.people[p].n,k+'\n'+under),on:{click:()=>personWindow(p)}},el('b',{},grip(),name(p)),U.side==='none'?null:[l?.goal?mix(l):barOf(x,most),el('span',{class:much?'over':undefined},much?icon('warn'):null,x.says.length>1?x.says.map((n,i)=>el('b',{class:i?'two':'one'},n)):x.tip.split(' · ')[0])]);}));return list.length?box:nothing();}
 
 /** What the marks, codes and colours drawn now mean, a list for each. Words that stand in the view itself are not said again. */
 function keys():[string,HTMLElement[]][]{const mo=tight(),table=!listed(),ds=new Set(shownDays()),xs=D.sessions.filter(s=>ds.has(s.d)&&passes(s)),at=U.view,month=mo&&table,
@@ -302,7 +336,7 @@ function keys():[string,HTMLElement[]][]{const mo=tight(),table=!listed(),ds=new
       // In the compact squares the edge alone says it; everywhere else the mark or the words do.
       has.gap&&at!=='staff'&&table?mark('openkey'+(month?at==='cover'?' soft':' firm':''),month&&at==='grid'?'3':'!',GAPS.join(' · ')):null,
       at==='staff'&&month&&xs.some(s=>s.w?.some(w=>w.n))?mark('code need','D','Supervisor missing or over their limit'):null,
-      at==='staff'&&table&&D.away?el('span',{},el('i',{class:'hatch'}),'Away'):null,at==='staff'&&table&&main.querySelector('.half')?el('span',{},el('i',{class:'halfkey'}),`Above: before ${NOON} · below: after · between: both`):null,at==='staff'&&table&&D.rot?el('span',{},el('i',{class:'rule'}),'Rotation'):null,at==='staff'&&D.goal?el('span',{},el('i',{class:'aim'}),'Target'):null].flat().filter((x):x is HTMLElement=>!!x);
+      at==='staff'&&table&&D.away?el('span',{},el('i',{class:'offkey'}),'Away'):null,at==='staff'&&table&&main.querySelector('.k.clash')?mark('code clash','D','Duty on a day away'):null,at==='staff'&&table&&main.querySelector('.half')?el('span',{},el('i',{class:'halfkey'}),`Above: before ${NOON} · below: after · between: both`):null,at==='staff'&&table&&D.rot?el('span',{},el('i',{class:'rule'}),'Rotation'):null,at==='staff'&&D.goal?el('span',{},el('i',{class:'aim'}),'Target'):null].flat().filter((x):x is HTMLElement=>!!x);
   return ([['Marks',marks],['Duties',sorted(codes)],['Services',sorted(hues)]] as [string,HTMLElement[]][]).filter(x=>x[1].length);}
 /** The key is opened from the foot and stands beside the schedule, which can still be read and moved; paper has all of it. */
 function key():void{const parts=keys();keyRow.replaceChildren(...parts.map(([,xs])=>el('div',{},xs)));
@@ -310,10 +344,13 @@ function key():void{const parts=keys();keyRow.replaceChildren(...parts.map(([,xs
 const madeOf=()=>[`Made ${D.made}`+(D.by?' by '+D.by:''),D.rev!==undefined?`Revision ${D.rev}`:''].filter(Boolean).join(' · ');
 function showKey(on:boolean):void{keyBox.hidden=!on;keyButton.setAttribute('aria-expanded',String(on));}
 /** How much of the shown days is covered: only sessions whose places are counted can be, and the tip says how many are not. */
-function sums():void{sum.hidden=!shows('sum');const ds=new Set(shownDays()),xs=D.sessions.filter(s=>ds.has(s.d)&&s.x!=='closed'&&passes(s)),known=xs.filter(s=>s.q),full=known.filter(s=>!lacks(s)&&s.q![0]>=s.q![1]).length,n=new Set(xs.map(s=>s.s).filter(x=>x!==undefined)).size;
-  sum.replaceChildren(...[n?el('span',{},el('b',{},String(n)),n===1?' service':' services'):null,
-    known.length?el('span',{'data-tip':[`${full} of ${plural(known.length,'session')} covered`,known.length<xs.length?`${xs.length-known.length} without counted places`:''].filter(Boolean).join(' · ')},el('i',{class:'meter','aria-hidden':'true',vars:{'--p':full/known.length*100+'%'}}),el('b',{},String(full)),`/${known.length} sessions covered`)
-      :el('span',{},el('b',{},String(xs.length)),xs.length===1?' session':' sessions')].filter((x):x is HTMLElement=>!!x));}
+function sums():void{const ds=new Set(shownDays()),xs=D.sessions.filter(s=>ds.has(s.d)&&s.x!=='closed'&&passes(s));
+  // All of them beside their two kinds would be said twice.
+  const list=FIGURES.filter(f=>f.ok&&U.sum.includes(f.key)&&!(f.key==='covered'&&paired()&&U.sum.includes('one')&&U.sum.includes('two')&&U.sum===FIRST.sum)).flatMap(f=>{const n=f.of(xs);return n?[{f,n}]:[];});
+  const said=({f,n:[n,of]}:typeof list[number])=>of===undefined?`${n} ${f.label().toLowerCase()}`:`${n} of ${of} ${f.label().toLowerCase()} covered`;
+  sum.replaceChildren(...list.map(x=>el('span',{class:'figure','data-tip':said(x)},el('span',{},x.f.label()),x.n[1]===undefined?null:el('i',{class:'meter','aria-hidden':'true',vars:{'--p':x.n[0]/Math.max(1,x.n[1])*100+'%'}}),el('span',{},el('b',{},String(x.n[0])),x.n[1]===undefined?null:`/${x.n[1]}`))));sum.hidden=!list.length;
+  // What the bar has no room for is told by the figure before it, never cut.
+  if(!phone.matches){const kids=[...sum.children] as HTMLElement[];while(kids.length>1&&sum.offsetWidth>sumPlace.clientWidth){const off=kids.pop()!;off.remove();kids.at(-1)!.dataset.tip+=' · '+off.dataset.tip;}}}
 const monthWords=(d:number)=>fmt(d,{month:'long',year:'numeric'}),daysWords=(ds:number[])=>ds.length>1?`${fmt(ds[0],{day:'numeric',...(D.days[ds[0]].slice(5,7)===D.days[ds.at(-1)!].slice(5,7)?{}:{month:'short'})})} – ${fmt(ds.at(-1)!,{day:'numeric',month:'short'})}`:fmt(ds[0],{day:'numeric',month:'short'});
 let placed='';
 function draw():void{
@@ -355,10 +392,10 @@ function personWindow(p:number):void{const o=D.people[p],l=loadOf(p),mine=byPers
     el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{dialog.close();input.value=o.n;set({q:o.n});}}},icon('filter'),el('span',{},'Show only')),el('button',{type:'button',class:'btn',on:{click:()=>csv(mine.flatMap(({s,w})=>spansOf(s,w).length?spansOf(s,w).map(x=>({s,x})):[{s}]),o.n)}},icon('save'),el('span',{},'Calendar (CSV)'))));}
 
 // ---- Menus ----
-const pick=(s:Setting,again:()=>void)=>{const id='set-'+s.key,options=s.options.filter(o=>!s.taken||o[0]!==s.taken()),box=el('select',{id,on:{change:()=>{const v=options[(box as HTMLSelectElement).selectedIndex][0];set({[s.key]:v} as Partial<State>);again();document.getElementById(id)?.focus();}}},options.map(([v,t])=>el('option',{selected:U[s.key]===v},t)));return el('div',{class:'set'},el('label',{for:id},s.label),el('span',{class:'box'},box,icon('fold')));};
+const pick=(s:Setting,again:()=>void)=>{const id='set-'+s.key,options=s.options.filter(o=>!s.taken||o[0]!==s.taken()),box=el('select',{id,on:{change:()=>{const v=options[(box as HTMLSelectElement).selectedIndex][0];set({[s.key]:v} as Partial<State>);again();document.getElementById(id)?.focus();}}},options.map(([v,t])=>el('option',{value:v,selected:U[s.key]===v},t)));return el('div',{class:'set'},el('label',{for:id},s.label),el('span',{class:'box'},box,icon('fold')));};
 /** Several of a list: closed it is one line that says what is chosen; a long list is searched. */
-function several(label_:string,rows:{v:string;t:string;n?:number}[],on:()=>readonly string[],flip:(v:string)=>void,none:string):HTMLElement{
-  const said=el('span',{class:'said'}),say=()=>{const at=rows.filter(r=>on().includes(r.v));said.textContent=!at.length?none:at.length===rows.length?'All':at.length<3?at.map(r=>r.t).join(', '):`${at.length} of ${rows.length}`;said.classList.toggle('some',at.length>0&&at.length<rows.length);};
+function several(label_:string,rows:{v:string;t:string;n?:number}[],on:()=>readonly string[],flip:(v:string)=>void,none:string,/** What is chosen narrows nothing. */plain=false):HTMLElement{
+  const said=el('span',{class:'said'}),say=()=>{const at=rows.filter(r=>on().includes(r.v));said.textContent=!at.length?none:at.length===rows.length?'All':at.length<3?at.map(r=>r.t).join(', '):`${at.length} of ${rows.length}`;said.classList.toggle('some',!plain&&at.length>0&&at.length<rows.length);};
   const list=rows.map(r=>el('label',{class:'check'},el('input',{type:'checkbox',checked:on().includes(r.v),on:{change:()=>{flip(r.v);say();}}}),el('bdi',{},r.t),r.n===undefined?null:el('small',{},String(r.n))));
   const seek=rows.length>8?el('input',{type:'search',class:'seek',placeholder:'Find','aria-label':'Find in '+label_,on:{input:(e:Event)=>{const q=fold((e.target as HTMLInputElement).value.trim());rows.forEach((r,i)=>{list[i].hidden=!fold(r.t).includes(q);});}}}):null;say();
   return el('details',{class:'several',name:'several'},el('summary',{class:'set'},el('span',{},label_),el('span',{class:'box'},said,icon('fold'))),el('div',{class:'options',role:'group','aria-label':label_},seek,list));}
@@ -367,9 +404,16 @@ function filterMenu():void{const ds=new Set(shownDays()),xs=D.sessions.filter(s=
   open('menu',el('header',{},el('h2',{},'Filter'),closeButton()),quicks.length>1?el('div',{class:'sec quicks'},quicks.map(([k,t,f])=>pill(t,U.quick===k,()=>{set({quick:k});filterMenu();},k?xs.filter(f).length:undefined))):null,
     FACETS.length?el('div',{class:'sec sets'},FACETS.map(f=>{const n=new Map<string,number>();for(const s of xs)for(const v of new Set(f.of(s)))n.set(v,(n.get(v)||0)+1);return several(f.label,f.values.map(v=>({v,t:v,n:n.get(v)||0})),()=>U.on[f.key]||[],v=>toggle(f.key,v),'All');})):null,
     el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{reset();filterMenu();}}},'Reset'),el('button',{type:'button',class:'btn main',on:{click:()=>dialog.close()}},'Done')));}
+/** The settings stand in three groups that fold; those opened stay open while the page is. */
+const unfolded=new Set(['Arrange']);
 function viewMenu():void{
-  open('menu',el('header',{},el('h2',{},'View settings'),closeButton()),
-    el('div',{class:'sec sets'},SETTINGS.filter(s=>s.options.length>1&&s.when()).map(s=>pick(s,viewMenu)),several('Show',PARTS.map(([v,t])=>({v,t})),()=>PARTS.map(p=>p[0]).filter(shows),k=>set({hide:shows(k)?[...U.hide,k]:U.hide.filter(x=>x!==k)}),'Nothing more')),
+  const part=(name_:Setting['part'],...more:Kid[])=>{const list=SETTINGS.filter(s=>s.part===name_&&s.options.length>1&&s.when()).map(s=>pick(s,viewMenu));if(!list.length&&!more.some(Boolean))return null;
+    const box=el('details',{class:'sec part',open:unfolded.has(name_)},el('summary',{},name_,icon('fold')),el('div',{class:'sets'},list,more)) as HTMLDetailsElement;box.addEventListener('toggle',e=>{if(e.target===box){if(box.open)unfolded.add(name_);else unfolded.delete(name_);}});return box;};
+  open('menu',el('header',{},el('h2',{},'View settings'),closeButton()),part('Arrange'),
+    part('Look',PARTS.length?several('Show',PARTS.map(([v,t])=>({v,t})),()=>PARTS.map(p=>p[0]).filter(shows),k=>set({hide:shows(k)?[...U.hide,k]:U.hide.filter(x=>x!==k)}),'Nothing more'):null),
+    part('Figures',several('In the bar',FIGURES.filter(f=>f.ok).map(f=>({v:f.key,t:f.label()})),()=>U.sum,k=>set({sum:U.sum.includes(k)?U.sum.filter(x=>x!==k):[...U.sum,k]}),'Nothing',true),
+      DUTIES.length>1?[el('div',{class:'set'},el('span',{},'Told apart'),el('span',{class:'names2'},[0,1].map(i=>el('input',{type:'text',maxlength:24,value:U.pair[i],'aria-label':i?'Name of the second kind':'Name of the first kind',on:{change:(e:Event)=>{const v=(e.target as HTMLInputElement).value.trim();if(!v)return;const pair=[...U.pair] as [string,string];pair[i]=v;set({pair});viewMenu();}}})))),
+        several(U.pair[0]+' are',DUTIES.map(v=>({v,t:v})),()=>DUTIES.filter(ofFirst),v=>{const now=DUTIES.filter(ofFirst);set({first:now.includes(v)?now.filter(x=>x!==v):[...now,v]});},'None',true)]:null),
     el('div',{class:'tiles'},...actions()));}
 const tile=(name_:string,short:string,k:keyof typeof ICONS,act:()=>void)=>el('button',{type:'button',class:'tile','aria-label':name_,on:{click:act}},icon(k),short);
 const actions=()=>{const all=[...document.querySelectorAll<HTMLElement>('[data-band]')].map(b=>U.view+b.dataset.band),shut=all.length>0&&all.every(k=>folded.has(k));
@@ -464,7 +508,7 @@ const foot=el('footer',{class:'foot'},el('b',{},[`Made ${D.made}`,D.by].filter(B
 // Whoever is sent the page must see that it is not everything: above the schedule here, and on every printed page.
 const left=()=>D.left?el('p',{class:'left'},el('bdi',{},D.left)):null;
 document.body.replaceChildren(el('div',{class:'bar'},el('div',{class:'who'},el('b',{},whose()),state()||(D.period?el('span',{},D.period):null)),
-    tabRow,moreViews,quickRow,el('span',{class:'grow'}),sumPlace,
+    tabRow,moreViews,quickRow,sumPlace,
     el('div',{class:'step'},el('button',{type:'button',class:'ib','aria-label':'Earlier',on:{click:()=>move(-1)}},icon('left')),el('span',{class:'box plain'},datePick,icon('fold')),el('button',{type:'button',class:'ib','aria-label':'Later',on:{click:()=>move(1)}},icon('right'))),
     el('label',{class:'find'},icon('find'),input,el('kbd',{},'/')),FACETS.length||quicks.length>1?tool('Filter','filter',filterMenu,el('span',{class:'count',hidden:true})):el('span',{class:'count',hidden:true}),tool('View settings','view',viewMenu),keyButton),
   left()||'',D.note?el('p',{class:'left lack'},D.note):'',strip,main,foot,keyBox,dialog,tip,said);
@@ -482,5 +526,7 @@ addEventListener('beforeprint',()=>{hideTip();if(main.querySelector('.sheet'))re
     return el('table',{class:'sheet',role:'presentation'},el('thead',{},el('tr',{},el('td',{},el('div',{class:'top'},el('b',{},whose()),el('span',{},wide?daysWords(ds):title),state()),left(),head))),el('tbody',{},el('tr',{},el('td',{},body)),i===drawn.length-1?el('tr',{},el('td',{},foot)):null));}));
   addEventListener('afterprint',()=>{main.replaceChildren(...was);main.after(foot);},{once:true});});
 phone.addEventListener('change',draw);draw();
+// The columns are of the window's width.
+let wide_=main.clientWidth,later=0;addEventListener('resize',()=>{clearTimeout(later);later=window.setTimeout(()=>{if(main.clientWidth!==wide_&&!main.querySelector('.sheet')){wide_=main.clientWidth;rows.clear();draw();}},120);});
 }
 if(typeof document!=='undefined')page();

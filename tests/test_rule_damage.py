@@ -134,9 +134,7 @@ def row(definition, **changes):
 
 def test_every_damage_is_one_and_no_healthy_form_is():
     assert [name for name, body in {**DAMAGE, **HIDDEN}.items() if not damaged(row(body))] == []
-    # A counting limit without dates counts over the dates of its rule. Without an end there is no block, and the check refuses it (#4395).
-    assert [(name, dates) for name, body in HEALTHY.items() for dates in DATES if damaged(row(body, **dates))] == [
-        ('quota for the dates of its rule', dates) for dates in DATES if dates['ends_on'] is None]
+    assert [(name, dates) for name, body in HEALTHY.items() for dates in DATES if damaged(row(body, **dates))] == []
 
 
 # Stored as text and still applied as if it were not, but explanations or the page of the rules fail beside them. Only a direct
@@ -437,15 +435,19 @@ def test_beside_every_damage_home_and_the_rota_list_name_it_and_what_a_person_ca
 SEVERAL = ('empty', 'no rule', 'hours as text', 'scope is null', 'condition that is a date', 'overtime as text', 'line is null', 'line begins on no date', 'negative listed number')
 
 
-def test_a_counting_limit_without_any_end_is_named_where_the_rules_page_and_the_rota_do_not_open(h):
+def test_a_counting_limit_without_any_end_opens_the_rules_page_and_has_no_damage_notice(h):
     alone(h)
     made = h.workspace()
-    ident = store(h, HEALTHY['quota for the dates of its rule'], kind='catalogue', ends_on=None)
-    h.client('approver')._transport.raise_server_exceptions = False
-    assert h.client('approver').get('/api/rules/catalogue?version=1').status_code == 422
-    assert [(one['rule_id'], one['effect']) for one in problems(h)] == [(ident, 'damaged')]
+    store(h, HEALTHY['quota for the dates of its rule'], kind='catalogue', ends_on=None)
+    assert h.client('approver').get('/api/rules/catalogue?version=1').status_code == 200
+    assert problems(h) == []
     [listed] = [one for one in h.get('approver', '/api/workspaces')['workspaces'] if one['id'] == made['id']]
-    assert [one['rule_id'] for one in listed['rule_notices']] == [ident]
+    assert listed.get('rule_notices', []) == []
+    # A primitive counting block without its end is still damaged and named everywhere.
+    broken = store(h, DAMAGE['counting block without its end'], kind='block_quota', ends_on=None)
+    assert [(one['rule_id'], one['effect']) for one in problems(h)] == [(broken, 'damaged')]
+    [listed] = [one for one in h.get('approver', '/api/workspaces')['workspaces'] if one['id'] == made['id']]
+    assert [one['rule_id'] for one in listed['rule_notices']] == [broken]
 
 
 def test_nothing_but_the_notice_changes(h, monkeypatch, several=SEVERAL):

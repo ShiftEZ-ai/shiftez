@@ -823,6 +823,24 @@ export type BenchmarkRule = {
   "lost_points"?: Array<number | null>;
 };
 
+export type BenchmarkSession = {
+  "session_id": string;
+  "date": string;
+  "start": string;
+  "end": string;
+  "label": string;
+  "duty_type": string;
+  "location"?: string | null;
+  "services"?: Array<string>;
+  "cancelled"?: boolean;
+  "people"?: Array<string>;
+  "person_ids"?: Array<string>;
+  "open_places"?: number;
+  "mandatory_count"?: number;
+  "advisory_count"?: number;
+  "finding_indices"?: Array<number>;
+};
+
 export type BenchmarkSide = {
   "workspace_id": string;
   "name": string;
@@ -848,6 +866,8 @@ export type BenchmarkSide = {
   "finding_details"?: Array<BenchmarkFindingDetail>;
   "findings_total"?: number;
   "findings_truncated"?: boolean;
+  "schedule_sessions"?: Array<BenchmarkSession>;
+  "sessions_truncated"?: boolean;
 };
 
 export type BenchmarkSolverEvidence = {
@@ -7746,6 +7766,8 @@ export type ScoreCheckBenchmarkRota = {
   "finding_details"?: Array<BenchmarkFindingDetail>;
   "findings_total"?: number;
   "findings_truncated"?: boolean;
+  "schedule_sessions"?: Array<BenchmarkSession>;
+  "sessions_truncated"?: boolean;
 };
 
 export type ScoreCheckFileResult = {

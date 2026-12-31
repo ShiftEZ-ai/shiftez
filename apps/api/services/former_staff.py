@@ -153,6 +153,10 @@ def with_current_labels(db, value, people, *, gone=None):
                       else person(name, child) if name in gone and names[name] and _name(child) == names[name]
                       else shown(child, words, _field(key, name, item), (name,) if name in names else owner)
                       for name, child in item.items() if name != 'lean_patch'}  # as without_patches
+            if key == 'schedule_sessions' and 'session_id' in item and 'people' in item and 'person_ids' in item:
+                # A colleague with the same name can be on this very duty. Resolve each seat by id.
+                result['people'] = [gone.get(pid, name) for pid, name in
+                                    zip(item['person_ids'], item['people'], strict=True)]
             pid = next((item[name] for name in ('person_id', 'id') if isinstance(item.get(name), str) and item[name] in gone), None)
             for name in ('display_name', 'person_name', *(('name',) if pid and item.get('id') == pid else ())):
                 if pid and result.get(name):

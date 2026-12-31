@@ -117331,6 +117331,105 @@
         "title": "BenchmarkRule",
         "type": "object"
       },
+      "BenchmarkSession": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "duty_type": {
+            "title": "Duty Type",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "cancelled": {
+            "default": false,
+            "title": "Cancelled",
+            "type": "boolean"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "open_places": {
+            "default": 0,
+            "title": "Open Places",
+            "type": "integer"
+          },
+          "mandatory_count": {
+            "default": 0,
+            "title": "Mandatory Count",
+            "type": "integer"
+          },
+          "advisory_count": {
+            "default": 0,
+            "title": "Advisory Count",
+            "type": "integer"
+          },
+          "finding_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Finding Indices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "date",
+          "start",
+          "end",
+          "label",
+          "duty_type"
+        ],
+        "title": "BenchmarkSession",
+        "type": "object"
+      },
       "BenchmarkSide": {
         "additionalProperties": false,
         "properties": {
@@ -117522,6 +117621,18 @@
           "findings_truncated": {
             "default": false,
             "title": "Findings Truncated",
+            "type": "boolean"
+          },
+          "schedule_sessions": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkSession"
+            },
+            "title": "Schedule Sessions",
+            "type": "array"
+          },
+          "sessions_truncated": {
+            "default": false,
+            "title": "Sessions Truncated",
             "type": "boolean"
           }
         },
@@ -117938,6 +118049,18 @@
           "findings_truncated": {
             "default": false,
             "title": "Findings Truncated",
+            "type": "boolean"
+          },
+          "schedule_sessions": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkSession"
+            },
+            "title": "Schedule Sessions",
+            "type": "array"
+          },
+          "sessions_truncated": {
+            "default": false,
+            "title": "Sessions Truncated",
             "type": "boolean"
           }
         },
@@ -119899,6 +120022,105 @@
         "title": "BenchmarkRule",
         "type": "object"
       },
+      "BenchmarkSession": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "duty_type": {
+            "title": "Duty Type",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "cancelled": {
+            "default": false,
+            "title": "Cancelled",
+            "type": "boolean"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "open_places": {
+            "default": 0,
+            "title": "Open Places",
+            "type": "integer"
+          },
+          "mandatory_count": {
+            "default": 0,
+            "title": "Mandatory Count",
+            "type": "integer"
+          },
+          "advisory_count": {
+            "default": 0,
+            "title": "Advisory Count",
+            "type": "integer"
+          },
+          "finding_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Finding Indices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "date",
+          "start",
+          "end",
+          "label",
+          "duty_type"
+        ],
+        "title": "BenchmarkSession",
+        "type": "object"
+      },
       "BenchmarkSide": {
         "additionalProperties": false,
         "properties": {
@@ -120090,6 +120312,18 @@
           "findings_truncated": {
             "default": false,
             "title": "Findings Truncated",
+            "type": "boolean"
+          },
+          "schedule_sessions": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkSession"
+            },
+            "title": "Schedule Sessions",
+            "type": "array"
+          },
+          "sessions_truncated": {
+            "default": false,
+            "title": "Sessions Truncated",
             "type": "boolean"
           }
         },

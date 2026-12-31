@@ -10625,6 +10625,24 @@ class BenchmarkSolverEvidence(Schema):
     job_id: str | None = None
 
 
+class BenchmarkSession(Schema):
+    session_id: str
+    date: str
+    start: str
+    end: str
+    label: str
+    duty_type: str
+    location: str | None = None
+    services: list[str] = Field(default_factory=list)
+    cancelled: bool = False
+    people: list[str] = Field(default_factory=list)
+    person_ids: list[str] = Field(default_factory=list)
+    open_places: int = 0
+    mandatory_count: int = 0
+    advisory_count: int = 0
+    finding_indices: list[int] = Field(default_factory=list)
+
+
 class ScoreCheckBenchmarkRota(Schema):
     workspace_id: ID
     revision: int = Field(ge=1)
@@ -10647,6 +10665,8 @@ class ScoreCheckBenchmarkRota(Schema):
     finding_details: list['BenchmarkFindingDetail'] = Field(default_factory=list)
     findings_total: int = Field(default=0, ge=0)
     findings_truncated: bool = False
+    schedule_sessions: list[BenchmarkSession] = Field(default_factory=list)
+    sessions_truncated: bool = False
 
 
 class BenchmarkFindingDetail(Schema):
@@ -10909,6 +10929,8 @@ class BenchmarkSide(Schema):
     finding_details: list[BenchmarkFindingDetail] = Field(default_factory=list)
     findings_total: int = Field(default=0, ge=0)
     findings_truncated: bool = False
+    schedule_sessions: list[BenchmarkSession] = Field(default_factory=list)
+    sessions_truncated: bool = False
 
 
 class BenchmarkRule(Schema):

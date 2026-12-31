@@ -17,8 +17,8 @@ from packages.domain.patterns import wish_outcomes
 from packages.domain.rota_summary import rota_summary
 from packages.domain.rule_map import rule_number
 from packages.domain.score import COMPONENTS, score_review_lines
-from packages.domain.time import aware
-from packages.domain.validation import place_capacity_inputs
+from packages.domain.time import aware, timezone_of, zone_info
+from packages.domain.validation import finding_observations, place_capacity_inputs
 from . import former_staff, jobs, planning
 from .common import expected, scoped
 from .leave_disclosure import with_leave_wording
@@ -26,6 +26,7 @@ from .schedule import current_publications
 
 READ_ROLES = ('coordinator', 'approver', 'programme_lead', 'auditor')
 MAX_FINDING_DETAILS = 500
+MAX_SCHEDULE_SESSIONS = 2000
 
 
 def _solver_evidence(db, workspace):
@@ -64,6 +65,24 @@ def _rule_number_text(policy):
     return f"{value:g} {number.get('unit') or ''}".strip() if isinstance(value, (int, float)) else None
 
 
+def _finding_sessions(finding, primary=None):
+    """Ordered, distinct duty references of one visible finding, including its grouped evidence."""
+    ids = [primary] if primary else []
+    for observation in finding_observations({'findings': [finding]}):
+        detail = observation.get('detail') or {}
+        if sid := observation.get('shift_id'):
+            ids.append(sid)
+        ids.extend(detail.get('affected_shift_ids') or ())
+        for assignment in detail.get('contributing_assignments') or ():
+            if isinstance(assignment, dict) and assignment.get('shift_id'):
+                ids.append(assignment['shift_id'])
+    return dict.fromkeys(ids)
+
+
+def _mandatory(finding, policy):
+    return finding.get('severity') == 'error' or bool(policy and policy.get('definition', {}).get('severity') == 'mandatory')
+
+
 def _finding_details(data, check):
     policies = {row['id']: row for row in data.get('policies', [])}
     shifts = {row['id']: row for row in data.get('shifts', [])}
@@ -71,13 +90,11 @@ def _finding_details(data, check):
     people_rows = people_value.values() if isinstance(people_value, dict) else people_value
     people = {row['id']: row for row in people_rows if isinstance(row, dict) and row.get('id')}
     details = []
-    for finding in check.get('findings', []):
+    findings = check.get('findings', [])
+    zone = zone_info(timezone_of(data))
+    for finding in findings[:MAX_FINDING_DETAILS]:
         detail = finding.get('detail') or {}
-        session_ids = []
-        for ident in [finding.get('shift_id'), *(detail.get('affected_shift_ids') or ())]:
-            if ident and ident not in session_ids:
-                session_ids.append(ident)
-        sessions = [shifts[ident] for ident in session_ids if ident in shifts]
+        first = next((shifts[sid] for sid in _finding_sessions(finding) if sid in shifts), None)
         person_ids = []
         for ident in [finding.get('person_id'), *(detail.get('person_ids') or ())]:
             if ident and ident not in person_ids:
@@ -85,26 +102,62 @@ def _finding_details(data, check):
         for ident in detail.get('contributing_assignments') or ():
             if isinstance(ident, dict) and ident.get('person_id') and ident['person_id'] not in person_ids:
                 person_ids.append(ident['person_id'])
-        for session in sessions:
-            for participant in session.get('participants') or ():
-                if participant.get('person_id') in (finding.get('person_id'),):
-                    if participant['person_id'] not in person_ids:
-                        person_ids.append(participant['person_id'])
         policy = policies.get(finding.get('rule_id'))
-        first = sessions[0] if sessions else None
         start = finding.get('start') or (first or {}).get('start')
-        date_value = aware(start).date().isoformat() if start else None
+        date_value = aware(start).astimezone(zone).date().isoformat() if start else None
         names = [people[ident].get('display_name', '') for ident in person_ids if ident in people]
         details.append({'rule_id': finding.get('rule_id'), 'rule_name': policy.get('name', 'Rule') if policy else 'Rule',
                         'rule_number': _rule_number_text(policy),
-                        'mandatory': bool(policy and policy.get('definition', {}).get('severity') == 'mandatory')
-                        or finding.get('severity') == 'error',
+                        'mandatory': _mandatory(finding, policy),
                         'severity': finding.get('severity', 'warning'), 'code': finding.get('code', ''),
                         'message': finding.get('message', ''), 'date': date_value,
                         'session_id': first.get('id') if first else finding.get('shift_id'),
                         'session_label': (first or {}).get('type_snapshot', {}).get('name') if first else None,
                         'person_ids': person_ids, 'person_names': names})
-    return details[:MAX_FINDING_DETAILS], len(details) > MAX_FINDING_DETAILS, len(details)
+    return details, len(findings) > MAX_FINDING_DETAILS, len(findings)
+
+
+def _session_labels(data, shift):
+    duty = shift['type_snapshot']['name']
+    services = [data['services'][sid]['name'] for sid in shift['service_ids'] if sid in data['services']]
+    location = data['locations'].get(shift['location_id'], {}).get('name')
+    return {'duty_type': duty, 'services': services, 'location': location,
+            'label': ' · '.join(filter(None, [duty, ', '.join(services), location]))}
+
+
+def _schedule_sessions(data, check, finding_details, *, open_places=None):
+    """Count every finding once per affected duty, linking only the retained prefix of details."""
+    focus = set(data['focus_ids'])
+    shifts = sorted((row for row in data['shifts'] if row['id'] in focus),
+                    key=lambda row: (row['start'], row['end'], row['id']))
+    if open_places is None:
+        open_places = {row['shift_id']: row['places_open'] for row in rota_summary(check)['sessions']}
+    zone = zone_info(timezone_of(data))
+    sessions = {}
+    for shift in shifts[:MAX_SCHEDULE_SESSIONS]:
+        sid = shift['id']
+        participants = [row['person_id'] for row in shift['participants']]
+        sessions[sid] = {'session_id': sid, **_session_labels(data, shift),
+            'date': aware(shift['start']).astimezone(zone).date().isoformat(),
+            'start': shift['start'], 'end': shift['end'], 'cancelled': shift.get('cancelled', False),
+            'person_ids': participants, 'people': [data['people'].get(pid, {}).get('display_name', '') for pid in participants],
+            'open_places': open_places.get(sid, 0), 'mandatory_count': 0, 'advisory_count': 0, 'finding_indices': []}
+
+    policies = {row['id']: row for row in data.get('policies', [])}
+    for index, finding in enumerate(check.get('findings', [])):
+        detail = finding_details[index] if index < len(finding_details) else None
+        mandatory = detail['mandatory'] if detail else _mandatory(finding, policies.get(finding.get('rule_id')))
+        for sid in _finding_sessions(finding, detail['session_id'] if detail else None):
+            if sid not in sessions:
+                continue
+            session = sessions[sid]
+            if mandatory:
+                session['mandatory_count'] += 1
+            elif finding.get('severity', 'warning') in ('warning', 'advisory'):
+                session['advisory_count'] += 1
+            if detail:
+                session['finding_indices'].append(index)
+    return list(sessions.values()), len(shifts) > MAX_SCHEDULE_SESSIONS
 
 
 def _coverage_basis(db, actor, workspaces):
@@ -305,7 +358,8 @@ def _time_description(time):
     return 'estimated' if time.get('review_hours') is not None else None, ' + '.join(parts)
 
 
-def _frontend_projection(workspaces, rotas, contexts, checks, *, coverage_basis='assignments_only', provenance=None):
+def _frontend_projection(workspaces, rotas, contexts, checks, *, open_by_side, coverage_basis='assignments_only',
+                         provenance=None):
     labels = {'coverage': 'Coverage', 'rules': 'Rules and targets', 'fairness': 'Fairness',
               'preferences': 'Wishes', 'stability': 'Stability'}
     workload = [max((goal for goal in check.get('goals', []) if goal.get('metric') == 'workload'),
@@ -343,7 +397,9 @@ def _frontend_projection(workspaces, rotas, contexts, checks, *, coverage_basis=
             'stability_detail': stability_detail, 'solver_evidence': rota.get('solver_evidence'),
             'score_review_lines': rota.get('score_review_lines', []),
             'finding_details': rota.get('finding_details', []), 'findings_total': rota.get('findings_total', 0),
-            'findings_truncated': rota.get('findings_truncated', False), 'parts': [{'label': labels[key],
+            'findings_truncated': rota.get('findings_truncated', False),
+            'schedule_sessions': rota.get('schedule_sessions', []),
+            'sessions_truncated': rota.get('sessions_truncated', False), 'parts': [{'label': labels[key],
                 'value': -(score['components'][key]['lost']) if score.get('components', {}).get(key, {}).get('value') is not None else None}
                 for key in COMPONENTS]})
     fairness = []
@@ -372,23 +428,20 @@ def _frontend_projection(workspaces, rotas, contexts, checks, *, coverage_basis=
                  if any(line.get('rule_id') == rid for line in rota.get('score_review_lines', [])) else None)
                 for rota in rotas]})
     groups = []
-    for data, check in zip(contexts, checks):
+    for data, open_places in zip(contexts, open_by_side, strict=True):
         focus = set(data['focus_ids'])
         rows = defaultdict(list)
-        summaries = {row['shift_id']: row for row in rota_summary(check)['sessions']}
         for row in data['shifts']:
             if row['id'] in focus:
-                rows[session_key(row)].append((row, summaries.get(row['id'], {}).get('places_open', 0)))
+                rows[session_key(row)].append((row, open_places.get(row['id'], 0)))
         groups.append({key: sorted(items, key=lambda item: item[0]['id']) for key, items in rows.items()})
     gaps = []
     for key, originals in groups[0].items():
         for index, (row, _) in enumerate(originals):
             opened = [side[key][index][1] for side in groups]
             if any(opened):
-                services = [contexts[0]['services'][sid]['name'] for sid in row['service_ids'] if sid in contexts[0]['services']]
-                place = contexts[0]['locations'].get(row['location_id'], {}).get('name')
-                gaps.append({'shift_id': row['id'], 'name': ' · '.join(filter(None, [row['type_snapshot']['name'],
-                    ', '.join(services), place])), 'start': row['start'], 'open': opened})
+                gaps.append({'shift_id': row['id'], 'name': _session_labels(contexts[0], row)['label'],
+                             'start': row['start'], 'open': opened})
     gap_counts = next((rota['import_gaps'] for rota in rotas if rota['origin'] == 'import' and rota['import_gaps'] is not None), None)
     return s.Benchmark(period_start=workspaces[0].starts_on, period_end=workspaces[0].ends_on,
         sessions=sum(len(rows) for rows in groups[0].values()), sides=sides, fairness_unit=next(iter(units), None),
@@ -404,7 +457,7 @@ def compare_report(db, actor, workspaces):
     first = workspaces[0]
     publication = _baseline(db, actor, first)
     shared = snapshots.snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
-    rotas, contexts, checks, demand, common = [], [], [], None, None
+    rotas, contexts, checks, open_by_side, demand, common = [], [], [], [], None, None
     for workspace in workspaces:
         require(workspace.archived_at is None and workspace.status in ('draft', 'submitted', 'approved'),
                 'WORKFLOW_STATE', 'Compare drafts that are still in use', 409)
@@ -430,6 +483,9 @@ def compare_report(db, actor, workspaces):
         score = check.get('score')
         review = score_review_lines(captured[0], check, captured[0].get('generation_options'), score)
         finding_details, findings_truncated, findings_total = _finding_details(captured[0], check)
+        open_places = {row['shift_id']: row['places_open'] for row in summary['sessions']}
+        open_by_side.append(open_places)
+        schedule_sessions, sessions_truncated = _schedule_sessions(captured[0], check, finding_details, open_places=open_places)
         outcomes = wish_outcomes(captured[0])
         spreads = [{'goal_id': goal.get('goal_id', goal['policy_id']), 'unit': goal['unit'],
                     'value': max(row['actual'] for row in goal['people']) - min(row['actual'] for row in goal['people'])}
@@ -447,7 +503,8 @@ def compare_report(db, actor, workspaces):
             'findings': check.get('findings', []), 'time': _time(db, workspace),
             'import_gaps': _import_gaps(db, actor, workspace), 'solver_evidence': _solver_evidence(db, workspace),
             'score_review_lines': review['lines'], 'finding_details': finding_details,
-            'findings_truncated': findings_truncated, 'findings_total': findings_total})
+            'findings_truncated': findings_truncated, 'findings_total': findings_total,
+            'schedule_sessions': schedule_sessions, 'sessions_truncated': sessions_truncated})
     coverage_basis = _coverage_basis(db, actor, workspaces)
     provenance = {'evaluated_at': m.now().isoformat(), 'baseline_publication_id': publication.id if publication else None,
                   'common_inputs_fingerprint': snapshots.snapshot_hash({'inputs': common, 'sessions': demand,
@@ -464,7 +521,7 @@ def compare_report(db, actor, workspaces):
         'common_inputs_fingerprint': snapshots.snapshot_hash({'inputs': common, 'sessions': demand,
             'baseline_publication_id': publication.id if publication else None}),
         'rotas': rotas, 'frontend': _frontend_projection(workspaces, rotas, contexts, checks,
-            coverage_basis=coverage_basis, provenance=provenance)}
+            open_by_side=open_by_side, coverage_basis=coverage_basis, provenance=provenance)}
 
 
 def compare(db, actor, command, settings):

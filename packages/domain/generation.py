@@ -856,10 +856,23 @@ def _overtime_paused(data, policy, shift, pid):
                for adj in policy.get('_overtime_pauses', ()))
 
 
+_UNSET = object()
+
+
 def _chosen_roles(snapshot):
     """Planner-chosen roles on duties in `snapshot`, JSON-plain for preparation and determinism keys."""
     return {s['id']: roles for s in snapshot['shifts']
             if (roles := {p['person_id']: role for p in s['participants'] if (role := chosen_role(p))})}
+
+
+def chosen_role_for(data, shift, pid, *, participant=_UNSET):
+    """Planner-chosen role for `(shift, pid)`: booked participant first, then repair-only `_chosen_roles`."""
+    if participant is _UNSET:
+        participant = next((p for p in (shift.get('participants') or ()) if p.get('person_id') == pid), None)
+    if participant is not None:
+        return chosen_role(participant)
+    sid = shift.get('id')
+    return ((data.get('_chosen_roles') or {}).get(sid) or {}).get(pid) if sid is not None else None
 
 
 def _covers_overtime(data, cap, shift, pid, participant, *, check_pause=True):
@@ -886,7 +899,7 @@ def _covers_overtime(data, cap, shift, pid, participant, *, check_pause=True):
         rule = {'participation': [], 'assignment_type_ids': [], 'metric': 'duties', 'overtime': 'include', **rule}
         cap = {**cap, 'definition': {**cap['definition'], 'rule': rule}}
     if participant is None:
-        chosen = ((data.get('_chosen_roles') or {}).get(shift['id']) or {}).get(pid)
+        chosen = chosen_role_for(data, shift, pid)
         participant = {'participation': chosen or participation_for(data, pid, shift, a, b),
                        'source': 'manual' if chosen else 'auto_schedule',
                        'team_lead': rule['metric'] == 'lead_turns' and leadership.coverage_qualified(data, pid, shift, a, b)}

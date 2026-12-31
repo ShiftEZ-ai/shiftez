@@ -30,8 +30,8 @@ from .validation import (_authority_intervals, _midnight, answers_for_rest, chos
                          forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
                          said_role, staffing_peers, staffing_policy_key)
 from .participation import is_valid_contiguous_participant, presence_intervals
-from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
-                         keep_assignment,
+from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, chosen_role_for, duty_labels,
+                         assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
@@ -1740,6 +1740,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return series_allowed_cache[person_id]
 
         extra_cover = definition.get('extra_cover', False)
+        extra_cover_evidence = bool(extra_cover or effective_definition.get('extra_cover', False))
         for pid in candidate_people:
             control.check()
             if pid not in original and str(pid) in closed_capacity_people:
@@ -1753,10 +1754,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 # These checks need no exclusion detail. Fixed work enters
                 # below as booked, and failure of qualification is decisive.
                 continue
+            chosen = chosen_role_for(data, shift, pid, participant=original.get(pid))
             report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
-                    or report.get('end') != shift['end']):
-                if extra_cover:
+                    or report.get('end') != shift['end']
+                    or (extra_cover_evidence and chosen is not None)):
+                if extra_cover_evidence:
                     evidence_data = data
                     active_filter = None
                 else:
@@ -1849,8 +1852,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             and booking_stays_allowed(data, shift, orig_p, stay_exclusions))
                 if not can_place_anew and not can_stay:
                     continue
-                chosen = (chosen_role(orig_p) if orig_p is not None
-                          else ((snapshot.get('_chosen_roles') or {}).get(sid) or {}).get(pid))
+                chosen = chosen_role_for(data, shift, pid, participant=orig_p)
                 if (chosen == 'trainee' and not has_supervision
                         and sid not in (data.get('_todays_supervision') or ())):
                     continue

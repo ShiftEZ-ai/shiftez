@@ -1,4 +1,5 @@
 """Auto-schedule keeps a role a planner chose against rank and plans supervision by it (#5418, #5585)."""
+from copy import deepcopy
 from functools import partial
 
 import pytest
@@ -8,7 +9,7 @@ from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.domain.cp_sat import generate
 from packages.domain.supervision_teams import shown_role
-from packages.domain.validation import chosen_role
+from packages.domain.validation import chosen_role, evaluate, finding_observations
 from .test_role_on_duty import both, by_hand, check, ends, places, staffed, use_cp_sat
 from .test_todays_lists_stored import WEEKS
 from .test_rule_catalogue_api import approve, line, propose
@@ -293,8 +294,10 @@ def test_apply_keeps_chosen_role_whatever_role_the_proposal_brings(h, role, part
             if addition['participant']['person_id'] == person else addition
             for addition in row.result['additions']]}
     job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert len(job['result']['additions']) == 2
     apply_job(h, rota, job, part=part)
     after = places(h, rota, person)
+    assert [bool(p['team_lead']) for _, p in after] == [True, not part]
     assert [(chosen_role(p), p['participation'], p['source']) for _, p in after] == [(role, role, 'manual')] * 2
     assert len(by_hand(check(h, rota))) == 1
     if role == 'trainee':
@@ -364,3 +367,106 @@ def test_protected_or_basic_chosen_trainee_without_supervision_fails_closed(h, w
     assert 'SUPERVISION_UNCONFIGURED' in codes
     [(_, seat)] = places(h, rota, trainee)
     assert (chosen_role(seat), seat['participation'], seat['source']) == ('trainee', 'trainee', 'manual')
+
+
+def extra_cover_chosen_role_draft(h, *, cap_participation, chosen_as_trainee=True):
+    """Extra-cover duty (min=max=2, unfilled=gap) with fixed supervisor and staff-by-rank second person."""
+    use_cp_sat(h)
+    clinic = h.configure('services', {'name': 'Synthetic extra-cover clinic', 'starts_on': '2020-01-01'})['record']['id']
+    supervisor = h.seed['people'][1]
+    person = h.configure('people', {'display_name': 'Synthetic extra-cover staff'})['record']['id']
+    for who in (person, supervisor):
+        h.command('credentialer', 'eligibility.create', {'person_id': who, 'service_id': clinic, 'starts_on': '2020-01-01'})
+    h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    trainee_rank = h.configure('categories', {'name': 'Synthetic trainee rank', 'starts_on': '2020-01-01'})['record']['id']
+    duty = h.configure('assignment_types', {'name': 'Synthetic supervised extra-cover', 'starts_on': '2020-01-01', 'definition': {
+        'extra_cover': True, 'extra_cover_unfilled': 'gap',
+        'requirements': [{'minimum': 2, 'maximum': 2}], 'maximum_duration_minutes': 960, 'supervision': {
+            'trainee_category_ids': [trainee_rank], 'require_pairing': True,
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': None}}})['record']['id']
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': supervisor, 'assignment_type_id': duty}, severity='advisory')
+    cap = h.policy({
+        'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+        'metric': 'duties', 'comparison': 'maximum', 'amount': 3, 'participation': list(cap_participation),
+    })
+    h.policy({'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]},
+             {'person_id': person, 'assignment_type_id': duty}, severity='advisory')
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T16:00:00+02:00'
+    rota = h.workspace('Synthetic extra-cover chosen role', '2026-10-04', '2026-10-11')
+    second_seat = {'person_id': person, 'start': start, 'end': end, 'overtime': True}
+    if chosen_as_trainee:
+        second_seat.update(participation='trainee', supervisor_person_id=supervisor)
+    rota = h.command('coordinator', 'shift.create', {
+        'workspace_id': rota['id'], 'assignment_type_id': duty, 'location_id': h.seed['locations'][0],
+        'service_ids': [clinic], 'start': start, 'end': end, 'attributes': {},
+        'participants': [
+            {'person_id': supervisor, 'start': start, 'end': end, 'overtime': True, 'fixed': True},
+            second_seat,
+        ],
+    }, revision=h.detail(rota)['workspace']['revision'])['workspace']
+    return h.detail(rota)['workspace'], person
+
+
+def test_cp_sat_rebalance_extra_cover_chosen_trainee_matches_validator_parity(h):
+    rota, person = extra_cover_chosen_role_draft(h, cap_participation=['trainee'], chosen_as_trainee=True)
+    snapshot = h.snapshot(rota)
+    snapshot['generation_options'] = {'mode': 'rebalance'}
+    before = deepcopy(snapshot)
+
+    validated = evaluate(snapshot)
+    assert validated['valid'] is True
+    assert not any(f['code'] == 'OVERTIME_NOT_ALLOWED' for f in finding_observations(validated))
+
+    # Full worker job path: ordinary CP-SAT Rebalance returns OPTIMAL with zero edits.
+    job = generate_job(h, rota, 'rebalance', way='full')
+    result = job['result']
+    assert job['status'] == 'succeeded'
+    assert result['status'] == 'candidate_feasible'
+    assert result['solver_status'] == 'OPTIMAL'
+    assert result['additions'] == [] and result['removals'] == []
+    assert result['validation']['valid'] is True
+
+    # Direct CP-SAT call preserves snapshot immutability and never reuses stale extra-cover evidence.
+    direct = generate(snapshot, 5, workers=1)
+    assert snapshot == before
+    assert direct['status'] == 'candidate_feasible' and direct['solver_status'] == 'OPTIMAL'
+    assert direct['additions'] == [] and direct['removals'] == []
+    [person_evidence] = [row for row in direct['candidate_evidence'] if row['person_id'] == person]
+    assert person_evidence['eligible_and_available'] is True
+    assert 'OVERTIME_NOT_ALLOWED' not in {r['code'] for r in person_evidence['exclusions']}
+
+    [shift] = snapshot['shifts']
+    stale_evidence = [{
+        'person_id': person, 'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
+        'eligible_and_available': False,
+        'exclusions': [{'code': 'OVERTIME_NOT_ALLOWED', 'assignment_type_id': shift['assignment_type_id']}],
+        'boundary': person_evidence['boundary'],
+    }]
+    rechecked = generate(snapshot, 5, workers=1, _candidate_evidence=stale_evidence)
+    assert snapshot == before
+    assert rechecked['status'] == 'candidate_feasible' and rechecked['solver_status'] == 'OPTIMAL'
+    assert rechecked['additions'] == [] and rechecked['removals'] == []
+    [rechecked_row] = [row for row in rechecked['candidate_evidence'] if row['person_id'] == person]
+    assert rechecked_row['eligible_and_available'] is True
+
+
+@pytest.mark.parametrize('cap_participation, chosen_as_trainee', [
+    (['staff'], True),
+    (['trainee'], False),
+], ids=['chosen-trainee-cap-staff-only', 'unchosen-staff-cap-trainee-only'])
+def test_cp_sat_rebalance_extra_cover_role_excluded_by_cap_cannot_be_placed(h, cap_participation, chosen_as_trainee):
+    rota, person = extra_cover_chosen_role_draft(h, cap_participation=cap_participation, chosen_as_trainee=chosen_as_trainee)
+    snapshot = h.snapshot(rota)
+    snapshot['generation_options'] = {'mode': 'rebalance'}
+
+    validated = evaluate(snapshot)
+    assert any(f['code'] == 'OVERTIME_NOT_ALLOWED' and f.get('person_id') == person
+               for f in finding_observations(validated))
+
+    result = generate(snapshot, 5, workers=1)
+    assert result['status'] == 'requirements_conflict'
+    assert result['solver_status'] == 'INFEASIBLE'
+    assert result['additions'] == [] and result['removals'] == []
+    [person_evidence] = [row for row in result['candidate_evidence'] if row['person_id'] == person]
+    assert person_evidence['eligible_and_available'] is False
+    assert 'OVERTIME_NOT_ALLOWED' in {r['code'] for r in person_evidence['exclusions']}

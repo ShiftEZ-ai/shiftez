@@ -5,6 +5,7 @@ from collections import defaultdict
 from functools import cache
 from datetime import timedelta
 from fractions import Fraction
+from math import gcd
 
 from ortools.sat.python import cp_model
 
@@ -2030,6 +2031,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         else nearby
                     )
                     counted_rows = matching
+                    hour_slices = []
                     boundaries = sorted(
                         {a, b}
                         | {max(a, c) for _, _, c, d, _ in matching}
@@ -2041,6 +2043,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         ]
                         # Work covering one stretch of time overlaps, so at most one of it is chosen (unless two
                         # rows are fixed work outside the focus): the sum is the "any" literal, without a new one.
+                        if not covering:
+                            continue
                         if (
                             p_all_in_focus
                             or sum(row[0]["id"] not in focus for row in covering) <= 1
@@ -2048,13 +2052,19 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             present = _sum_expr([row[4] for row in covering])
                         else:
                             present = either([row[4] for row in covering])
-                        minutes = (hi - lo) // _ONE_US
-                        groups[None].append(minutes * present)
+                        duration = (hi - lo) // _ONE_US
+                        hour_slices.append((duration, present))
                         if p_has_fc and any(fixed_context(row) for row in covering):
-                            context_totals[None] += minutes
-                    # Integer microseconds preserve timestamps; canonical comparison allows 1e-9 hours.
+                            context_totals[None] += duration
+                    # Use whole microseconds (including the validator tolerance) for
+                    # kept bounds and diagnostic slack. A variable slack has unit 1.
                     maximum = max_hours_limit
                     ceiling = (b - a) // _ONE_US
+                    extra = allowance(ceiling) if is_mandatory and allowance is not None else 0
+                    unit = 1
+                    if isinstance(extra, int):
+                        unit = gcd(*(d for d, _ in hour_slices)) or 1
+                    groups[None] = [(d // unit) * present for d, present in hour_slices]
                 elif group_by == "all" and not p_has_reason:
                     maximum, ceiling = rule["maximum"], len(selected)
                     counted_rows = window_rows
@@ -2174,19 +2184,25 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             )
                         else:
                             bound = maximum
-                        if allowance is not None:
+                        if is_max_hours:
+                            # For integer S and B, unit * S <= B iff S <= B // unit.
+                            bound = (bound + extra) // unit if unit > 1 else bound + extra
+                        elif allowance is not None:
                             bound += allowance(ceiling)
                         constraint = model.add(expr <= bound).with_name(focal_name())
                         if active:
                             constraint.only_enforce_if(active)
                     else:
+                        if is_max_hours:
+                            # Advisory workload scores count breaches (excess > 0).
+                            maximum //= unit
+                            ceiling //= unit
                         excess = soft_excess(
                             expr, maximum, active, ceiling, "workload_preference"
                         )
-                        # Over the limit by the limit itself (at least one duty or one hour) is fully broken.
                         penalise(
                             excess,
                             policy,
-                            max(maximum, 3_600_000_000 if is_max_hours else 1),
+                            max(maximum, 3_600_000_000 // unit if is_max_hours else 1, 1),
                             ceiling,
                         )

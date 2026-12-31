@@ -413,19 +413,92 @@ def test_prepare_rule_boundaries_preserves_midnight_cuts_for_empty_scope_overnig
     explicit_all_days_policy = deepcopy(empty_scope_policy)
     explicit_all_days_policy['definition']['scope'] = {'weekdays': [0, 1, 2, 3, 4, 5, 6]}
 
+    # An undated min_rest rule has identical constraints on both sides of midnight, so
+    # interval merging collapses the duty to one span while preserving exact parity.
     snap_empty = {**deepcopy(snap), 'policies': [empty_scope_policy]}
     snap_explicit = {**deepcopy(snap), 'policies': [explicit_all_days_policy]}
     options = GenerationOptions.model_validate(snap.get('generation_options') or {})
 
-    prep_empty = cp_sat._prepare(snap_empty, 30, 1, SolverControl(), options, False, False)
-    prep_explicit = cp_sat._prepare(snap_explicit, 30, 1, SolverControl(), options, False, False)
+    prep_empty = cp_sat._prepare(
+        snap_empty, 30, 1, SolverControl(), options, False, False,
+    )
+    prep_explicit = cp_sat._prepare(
+        snap_explicit, 30, 1, SolverControl(), options, False, False,
+    )
+    rest_spans = [
+        (row['start'], row['end'])
+        for row in prep_empty['coverage_floor_rows']
+        if row['shift_id'] == shift['id']
+    ]
+    assert rest_spans == [
+        ('2026-05-04T22:00:00+00:00', '2026-05-05T06:00:00+00:00'),
+    ]
+    assert _proto_sha256(prep_empty['model']) == _proto_sha256(prep_explicit['model'])
 
-    spans = [(row['start'], row['end']) for row in prep_empty['coverage_floor_rows'] if row['shift_id'] == shift['id']]
-    assert spans == [
+    # A dated empty-scope cover rule changes at midnight: rule_boundaries must still
+    # emit the local-midnight cut for `{}` and interval merging must keep both halves.
+    dated_empty_cover = {
+        'id': 'pol-empty-scope-dated-cover',
+        'organisation_id': org_id,
+        'department_id': dept,
+        'name': 'Dated empty scope cover',
+        'revision': 1,
+        'status': 'active',
+        'active': True,
+        'starts_on': '2026-05-05',
+        'ends_on': None,
+        'definition': {
+            'severity': 'mandatory',
+            'scope': {},
+            'rule': {'kind': 'minimum_cover', 'minimum': 2},
+        },
+    }
+    dated_explicit_cover = deepcopy(dated_empty_cover)
+    dated_explicit_cover['definition']['scope'] = {
+        'weekdays': [0, 1, 2, 3, 4, 5, 6],
+    }
+
+    prep_dated_empty = cp_sat._prepare(
+        {**deepcopy(snap), 'policies': [dated_empty_cover]},
+        30, 1, SolverControl(), options, False, False,
+    )
+    prep_dated_explicit = cp_sat._prepare(
+        {**deepcopy(snap), 'policies': [dated_explicit_cover]},
+        30, 1, SolverControl(), options, False, False,
+    )
+    cover_spans = [
+        (row['start'], row['end'])
+        for row in prep_dated_empty['coverage_floor_rows']
+        if row['shift_id'] == shift['id'] and row['code'] == 'COVERAGE_GAP'
+    ]
+    scoped_spans = [
+        (row['start'], row['end'])
+        for row in prep_dated_empty['coverage_floor_rows']
+        if row['shift_id'] == shift['id'] and row['code'] == 'SCOPED_COVERAGE_GAP'
+    ]
+    explicit_cover_spans = [
+        (row['start'], row['end'])
+        for row in prep_dated_explicit['coverage_floor_rows']
+        if row['shift_id'] == shift['id'] and row['code'] == 'COVERAGE_GAP'
+    ]
+    explicit_scoped_spans = [
+        (row['start'], row['end'])
+        for row in prep_dated_explicit['coverage_floor_rows']
+        if row['shift_id'] == shift['id'] and row['code'] == 'SCOPED_COVERAGE_GAP'
+    ]
+    assert cover_spans == explicit_cover_spans == [
         ('2026-05-04T22:00:00+00:00', '2026-05-05T00:00:00+00:00'),
         ('2026-05-05T00:00:00+00:00', '2026-05-05T06:00:00+00:00'),
     ]
-    assert _proto_sha256(prep_empty['model']) == _proto_sha256(prep_explicit['model'])
+    assert scoped_spans == explicit_scoped_spans == [
+        ('2026-05-05T00:00:00+00:00', '2026-05-05T06:00:00+00:00'),
+    ]
+    assert len(prep_dated_empty['model'].proto.variables) == len(
+        prep_dated_explicit['model'].proto.variables,
+    )
+    assert len(prep_dated_empty['model'].proto.constraints) == len(
+        prep_dated_explicit['model'].proto.constraints,
+    )
 
 
 def test_session_reach_unwraps_counted_for_week_parts_overnight_max_hours(h, monkeypatch):

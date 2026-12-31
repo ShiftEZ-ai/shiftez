@@ -10,6 +10,10 @@ from math import gcd, lcm
 from ortools.sat.python import cp_model
 from .score_normalization import PREFERENCE_MEAN, PREFERENCE_WORST, SCORE_SCALE, share_satisfaction, rule_normalization, rule_loss, workload_normalization, workload_limit, workload_costs, coverage_satisfaction, reduced_component_weights
 
+# All compiled CP-SAT score objectives are exact integer expressions; require zero
+# absolute gap for OPTIMAL proof.
+SCORE_ABSOLUTE_GAP_LIMIT = 0
+
 
 class ScorePrecisionError(ValueError):
     pass

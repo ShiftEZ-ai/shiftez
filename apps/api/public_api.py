@@ -13,13 +13,11 @@ from typing import Any
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import select
 
 from packages.contracts import schemas as s
 
-from . import models as m
 from .auth import authenticate
-from .commands import authorize_receipt, execute, idempotency_hash_input, snapshot_hash
+from .commands import execute
 from .db import transaction
 from .errors import Problem, require
 from .rate_limit import enforce_with_metadata
@@ -47,10 +45,9 @@ def _application_name(request: Request) -> str:
     return value if 1 <= len(value) <= 64 and value.isascii() else "default"
 
 
-def _application_subject(request: Request, actor=None) -> str:
+def _application_subject(actor=None) -> str:
     # Caller-controlled X-API-Key is ignored.  Authentication attaches the
     # verified identity or application grant to the request state instead.
-    actor = actor or getattr(request.state, "public_actor", None)
     return "application:" + (actor.agent_grant_id or actor.identity_id) if actor else "deployment"
 
 
@@ -106,7 +103,7 @@ def admit(request: Request, *, organisation_id: str | None = None, actor=None) -
     tiers = _tiers(settings)
     application = _application_name(request)
     limit = tiers.get(application, tiers["default"])
-    subjects = [("application", _application_subject(request, actor))]
+    subjects = [("application", _application_subject(actor))]
     if organisation_id:
         subjects.append(("tenant", organisation_id))
     quotas = []
@@ -228,35 +225,18 @@ def register(app) -> None:
         csrf = request.headers.get("x-csrf-token")
         require(key is not None and 16 <= len(key) <= 128 and key.isascii() and key.isprintable(),
                 "IDEMPOTENCY_KEY_REQUIRED", "Every public write requires a 16–128 character Idempotency-Key", 428)
-        replayed = False
         # Authenticate before quota admission so the tenant counter cannot be
         # selected by a caller-controlled header.
         with transaction(engine) as db:
             actor = authenticate(db, token, csrf, write=True, settings=settings,
                                  expected_session_id=request.headers.get("x-session-id"))
-            organisation_id, identity_id, department_id = actor.organisation_id, actor.identity_id, actor.department_id
-        request.state.public_actor = actor
         # Quota counters use a separate short transaction.  In particular, do
         # not hold the authentication read transaction while taking the counter
         # upsert lock on SQLite or PostgreSQL.
-        admit(request, organisation_id=organisation_id, actor=actor)
-        with transaction(engine) as db:
-            existing = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == identity_id,
-                m.CommandReceipt.department_id == department_id, m.CommandReceipt.key == public_key))
-            if existing:
-                # Re-authenticate in this transaction so the receipt check is
-                # made against the current tenant and role binding.
-                current_actor = authenticate(db, token, csrf, write=True, settings=settings,
-                                             expected_session_id=request.headers.get("x-session-id"))
-                require((current_actor.identity_id, current_actor.department_id) == (identity_id, department_id),
-                        "AUTH_CONTEXT_CHANGED", "The signed-in context changed; retry the operation", 409)
-                require(existing.payload_hash == snapshot_hash(idempotency_hash_input(command)),
-                        "IDEMPOTENCY_CONFLICT", "This operation key was already used with different content or scope", 409)
-                authorize_receipt(db, current_actor, existing)
-                replayed = True
+        admit(request, organisation_id=actor.organisation_id, actor=actor)
         result = execute(engine, settings, token, csrf, public_key, command, request.state.correlation_id)
         response = JSONResponse(result)
-        response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
+        response.headers["Idempotency-Replayed"] = "true" if request.state.database.idempotency_replayed else "false"
         return response
 
     route_options = {"include_in_schema": False, "tags": ["public-v1"]}

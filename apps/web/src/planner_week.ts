@@ -386,6 +386,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
   }
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
   const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
+  const anonymous=Number(shift.staffing?.anonymous||0);
   const errs=o.checks===false?[]:findingsNow(held).filter(f=>f.shift_id===shift.id&&f.severity==='error');
   // The panel's own key (the shared legend): its pills' duty hue and its team boxes, as drawn (every mark has one).
   const key=legend('Key');
@@ -399,7 +400,8 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
     const pill=key.mark(personPill({base:personLink(p.person_id,o.name(p.person_id),ctx.navigate),label:o.name(p.person_id),hue:dutyColour(shift),key}),
       'c:t:'+shift.assignment_type_id,'duty-'+dutyColour(shift),shift.type_snapshot.name,0);
     return [el('div',{},pill,o.code&&!spells(o.code(p.person_id),o.name(p.person_id))?el('span',{class:'code-chip wk-code'},o.code(p.person_id)):'',facts.length?el('span',{class:'tag-row'},...facts.map(f=>statusChip(f))):'',
-        partial?el('small',{class:'muted'},partial):''),...[o.person?.(p)].filter((n):n is Node=>!!n)];}):emptyLine('No people assigned'));
+        partial?el('small',{class:'muted'},partial):''),...[o.person?.(p)].filter((n):n is Node=>!!n)];}):anonymous?'':emptyLine('No people assigned'));
+  if(anonymous)box.append(el('p',{class:'muted'},plural(anonymous,'person','people')+' from another department'));
   if(o.checks!==false){
     // Its checks inline (not behind a disclosure): the findings of the rota's last check on this session.
     const found=findingsNow(held).filter(f=>f.shift_id===shift.id),waits=outOfDate(held).has(String(shift.id));

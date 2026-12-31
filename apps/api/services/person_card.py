@@ -21,6 +21,7 @@ from . import schedule, schedule_view
 from .conditional_reads import revision_etag
 from .people import current_people, visible_people
 from .person_record import require_person
+from .people_projection import OUTSIDE_PERSON
 
 _PERIOD_KEYS = ('memberships', 'eligibilities', 'grants', 'rotations', 'programme_memberships')
 _RULES_SHARED_KEYS = (
@@ -52,7 +53,7 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
     # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
     # their exceptions.
-    representation = "person-card-v4" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
+    representation = "person-card-v5" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
         representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, (row[6], row[7], row[8]), (row[9], row[10], row[11], row[12]),
@@ -264,15 +265,20 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
                else dict(db.execute(select(m.Service.id, m.Service.name).where(
                    m.Service.id.in_({sid for d in chosen for sid in d['service_ids']}))).all())) if chosen else {}
 
+    def member(p):
+        if p['person_id'] not in names:
+            return {'display_name': OUTSIDE_PERSON}
+        supervisor = p.get('supervisor_person_id')
+        return {**names[p['person_id']], 'start': p['start'], 'end': p['end'],
+                'supervisor_person_id': supervisor if supervisor in names else None}
+
     def duty(row):
         participants = row['participants'] if planner else schedule_view.own_and_paired(row['participants'], person_id)
         return {'id': row['id'], 'start': row['start'], 'end': row['end'], 'workspace_id': row['workspace_id'],
                 'publication_id': row.get('publication_id'), 'status': states[row['workspace_id']],
                 'duty_type': row['type_snapshot']['name'], 'location': places.get(row['location_id'], ''),
                 'services': [clinics[i] for i in row['service_ids'] if i in clinics],
-                'team': [{**names.get(p['person_id'], {'person_id': p['person_id']}),
-                          'supervisor_person_id': p.get('supervisor_person_id'), 'start': p['start'], 'end': p['end']}
-                         for p in participants]}
+                'team': [member(p) for p in participants]}
 
     result = {'person': entry, 'contacts': entry.pop('contacts', []), 'today': [duty(d) for d in today],
               'coming_up': [duty(d) for d in coming], 'permitted_sections': ['overview', 'schedule', 'contacts']}

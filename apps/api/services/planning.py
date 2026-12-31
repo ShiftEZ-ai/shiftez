@@ -943,7 +943,7 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change, *
     fresh_keys = {issue_key(f) for f in result['findings']}
     findings = [f for f in previous.get('findings', []) if not checked_scope or (
         f.get('shift_id') not in scope['shifts'] and f.get('person_id') not in scope['people'] and issue_key(f) not in fresh_keys)]
-    pending_reply = db.info.get('_assignment_reply')
+    pending_reply = deferred_full or db.info.get('_assignment_reply')
     admitted_coverage = result['coverage']
     refreshed = {row['shift_id'] for row in admitted_coverage}
     coverage = [row for row in previous.get('coverage', [])
@@ -984,10 +984,6 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change, *
             merged_quota = scoped_quota
     result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + admitted_coverage,
               **({'quota_report': merged_quota} if merged_quota is not None else {})}
-    if deferred_full:
-        # Structural edits defer the whole-rota check to the worker. Persist the
-        # pending marker so review and publication fail closed until it succeeds.
-        result['display_pending'] = True
     if pending_reply:
         # Undo and Redo can invalidate pending rows without returning new admission coverage.
         invalidated = scope['shifts'] | refreshed
@@ -1008,7 +1004,11 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change, *
             from packages.domain.draft_assignment_rules import retain_assignment_edit
             stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
         result.update(pending, counted_shift_ids=counted)
-        count_findings(result)
+        if deferred_full:
+            # There was no admission verdict for this batch. Only the worker can report it as valid.
+            stored['valid'] = result['valid'] = False
+        else:
+            count_findings(result)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
                                     'summary': {**summary, 'checking': True, 'stale': True} if summary else None}
@@ -1114,7 +1114,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
             edit_sources=None, session_count=None, known_own_shifts=None, projected_shifts_out=None,
-            acquired_data=None, defer_full_validation=False):
+            defer_full_validation=False):
     """Every draft edit: one ChangeSet (one Undo) and an admission check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -1221,7 +1221,6 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                             _overlap_before=None if db.info.get('_planner_preview') else before,
                             _overlap_output=overlap_result, trial=trial,
                             creation_before=before if staffed_creation else None,
-                            acquired_data=acquired_data,
                             defer_full_validation=defer_full_validation,
                             final_compute=(db.info.get('_planning_preparation') or {}).get('kind')
                                 in {'shift.action', 'shift.copy', 'series.expand', 'shift.update',
@@ -1232,7 +1231,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         change = _record_change()
         if defer_full_validation:
             result = defer_complete_check(db, actor, workspace, previous, result, captured[0], change,
-                                         deferred_full=defer_full_validation)
+                                         deferred_full=True)
+            pending_reply = True
             validation_job_id = db.info.pop('_edit_validation_job_id', None)
     else:
         require_batch_written(db)
@@ -3001,7 +3001,8 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     require(setup['created'] <= MAX_SHIFTS, 'WORKSPACE_LIMIT', f'A rota supports at most {MAX_SHIFTS} sessions')
     # Keep ordinary template creation's complete reply. The production-scale
     # path with hundreds of selected series uses the durable worker check.
-    defer_validation = len(value.series_ids) > 100 and setup['created'] > 200
+    defer_validation = (not trial and not workspace.base_publication_id
+                        and len(value.series_ids) > 100 and setup['created'] > 200)
     if workspace.urgency == "urgent":
         reviews.resolve_route(db, workspace)
     # Only this draft's sessions changed; catalogues and external context remain under the same write lock.
@@ -3011,21 +3012,16 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         if preparation is None or preparation['replay']:
             _queue_edit_validation(db, actor, workspace, data, action='workspace.create')
         result = None
+    elif defer_validation:
+        result = None
+        workspace.validation = {'display_pending': True, 'scope': 'command_changes', 'valid': False,
+                                'findings': [], 'coverage': []}
+        if preparation is None or preparation['replay']:
+            _queue_edit_validation(db, actor, workspace, action='workspace.create')
     else:
-        if defer_validation:
-            result = None
-            # Keep lifecycle operations fail-closed while the initial whole-rota
-            # check is queued. The worker replaces this marker with its complete
-            # validation result when it succeeds.
-            workspace.validation = {'display_pending': True}
-            from .jobs import queue_current_validation
-            preparation = db.info.get('_planning_preparation')
-            if preparation is None or preparation['replay']:
-                queue_current_validation(db, actor, workspace, priority='edit')
-        else:
-            result = revalidate(db, workspace, final_compute=not value.generate_assignments,
-                                acquired_data=domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_rows(),
-                                                              complete_own_shifts=True))
+        result = revalidate(db, workspace, final_compute=not value.generate_assignments,
+                            acquired_data=domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_rows(),
+                                                          complete_own_shifts=True))
     if value.generate_assignments:
         from .jobs import create_job
         create_job(db, actor, s.Command(kind='job.create', expected_revision=workspace.revision,
@@ -4061,10 +4057,11 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
         return []
     rows = {
         row.id: row
+        for chunk in snapshots._shift_id_chunks(db, [c['shift_id'] for c in candidates], fixed_variables=32)
         for row in db.scalars(
             select(m.Shift).where(
                 m.Shift.workspace_id == workspace.id,
-                m.Shift.id.in_([c['shift_id'] for c in candidates]),
+                m.Shift.id.in_(chunk),
             )
         )
     }
@@ -4841,7 +4838,7 @@ def expand_series(db, actor, command):
     template_data = held.get('data')
     if template_data is None:
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
-    skipped_people, batch, created_ids, created_rows, left_out = [], {'inputs': {'organisation': organisation}}, [], [], []
+    skipped_people, batch, created_ids, left_out = [], {'inputs': {'organisation': organisation}}, [], []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
     series_ids = {r.id for r in series_rows}
@@ -4869,41 +4866,24 @@ def expand_series(db, actor, command):
             row.series_revision, row.occurrence_on = series.revision, day
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             created_ids.append(row.id)
-            created_rows.append(row)
             count += 1
     require_added(count, left_out)
-    flush_shift_batch(db, batch)
+    saved = flush_shift_batch(db, batch)
     require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
     auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=created_ids)
                    if _department_has_absence_closure_policy(db, actor.department_id) else [])
-    # New drafts have no existing check to preserve and keep the historical
-    # complete reply. Incremental edits on a large draft defer the expensive
-    # whole-rota check to the worker.
-    # Preview trials must run the real validator so their impact receipt includes
-    # complete findings and coverage. Only committed large-draft writes defer.
-    defer_validation = (not db.info.get('_planner_preview') and bool(before['shifts'])
-                        and len(before['shifts']) + count > 200)
-    deferred_data = None
-    if defer_validation:
-        # Reuse the flushed ORM rows. Querying all created IDs exceeds SQLite's
-        # 999 bind limit for large expansions.
-        deferred_data = {**template_data,
-                         'workspace': {**template_data['workspace'], 'revision': workspace.revision,
-                                       'content_revision': workspace.content_revision},
-                         'shifts': [*template_data['shifts'], *snapshots.shift_records(db, created_rows)],
-                         'focus_ids': [*template_data.get('focus_ids', ()), *created_ids]}
-        from packages.domain.input_manifest import manifest
-        post_content_revision = workspace.content_revision + 1
-        deferred_data['workspace'] = {**deferred_data['workspace'],
-                                      'revision': workspace.revision + 1,
-                                      'content_revision': post_content_revision}
-        deferred_data['input_manifest'] = manifest(deferred_data, content_revision=post_content_revision)
-        deferred_data['fingerprint'] = deferred_data['input_manifest']['token']
-    # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
+    # Previews and initial expansions need complete findings. Amendments have their own validation scope.
+    defer_validation = (not db.info.get('_planner_preview') and not workspace.base_publication_id
+                        and bool(before['shifts']) and len(before['shifts']) + count > 200)
+    # Build the canonical snapshot inside changed(), after it advances both revisions. The batch already
+    # holds the inserted sessions and links unless automatic closures subsequently modified them.
+    own = None
+    if defer_validation and not auto_closed:
+        own = sorted(before['shifts'] + snapshots.saved_shift_records(*saved), key=itemgetter('start', 'id'))
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
                      external_snapshot=template_data, edit_sources=edit_sources,
                      session_count=len(before['shifts']) + count,
-                     acquired_data=deferred_data, defer_full_validation=defer_validation)
+                     known_own_shifts=own, defer_full_validation=defer_validation)
     result["created_count"] = count
     result['left_out'] = left_out
     result['template_skipped'] = skipped_people
@@ -5155,7 +5135,7 @@ def _lock_review_check_inputs(db, actor, data):
 
 
 def assignment_check_pending(workspace):
-    return not workspace.base_publication_id and bool((workspace.validation or {}).get('display_pending'))
+    return bool((workspace.validation or {}).get('display_pending'))
 
 
 def require_assignment_check_settled(workspace):
@@ -5418,6 +5398,14 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             from .published_changes import out_of_date
             approval_error.message = out_of_date(db, workspace, workspace.validation, checked) or approval_error.message
             raise approval_error
+        # A fresh publication evaluation cannot substitute for a missing or partial check of the
+        # approved content. Advisory-only drift is allowed by the review token verified above.
+        if not workspace.base_publication_id:
+            from .rota_summary import current_check
+            manifest = (workspace.validation or {}).get('input_manifest') or {}
+            require((manifest.get('dirty_hint') or {}).get('content_revision') == workspace.content_revision
+                    and current_check(db, workspace, manifest.get('token'), owned_shift_ids=set(acquired['focus_ids'])),
+                    'CHECK_NOT_CURRENT', 'Check this rota again before publishing it.', 409)
         from . import approved_rules
         from .approved_rules import compare, recorded, used_rules
         comparison = compare(db, workspace, checked=used_rules(acquired['policies']))

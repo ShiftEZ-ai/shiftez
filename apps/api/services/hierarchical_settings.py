@@ -69,19 +69,15 @@ class HierarchicalSettingsResolver:
         chain = self._scopes(organisation_id, location_id=location,
                              department_id=department, identity_id=identity, scopes=scopes)
         self._validate_scope_ownership(organisation_id, chain)
-        tenant_or_safe_system = (
-            (m.HierarchicalSetting.organisation_id == organisation_id)
-            | ((m.HierarchicalSetting.organisation_id.is_(None))
-               & m.HierarchicalSetting.setting_key.in_(_PUBLIC_SYSTEM_SETTING_KEYS))
-        )
         keys = [(item.canonical_type, item.scope_id or SYSTEM_SCOPE_ID) for item in chain]
         rows = self.db.scalars(select(m.HierarchicalSetting).where(
-            m.HierarchicalSetting.setting_key == setting_key, tenant_or_safe_system,
+            m.HierarchicalSetting.setting_key == setting_key, m.HierarchicalSetting.organisation_id == organisation_id,
             tuple_(m.HierarchicalSetting.scope_type, m.HierarchicalSetting.scope_id).in_(keys)))
         by_scope = {(row.scope_type, row.scope_id): row for row in rows}
-        # ``Organisation.timezone`` predates the hierarchy and remains the canonical
-        # organisation-level value during the expand phase. Expose it through this
-        # resolver so old rows and new hierarchy rows have one effective read path.
+        if setting_key in _PUBLIC_SYSTEM_SETTING_KEYS:
+            by_scope[("system", SYSTEM_SCOPE_ID)] = self.db.scalar(
+                select(m.InstallationSetting).filter_by(setting_key=setting_key))
+        # Retain the pre-hierarchy organisation timezone during expansion.
         if setting_key == "timezone" and ("organisation", organisation_id) not in by_scope:
             organisation = self.db.get(m.Organisation, organisation_id)
             require(organisation is not None, "SETTING_SCOPE_INVALID", "Organisation not found", 404)
@@ -99,7 +95,7 @@ class HierarchicalSettingsResolver:
             if row is None or locked:
                 continue
             row_state = row.state
-            if row_state == "locked" and row.organisation_id is not None and not _active_lock(self.db, row):
+            if row_state == "locked" and isinstance(row, m.HierarchicalSetting) and not _active_lock(self.db, row):
                 # A retired or missing compliance floor releases the lock while
                 # retaining the setting as an ordinary override for auditability.
                 row_state = "override"
@@ -186,14 +182,15 @@ def upsert(
     correlation_id: str | None = None,
     compliance_floor_id: str | None = None,
     audit: bool = True,
-) -> m.HierarchicalSetting:
+) -> m.HierarchicalSetting | m.InstallationSetting:
     """Write one setting, enforcing scope ownership and recording department overrides."""
     canonical = _CANONICAL_SCOPE.get(scope_type, scope_type)
     validate_setting_key(setting_key)
     ident = SYSTEM_SCOPE_ID if canonical == "system" else scope_id
     require(ident is not None, "SETTING_SCOPE_INVALID", "A tenant setting needs a scope id", 422)
     if canonical == "system":
-        require(organisation_id is None, "SETTING_SCOPE_INVALID", "System settings have no organisation", 422)
+        require(organisation_id is None and scope_id in (None, SYSTEM_SCOPE_ID), "SETTING_SCOPE_INVALID",
+                "System settings require the system scope", 422)
         require(bool(db.info.get("rota_platform_write")), "SETTING_AUTH_REQUIRED",
                 "System settings require the platform write path", 403)
     else:
@@ -217,23 +214,22 @@ def upsert(
     else:
         require(compliance_floor_id is None, "SETTING_LOCK_INVALID",
                 "A compliance floor is only valid for a locked setting", 422)
-    row = db.scalar(select(m.HierarchicalSetting).where(
-        m.HierarchicalSetting.organisation_id == organisation_id,
-        m.HierarchicalSetting.scope_type == canonical,
-        m.HierarchicalSetting.scope_id == ident,
-        m.HierarchicalSetting.setting_key == setting_key).with_for_update())
-    platform_lock_change = canonical == "system" and bool(db.info.get("rota_platform_write"))
-    if row is not None and row.state == "locked" and _active_lock(db, row) and not platform_lock_change:
+    model = m.InstallationSetting if canonical == "system" else m.HierarchicalSetting
+    key = {"setting_key": setting_key}
+    if canonical != "system":
+        key.update(organisation_id=organisation_id, scope_type=canonical, scope_id=ident)
+    row = db.scalar(select(model).filter_by(**key).with_for_update())
+    if isinstance(row, m.HierarchicalSetting) and row.state == "locked" and _active_lock(db, row):
         require(state == "locked" and compliance_floor_id == row.compliance_floor_id and value == row.value,
                 "SETTING_LOCKED", "An active compliance-floor lock cannot be changed", 409)
     before = None if row is None else {"value": row.value, "state": row.state}
     if row is None:
-        row = m.HierarchicalSetting(organisation_id=organisation_id, scope_type=canonical,
-                                    scope_id=ident, setting_key=setting_key)
+        row = model(**key)
         db.add(row)
     row.value, row.state = value, state
     row.locked_by = f"{canonical}:{ident}" if state == "locked" else None
-    row.compliance_floor_id = compliance_floor_id if state == "locked" else None
+    if isinstance(row, m.HierarchicalSetting):
+        row.compliance_floor_id = compliance_floor_id
     row.overridden_at = None if state == "inherit" else now()
     row.updated_by = updated_by
     db.flush()
@@ -259,7 +255,7 @@ def _coalesce_alias(label: str, primary: str | None, alias: str | None) -> str |
     return primary if primary is not None else alias
 
 
-def platform_upsert(db: Session, **kwargs) -> m.HierarchicalSetting:
+def platform_upsert(db: Session, **kwargs) -> m.InstallationSetting:
     """Explicit platform-only path for installation-wide settings.
 
     The transaction-local marker is consumed by PostgreSQL RLS. Callers still
@@ -294,10 +290,6 @@ def platform_upsert(db: Session, **kwargs) -> m.HierarchicalSetting:
 
 def _active_lock(db: Session, row: m.HierarchicalSetting) -> bool:
     """Return whether a lock still has an active compliance-floor authority."""
-    if row.state != "locked":
-        return False
-    if row.organisation_id is None:
-        return True
     return db.scalar(select(m.OrganisationComplianceFloor.id).where(
         m.OrganisationComplianceFloor.id == row.compliance_floor_id,
         m.OrganisationComplianceFloor.organisation_id == row.organisation_id,

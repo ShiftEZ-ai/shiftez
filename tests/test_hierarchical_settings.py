@@ -252,9 +252,9 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
     actor = pg.seed["identities"]["operator"]
     with transaction(pg.app.state.engine, write=True) as owner:
         other = second_organisation(owner, "synthetic-password-hash")
-        owner.execute(text("""INSERT INTO hierarchical_settings
-            (id, revision, created_at, scope_type, scope_id, setting_key, value, state, updated_at)
-            VALUES (:id, 1, CURRENT_TIMESTAMP, 'system', 'system', 'platform-only', :value,
+        owner.execute(text("""INSERT INTO installation_settings
+            (id, revision, created_at, setting_key, value, state, updated_at)
+            VALUES (:id, 1, CURRENT_TIMESTAMP, 'platform-only', :value,
                     'override', CURRENT_TIMESTAMP)"""), {"id": "platform-only-setting", "value": '"secret"'})
     with transaction(engine, write=True) as db:
         assert not db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"))
@@ -278,12 +278,17 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
                             setting_key="timezone", value="UTC", state="override", updated_by=actor)
         assert (error.value.status, error.value.code, error.value.message) == (
             403, "SETTING_AUTH_REQUIRED", "A tenant-bound transaction cannot use the platform write path")
-        assert db.scalar(text("SELECT count(*) FROM hierarchical_settings WHERE setting_key = 'platform-only'")) == 0
+        assert db.scalar(text("SELECT count(*) FROM installation_settings WHERE setting_key = 'platform-only'")) == 0
         with pytest.raises(DBAPIError) as error, db.begin_nested():
-            db.execute(text("""INSERT INTO hierarchical_settings
-                (id, revision, created_at, scope_type, scope_id, setting_key, value, state, updated_at)
-                VALUES ('tenant-system-write', 1, CURRENT_TIMESTAMP, 'system', 'system', 'platform-only', '"x"',
+            db.execute(text("""INSERT INTO installation_settings
+                (id, revision, created_at, setting_key, value, state, updated_at)
+                VALUES ('tenant-system-write', 1, CURRENT_TIMESTAMP, 'platform-only', '"x"',
                         'override', CURRENT_TIMESTAMP)"""))
+        assert error.value.orig.sqlstate == "42501"
+        with pytest.raises(DBAPIError) as error, db.begin_nested():
+            db.add(m.HierarchicalSetting(organisation_id=other["organisation_id"], scope_type="organisation",
+                                         scope_id=other["organisation_id"], setting_key="timezone", value="UTC"))
+            db.flush()
         assert error.value.orig.sqlstate == "42501"
         floor = _active_floor(db, org, actor)
         scopes = [("organisation", org), ("location", pg.seed["locations"][0]),

@@ -145,6 +145,7 @@ class OrganisationComplianceFloor(Record, Base):
     __table_args__ = (
         CheckConstraint("status IN ('proposed','active','retired')"),
         CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
+        Index("uq_setting_floor_owner", "organisation_id", "id", unique=True),
         Index("ix_org_compliance_floors_active", "organisation_id", "status", "starts_on"),
     )
 
@@ -175,41 +176,39 @@ class OrganisationPolicyBlueprint(Record, Base):
     )
 
 
-class HierarchicalSetting(Record, Base):
-    """One validated setting at one node of the installation configuration hierarchy.
-
-    ``organisation_id`` is deliberately nullable only for installation-wide rows.  All
-    tenant rows carry their owner on the row so every read and write can be scoped before
-    resolving a value.  ``scope_id='system'`` is the stable identifier for that one
-    installation-wide node.
-    """
-    __tablename__ = "hierarchical_settings"
-    organisation_id: Mapped[str | None] = mapped_column(ForeignKey("organisations.id"))
-    scope_type: Mapped[str] = mapped_column(String(16), nullable=False)
-    scope_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    setting_key: Mapped[str] = mapped_column(String(120), nullable=False)
-    value: Mapped[object | None] = mapped_column(JSON)
-    state: Mapped[str] = mapped_column(String(12), nullable=False, default="override", server_default="override")
-    # Provenance is encoded as ``scope:<id>`` and therefore exceeds UUID width.
+class SettingValue(Record):
+    setting_key: Mapped[str] = mapped_column(String(120))
+    value: Mapped[object | None] = mapped_column(JSON(none_as_null=True))
+    state: Mapped[str] = mapped_column(String(12), default="override", server_default="override")
     locked_by: Mapped[str | None] = mapped_column(String(120))
-    compliance_floor_id: Mapped[str | None] = mapped_column(ForeignKey("organisation_compliance_floors.id"))
     overridden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+def _setting_checks():
+    return (CheckConstraint("state IN ('inherit','override','locked')"),
+            CheckConstraint("state = 'inherit' OR value IS NOT NULL"))
+
+
+class InstallationSetting(SettingValue, Base):
+    __tablename__ = "installation_settings"
+    scope_type = scope_id = "system"
+    __table_args__ = (UniqueConstraint("setting_key"), *_setting_checks())
+
+
+class HierarchicalSetting(SettingValue, Base):
+    __tablename__ = "hierarchical_settings"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    scope_type: Mapped[str] = mapped_column(String(16))
+    scope_id: Mapped[str] = mapped_column(String(36))
+    compliance_floor_id: Mapped[str | None] = mapped_column(String(36))
     __table_args__ = (
-        UniqueConstraint("organisation_id", "scope_type", "scope_id", "setting_key",
-                         name="uq_hierarchical_settings_scope_key"),
-        CheckConstraint("scope_type IN ('system','organisation','site','location','department','team','user')",
-                        name="ck_hierarchical_settings_scope_type"),
-        CheckConstraint("state IN ('inherit','override','locked')", name="ck_hierarchical_settings_state"),
-        CheckConstraint("(scope_type = 'system' AND organisation_id IS NULL AND scope_id = 'system') OR "
-                        "(scope_type <> 'system' AND organisation_id IS NOT NULL)",
-                        name="ck_hierarchical_settings_owner"),
-        CheckConstraint("state = 'inherit' OR value IS NOT NULL", name="ck_hierarchical_settings_value"),
-        Index("ix_hierarchical_settings_lookup", "organisation_id", "setting_key", "scope_type", "scope_id"),
-        Index("uq_hierarchical_settings_system_key", "scope_type", "scope_id", "setting_key",
-              unique=True, sqlite_where=text("organisation_id IS NULL"),
-              postgresql_where=text("organisation_id IS NULL")),
+        ForeignKeyConstraint(["organisation_id", "compliance_floor_id"],
+                             ["organisation_compliance_floors.organisation_id", "organisation_compliance_floors.id"]),
+        UniqueConstraint("organisation_id", "setting_key", "scope_type", "scope_id"),
+        CheckConstraint("scope_type IN ('organisation','location','department','user')"),
+        *_setting_checks(),
     )
 
 

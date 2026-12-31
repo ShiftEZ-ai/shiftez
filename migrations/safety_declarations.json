@@ -904,7 +904,7 @@
   },
   "0199_hierarchical_settings": {
     "class": "destructive",
-    "sha256": "e2af925beef8c1489caf0fb86ba64ec1910c13bf5ec7dcdefaec999bb915e47b",
-    "review": "Creates the empty hierarchical_settings relation, a partial unique index for installation rows, and forced row-level security. Tenants see only safe installation defaults and their own rows. Platform GUCs provide the explicit installation read and write path. No existing table, column, or row changes."
+    "sha256": "c57ac37eab69801589ffa1f813efb5dbb876f213b0029038e001ec0529b4a49a",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   }
 }

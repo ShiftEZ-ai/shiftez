@@ -889,7 +889,7 @@
   },
   "0195_request_leave_provenance": {
     "class": "destructive",
-    "sha256": "3a1a2b71274284a65c97bcd0d310f0f2b5beaf9c505763c565d4167a6897f82f",
+    "sha256": "8a01c591f4c4ee35f071ae3c5fd7bf23410a1b8f2f25c94eeed21291b3660e16",
     "review": "Adds nullable/defaulted provenance and lifecycle columns, status checks, lookup indexes, and a composite department/import-batch foreign key. Existing request and availability rows remain unchanged. SQLite batch recreation restores insertion-order triggers and PostgreSQL keeps tenant-scoped referential integrity."
   }
 }

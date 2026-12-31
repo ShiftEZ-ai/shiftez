@@ -72,14 +72,20 @@ def _add_columns(table: str, *, availability: bool) -> None:
 
 def _restore_insertion_triggers() -> None:
     if op.get_bind().dialect.name == "sqlite":
-        for table in ("availability", "requests"):
-            op.execute(f"""CREATE TRIGGER {table}_insertion_order
-                         AFTER INSERT ON {table}
-                         BEGIN
-                             INSERT INTO record_insertions (table_name, record_id)
-                             VALUES ('{table}', NEW.id)
-                             ON CONFLICT (table_name, record_id) DO NOTHING;
-                         END""")
+        op.execute("""CREATE TRIGGER availability_insertion_order
+                     AFTER INSERT ON availability
+                     BEGIN
+                         INSERT INTO record_insertions (table_name, record_id)
+                         VALUES ('availability', NEW.id)
+                         ON CONFLICT (table_name, record_id) DO NOTHING;
+                     END""")
+        op.execute("""CREATE TRIGGER requests_insertion_order
+                     AFTER INSERT ON requests
+                     BEGIN
+                         INSERT INTO record_insertions (table_name, record_id)
+                         VALUES ('requests', NEW.id)
+                         ON CONFLICT (table_name, record_id) DO NOTHING;
+                     END""")
 
 
 def upgrade():

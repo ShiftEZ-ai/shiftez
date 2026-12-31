@@ -761,6 +761,22 @@ def _selection_order_for(*, rule=None, line=None, selection_order=None):
     return ()
 
 
+def _tagged_staffing_scope(data, scope):
+    """Resolve tag IDs in a staffing scope before projecting duty witnesses.
+
+    Catalogue reach normally receives a scope from a tagged rule copy.  The
+    warning path rebuilds one from the raw line, however, so service and
+    location tags would otherwise be treated as literal IDs and produce an
+    empty synthetic duty environment even when the person-side reach is
+    non-empty.
+    """
+    if not scope or not data.get('tags'):
+        return scope
+    if isinstance(scope.get('conditions'), list):
+        scope = {**scope, 'conditions': {'match': 'all', 'conditions': scope['conditions']}}
+    return tag_scope(data, scope)
+
+
 def _setup_change_points(data, branches, a, b, zone):
     points = set()
     def add_dates(rows):
@@ -946,6 +962,7 @@ def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=No
         a, b = dated_span(line, a, b, zone)
     if a >= b:
         return set()
+    scope = _tagged_staffing_scope(data, scope)
     order = _selection_order_for(rule=rule, line=line, selection_order=selection_order)
     branches = _compile_setup_branches(scope)
     if not branches:

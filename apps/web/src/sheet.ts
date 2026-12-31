@@ -593,6 +593,8 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         ...(d?.operand_field&&id?{ids:(r:SheetRow)=>isBlank(r[id])?[]:Array.isArray(r[id])?(r[id] as unknown[]).map(String):String(r[id])}:{}),
         ...(f.kind==='date'||f.kind==='number'?{sort:(r:SheetRow)=>r[f.key] as string|number??''}:{})};});
     const shownByDefault=new Set([...fields.filter(f=>!f.related&&f.key!=='status').map(f=>f.key),'person.display_name','service.name']);
+    const defaultSort=fields.find(f=>f.key==='person.display_name')?.key||fields.find(f=>f.key==='display_name')?.key||
+      fields.find(f=>f.key==='name')?.key||fields[0]?.key||'id';
     // Current permissions first within each person (then upcoming, then ended when shown), without mutating caller rows.
     const statusRank=(r:SheetRow)=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;};
     const tableRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)})
@@ -608,7 +610,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:tableRows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       ...(views?{views}:{}),
-      defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],
+      defaults:{layout:'sheet',sort:[defaultSort,'asc'],
         hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key),
         ...(defaultStatuses.length?{filters:{status:defaultStatuses}}:{})},
       asOf:day=>{asOf=day;void load();return true;},afterChange:load,

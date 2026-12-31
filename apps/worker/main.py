@@ -58,8 +58,10 @@ from apps.api.services.generation_resume import (clear_candidate_evidence, clear
                                                  attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
-                                         queued_job_admission)
+from apps.api.services.job_slots import (CHECK_KINDS, DEFAULT_WORKER_FAIR_SHARE, INTERACTIVE_KINDS, SHORT_KINDS,
+                                         check_slot_limit, expire_validation, expired_lease, fair_share_pick,
+                                         heavy_job_counts, is_heavy_kind, organisation_worker_policy, queued_job_admission,
+                                         worker_policy_from_values)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, coupled_witness, generation_outcome, unvalidated_checkpoint
 from packages.domain.input_manifest import digest
@@ -1596,7 +1598,9 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
     if not available:
         return None
     first = recovered if recovering_worker is not None else ()
-    return retry_write(engine, lambda db: claim_job(db, kinds=kinds, first=first, switched_off=switched_off))
+    policies = _prepare_worker_policies(engine, kinds, switched_off)
+    return retry_write(engine, lambda db: claim_job(db, kinds=kinds, first=first, switched_off=switched_off,
+                                                    policies=policies))
 
 
 def recover_lost_jobs(engine, lost, *, recovering_worker=None):
@@ -1788,13 +1792,21 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
 
 _CLAIM_FAIRNESS_LOCK = threading.Lock()
 _CLAIM_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, object]]] = WeakKeyDictionary()
+_HEAVY_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, object]]] = WeakKeyDictionary()
+
+
+_HEAVY_POLICIES: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _root_engine(engine):
+    while getattr(engine, '_proxied', None) is not None:
+        engine = engine._proxied
+    return engine
 
 
 def _claim_fairness_key(db, kinds):
     bind = db.get_bind()
-    engine = getattr(bind, 'engine', bind)
-    lane = tuple(sorted(kinds)) if kinds is not None else ()
-    return engine, lane
+    return _root_engine(getattr(bind, 'engine', bind)), tuple(sorted(kinds)) if kinds is not None else ()
 
 
 def _read_claim_fairness(db, kinds):
@@ -1823,6 +1835,69 @@ def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=No
             'last_edit_id': job_id if was_edit else prev.get('last_edit_id'),
             'last_edit_org': edit_org if was_edit else prev.get('last_edit_org'),
         }
+
+
+def _prepare_worker_policies(engine, kinds, switched_off):
+    """Read ranking hints before taking the writer or a second pool connection.
+
+    Settings are protected by RLS. Each cold read uses one tenant-bound transaction, and a settings
+    write bumps the organisation revision. Refresh at most one batch per poll. New arrivals use
+    defaults for ranking until refreshed. The locked, tenant-bound running check always reads live limits.
+    """
+    if engine.dialect.name != 'postgresql' or (kinds is not None and SHORT_KINDS.issuperset(kinds)):
+        return None
+    root = _root_engine(engine)
+    settings = engine.get_execution_options().get('rota_write_settings') or Settings()
+    with transaction(engine) as db:
+        waiting = db.execute(select(m.Organisation.id, m.Organisation.revision).select_from(m.Job).join(
+            m.Department, m.Department.id == m.Job.department_id).join(
+            m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
+                wanted_jobs(kinds, switched_off), m.Job.status == 'queued', ~m.Job.kind.in_(SHORT_KINDS)
+            ).group_by(m.Organisation.id, m.Organisation.revision).order_by(func.min(m.Job.created_at), m.Organisation.id)).all()
+    with _CLAIM_FAIRNESS_LOCK:
+        previous = _HEAVY_POLICIES.get(root, {})
+    current = {}
+    remaining = settings.worker_batch_size
+    for org, revision in waiting:
+        if (org, revision) in previous:
+            current[org, revision] = previous[org, revision]
+        elif remaining:
+            with transaction(organisation_engine(engine, org)) as tenant_db:
+                current[org, revision] = organisation_worker_policy(tenant_db, org)
+            remaining -= 1
+    with _CLAIM_FAIRNESS_LOCK:
+        _HEAVY_POLICIES[root] = current
+    return {org: policy for (org, _revision), policy in current.items()}
+
+
+def _pick_claim_candidate(rows, policies, running, state, now):
+    """Choose from visible organisation/lane heads after applying per-tenant admission.
+
+    A capped heavy head never hides a short job from the same organisation or a lower-priority job from another one.
+    The caller passes a trial fairness state and commits it only after the selected row is locked.
+    """
+    eligible = []
+    for row in rows:
+        organisation_id = row['organisation_id']
+        policy = policies.get(organisation_id, DEFAULT_WORKER_FAIR_SHARE)
+        if is_heavy_kind(row['kind']) and running.get(organisation_id, 0) >= policy.heavy_running_cap:
+            continue
+        eligible.append(row)
+    if not eligible:
+        return None
+    priority = min((row['recovery_priority'], row['queue_priority']) for row in eligible)
+    same_priority = [row for row in eligible
+                     if (row['recovery_priority'], row['queue_priority']) == priority]
+    # Preserve FIFO between lanes. A steady stream of newer checks must not jump an older solve.
+    oldest = min(same_priority, key=lambda row: (row['created_at'], row['job_id']))
+    if oldest['kind'] in SHORT_KINDS:
+        return oldest
+    heavy = [row for row in same_priority if is_heavy_kind(row['kind'])]
+    return fair_share_pick(
+        ({'job_id': row['job_id'], 'organisation_id': row['organisation_id'],
+          'created_at': aware(row['created_at'])} for row in heavy),
+        policies, running, state, aware(now),
+    )
 
 
 def recover_job(db, old):
@@ -1968,7 +2043,7 @@ def recover_job(db, old):
     queue_generation_outcome(db, old)
 
 
-def claim_job(db, *, kinds=None, first=(), switched_off=()):
+def claim_job(db, *, kinds=None, first=(), switched_off=(), policies=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job.
 
     The queue belongs to every organisation; once a job is chosen the transaction names its organisation, before anything
@@ -1981,9 +2056,6 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     now = m.now()
     # Recheck deployment-wide capacity under the writer lock.
     # Count paused features and other departments until their leases expire.
-    queued = select(m.Job).where(wanted_jobs(kinds, switched_off), queued_job_admission(now, settings), generation_sequence.ready_to_lease())
-    if first:
-        queued = queued.order_by(m.Job.id.in_(first).desc())
     # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
     # they are fresh, while keeping all other kinds level with background checks and guaranteeing
     # every queued job of any kind cannot be starved past thirty seconds. When aged jobs (>= 30 s)
@@ -2035,13 +2107,79 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             (validation_edit, 1),
             else_=2,
         )
-    job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
-                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    # Build one eligible head per organisation and lane. A global LIMIT lets a noisy tenant hide every quiet tenant,
+    # while one head across all kinds lets a capped heavy row hide that tenant's responsive work. Re-read heads after a
+    # skipped lock so a locked row cannot hide the next queued row indefinitely.
+    recovery_priority = case((m.Job.id.in_(first), 0), else_=1) if first else literal(1)
+    organisation_id_expr = m.Department.organisation_id
+    lane_expr = case((m.Job.kind.in_(SHORT_KINDS), literal('short')), else_=literal('heavy'))
+    queue_predicate = and_(wanted_jobs(kinds, switched_off), queued_job_admission(now, settings),
+                           generation_sequence.ready_to_lease())
+    job = None
+    def load_heads(excluded):
+        predicates = [queue_predicate]
+        if excluded:
+            predicates.append(m.Job.id.not_in(excluded))
+        ranked = select(
+            m.Job.id.label('job_id'), m.Job.kind.label('kind'), m.Job.created_at.label('created_at'),
+            organisation_id_expr.label('organisation_id'), recovery_priority.label('recovery_priority'),
+            priority.label('queue_priority'),
+            func.row_number().over(
+                partition_by=(organisation_id_expr, lane_expr),
+                order_by=(recovery_priority, priority, m.Job.created_at, m.Job.id),
+            ).label('organisation_lane_head'),
+        ).join(m.Department, m.Department.id == m.Job.department_id).where(*predicates).subquery()
+        return db.execute(select(ranked).where(ranked.c.organisation_lane_head == 1)).mappings().all()
+
+    def lock_candidate(job_id):
+        return db.scalar(select(m.Job).where(m.Job.id == job_id, m.Job.status == 'queued')
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        state = _HEAVY_FAIRNESS.setdefault(engine, {}).setdefault(lane, {'deficits': {}})
+        excluded = set()
+        for _ in range(max(1, settings.worker_batch_size)):
+            head_rows = load_heads(excluded)
+            if not head_rows:
+                break
+            organisation_ids = {row['organisation_id'] for row in head_rows if is_heavy_kind(row['kind'])}
+            if policies is None and organisation_ids and engine.dialect.name == 'sqlite':
+                rows = db.execute(select(m.OrganisationSettings.organisation_id, m.OrganisationSettings.values).where(
+                    m.OrganisationSettings.organisation_id.in_(organisation_ids)))
+                policies = {org: worker_policy_from_values(values) for org, values in rows}
+            count_rows = db.execute(select(m.Department.organisation_id, func.count()).select_from(m.Job).join(
+                m.Department, m.Department.id == m.Job.department_id).where(
+                    m.Department.organisation_id.in_(organisation_ids),
+                    ~m.Job.kind.in_(SHORT_KINDS),
+                    m.Job.status == 'running', expired_lease(now).is_not(True)).group_by(
+                        m.Department.organisation_id)).all() if organisation_ids else []
+            running = dict(count_rows)
+            trial = copy.deepcopy(state)
+            selected = _pick_claim_candidate(head_rows, policies or {}, running, trial, now)
+            if selected is None:
+                break
+            job = lock_candidate(selected['job_id'])
+            if job is not None:
+                state.clear()
+                state.update(trial)
+                break
+            # SKIP LOCKED means another worker won this candidate. Re-rank the same organisation/lane so its next row
+            # and every other tenant's head remain visible in this poll.
+            excluded.add(selected['job_id'])
     if job is None:
         return None
     department = db.get(m.Department, job.department_id)
     organisation_id = department.organisation_id
     bind_organisation(db, organisation_id)
+    if is_heavy_kind(job.kind):
+        # Serialize the per-organisation running-cap check across worker processes. Global slot admission remains the
+        # fast read-side filter, while this row lock is the source-of-truth guard just before the status transition.
+        db.execute(select(m.Organisation.id).where(m.Organisation.id == organisation_id).with_for_update()).scalar_one()
+        policy = organisation_worker_policy(db, organisation_id)
+        running = heavy_job_counts(db, organisation_id)['running']
+        if running >= policy.heavy_running_cap:
+            return None
     if not department.score_check_enabled and benchmark_job(db, job.id):
         return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)

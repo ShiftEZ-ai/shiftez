@@ -15,6 +15,7 @@ from . import planning_groups as groups
 from .common import expected, scoped
 from .planning_preparation import command_compute, command_id, command_time
 from .workspace_access import require_edit, append_access
+from .job_slots import require_heavy_queue_room
 
 
 # Why something is not merged, in the planner's words (packages/domain/workspace_merge.py names the cause).
@@ -455,6 +456,7 @@ def enqueue(db, actor, command, value):
                 'MERGE_STATE', 'Choose an unused preview for this rota', 409)
         source = scoped(db, m.Workspace, proposal.source_workspace_id, actor)
     admit(db, actor, source, target)
+    require_heavy_queue_room(db, target.department_id)
     inputs = {'workspace': {'id': target.id}, 'source_id': source.id, 'source_revision': source.revision,
               'command': command.model_copy(update={'payload': {**command.payload, 'background': False}}).model_dump(mode='json')}
     job = m.Job(department_id=actor.department_id, workspace_id=target.id, requested_by=actor.identity_id,

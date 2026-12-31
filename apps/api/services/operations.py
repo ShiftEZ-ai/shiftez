@@ -7,7 +7,8 @@ from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.services.job_slots import CHECK_NOT_STARTED, active_slot_counts, expired_lease, reported_job_status
+from apps.api.services.job_slots import (CHECK_NOT_STARTED, active_slot_counts, expired_lease,
+                                         organisation_heavy_usage, reported_job_status)
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, SHOWN, recovery_wait, waiting_for_recovery
 from apps.api.settings import Settings
 from apps.api.version import build
@@ -358,6 +359,7 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                 "running_jobs_without_lease_start": count(m.Job, m.Job.status == "running", m.Job.started_at.is_(None)),
                 "job_lease_seconds": JOB_LEASE_SECONDS,
                 "worker_slots": worker_slots.model_dump(),
+                "worker_fair_share": organisation_heavy_usage(db, actor.organisation_id, now),
                 "import_states": states(by_state(m.ImportBatch, m.ImportBatch.status), ("preview", "saved_draft")),
                 "latest_import_received_at": json_value(last_import),
                 "latest_import_received_age_seconds": age(last_import),

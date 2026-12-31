@@ -86,6 +86,9 @@ CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
+CLASSES += [s.DeveloperApplicationInput, s.DeveloperCredentialIssueInput, s.DeveloperApplicationRow,
+            s.DeveloperApplicationList, s.DeveloperCredentialRow, s.DeveloperCredentialList,
+            s.DeveloperCredentialRevoked, s.DeveloperCredentialIssued]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,

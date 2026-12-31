@@ -19,7 +19,8 @@ from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Dep
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
-from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_ROLES
+from packages.contracts.schemas import (CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES,
+                                         INSTALLATION_ADMIN_ROLE, PERMISSIONS, SCHEDULE_EXPORT_PATH, SUPPORT_ROLES)
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
@@ -81,6 +82,12 @@ class Actor:
     agent_grant_id: str | None = None
     is_test: bool = False
     support_grant_id: str | None = None
+    # API credentials carry the issuer's current department authority and a
+    # narrow, application-owned scope set. They have no browser session or CSRF
+    # token, so route code can distinguish them without weakening session rules.
+    developer_credential_id: str | None = None
+    developer_application_id: str | None = None
+    developer_scopes: frozenset[str] = frozenset()
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -101,6 +108,90 @@ def require_catalogue_read(actor: Actor, kind: str | None = None) -> None:
 
 def require_permission(actor: Actor, name: str) -> None:
     require_role(actor, *PERMISSIONS[name])
+
+
+def bearer_token(request) -> str | None:
+    """Extract and validate the explicit bearer transport, if one was sent."""
+    authorization = request.headers.get("authorization")
+    if authorization is None:
+        return None
+    scheme, _, raw = authorization.partition(" ")
+    require(scheme.casefold() == "bearer" and raw and raw == raw.strip() and " " not in raw,
+            "AUTH_REQUIRED", "Use a bearer developer credential", 401)
+    return raw
+
+
+def developer_actor(db, raw: str) -> Actor:
+    """Resolve a developer credential into the same tenant-bound actor used by routes."""
+    parts = raw.split(".", 2)
+    require(len(parts) == 3 and parts[0] == "dev1" and parts[1],
+            "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
+    from .services import developer_credentials
+    from .db import bind_organisation
+    bind_organisation(db, parts[1])
+    resolved = developer_credentials.authenticate(db, raw, organisation_id=parts[1])
+    require(resolved is not None, "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
+    application, credential = resolved
+    identity = db.get(Identity, credential.issued_by)
+    department = db.get(Department, application.department_id)
+    require(identity is not None and not identity.disabled and department is not None
+            and department.organisation_id == application.organisation_id,
+            "ACCESS_REVOKED", "Developer credential access has been revoked", 401)
+    organisation = db.get(Organisation, application.organisation_id)
+    require(organisation is not None and organisation.paused_at is None,
+            "ORGANISATION_PAUSED", "Access for your organisation is paused", 401)
+    roles = current_roles(db, identity.id, department.id)
+    require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    actor = Actor(identity.id, department.id, department.organisation_id,
+                  identity.display_name, roles, identity.person_id, "",
+                  developer_credential_id=credential.id,
+                  developer_application_id=application.id,
+                  developer_scopes=frozenset(application.scopes))
+    from .services import workspace_access  # register the shared graph visibility policy
+    bind_organisation(db, actor.organisation_id)
+    db.info['workspace_actor'] = actor
+    return actor
+
+
+_DEVELOPER_ROUTE_SCOPES = {
+    # Keep this list limited to the stable, reader-facing APIs. In particular,
+    # workspace projections and person subresources contain planner drafts,
+    # rules, notes, grants, and account data and must never inherit a reader
+    # scope merely because their URL has a familiar prefix.
+    **{(method, path): "schedule.read" for path in (
+        "/api/calendar", "/api/schedule/overlaps", "/api/schedule/days", "/api/schedule/sessions",
+    ) for method in ("GET", "HEAD")},
+    ("POST", SCHEDULE_EXPORT_PATH): "schedule.write",
+    **{(method, path): "people.read" for path in (
+        "/api/people-picker", "/api/contact-types", "/api/people/summary",
+        "/api/people/{person_id}/card", "/api/people/properties",
+    ) for method in (("GET", "HEAD") if path != "/api/people/properties" else ("POST",))},
+    **{(method, path): "requests.read" for path in (
+        "/api/requests/overtime-eligibility", "/api/requests", "/api/requests/all",
+        "/api/requests/{request_id}/absence-replacement", "/api/requests/{request_id}/leave-balances",
+        "/api/swaps/options", "/api/swaps", "/api/swaps/{swap_id}",
+    ) for method in ("GET", "HEAD")},
+    ("POST", "/api/commands"): "schedule.write",
+}
+
+
+def developer_scope_for(request) -> str | None:
+    """Return the capability required by a developer credential for one route.
+
+    The route template is matched as an exact ``(method, path)`` pair. New
+    routes fail closed until their scope is deliberately added here.
+    """
+    route = request.scope.get("route")
+    path = getattr(route, "path", request.url.path)
+    return _DEVELOPER_ROUTE_SCOPES.get((request.method.upper(), path))
+
+
+def require_developer_scope(actor: Actor, request) -> None:
+    if actor.developer_credential_id is None:
+        return
+    scope = developer_scope_for(request)
+    require(scope is not None and scope in actor.developer_scopes,
+            "INSUFFICIENT_SCOPE", "The developer credential lacks the required scope", 403)
 
 
 def can_read_rules(actor: Actor) -> bool:
@@ -465,6 +556,11 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
                  support_too: bool = False) -> Actor:
     """paused_too: only for signing out, which a paused organisation must not prevent. support_too: only for what a
     read-only support session may still do to itself: renew, leave and sign out."""
+    if token is not None and token.startswith("dev1."):
+        # Developer credentials are explicit bearer transport and therefore do
+        # not use browser CSRF or session activity. Tenant and scope checks are
+        # still applied by the route before the command is dispatched.
+        return developer_actor(db, token)
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()

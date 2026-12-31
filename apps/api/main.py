@@ -48,8 +48,10 @@ from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor, refuse_support_change)
-from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
+                   session_actor, refuse_support_change, bearer_token)
+from .auth import require_developer_scope
+from .commands import (execute, authorize_receipt, logged_command_kind, command_roles, receipt_result,
+                       require_developer_command_scope)
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
@@ -303,6 +305,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def actor_for(request, db, write=False, *, paused_too=False, support_too=False):
         actor = agent_transport.read_actor(request, write)
+        raw_bearer = bearer_token(request) if actor is None else None
+        if actor is None and raw_bearer is not None:
+            actor = auth_clock.developer_actor(db, raw_bearer)
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
                                  settings=settings, expected_session_id=request.headers.get(session_header),
@@ -319,6 +324,7 @@ def create_app(settings: Settings | None = None, engine=None):
         route_template = getattr(route, "path", request.url.path)
         if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
             raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
+        require_developer_scope(actor, request)
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -359,9 +365,13 @@ def create_app(settings: Settings | None = None, engine=None):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
         bearer_endpoint = request.url.path in {agent_oauth.AGENT_PATH, agent_oauth.TOKEN}
+        authorization = request.headers.get("authorization")
+        bearer_transport = bool(request.url.path.startswith("/api/") and authorization
+                               and authorization.partition(" ")[0].casefold() == "bearer")
         after_response = BackgroundTasks()
         request.state.database = db_work = RequestDatabase(
-            after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
+            after_response.add_task,
+            has_session_cookie=not (bearer_endpoint or bearer_transport) and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
         # Which notice kinds this tab can project: lists, counts, badges and command replies follow it alike.
         # EventSource cannot send headers, so the live stream names them in its query under the same name.
@@ -384,7 +394,7 @@ def create_app(settings: Settings | None = None, engine=None):
         outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
-        if bearer_endpoint:
+        if bearer_endpoint or bearer_transport:
             rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
         else:
             rejects_origin = not safe_method and not outside_notice and origin != settings.public_origin
@@ -5478,6 +5488,52 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator")
             return {"batch": record(scoped(db, m.ImportBatch, batch_id, actor))}
 
+    @app.get("/api/developer/applications", response_model=s.DeveloperApplicationList)
+    def developer_applications(request: Request):
+        from .services import developer_credentials
+        with transaction(engine) as db:
+            return developer_credentials.list_applications(db, actor_for(request, db))
+
+    @app.post("/api/developer/applications", response_model=s.DeveloperApplicationRow)
+    def developer_application_create(payload: s.DeveloperApplicationInput, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            return developer_credentials.create_application(db, actor_for(request, db, write=True), payload.model_dump())
+
+    @app.post("/api/developer/applications/{application_id}/credentials", response_model=s.DeveloperCredentialIssued)
+    def developer_credential_issue(application_id: s.ID, payload: s.DeveloperCredentialIssueInput, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            actor = actor_for(request, db, write=True)
+            return developer_credentials.issue(db, actor, application_id, expires_at=payload.expires_at, grace_hours=payload.grace_hours)
+
+    @app.post("/api/developer/applications/{application_id}/rotate", response_model=s.DeveloperCredentialIssued)
+    def developer_credential_rotate(application_id: s.ID, payload: s.DeveloperCredentialIssueInput, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            actor = actor_for(request, db, write=True)
+            return developer_credentials.issue(db, actor, application_id, expires_at=payload.expires_at,
+                                              grace_hours=payload.grace_hours or 24)
+
+    @app.get("/api/developer/applications/{application_id}/credentials", response_model=s.DeveloperCredentialList)
+    def developer_credentials_list(application_id: s.ID, request: Request):
+        from .services import developer_credentials
+        with transaction(engine) as db:
+            return developer_credentials.list_credentials(db, actor_for(request, db), application_id)
+
+    @app.post("/api/developer/applications/{application_id}/credentials/{credential_id}/revoke",
+              response_model=s.DeveloperCredentialRevoked)
+    def developer_credential_revoke(application_id: s.ID, credential_id: s.ID, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            return developer_credentials.revoke_credential(db, actor_for(request, db, write=True), application_id, credential_id)
+
+    @app.post("/api/developer/applications/{application_id}/revoke", response_model=s.DeveloperApplicationRow)
+    def developer_application_revoke(application_id: s.ID, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            return developer_credentials.revoke(db, actor_for(request, db, write=True), application_id)
+
     @app.get("/api/agent-grants", response_model=s.AgentGrantList)
     def department_agent_grants(request: Request):
         from .services.agent_grants import connected
@@ -6254,8 +6310,8 @@ def create_app(settings: Settings | None = None, engine=None):
             projected = audit_log.subjects(db, actor.department_id, projected)
             return projected[0]
 
-    def limit_command_request(token, *, account=False, deadline=None):
-        subject = session_identity(engine, token, deadline=deadline)
+    def limit_command_request(token, *, account=False, deadline=None, subject=None):
+        subject = subject or session_identity(engine, token, deadline=deadline)
         enforce(engine, "commands", [subject], settings.rate_commands_per_minute, 60,
                 "Too many changes in a short time; wait a minute and try again", deadline=deadline)
         if account:
@@ -6277,9 +6333,22 @@ def create_app(settings: Settings | None = None, engine=None):
             # A command that prepares its checks has one deadline from its session lookup and rate limit, before
             # authentication, to its save.
             deadline = write_deadline(engine) if may_stage(command) else None
-            limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."),
-                                  deadline=deadline)
-            result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
+            bearer = bearer_token(request)
+            token = bearer or request.cookies.get(cookie_name)
+            csrf = None if bearer else request.headers.get("x-csrf-token")
+            # Bearer credentials have no session cookie to identify, so resolve
+            # their tenant-scoped application before counting the command. Cookie
+            # sessions retain their existing pre-dispatch identity lookup.
+            if bearer:
+                with transaction(engine, deadline=deadline) as db:
+                    actor = actor_for(request, db, write=True)
+                    require_developer_command_scope(actor, command)
+                subject = f"developer:{actor.organisation_id}:{actor.developer_application_id}"
+                limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline,
+                                      subject=subject)
+            else:
+                limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline)
+            result = execute(engine, settings, token, csrf,
                              request.headers.get("idempotency-key"), command, request.state.correlation_id,
                              deadline=deadline)
             return project_reply_seats(request, result)

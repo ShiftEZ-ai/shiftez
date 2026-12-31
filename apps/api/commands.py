@@ -74,6 +74,43 @@ COMMAND_PERMISSIONS = {
                     "integrations.github"),
 }
 
+# Developer credentials are intentionally narrower than the issuer's role.  Keep
+# this list explicit so adding a command cannot accidentally grant an API key an
+# administrative mutation.  Commands absent from this map fail closed.
+DEVELOPER_COMMAND_SCOPES = {
+    kind: "schedule.write" for kind in (
+        "workspace.create", "workspace.context", "workspace.rule_adjust", "workspace.target_override",
+        "workspace.archive", "workspace.restore", "workspace.delete_draft", "workspace.worked",
+        "workspace.undo", "workspace.redo", "workspace.resolve_overlap", "workspace.reconcile_closures",
+        "shift.create", "shift.update", "shift.action", "shift.copy", "draft.swap", "draft.move",
+        "series.reconcile", "series.expand", "series.occurrence.cancel",
+        "availability.record", "availability.update", "availability.undo_create", "availability.undo_update",
+        "availability.retract", "availability.restore",
+        "request.create", "request.edit", "request.undo_edit", "request.withdraw", "request.link_rota",
+        "swap.offer", "swap.accept", "swap.counteroffer", "swap.confirm", "swap.withdraw", "swap.undo",
+        "wish.create", "wish.update", "wish.withdraw", "wish.restore",
+        "closure.create", "closure.update", "closure.remove",
+        "rotation.plan", "rotation.copy", "rotation.undo_plan", "rotation.remove", "rotation.restore",
+        "rotation.request_change", "rotation.swap",
+        "job.create", "job.attach", "job.release", "job.cancel", "job.dismiss", "job.add_time",
+        "job.stop_keep_best", "job.continue", "generation.apply", "generation.sequence.start",
+    )
+}
+
+
+def require_developer_command_scope(actor, command):
+    """Authorize a bearer developer credential for one command kind.
+
+    Browser and session actors retain their existing role authorization.  A
+    developer credential must have an explicit command mapping and matching
+    scope before role inheritance is considered.
+    """
+    if actor.developer_credential_id is None:
+        return
+    scope = DEVELOPER_COMMAND_SCOPES.get(command.kind)
+    require(scope is not None and scope in actor.developer_scopes,
+            "INSUFFICIENT_SCOPE", "The developer credential lacks the required command scope", 403)
+
 def logged_command_kind(kind):
     return kind if len(kind) <= 64 and re.fullmatch(r"[a-z][a-z_]*(\.[a-z][a-z_]*){1,3}", kind) else "unknown"
 
@@ -1048,6 +1085,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 db.execute(text('BEGIN'))
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
+            require_developer_command_scope(actor, command)
             require_role(actor, *command_roles(command))
             if not existing_receipt(db, actor):
                 planner_tools.assert_precondition(db, actor, command)
@@ -1674,6 +1712,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
+            require_developer_command_scope(actor, command)
             require_role(actor, *command_roles(command))
             if command.kind == "job.cancel":
                 row_first_cancel = (db.scalar(select(m.Job.kind).where(

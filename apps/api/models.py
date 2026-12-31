@@ -503,6 +503,43 @@ class AgentClient(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class DeveloperApplication(Record, Base):
+    """Tenant-scoped developer application. Credentials are append-only versions below."""
+    __tablename__ = "developer_applications"
+    organisation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    department_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    scopes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    redirect_uris: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    client_id: Mapped[str | None] = mapped_column(String(2048), unique=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        CheckConstraint("kind IN ('api_key','service_token','oauth_client')", name="ck_developer_applications_kind"),
+        UniqueConstraint("organisation_id", "id", name="uq_developer_applications_org_id"),
+    )
+
+
+class DeveloperCredentialVersion(Record, Base):
+    """A one-way secret version. The plaintext is returned only by issuance."""
+    __tablename__ = "developer_credential_versions"
+    organisation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    application_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    secret_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    secret_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    grace_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    issued_by: Mapped[str] = mapped_column(ForeignKey("identities.id"), nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "application_id"], ["developer_applications.organisation_id", "developer_applications.id"]),
+        UniqueConstraint("organisation_id", "id", name="uq_developer_credentials_org_id"),
+        CheckConstraint("length(secret_hash) = 64", name="ck_developer_credentials_hash"),
+    )
+
+
 class AgentConsent(Base):
     __tablename__ = "agent_consents"
     __table_args__ = (

@@ -151,6 +151,8 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
 PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'notification.policy.update': ('admin',),
     'planning.configure': ('admin',),
+    'planning_group.update': ('admin', 'coordinator'),
+    'planning_group.rollback': ('admin', 'coordinator'),
     'planning.read': ('coordinator', 'approver', 'programme_lead', 'auditor'),
     'closure.create': ('admin', 'coordinator'), 'closure.update': ('admin', 'coordinator'),
     'closure.remove': ('admin', 'coordinator'),
@@ -1991,7 +1993,8 @@ def duty_relative_dates(node):
 
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
                                  'max_consecutive_weekends', 'run_length', 'days_off_run', 'weekend_shape',
-                                 'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer'})
+                                 'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer',
+                                 'weekday_rotation', 'day_pairing_limit'})
 
 
 def workload_counts(tree: 'Conditions | None'):
@@ -3773,6 +3776,24 @@ QuotaProrationWeekdays = Annotated[
 ]
 
 
+def _duty_selector_errors(where, start_time, end_time, label):
+    """One duty selector: session conditions, and an optional window for the local time a duty starts."""
+    only_fields(where, SESSION_SCOPE_FIELDS, label)
+    if (start_time is None) != (end_time is None):
+        raise ValueError(f'{label}: set both the first and the last start time, or neither')
+    if start_time is not None and start_time >= end_time:
+        raise ValueError(f'{label}: the last start time must be after the first')
+
+
+def _session_selector():
+    return Field(default=None, exclude_if=lambda value: value is None,
+                 json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+
+
+def _optional_setting(**bounds):
+    return Field(default=None, exclude_if=lambda value: value is None, **bounds)
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3812,10 +3833,19 @@ class BlockQuota(Schema):
     # Opt-in exclusion of fixed-schedule employees (`usual_assignees_fixed`) from generic quota enforcement
     # while keeping their own explicit workbook/fixed quotas audited.
     exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Conditional modifier: a duty matching the trigger in the same counting period changes this person's number for it.
+    # offset: add `adjust_by` (never below zero); zero: the number becomes 0; skip: the number does not apply.
+    adjust_mode: Literal['offset', 'zero', 'skip'] | None = _optional_setting()
+    adjust_by: float | None = _optional_setting(ge=-QUOTA_AMOUNT_MAX, le=QUOTA_AMOUNT_MAX, allow_inf_nan=False)
+    adjust_when: Conditions | None = _session_selector()
+    adjust_weekdays: QuotaProrationWeekdays | None = _optional_setting()
+    adjust_start_time: Clock | None = _optional_setting()
+    adjust_end_time: Clock | None = _optional_setting()
 
     @model_validator(mode="after")
     def bounded_meaning(self):
         self.explicit_proration_errors()
+        self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
@@ -3862,6 +3892,24 @@ class BlockQuota(Schema):
             if len(values) != len(set(values)):
                 raise ValueError("Quota filter values must be unique")
         return self
+
+    def adjustment_errors(self):
+        """A modifier names its effect and its trigger; half of one would silently change nothing."""
+        _duty_selector_errors(self.adjust_when, self.adjust_start_time, self.adjust_end_time, 'Adjusting duties')
+        trigger = any(value is not None for value in (self.adjust_when, self.adjust_weekdays, self.adjust_start_time))
+        if self.adjust_mode is None:
+            if trigger or self.adjust_by is not None:
+                raise quota_setting_error('adjust_mode', 'Choose how the matching duties change the number')
+            return
+        if not trigger:
+            raise quota_setting_error('adjust_when', 'Choose the duties that change the number')
+        if (self.adjust_mode == 'offset') != bool(self.adjust_by):
+            raise quota_setting_error('adjust_by', 'An offset needs an amount other than zero; skip and zero take none')
+        if self.workload_mode == 'exact':
+            raise quota_setting_error('adjust_mode', 'An exact workload is one fixed amount; it cannot change with other duties')
+        if (self.adjust_by is not None and self.metric in WHOLE_COUNT_METRICS and self.comparison != 'target'
+                and not self.adjust_by.is_integer()):
+            raise quota_setting_error('adjust_by', 'Whole counts change by whole numbers')
 
     def explicit_proration_errors(self):
         """Refuse opt-in combinations with two readings; the legacy reading needs neither field."""
@@ -4143,10 +4191,24 @@ class SupervisionContinuity(Schema):
     same_supervisor: bool = Field(default=True, strict=True)
     chain_rotations: bool = Field(default=True, strict=True)
     supervisor_conditions: Conditions | None = Field(default=None)
+    # Stepped cadence (advisory): missing the usual window costs `primary_miss_percent` of the rule, missing the longer
+    # fallback window too costs all of it. Without a fallback window every miss counts in full.
+    fallback_period_days: int | None = _optional_setting(ge=2, le=SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS, strict=True)
+    fallback_minimum_pairings: int | None = _optional_setting(ge=1, le=100, strict=True)
+    primary_miss_percent: int | None = _optional_setting(ge=1, le=99, strict=True)
 
     @model_validator(mode='after')
     def valid_supervisor_conditions(self):
         only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
+        if self.fallback_period_days is None:
+            if self.fallback_minimum_pairings is not None or self.primary_miss_percent is not None:
+                raise ValueError('Set the fallback window before its pairings or the cost of a missed usual window')
+            return self
+        steps, rest = divmod(self.fallback_period_days, self.period_days)
+        if rest or steps < 2:
+            raise ValueError('The fallback window must be two or more whole usual windows')
+        if (self.fallback_minimum_pairings or 1) > self.minimum_pairings * steps:
+            raise ValueError('The fallback asks for more pairings than the usual windows inside it')
         return self
 
 
@@ -4496,9 +4558,45 @@ class DutyAlternation(Schema):
     priority_groups: StaffingSelectionOrder = Field(default_factory=list)
 
 
-SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation)
+class WeekdayRotation(Schema):
+    """A matching duty falls on a different weekday than in the week before."""
+    kind: Literal['weekday_rotation']
+
+
+class SlotFairness(Schema):
+    """The line's Who, Where, weekdays and hours are one slot: people take it in turn, not week after week, and evenly."""
+    kind: Literal['slot_fairness']
+    avoid_consecutive_weeks: bool = Field(default=True, strict=True)
+    tolerance_units: float = Field(default=1, ge=0, le=MAX_SCORE_INPUT, allow_inf_nan=False)
+
+
+class DayPairingLimit(Schema):
+    """At most `maximum` days in any `window_weeks` weeks in a row on which one person works both a first and a second
+    duty. Each selector is a set of session conditions, a window for the local start time, or both."""
+    kind: Literal['day_pairing_limit']
+    maximum: int = Field(default=1, ge=0, le=28, strict=True)
+    window_weeks: int = Field(default=2, ge=1, le=4, strict=True)
+    first_where: Conditions | None = _session_selector()
+    first_start_time: Clock | None = _optional_setting()
+    first_end_time: Clock | None = _optional_setting()
+    second_where: Conditions | None = _session_selector()
+    second_start_time: Clock | None = _optional_setting()
+    second_end_time: Clock | None = _optional_setting()
+
+    @model_validator(mode='after')
+    def configured(self):
+        for side in ('first', 'second'):
+            where, start = getattr(self, side + '_where'), getattr(self, side + '_start_time')
+            _duty_selector_errors(where, start, getattr(self, side + '_end_time'), f'{side.capitalize()} duty')
+            if where is None and start is None:
+                raise ValueError(f'Choose the {side} duty of the pair by its conditions or start time')
+        return self
+
+
+SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, WeekdayRotation,
+               SlotFairness)
 SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
-                         'duty_alternation'})
+                         'duty_alternation', 'weekday_rotation', 'slot_fairness'})
 
 # The rule catalogue: one rule per catalogue entry (packages/contracts/rule_catalogue.py),
 # its lines saying who, where, when and the numbers. packages/domain/rule_lines.py reads it as the old kinds above.
@@ -4519,7 +4617,8 @@ PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, 
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, SupervisionContinuity, TeamLeadRequirement, AbsenceClosurePolicy, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
-                    WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, BalanceGoal, StaffingCombinations)
+                    WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, WeekdayRotation, SlotFairness, DayPairingLimit,
+                    BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
 # One canonical combining class per primitive rule kind. Consumers must use this
@@ -4531,7 +4630,7 @@ COMBINING_OPERATOR_BY_KIND: dict[PrimitiveKind, CombiningOperator] = {
         'restriction', 'min_rest', 'handover_overlap', 'forbidden_transition',
         'max_consecutive_duty_days', 'rest_after_duty_run', 'minimum_cover',
         'maximum_participants', 'supervision_limit', 'spread_evenly',
-        'team_lead_requirement',
+        'team_lead_requirement', 'day_pairing_limit',
     )},
     **{kind: 'partitioned_subject_override' for kind in (
         'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
@@ -4540,7 +4639,7 @@ COMBINING_OPERATOR_BY_KIND: dict[PrimitiveKind, CombiningOperator] = {
     'absence_closure': 'nearest_scope_setting',
     **{kind: 'objective_pool' for kind in (
         'allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run',
-        'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
+        'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'weekday_rotation', 'slot_fairness',
         'balance_goal', 'staffing_combinations',
     )},
 }
@@ -4973,7 +5072,8 @@ PER_PERSON_FIELD = {'block_quota': 'amount', 'max_hours': 'hours', 'max_duties':
                     'max_consecutive_weekends': 'maximum', 'allocation_preference': 'priority', 'min_rest': 'hours',
                     'max_consecutive_duty_days': 'maximum', 'rest_after_duty_run': 'hours',
                     'minimum_cover': 'minimum', 'maximum_participants': 'maximum', 'supervision_limit': 'maximum',
-                    'spread_evenly': 'maximum_gap', 'supervision_continuity': 'minimum_pairings'}
+                    'spread_evenly': 'maximum_gap', 'supervision_continuity': 'minimum_pairings',
+                    'day_pairing_limit': 'maximum'}
 # Numbers a line may set instead (a rule chooses one with `line_number`): an allocation order ranks sessions, so its
 # lines set the session priority. The first is the usual one.
 LINE_NUMBER_FIELDS = {kind: [field] for kind, field in PER_PERSON_FIELD.items()} | {'allocation_preference': ['priority', 'session_priority']}
@@ -4988,7 +5088,7 @@ def line_field(definition):
 # Rules checked person by person, so a line can narrow them to one person (with their own number when the rule has one).
 PER_PERSON_KINDS = frozenset({'block_quota', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
                               'allocation_preference', 'restriction', 'allocation_overtime', 'forbidden_transition', 'min_rest',
-                              'supervision_continuity'})
+                              'supervision_continuity', 'day_pairing_limit'})
 # Rules whose lines may also pick a programme, ranks or sessions (clinics, duty types, days, hours) instead of a person:
 # a rule for its lines only, each line one narrower copy of the rule. On staffing levels a line's person or ranks are
 # who counts (a placement: this fellow attends this clinic); on supervision limits, the supervisors it limits.
@@ -4999,7 +5099,8 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],  # noqa: E501
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode', 'supervisor_conditions', 'tie_breaker'],  # noqa: E501
-                 'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions'],
+                 'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions',
+                                            'fallback_period_days', 'fallback_minimum_pairings', 'primary_miss_percent'],
                  'block_quota': ['maximum_amount', 'target_amount']}
 # Kinds whose every line may set its own settings (a quota line's own at-most and target), not only a rule for its lines.
 ANY_LINE_SETTINGS = frozenset({'block_quota'})
@@ -5706,6 +5807,8 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
+        if isinstance(self.rule, SupervisionContinuity) and self.rule.fallback_period_days and self.severity != 'advisory':
+            raise ValueError('A fallback window steps up a preference; a mandatory rule has one window')
         if isinstance(self.rule, StaffingCombinations) and (
                 self.severity != 'advisory' or self.exception_allowed
                 or not (context.get('resolved_catalogue_line') or context.get('historical'))):
@@ -5899,7 +6002,8 @@ def validate_blueprint_definition(rule_kind: str, definition_json: dict) -> dict
         value = getattr(rule, field, None)
         if value:
             raise ValueError(f'Organisation policy blueprints cannot bind department-local rule field {field!r}')
-    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within', 'from_where', 'to_where'):
+    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within', 'from_where', 'to_where',
+                 'adjust_when', 'first_where', 'second_where'):
         _check_blueprint_conditions(getattr(rule, attr, None), attr)
     for attr in ('selection_order', 'groups', 'priority_groups', 'tiers'):
         for item in getattr(rule, attr, None) or ():
@@ -15168,6 +15272,9 @@ RULE_KINDS = (
     ('shift_succession', 'Shift order', 'Prefer forward rotation, avoid quick changes, rest after a run of evenings.', 'No morning within 2 days of an evening'),
     ('together_apart', 'Together or apart', 'Prefer named people on the same days, or on different days.', 'Keep two new residents apart'),
     ('duty_alternation', 'Duty alternation', 'Prefer people to take turns at matching duties, by whole day or by session.', 'Two consultants alternate clinic days'),
+    ('weekday_rotation', 'Weekday rotation', 'Prefer a different weekday for matching duties in consecutive weeks.', 'Not the same evening two weeks running'),
+    ('slot_fairness', 'Slot fairness', 'Prefer to share one recurring half-day or time slot evenly.', 'Take turns at the short afternoon session'),
+    ('day_pairing_limit', 'Same-day pairs', 'Limit how often one person works two chosen duties on the same day.', 'At most 1 whole-day pair in 2 weeks'),
 )
 RULE_HELP = {
     'handover_overlap': 'One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.',
@@ -15198,6 +15305,9 @@ RULE_HELP = {
     'shift_succession': 'A preference about which duty follows which: forward rotation, a gap after some duties, or rest after a run of evenings or nights.',
     'together_apart': 'A preference that named people work on the same days, or on different days. Only planners see it.',
     'duty_alternation': 'A preference that matching people take turns, by whole day or by session, within the tolerance you set. Auto-schedule follows it when it can; it never blocks a rota.',
+    'weekday_rotation': 'A preference that a person’s matching duties do not fall on the same weekday two weeks in a row.',
+    'slot_fairness': 'A preference that the people of a line take its slot in turn: not two weeks in a row, and about equally often.',
+    'day_pairing_limit': 'Counts the days on which a person works both chosen duties, over every run of the chosen number of weeks.',
 }
 RULE_NUMBER_FIELD = {
     kind: (PER_PERSON_FIELD[kind], label) for kind, label in {
@@ -15206,7 +15316,7 @@ RULE_NUMBER_FIELD = {
         'max_consecutive_duty_days': 'Days in a row', 'rest_after_duty_run': 'Rest hours',
         'allocation_preference': 'Priority', 'min_rest': 'Rest hours', 'minimum_cover': 'Minimum people',
         'maximum_participants': 'Maximum people', 'supervision_limit': 'Trainees', 'spread_evenly': 'Maximum gap',
-        'supervision_continuity': 'Minimum pairings',
+        'supervision_continuity': 'Minimum pairings', 'day_pairing_limit': 'Same-day pairs',
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
@@ -15214,13 +15324,14 @@ RULE_TOPICS = (
                                            'supervision_limit', 'spread_evenly', 'supervision_continuity', 'absence_closure', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
-                                    'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
+                                    'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer',
+                                    'day_pairing_limit'),
      'icon': 'clock', 'hint': 'Ceilings that keep workload safe.', 'hue': 'indigo'},
     {'name': 'Targets & commitments', 'kinds': ('block_quota', 'balance_goal'),
      'icon': 'chart', 'hint': 'What people should reach over a period.', 'hue': 'amber'},
     {'name': 'Restrictions & protected time', 'kinds': ('restriction',),
      'icon': 'lock', 'hint': 'Times people are kept off duty.', 'hue': 'sky'},
-    {'name': 'Preferences & fairness', 'kinds': ('allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation'),
+    {'name': 'Preferences & fairness', 'kinds': ('allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'weekday_rotation', 'slot_fairness'),
      'icon': 'layers', 'hint': 'Advice for auto-schedule; never blocks a rota.', 'hue': 'violet'},
 )
 # An issue popover (the shared issue marker, D78) lists at most this many issues, then "Show all M in Fix list".

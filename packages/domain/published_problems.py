@@ -39,7 +39,8 @@ BETWEEN = {'MIN_REST': ('previous_shift_id', 'next_shift_id'), 'TRAVEL_BUFFER': 
            'EXTERNAL_LOCATION_UNKNOWN': ('previous_shift_id', 'next_shift_id'), 'FORBIDDEN_TRANSITION': ('from_shift_id', 'to_shift_id')}
 # A count over a window, and a count over a run, of one person's duties.
 WINDOWS = frozenset({'MAX_HOURS', 'MAX_DUTIES'})
-RUNS = {'CONSECUTIVE_DAYS': 'days', 'CONSECUTIVE_WEEKENDS': 'weekends', 'CONSECUTIVE_DUTY_DAYS': 'actual_days'}
+RUNS = {'CONSECUTIVE_DAYS': 'days', 'CONSECUTIVE_WEEKENDS': 'weekends', 'CONSECUTIVE_DUTY_DAYS': 'actual_days',
+        'DAY_PAIRING_LIMIT': 'pairs'}
 AFTER_RUN = 'REST_AFTER_DUTY_RUN'
 COUNTS = WINDOWS | RUNS.keys() | {AFTER_RUN}
 # What a person's own duties and nothing else decide: which role they have there, and who supervises them, is no part of it.

@@ -419,7 +419,8 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                 items[key][1:3] = [cost, f"{f['message']} · {when(shifts[f['shift_id']])}"]
             continue
         breaches[key] += 1
-        items[key][1] = 1.0  # a broken rule instance is fully violated (worst plausible value 1)
+        # A broken rule instance is fully violated (worst plausible value 1); a stepped rule names the share it has reached.
+        items[key][1] = max(items[key][1], (f['detail'] or {}).get('penalty_percent', 100) / 100)
     for key, n in breaches.items():
         if n > 1:
             items[key][2] += f' ({n}×)'

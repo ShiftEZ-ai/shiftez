@@ -2098,7 +2098,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
         kind, payload, changes = _commands(item, value)
         cls = _source_model(kind, payload, changes)
         source_id = _target_id(kind or "", payload, item.get("target_id"))
-        current = _source_record(_target(db, actor, cls, source_id, kind, payload,
+        current = _source_record(_target(db, actor, cls, source_id,
             include_withdrawn=bool(current.get('withdrawn'))), actor, db, kind)
     if workspace_source:
         before = own_before

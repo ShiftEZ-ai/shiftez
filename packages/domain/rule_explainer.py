@@ -36,6 +36,7 @@ _KIND_LABELS = {
     'max_duties': ('duties', 'maximum'), 'max_hours': ('hours', 'maximum'),
     'max_consecutive_days': ('days in a row', 'maximum'),
     'max_consecutive_weekends': ('weekends in a row', 'maximum'),
+    'day_pairing_limit': ('days with both duties', 'maximum'),
     'min_rest': ('hours of rest between duties', 'minimum'),
     'travel_buffer': ('minutes between duties', 'minimum'),
     'minimum_cover': ('people', 'minimum'), 'maximum_participants': ('people', 'maximum'),

@@ -80,7 +80,7 @@ FULL_CAPTURE_V2_CONFIGURED = {
 FULL_CAPTURE_V2_STORED = {
     **FULL_CAPTURE_V2_CONFIGURED, "organisation": dict, "department_ids": list, "people": dict,
     **dict.fromkeys(("closures", "eligibilities", "grants", "memberships", "mentorships", "programme_memberships",
-                     "rotations", "scheduling_facts", "type_lead_ownership"), list),
+                     "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Families the registry gained after the format was fixed: a new capture must hold them, an older one may not.
 FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list}
@@ -2002,7 +2002,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
 
     Skips organisation-wide live tables (`people`, `memberships`, `eligibilities`, `grants`,
     `programme_memberships`, `mentorships`, `rotations`, `closures`, `type_lead_ownership`,
-    and `people` tag members) that `_drift_group` discards.
+    `rotation_type_service_grants`, and `people` tag members) that `_drift_group` discards.
     """
     from .serialization import records_many
     from .services.date_sets import data as date_set_data

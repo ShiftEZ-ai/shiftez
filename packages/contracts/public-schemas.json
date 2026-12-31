@@ -4275,6 +4275,15 @@
             "default": true,
             "title": "Block When Mandatory Cover Affected",
             "type": "boolean"
+          },
+          "mandatory_cover_block_scope": {
+            "default": "external_only",
+            "enum": [
+              "external_only",
+              "all_mandatory"
+            ],
+            "title": "Mandatory Cover Block Scope",
+            "type": "string"
           }
         },
         "required": [
@@ -21857,6 +21866,15 @@
             "default": true,
             "title": "Block When Mandatory Cover Affected",
             "type": "boolean"
+          },
+          "mandatory_cover_block_scope": {
+            "default": "external_only",
+            "enum": [
+              "external_only",
+              "all_mandatory"
+            ],
+            "title": "Mandatory Cover Block Scope",
+            "type": "string"
           }
         },
         "required": [
@@ -31170,6 +31188,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -32865,6 +32894,76 @@
           "selected"
         ],
         "title": "LeadTierSummary",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -58589,6 +58688,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -58657,6 +58757,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -60324,6 +60425,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -60793,6 +60895,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -63358,6 +63461,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -63426,6 +63530,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -64130,6 +64235,7 @@
             "rotations",
             "recurring_series",
             "rotation_templates",
+            "rotation_type_service_grants",
             "eligibilities",
             "grants",
             "memberships",
@@ -65310,6 +65416,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -65378,6 +65485,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -66899,6 +67007,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -66967,6 +67076,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -68318,6 +68428,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -68386,6 +68497,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -69804,6 +69916,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -69872,6 +69985,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -82176,6 +82290,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -84574,6 +84689,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -93088,6 +93204,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -93523,6 +93650,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -94760,6 +94957,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -95195,6 +95403,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -96873,6 +97151,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -97308,6 +97597,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -98230,6 +98589,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -98665,6 +99035,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -133617,6 +134057,59 @@
       "ends_on"
     ],
     "title": "CohortInput",
+    "type": "object"
+  },
+  "RotationTypeServiceGrantInput": {
+    "additionalProperties": false,
+    "properties": {
+      "rotation_type_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Rotation Type Id",
+        "type": "string"
+      },
+      "programme_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Programme Id"
+      },
+      "service_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Service Id",
+        "type": "string"
+      },
+      "duty_type_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 64,
+        "title": "Duty Type Ids",
+        "type": "array"
+      },
+      "duty_mode": {
+        "default": "any",
+        "enum": [
+          "any",
+          "regular",
+          "overtime"
+        ],
+        "title": "Duty Mode",
+        "type": "string"
+      }
+    },
+    "required": [
+      "rotation_type_id",
+      "service_id"
+    ],
+    "title": "RotationTypeServiceGrantInput",
     "type": "object"
   },
   "AvailabilityPatternInput": {

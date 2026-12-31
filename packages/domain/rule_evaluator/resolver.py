@@ -1,14 +1,9 @@
 """Canonical population, tags, tiers, and effective-date resolution."""
 from __future__ import annotations
-
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping
-
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
-
 from .models import RuleEvaluationSnapshot, StaffingFunnelResult, thaw
-
-
 def _as_date(value: Any) -> date | None:
     if value is None:
         return None
@@ -17,8 +12,6 @@ def _as_date(value: Any) -> date | None:
     if isinstance(value, date):
         return value
     return date.fromisoformat(str(value)[:10])
-
-
 def effective_day_for_ui(query_day: Any, line_starts_on: Any = None) -> date:
     """UI reach is evaluated from the later of the query and line start dates."""
     query = _as_date(query_day)
@@ -26,8 +19,6 @@ def effective_day_for_ui(query_day: Any, line_starts_on: Any = None) -> date:
     if query is None and start is None:
         raise ValueError("query_day or line_starts_on is required")
     return max(item for item in (query, start) if item is not None)
-
-
 def _rule_parts(rule: Any) -> tuple[dict[str, Any], dict[str, Any], str | None, str | None]:
     if rule is None:
         return {}, {}, None, None
@@ -38,15 +29,11 @@ def _rule_parts(rule: Any) -> tuple[dict[str, Any], dict[str, Any], str | None, 
     kind = body.get("kind") or policy.get("kind")
     starts = policy.get("starts_on") or body.get("starts_on")
     return dict(body), dict(scope), kind, starts
-
-
 def _people(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     raw = data.get("people") or {}
     if isinstance(raw, Mapping):
         return {str(pid): dict(row or {}) for pid, row in raw.items()}
     return {str(row.get("id") or row.get("person_id")): dict(row) for row in raw if row.get("id") or row.get("person_id")}
-
-
 def _tags(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, set[str]]]:
     raw = data.get("tags") or {}
     rows = raw.values() if isinstance(raw, Mapping) else raw
@@ -65,8 +52,6 @@ def _tags(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, set[str]]]
         people = found.get("people") if isinstance(found, Mapping) else found
         members[tag_id] = {str(pid) for pid in people or ()}
     return ids, members
-
-
 def canonical_person_tags(data: Mapping[str, Any], person_id: str) -> frozenset[str]:
     """Resolve UUID and hydrated display-name tag representations to tag IDs."""
     people = _people(data)
@@ -80,8 +65,6 @@ def canonical_person_tags(data: Mapping[str, Any], person_id: str) -> frozenset[
         if value is not None and str(value) in tag_ids:
             result.add(tag_ids[str(value)])
     return frozenset(result)
-
-
 def _membership_categories(data: Mapping[str, Any], pid: str, day: date | None) -> set[str]:
     result = set()
     people = _people(data).get(pid, {})
@@ -97,8 +80,6 @@ def _membership_categories(data: Mapping[str, Any], pid: str, day: date | None) 
         if row.get("category_id"):
             result.add(str(row["category_id"]))
     return result
-
-
 def _condition_match(data: Mapping[str, Any], pid: str, node: Any, day: date | None) -> bool:
     if not node:
         return True
@@ -135,8 +116,6 @@ def _condition_match(data: Mapping[str, Any], pid: str, node: Any, day: date | N
     if op == "all":
         return wanted <= actual
     return bool(actual.intersection(wanted))
-
-
 def _scope_matches(data: Mapping[str, Any], pid: str, scope: Mapping[str, Any], day: date | None) -> bool:
     direct = {"person_id": "person_ids", "category_id": "category_ids"}
     for key, many in direct.items():
@@ -150,8 +129,6 @@ def _scope_matches(data: Mapping[str, Any], pid: str, scope: Mapping[str, Any], 
         return False
     conditions = scope.get("conditions")
     return _condition_match(data, pid, conditions, day)
-
-
 def resolve_population(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, day: Any = None) -> frozenset[str]:
     data = snapshot.domain_data()
     _, scope, _, _ = _rule_parts(rule)
@@ -165,8 +142,6 @@ def resolve_population(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, da
         if _scope_matches(data, pid, scope, chosen_day):
             result.add(pid)
     return frozenset(result)
-
-
 def resolve_priority_tiers(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, candidates: Iterable[str] = ()) -> tuple[frozenset[str], ...]:
     data = snapshot.domain_data()
     body, _, _, _ = _rule_parts(rule)
@@ -186,15 +161,11 @@ def resolve_priority_tiers(snapshot: RuleEvaluationSnapshot, rule: Any = None, *
         tiers.append(frozenset(group))
         remaining -= group
     return tuple(tiers)
-
-
 def rule_effective_severity(rule: Any) -> str | None:
     body, _, kind, _ = _rule_parts(rule)
     severity = (rule.get("definition") or {}).get("severity") if isinstance(rule, Mapping) else None
     severity = severity or body.get("severity")
     return "mandatory" if kind in ALWAYS_MANDATORY_KINDS else severity
-
-
 def window_bounds(snapshot: RuleEvaluationSnapshot, *, day: Any = None, exact: bool = False) -> tuple[datetime, datetime]:
     raw = thaw(snapshot.target_window)
     if isinstance(raw, Mapping):
@@ -211,7 +182,5 @@ def window_bounds(snapshot: RuleEvaluationSnapshot, *, day: Any = None, exact: b
         raise ValueError("target_window must contain a start date")
     end_day = end_day or start_day + timedelta(days=1)
     return datetime.combine(start_day, datetime.min.time()), datetime.combine(end_day, datetime.min.time())
-
-
 __all__ = ["canonical_person_tags", "effective_day_for_ui", "resolve_population", "resolve_priority_tiers",
            "rule_effective_severity", "window_bounds"]

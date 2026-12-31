@@ -1,24 +1,18 @@
 """Consumer adapters backed by the shared evaluator boundary."""
 from __future__ import annotations
-
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping
-
 from .models import (ProposalImpactResult, RuleEvaluationSnapshot, RuleReachResult,
                      ScheduleRulesResult, StaffingFunnelResult, thaw)
 from .resolver import (effective_day_for_ui, resolve_population, resolve_priority_tiers,
                        rule_effective_severity, window_bounds)
-
-
 def _parts(rule: Any) -> tuple[dict[str, Any], dict[str, Any], str | None, str | None]:
     policy = rule if isinstance(rule, Mapping) else {}
     definition = policy.get("definition") if isinstance(policy.get("definition"), Mapping) else policy
     body = definition.get("rule") if isinstance(definition.get("rule"), Mapping) else definition
     scope = definition.get("scope") if isinstance(definition.get("scope"), Mapping) else body.get("scope") or {}
     return dict(body), dict(scope), body.get("kind") or policy.get("kind"), policy.get("starts_on") or body.get("starts_on")
-
-
 def _day(value: Any) -> date | None:
     if value is None:
         return None
@@ -27,13 +21,9 @@ def _day(value: Any) -> date | None:
     if isinstance(value, date):
         return value
     return date.fromisoformat(str(value)[:10])
-
-
 def _line_start(rule: Any, line: Mapping[str, Any] | None) -> Any:
     _, _, _, starts = _parts(rule)
     return (line or {}).get("starts_on") or starts
-
-
 def evaluate_rule_reach(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, query_day: Any = None,
                         line: Mapping[str, Any] | None = None) -> RuleReachResult:
     """Evaluate UI reach once and expose identical entry and inspector reach."""
@@ -45,8 +35,6 @@ def evaluate_rule_reach(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, q
     severity = rule_effective_severity(rule)
     return RuleReachResult(frozenset(matched), len(matched), len(matched), effective_day, tiers,
                            snapshot.input_fingerprint or "", severity)
-
-
 def _active_people(data: Mapping[str, Any], day: date | None) -> set[str]:
     rows = data.get("people") or {}
     rows = rows.items() if isinstance(rows, Mapping) else ((row.get("id"), row) for row in rows)
@@ -60,8 +48,6 @@ def _active_people(data: Mapping[str, Any], day: date | None) -> set[str]:
             continue
         result.add(str(pid))
     return result
-
-
 def _category_people(data: Mapping[str, Any], people: set[str], scope: Mapping[str, Any], day: date | None) -> set[str]:
     wanted = scope.get("category_ids") or ((scope.get("category_id"),) if scope.get("category_id") else ())
     if not wanted:
@@ -86,15 +72,11 @@ def _category_people(data: Mapping[str, Any], people: set[str], scope: Mapping[s
         if actual.intersection(wanted):
             result.add(pid)
     return result
-
-
 def _scope_service_ids(scope: Mapping[str, Any], shift: Mapping[str, Any] | None) -> set[str]:
     selected = scope.get("service_ids") or ((scope.get("service_id"),) if scope.get("service_id") else ())
     if shift and shift.get("service_ids"):
         selected = tuple(selected or shift["service_ids"])
     return {str(value) for value in selected if value is not None}
-
-
 def _eligible_services(data: Mapping[str, Any], people: set[str], service_ids: set[str], start: datetime, end: datetime) -> set[str]:
     if not service_ids:
         return set(people)
@@ -108,8 +90,6 @@ def _eligible_services(data: Mapping[str, Any], people: set[str], service_ids: s
             continue
         result.add(pid)
     return result
-
-
 def _duty_type_people(data: Mapping[str, Any], people: set[str], scope: Mapping[str, Any], shift: Mapping[str, Any] | None,
                       day: date | None) -> set[str]:
     wanted = scope.get("assignment_type_ids") or ((scope.get("assignment_type_id"),) if scope.get("assignment_type_id") else ())
@@ -127,8 +107,6 @@ def _duty_type_people(data: Mapping[str, Any], people: set[str], scope: Mapping[
     if not allowed_categories:
         return set(people)
     return _category_people(data, people, {"category_ids": allowed_categories}, day)
-
-
 def _available_people(data: Mapping[str, Any], people: set[str], start: datetime, end: datetime,
                       available_ids: Iterable[str] | None) -> set[str]:
     result = set(people) if available_ids is None else people.intersection({str(value) for value in available_ids})
@@ -142,8 +120,6 @@ def _available_people(data: Mapping[str, Any], people: set[str], start: datetime
         if raw_start and raw_end and str(raw_start) < end.isoformat() and str(raw_end) > start.isoformat():
             result.remove(pid)
     return result
-
-
 def _minimum(rule: Any) -> int:
     body, _, _, _ = _parts(rule)
     if body.get("minimum") is not None:
@@ -153,8 +129,6 @@ def _minimum(rule: Any) -> int:
             if isinstance(number, Mapping) and number.get("value") is not None:
                 return int(number["value"])
     return 0
-
-
 def evaluate_staffing_pool(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, candidates: Iterable[str] | None = None,
                            shift: Mapping[str, Any] | None = None, available_ids: Iterable[str] | None = None,
                            exact: bool = True) -> StaffingFunnelResult:
@@ -183,8 +157,6 @@ def evaluate_staffing_pool(snapshot: RuleEvaluationSnapshot, rule: Any = None, *
         matched_person_ids=frozenset(initial), eligible_person_ids=frozenset(available), priority_tiers=tiers,
         input_fingerprint=snapshot.input_fingerprint or "", shortfall=max(0, minimum - len(available)),
         mandatory_severity=rule_effective_severity(rule), _stage_sets=stages, **counts)
-
-
 def evaluate_proposal_impact(snapshot: RuleEvaluationSnapshot, proposed_rule: Any, *, baseline_rule: Any = None,
                              query_day: Any = None) -> ProposalImpactResult:
     baseline = evaluate_rule_reach(snapshot, baseline_rule, query_day=query_day)
@@ -192,8 +164,6 @@ def evaluate_proposal_impact(snapshot: RuleEvaluationSnapshot, proposed_rule: An
     return ProposalImpactResult(baseline, proposed,
                                 proposed.matched_person_ids - baseline.matched_person_ids,
                                 baseline.matched_person_ids - proposed.matched_person_ids)
-
-
 def evaluate_schedule_rules(snapshot: RuleEvaluationSnapshot, *, data: Mapping[str, Any] | None = None,
                             **options: Any) -> ScheduleRulesResult:
     """Adapt the existing validator while retaining reusable evidence and mandatory severity."""
@@ -207,6 +177,4 @@ def evaluate_schedule_rules(snapshot: RuleEvaluationSnapshot, *, data: Mapping[s
     mandatory = frozenset(kind for rule in (snapshot.rule_set if isinstance(snapshot.rule_set, (list, tuple)) else (snapshot.rule_set,))
                           if (kind := _parts(rule)[2]) and rule_effective_severity(rule) == "mandatory")
     return ScheduleRulesResult(findings, evidence, mandatory, snapshot.input_fingerprint or "", raw)
-
-
 __all__ = ["evaluate_proposal_impact", "evaluate_rule_reach", "evaluate_schedule_rules", "evaluate_staffing_pool"]

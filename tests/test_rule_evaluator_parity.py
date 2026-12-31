@@ -1,7 +1,6 @@
 """Pure contract parity tests for Wave C1-A's shared evaluator boundary."""
 from copy import deepcopy
 from datetime import date
-
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 from packages.domain.rule_evaluator import (
     RuleEvaluationSnapshot,
@@ -11,8 +10,6 @@ from packages.domain.rule_evaluator import (
     evaluate_schedule_rules,
     evaluate_staffing_pool,
 )
-
-
 def _snapshot():
     people_period = {
         "organisation": {"timezone": "UTC"},
@@ -37,8 +34,6 @@ def _snapshot():
     return RuleEvaluationSnapshot.from_inputs(
         people_period, {}, {"kind": "team_leads"}, (date(2027, 1, 1), date(2027, 1, 2))
     )
-
-
 def _lead_rule(minimum=2):
     return {
         "kind": "team_leads",
@@ -49,8 +44,6 @@ def _lead_rule(minimum=2):
             {"conditions": [{"field": "tags", "values": ["tag-backup"]}]},
         ],
     }
-
-
 def test_snapshot_is_immutable_and_fingerprint_is_stable_and_sensitive():
     snapshot = _snapshot()
     before = deepcopy(snapshot.domain_data())
@@ -61,8 +54,6 @@ def test_snapshot_is_immutable_and_fingerprint_is_stable_and_sensitive():
     assert snapshot.domain_data() == before
     assert snapshot.input_fingerprint == same.input_fingerprint
     assert snapshot.input_fingerprint != changed.input_fingerprint
-
-
 def test_priority_tiers_are_disjoint_and_all_consumers_share_reach():
     snapshot = _snapshot()
     rule = _lead_rule()
@@ -82,16 +73,12 @@ def test_priority_tiers_are_disjoint_and_all_consumers_share_reach():
     assert impact.added_person_ids == frozenset()
     assert impact.removed_person_ids == frozenset()
     assert evaluate_schedule_rules(snapshot).input_fingerprint == snapshot.input_fingerprint
-
-
 def test_future_line_uses_later_query_date_for_entry_and_check_reach():
     snapshot = _snapshot()
     reach = evaluate_rule_reach(snapshot, {**_lead_rule(), "starts_on": "2027-01-10"}, query_day=date(2027, 1, 1))
     assert reach.effective_day == date(2027, 1, 10)
     assert reach.entry_reach == reach.check_reach
     assert effective_day_for_ui(date(2027, 1, 1), date(2027, 1, 10)) == date(2027, 1, 10)
-
-
 def test_mandatory_safety_kind_cannot_be_downgraded():
     kind = next(iter(ALWAYS_MANDATORY_KINDS))
     snapshot = _snapshot()

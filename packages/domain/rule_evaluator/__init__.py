@@ -4,7 +4,6 @@ from .models import (EVALUATOR_CONTRACT_VERSION, ProposalImpactResult, RuleEvalu
                      RuleReachResult, ScheduleRulesResult, StaffingFunnelResult, input_fingerprint)
 from .resolver import (canonical_person_tags, effective_day_for_ui, resolve_population,
                        resolve_priority_tiers, rule_effective_severity)
-
 __all__ = [
     "EVALUATOR_CONTRACT_VERSION", "ProposalImpactResult", "RuleEvaluationSnapshot", "RuleReachResult",
     "ScheduleRulesResult", "StaffingFunnelResult", "canonical_person_tags", "effective_day_for_ui",

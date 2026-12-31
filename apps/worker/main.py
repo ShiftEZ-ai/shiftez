@@ -4823,6 +4823,9 @@ def main():
                     if recover_owned:
                         worked = process_one(engine, solver_workers=solver_workers, settings=settings,
                                              recover_owned=True, recovered=recovered, stop=stop)
+                        # Keep bulk work out of the startup recovery pass. The next successful pass
+                        # may claim ordinary jobs alongside the bulk lane.
+                        recover_owned = False
                     else:
                         worked = process_one(engine, solver_workers=solver_workers, settings=settings,
                                              recover_owned=False, recovered=recovered, stop=stop)

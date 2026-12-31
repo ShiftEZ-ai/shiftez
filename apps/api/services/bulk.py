@@ -3222,16 +3222,16 @@ def apply(db, actor, command, settings):
     fingerprint = command.expected_fingerprint or command.payload.get("fingerprint")
     # The command transaction holds the writer lock across the leave import check and all resulting writes.
     value, items, token = prepare(db, actor, payload, settings, fingerprint=fingerprint)
-    require((token is None and value.get('leave_import_retractions') is None) or bool(fingerprint),
-            "PREVIEW_REQUIRED", "Preview the selection before applying it", 428)
-    if fingerprint:
-        require(fingerprint == _fingerprint(db, actor, value, items, token), "STALE_PREVIEW",
-                "The selected records or inputs changed; preview this change again", 409)
     undo_source = _authorize_undo(db, actor, value)
     source_stage = db.get(m.BulkStaged, value["staged_id"]) if value.get("staged_id") else None
     stage_owner = source_stage.owner_id if source_stage else None
     stage_review_role = source_stage.review_role if source_stage and source_stage.status == "waiting" else None
     loaded = _preload(db, actor, items, value)
+    require((token is None and value.get('leave_import_retractions') is None) or bool(fingerprint),
+            "PREVIEW_REQUIRED", "Preview the selection before applying it", 428)
+    if fingerprint:
+        require(fingerprint == _fingerprint(db, actor, value, items, token), "STALE_PREVIEW",
+                "The selected records or inputs changed; preview this change again", 409)
     only = set(value["only"]) if value.get("only") is not None else None
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
     from . import bulk_jobs

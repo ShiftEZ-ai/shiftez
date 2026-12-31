@@ -14,6 +14,7 @@ from .test_api_write_and_command_sweep import WRITE_ROUTE_EXPECTATIONS
 UNEXERCISED_WRITE_ROUTES = {
     ('POST', '/api/commands'): 'One case per command kind in test_api_command_sweep_*.py',
     ('POST', '/api/support-access/leave'): 'It takes a support session, which no role signs in to: tests/test_support_access.py',
+    ('POST', '/api/bulk/jobs/{job_id}/cancel'): 'It requires a durable bulk job created by the async command path; tests/test_bulk_jobs.py covers cancellation with a real queued job.',
 }
 # What each route answers where that is not the usual refusal (see Expected).
 NEIGHBOURS = ('organisation', 'sibling')

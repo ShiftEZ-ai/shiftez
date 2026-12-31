@@ -14,6 +14,8 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 
 
 TERMINAL = frozenset({'completed', 'partial', 'failed', 'cancelled'})
+BULK_JOB_ROLES = ('staff', 'coordinator', 'approver', 'credentialer', 'auditor', 'programme_lead', 'operator', 'admin',
+                  'installation_admin')
 
 
 def _job_dict(job: m.BulkJob) -> dict:
@@ -121,6 +123,9 @@ def cancel(db, actor, job_id):
     if job.status not in TERMINAL and not job.cancel_requested:
         job.cancel_requested = True
         job.revision += 1
+        if hasattr(db, 'add') and hasattr(db, 'info'):
+            record_event(db, actor, 'bulk.job.cancel_requested', reason='Asynchronous bulk job cancellation requested',
+                         target_id=job.id, detail={'bulk_job_id': job.id, 'status': job.status})
     return _job_dict(job)
 
 

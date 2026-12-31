@@ -50,6 +50,7 @@ _COMMON_WRITER = (
            "/api/platform/organisations/{organisation_id}/support/{grant_id}/end",
            "/api/platform/organisations/{organisation_id}/support/{grant_id}/open",
            "/api/support-access/leave", "/api/support-access/{grant_id}/{decision}",
+           "/api/bulk/jobs/{job_id}/cancel",
            "/api/agent-consents/{consent_id}", "/oauth/token",
            "/api/bulk/staged/{staged_id}/reopen"),
     *_keys("PUT", "/api/admin/auth-config", "/api/organisation/feature-flags/{flag_key}",

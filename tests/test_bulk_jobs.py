@@ -1,5 +1,5 @@
 """Durable bulk-job invariants that do not require a browser or external worker process."""
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -155,7 +155,7 @@ class WorkerTransaction:
 def test_worker_commits_chunks_then_observes_cancellation(monkeypatch):
     current = job(status='queued', total_items=3, chunk_size=2, total_chunks=2, current_chunk=0,
                   processed_items=0,
-                  request_payload={'items': [{'id': 1}, {'id': 2}, {'id': 3}]}, expires_at=datetime.now(UTC) + timedelta(days=1),
+                  request_payload={'items': [{'id': 1}, {'id': 2}, {'id': 3}]}, expires_at=m.now() + timedelta(days=1),
                   heartbeat_at=None, worker_id=None, changed_items=0, unchanged_items=0, failed_items=0, revision=1)
     department = SimpleNamespace(id='department', organisation_id='organisation')
     identity = SimpleNamespace(id='identity', display_name='Synthetic worker', person_id=None)
@@ -186,7 +186,7 @@ def test_worker_commits_chunks_then_observes_cancellation(monkeypatch):
 
 def test_terminal_progress_can_report_cancellation_without_full_completion():
     projected = _job_dict(job(status='cancelled', processed_items=5, total_items=10,
-                              cancel_requested=True, completed_at=datetime.now(UTC)))
+                              cancel_requested=True, completed_at=m.now()))
     assert projected['status'] == 'cancelled'
     assert projected['percent'] == 50.0
     assert projected['cancel_requested'] is True

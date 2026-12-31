@@ -16,7 +16,7 @@ from .test_open_offer_continuation import change_published_by_a_person
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 
-def _count_sql(engine, fn):
+def _watch_and_count_sql(engine):
     total = [0]
 
     def listener(conn, cursor, stmt, params, ctx, executemany):
@@ -24,7 +24,7 @@ def _count_sql(engine, fn):
 
     event.listen(engine, "before_cursor_execute", listener)
     try:
-        result = fn()
+        result = worker.watch_agreed_swaps(engine)
     finally:
         event.remove(engine, "before_cursor_execute", listener)
     return result, total[0]
@@ -96,7 +96,7 @@ def test_watch_agreed_swaps_idle_sql_count_is_constant(tmp_path, database_templa
             worker._agreed_swaps_watched.pop(h.app.state.engine, None)
             assert worker.watch_agreed_swaps(h.app.state.engine) == 0
             worker._agreed_swaps_watched.pop(h.app.state.engine, None)
-            changed, sql = _count_sql(h.app.state.engine, lambda: worker.watch_agreed_swaps(h.app.state.engine))
+            changed, sql = _watch_and_count_sql(h.app.state.engine)
             assert changed == 0
             counts[n] = sql
         finally:

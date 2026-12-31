@@ -4,8 +4,6 @@ import hmac
 import secrets
 from datetime import timedelta
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.twofactor.totp import TOTP
 from sqlalchemy import select, update
 
 from apps.api import models as m
@@ -36,7 +34,10 @@ def _audit(db, department_id, identity_id, action, factor, method):
 
 def _totp(secret, counter):
     # Authenticator apps default to six digits, SHA-1 HMAC and a 30-second period (RFC 6238).
-    return TOTP(base64.b32decode(secret), 6, hashes.SHA1(), STEP).generate(counter * STEP).decode()
+    mac = hmac.digest(base64.b32decode(secret), counter.to_bytes(8, "big"), "sha1")
+    offset = mac[-1] & 15
+    value = int.from_bytes(mac[offset:offset + 4], "big") & 0x7fffffff
+    return f"{value % 1_000_000:06d}"
 
 
 def _counter(secret, code, previous=-1):

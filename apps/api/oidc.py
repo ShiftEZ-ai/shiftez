@@ -374,6 +374,8 @@ def exchange(settings, flow, code):
     selected = {username_claim, email_claim, getattr(settings, "oidc_groups_claim", "groups")}
     if getattr(settings, "oidc_allowed_domains", []):
         selected.add("email_verified")
+    # Profile claim mappings must never supply authentication evidence missing from the signed ID token.
+    selected.difference_update({"amr", "acr", "auth_time"})
     if selected - claims.keys() and config.get("userinfo_endpoint") and isinstance(tokens.get("access_token"), str):
         info = userinfo(settings, config["userinfo_endpoint"], tokens["access_token"], claims["sub"])
         email_missing = email_claim not in claims

@@ -182,6 +182,15 @@ class Harness:
         self.seed = copy.deepcopy(seed)
         self.clients = {}
 
+    def assure_session(self, token):
+        """Model a fresh IdP sign-in for a synthetic session used by a privileged success case."""
+        from apps.api.auth import digest
+        from apps.api.services.auth_assurance import PHISHING_RESISTANT
+        with transaction(self.app.state.engine, write=True) as db:
+            session = db.scalars(select(m.Session).where(m.Session.token_hash == digest(token))).one()
+            session.auth_assurance = PHISHING_RESISTANT
+            session.auth_assurance_at = m.now()
+
     def client(self, role):
         if role not in self.clients:
             if role in {INSTALLATION_ADMIN_ROLE, BILLING_ROLE} and role not in self.seed['identities']:
@@ -193,20 +202,8 @@ class Harness:
             response = client.post("/auth/login", json={"username": role, "password": TEST_PASSWORD})
             assert response.status_code == 200, response.text
             client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
-            # Privileged fixture identities model a verified phishing-resistant sign-in. Keep explicit tests that
-            # clear these fields as the missing/stale assurance regression cases.
-            from apps.api.auth import digest
-            from apps.api.services.auth_assurance import PHISHING_RESISTANT
-            with transaction(self.app.state.engine, write=True) as db:
-                session = db.scalar(select(m.Session).where(
-                    m.Session.token_hash == digest(client.cookies["rota_session"])))
-                privileged = db.scalar(select(m.RoleBinding.id).where(
-                    m.RoleBinding.identity_id == session.identity_id,
-                    m.RoleBinding.role.in_(("operator", INSTALLATION_ADMIN_ROLE)),
-                    m.RoleBinding.revoked.is_(False)))
-                if privileged:
-                    session.auth_assurance = PHISHING_RESISTANT
-                    session.auth_assurance_at = m.now()
+            if role in {"operator", "developer", INSTALLATION_ADMIN_ROLE}:
+                self.assure_session(client.cookies["rota_session"])
             self.clients[role] = client
         return self.clients[role]
 
@@ -1271,3 +1268,16 @@ def dropped_explanations():
 def isolated_runner_identity(monkeypatch):
     for key in RUNNER_IDENTITY_ENV:
         monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def isolate_email_delivery_accepted():
+    """Process-local accepted email markers must not leak across tests after simulated rollbacks or crashes."""
+    def _clear():
+        module = sys.modules.get("apps.worker.email_delivery")
+        if module is not None:
+            module._ACCEPTED.clear()
+
+    _clear()
+    yield
+    _clear()

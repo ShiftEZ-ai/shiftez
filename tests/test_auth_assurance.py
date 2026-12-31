@@ -68,3 +68,20 @@ def test_oidc_webauthn_claim_is_the_only_claim_that_establishes_assurance():
 def test_step_up_grace_window_is_bounded(seconds):
     with pytest.raises(RuntimeError, match="ROTA_PRIVILEGED_STEP_UP_GRACE_SECONDS"):
         Settings(environment="test", privileged_step_up_grace_seconds=seconds).check(require_authentication=False)
+
+
+@pytest.mark.parametrize("claims", [
+    {"amr": "webauthn"}, {"acr": ["fido2"]}, {"amr": ["webauthn", None]},
+    {"amr": ["webauthn"], "auth_time": True}, {"acr": "fido2", "auth_time": None},
+    {"amr": ["webauthn"], "auth_time": NOW.timestamp() + 31},
+])
+def test_invalid_authentication_evidence_is_not_assurance(claims):
+    assert claim_from_oidc_claims({"auth_time": NOW.timestamp(), **claims}, now=NOW) == (None, None)
+
+
+def test_configured_grace_is_inclusive_and_cannot_be_extended_by_session_refresh():
+    settings = Settings(environment="test", privileged_step_up_grace_seconds=45)
+    operator = actor(auth_assurance=PHISHING_RESISTANT, auth_assurance_at=NOW - timedelta(seconds=45))
+    require_recent_phishing_resistant_step_up(operator, settings, moment=NOW)
+    operator.auth_assurance_at -= timedelta(microseconds=1)
+    assert refused(operator, settings).code == STEP_UP_REQUIRED

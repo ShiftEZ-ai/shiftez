@@ -20,14 +20,6 @@ _WEBAUTHN_AMR = frozenset(("webauthn", "fido2", "fido"))
 _WEBAUTHN_ACR = frozenset(("webauthn", "fido2", "phishing_resistant", "phishing-resistant"))
 
 
-def _claim_values(value):
-    if isinstance(value, str):
-        return (value.casefold(),)
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(item.casefold() for item in value if isinstance(item, str))
-    return ()
-
-
 def claim_from_oidc_claims(
     claims: dict, *, now: datetime | None = None
 ) -> tuple[str | None, datetime | None]:
@@ -36,9 +28,10 @@ def claim_from_oidc_claims(
     The caller must invoke this only after ``oidc.exchange`` has verified the issuer, audience, nonce and signature.
     Invalid optional claims fail closed by returning no assurance.
     """
-    amr = _claim_values(claims.get("amr"))
-    acr = _claim_values(claims.get("acr"))
-    if not (set(amr) & _WEBAUTHN_AMR or set(acr) & _WEBAUTHN_ACR):
+    amr, acr = claims.get("amr"), claims.get("acr")
+    strong_method = (isinstance(amr, list) and all(isinstance(item, str) for item in amr)
+                     and any(item.casefold() in _WEBAUTHN_AMR for item in amr))
+    if not strong_method and not (isinstance(acr, str) and acr.casefold() in _WEBAUTHN_ACR):
         return None, None
     authenticated = claims.get("auth_time")
     if type(authenticated) not in (int, float):
@@ -56,25 +49,12 @@ def claim_from_oidc_claims(
 def require_recent_phishing_resistant_step_up(
     actor, settings, *, moment: datetime | None = None
 ) -> None:
-    """Guard a sensitive platform write with a recent phishing-resistant authentication claim.
-
-    The kill switch stops privileged writes while leaving reads available.  A missing or malformed deployment grace
-    value is rejected by ``Settings.check`` before the app starts.  This function still uses a bounded safe default
-    for lightweight callers that provide a settings-like object.
-    """
-    if getattr(settings, "privileged_writes_kill_switch", False):
-        require(False, s.PRIVILEGED_WRITES_DISABLED,
-                "Privileged platform changes are temporarily disabled", 503)
-    assurance = getattr(actor, "auth_assurance", None)
-    issued = getattr(actor, "auth_assurance_at", None)
+    """Check the original authentication time, even after department or session changes."""
+    require(not settings.privileged_writes_kill_switch, PRIVILEGED_WRITES_DISABLED,
+            "Privileged platform changes are temporarily disabled", 503)
     now = moment or m.now()
-    grace = getattr(settings, "privileged_step_up_grace_seconds", 300)
-    valid = (assurance == PHISHING_RESISTANT and issued is not None
-             and issued <= now + timedelta(seconds=30)
-             and now - issued <= timedelta(seconds=grace))
+    issued = actor.auth_assurance_at
+    valid = (actor.auth_assurance == PHISHING_RESISTANT and issued is not None
+             and -timedelta(seconds=30) <= now - issued <= timedelta(seconds=settings.privileged_step_up_grace_seconds))
     require(valid, STEP_UP_REQUIRED,
-            "A recent phishing-resistant MFA or WebAuthn sign-in is required for this change", 403)
-
-
-# Short alias for callers and tests that describe the policy rather than its implementation.
-require_privileged_step_up = require_recent_phishing_resistant_step_up
+            "Sign out and sign in again with phishing-resistant MFA or WebAuthn to make this change", 403)

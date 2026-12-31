@@ -77,6 +77,41 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_organisation_support_keeps_the_legacy_list_shape(harbour):
+    _, _, admin = harbour
+    assert admin.get(OURS).json() == {"grants": []}
+
+
+def test_platform_support_projection_redacts_requester_and_free_text(harbour):
+    h, organisation, _ = harbour
+    grant = ask(h, organisation)
+    shown = h.get("operator", f"{PATH}/{organisation}/support")["grants"][0]
+    assert shown["id"] == grant["id"] and shown["requested_by"] is None and shown["reason"] is None
+    assert shown["decided_by"] is None
+
+
+def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
+    h, organisation, _ = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Department(organisation_id=organisation, name=f"Synthetic department {number:03d}")
+                   for number in range(1, 52))
+
+    first = h.client("operator").get(f"{PATH}/{organisation}/support", params={"limit": 50})
+    assert first.status_code == 200, first.text
+    first_page = first.json()
+    assert first_page["departments_next_cursor"]
+    assert not any(row["name"] == "Synthetic department 051" for row in first_page["departments"])
+
+    second = h.client("operator").get(f"{PATH}/{organisation}/support", params={
+        "limit": 50, "department_cursor": first_page["departments_next_cursor"]})
+    assert second.status_code == 200, second.text
+    second_page = second.json()
+    target = next(row for row in second_page["departments"] if row["name"] == "Synthetic department 051")
+    requested = post(h, f"/{organisation}/support", {
+        "department_id": target["id"], "hours": 4, "reason": REASON})
+    assert requested["grants"][0]["department"] == "Synthetic department 051"
+
+
 def test_opening_support_requires_recent_step_up(harbour):
     h, organisation, admin = harbour
     grant = ask(h, organisation)
@@ -173,8 +208,12 @@ def test_another_operator_cannot_open_the_approval(harbour):
     identity(h, "second_operator", ["operator"])
     other = h.client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
-    # They may still end it.
-    assert other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
+    # A platform operator cannot end another operator's cross-organisation grant.
+    assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
+    ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
+    assert ended.status_code == 200, ended.text
+    shown = ended.json()["grants"][0]
+    assert all(shown[field] is None for field in ("requested_by", "reason", "decided_by"))
 
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):
@@ -312,3 +351,17 @@ def test_department_audience_distinguishes_support_session_state():
     regular = SimpleNamespace(**common, support_grant_id=None)
     support = SimpleNamespace(**common, support_grant_id="grant-1")
     assert department_audience(None, regular) != department_audience(None, support)
+
+
+def test_freezing_privileged_writes_cannot_prevent_immediate_support_revocation(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", True)
+    client = h.client("operator")
+    path = f"{PATH}/{organisation}/support/{grant['id']}"
+    assert code(client.post(path + "/open"), 503) == "PRIVILEGED_WRITES_DISABLED"
+    stale = client.post(path + "/end", json={"reason": REASON}, headers={"x-session-id": "replaced"})
+    assert code(stale, 401) == "SESSION_EXPIRED"
+    ended = client.post(path + "/end", json={"reason": REASON})
+    assert ended.status_code == 200 and ended.json()["grants"][0]["state"] == "ended"

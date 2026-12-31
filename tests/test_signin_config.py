@@ -97,7 +97,9 @@ def department_admins(request):
         for role in ("admin", s.INSTALLATION_ADMIN_ROLE):
             db.add(m.RoleBinding(identity_id=other_identity.id, department_id=department.id, role=role, starts_on=m.now().date()))
         department_id = department.id
-    return h, h.client(s.INSTALLATION_ADMIN_ROLE), h.client("other-admin"), department_id
+    other = h.client("other-admin")
+    h.assure_session(other.cookies["rota_session"])
+    return h, h.client(s.INSTALLATION_ADMIN_ROLE), other, department_id
 
 
 @pytest.mark.parametrize("omit_issuer", [False, True])
@@ -741,6 +743,7 @@ def test_unreadable_store_still_disables_with_audit_and_denies_unknown_sign_in(h
         assert admin.post("/auth/login", json={"username": "admin", "password": h.seed["credentials"]["admin"]}).status_code == 200
         admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
         assert admin.put(PATH, json=provider(h, mode="both")).status_code == 200
+        h.assure_session(admin.cookies["rota_session"])
         with transaction(h.app.state.engine, write=True) as db:
             # Only the managed account can recover now, and only the users file can prove its credential.
             db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None

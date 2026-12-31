@@ -608,7 +608,7 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                       expires_at=deadline or moment, expiry_unlimited=deadline is None,
                       last_active_at=moment, device_label=device_label(user_agent), network_label=network_label(peer),
                       auth_method=method, auth_assurance=assurance,
-                      auth_assurance_at=assurance_at or (moment if assurance else None), remember_me=remember_me)
+                      auth_assurance_at=assurance_at, remember_me=remember_me)
     identity.last_sign_in_at = moment
     db.add(session)
     db.flush()

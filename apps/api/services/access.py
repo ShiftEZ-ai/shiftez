@@ -7,7 +7,7 @@ from apps.api.auth import _live, current_roles, department_person, has_installat
 from apps.api.errors import require
 from apps.api.serialization import record, generation_defaults_record, offline_duties_ttl_hours, published_change_settings
 from .common import scoped, expected, history, range_overlaps, bump_inputs
-from .bulk_settings import limits as bulk_limits
+from .bulk_settings import invalidate_limits, limits as bulk_limits
 
 
 log = logging.getLogger(__name__)
@@ -206,17 +206,25 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
     return False
 
 
-def keep_developer(db, identity_ids, department_id=None):
-    """Disabling sign-ins must leave Developer cover in every affected department."""
+def _require_role_cover(db, binding, identity_ids):
     from .independence import today as local_today
+    if not live_role_holder(db, binding, local_today(db, binding.department_id)):
+        return
+    # System-role protection takes precedence even if the protected role is Auditor.
+    system = binding.role in s.SYSTEM_ROLES
+    label = "Developer" if system else "Auditor"
+    require(other_role_holders(db, binding.department_id, identity_ids, binding.role),
+            "LAST_DEVELOPER" if system else "LAST_AUDITOR",
+            f"Keep at least one {label}: give someone else the {label} role first", 409)
+
+
+def keep_role_cover(db, identity_ids):
+    """Disabling sign-ins must leave Developer and Auditor cover in every affected department."""
     query = select(m.RoleBinding).where(
-        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role.in_(s.SYSTEM_ROLES))
-    if department_id is not None:
-        query = query.where(m.RoleBinding.department_id == department_id)
+        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role.in_((*s.SYSTEM_ROLES, "auditor"))
+    ).order_by(m.RoleBinding.role.in_(s.SYSTEM_ROLES).desc())
     for binding in db.scalars(query):
-        if live_role_holder(db, binding, local_today(db, binding.department_id)):
-            require(other_role_holders(db, binding.department_id, identity_ids, binding.role), "LAST_DEVELOPER",
-                    "Keep at least one Developer: give someone else the Developer role first", 409)
+        _require_role_cover(db, binding, identity_ids)
 
 
 def keep_admin(db, department_id, identity_ids):
@@ -422,7 +430,11 @@ def department_settings(db, actor, command, settings):
         if value.swap_review_route_id != department.swap_review_route_id:
             require(route.status == 'active', 'ROUTE_STATE', 'Choose an active review route for swaps', 409)
     changed_swaps = any(getattr(department, key) != val for key, val in swap_settings.items())
-    bulk_settings = value.bulk_settings.model_dump() if value.bulk_settings is not None else department.bulk_settings
+    bulk_settings = (s.BulkSettings.model_validate({
+                        **bulk_limits(db, actor, settings),
+                        **value.bulk_settings.model_dump(mode='json', exclude_unset=True),
+                     }).model_dump()
+                     if value.bulk_settings is not None else department.bulk_settings)
     changed_bulk = department.bulk_settings != bulk_settings
     policy_approvals = (value.policy_retire_approvals_required if value.policy_retire_approvals_required is not None
                         else department.policy_retire_approvals_required)
@@ -513,6 +525,8 @@ def department_settings(db, actor, command, settings):
         department.operating_calendar_id = calendar_id
         department.leave_reason_display = leave
         department.bulk_settings = bulk_settings
+        if changed_bulk:
+            invalidate_limits(db, department.id)
         department.policy_retire_approvals_required = policy_approvals
         if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes:
             from .display_settings import append
@@ -645,10 +659,8 @@ def access_command(db, actor, command, settings):
                     "Keep at least one admin: give someone else the Admin role first", 409)
         if row.role == s.INSTALLATION_ADMIN_ROLE:
             keep_installation_admin(db, actor, binding_id=row.id)
-        if row.role in s.SYSTEM_ROLES:
-            from .independence import today as local_today
-            if live_role_holder(db, row, local_today(db, actor.department_id)):
-                keep_developer(db, {row.identity_id}, actor.department_id)
+        if row.role in s.SYSTEM_ROLES or row.role == "auditor":
+            _require_role_cover(db, row, {row.identity_id})
         row.revoked = True
         row.revision += 1
         from .auth_configuration import protect_break_glass
@@ -674,7 +686,7 @@ def access_command(db, actor, command, settings):
         require(row.disabled == enable, "IDENTITY_STATE", "Sign-in is already " + ("enabled" if enable else "disabled"), 409)
         account = lock_link_account(db, row.id)
         if not enable:
-            keep_developer(db, {row.id})
+            keep_role_cover(db, {row.id})
             keep_installation_admin(db, actor, identity_ids={row.id})
         row.disabled = not enable
         row.revision += 1

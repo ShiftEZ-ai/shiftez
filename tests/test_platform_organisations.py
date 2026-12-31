@@ -41,13 +41,6 @@ def platform(request, tmp_path):
     h.settings = replace(h.settings, identity_users_file=str(users))
     h.app = create_app(h.settings, engine=h.app.state.engine)
     h.users = users
-    # The route suite models an operator who has completed the phishing-resistant step-up. Individual assurance
-    # regressions clear or age this claim explicitly, while the legacy organisation scenarios keep exercising their
-    # intended write behavior under the production-default guard.
-    operator = h.client("operator")
-    with transaction(h.app.state.engine, write=True) as db:
-        db.execute(update(m.Session).where(m.Session.token_hash == digest(operator.cookies["rota_session"])).values(
-            auth_assurance="phishing_resistant", auth_assurance_at=m.now()))
     return h
 
 
@@ -141,6 +134,53 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     assert client.get("/api/catalogues").json()["leave_types"]
     text = client.get("/api/access").text + client.get("/api/directory").text
     assert h.seed["organisation_id"] not in text and "Fictional" not in text
+
+
+def test_platform_list_is_cursor_paged_and_hides_administrator_identity(harbour):
+    h, organisation, _ = harbour
+    first = h.client("operator").get(PATH, params={"limit": 1})
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert len(page["organisations"]) == 1 and page["next_cursor"]
+    second = h.client("operator").get(PATH, params={"limit": 1, "cursor": page["next_cursor"]})
+    assert second.status_code == 200, second.text
+    assert {row["id"] for row in page["organisations"]}.isdisjoint(
+        {row["id"] for row in second.json()["organisations"]})
+    searched = h.client("operator").get(PATH, params={"search": "harbour", "limit": 1}).json()
+    row = next(row for row in searched["organisations"] if row["id"] == organisation)
+    assert set(row["first_admin"]) == {"reference", "accepted_at", "invite_expires_at"}
+    assert organisation not in row["first_admin"]["reference"]
+    detail = h.client("operator").get(f"{PATH}/{organisation}").json()
+    assert all(event["actor"] is None for event in detail["events"])
+
+
+@pytest.mark.parametrize("path, collection, cursor, next_cursor", [
+    (PATH, "organisations", "cursor", "next_cursor"),
+    ("/api/feature-rollouts", "organisations", "organisation_cursor", "organisations_next_cursor"),
+    (PATH + "/{organisation}/support", "departments", "department_cursor", "departments_next_cursor"),
+])
+def test_selector_pages_use_the_database_order_for_non_ascii_names(
+        harbour, owner_engine, path, collection, cursor, next_cursor):
+    h, organisation, _ = harbour
+    # The first page exposes Python casefold vs SQL lower. The second must fit a full-length Unicode name.
+    names = ["Cursor Straße A", "Cursor Straße B" + "界" * 145, "Cursor Straße C"]
+    with transaction(owner_engine, write=True) as db:
+        if collection == "departments":
+            db.add_all(m.Department(organisation_id=organisation, name=name) for name in names)
+        else:
+            db.add_all(m.Organisation(name=name) for name in names)
+
+    params = {"search": "Cursor", "limit": 1}
+    for index, name in enumerate(names):
+        response = h.client("operator").get(path.format(organisation=organisation), params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert [row["name"] for row in page[collection]] == [name]
+        assert bool(page[next_cursor]) == (index < len(names) - 1)
+        params[cursor] = page[next_cursor]
+        if index == 0:
+            changed = h.client("operator").get(path.format(organisation=organisation), params={**params, "search": "Other"})
+            assert changed.status_code == 422 and changed.json()["error"]["code"] == "INVALID_CURSOR"
 
 
 def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
@@ -295,9 +335,7 @@ def second_operator(h, client):
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=me["identity_id"], role="operator", starts_on=date(2020, 1, 1),
                              department_id=me["department"]["id"]))
-        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
-        session.auth_assurance = "phishing_resistant"
-        session.auth_assurance_at = m.now()
+    h.assure_session(client.cookies["rota_session"])
 
 
 def test_two_operators_cannot_pause_each_other(harbour, monkeypatch):
@@ -361,8 +399,7 @@ def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, mon
     run("--organisation", "harbour logistics (TEST)", "--reason", REASON)
     assert client.get("/api/me").status_code == 200
     latest = h.get("operator", f"{PATH}/{organisation}")["events"][0]
-    assert (latest["action"], latest["reason"]) == ("organisation.reactivate", REASON)
-    assert latest["actor"] == "System maintenance (not a user)"
+    assert (latest["action"], latest["actor"], latest["reason"]) == ("organisation.reactivate", None, None)
     with pytest.raises(SystemExit):
         run("--organisation", organisation, "--reason", REASON)
     assert "already active" in capsys.readouterr().err
@@ -494,3 +531,17 @@ def test_a_department_can_be_added_only_to_the_operators_own_organisation(harbou
     assert {h.seed["identities"][role] for role in ("admin", "coordinator")} <= ids
     assert h.seed["identities"]["operator"] not in ids and "Avery Quill (test)" not in str(own)
     assert h.get("operator", f"{PATH}/{organisation}")["department_admins"] is None
+
+
+def test_stale_assurance_blocks_pause_reactivation_and_payments(harbour):
+    from .test_billing_invoices import payment
+    h, organisation, _ = harbour
+    client = h.client("operator")
+    body = payment(h, 100, organisation=organisation)
+    path = f"{PATH}/{organisation}"
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
+        session.auth_assurance_at = m.now() - timedelta(seconds=h.settings.privileged_step_up_grace_seconds + 1)
+    for action, data in (("pause", {"reason": REASON}), ("reactivate", {"reason": REASON}), ("payments", body)):
+        refused = client.post(f"{path}/{action}", json=data)
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"

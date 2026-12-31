@@ -918,26 +918,10 @@ def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**op
             username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
             reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
             assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
-        # Browser privileged sign-ins use the same synthetic phishing-resistant assurance as API fixtures.
-        if seeded_state is None and role in {"operator", "installation_admin"} and harness is not None:
-            from apps.api import models as m
-            from apps.api.auth import digest
-            from sqlalchemy import select
-            from apps.api.db import transaction
-            from apps.api.services.auth_assurance import PHISHING_RESISTANT
-            session_cookie = next((cookie["value"] for cookie in context.cookies()
-                                   if cookie["name"] in {"rota_session", "__Host-rota"}), "")
-            with transaction(harness.app.state.engine, write=True) as db:
-                session = db.scalar(select(m.Session).where(
-                    m.Session.token_hash == digest(session_cookie)))
-                if session is not None:
-                    privileged = db.scalar(select(m.RoleBinding.id).where(
-                        m.RoleBinding.identity_id == session.identity_id,
-                        m.RoleBinding.role.in_(("operator", "installation_admin")),
-                        m.RoleBinding.revoked.is_(False)))
-                    if privileged:
-                        session.auth_assurance = PHISHING_RESISTANT
-                        session.auth_assurance_at = m.now()
+            if credentials is None and role in {"operator", "installation_admin"} and harness is not None:
+                from tests.browser_seed import SESSION_COOKIE_NAMES
+                harness.assure_session(next(cookie["value"] for cookie in context.cookies()
+                                            if cookie["name"] in SESSION_COOKIE_NAMES))
         if route is not None:
             context.add_init_script("try{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',JSON.stringify({forms:'all'}))}catch(e){}")
             page=open_app(context,origin,route=route)

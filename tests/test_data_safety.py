@@ -15,7 +15,7 @@ from textwrap import indent
 import uuid
 from alembic import command
 import pytest
-from sqlalchemy import MetaData, Table, create_engine, inspect, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from apps.api import models as m
@@ -239,8 +239,10 @@ def test_oidc_department_choice_migration_preserves_existing_flows_and_all_data(
         command.upgrade(cfg, '0123_oidc_department_choice')
         assert snapshot() == before
         with transaction(engine) as db:
-            assert db.get(m.OIDCFlow, flow_id).verified_identity_id is None
-            assert db.get(m.OIDCFlow, flow_id).used  # old consumed exchanges never become redeemable
+            flow = db.execute(select(m.OIDCFlow.verified_identity_id, m.OIDCFlow.used)
+                              .where(m.OIDCFlow.id == flow_id)).one()
+            assert flow.verified_identity_id is None
+            assert flow.used  # old consumed exchanges never become redeemable
         assert next(c for c in inspect(engine).get_columns('oidc_flows') if c['name'] == 'verified_identity_id')['nullable']
     finally:
         engine.dispose()

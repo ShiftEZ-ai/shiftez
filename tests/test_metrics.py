@@ -7,6 +7,7 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+from sqlalchemy import event, update
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from apps.api import metrics, models as m
@@ -197,17 +198,64 @@ def test_exhausted_pool_records_wait_on_timeout_and_omits_connection_startup(tmp
         engine.dispose()
 
 
-def _worker_scrape(settings, pipe):
+def test_delivery_backlog_is_aggregated_once_without_private_fields_and_clears(h, monkeypatch):
+    from apps.worker.metrics_server import refresh_worker_gauges
+
+    registry = MetricsRegistry()
+    for name, (kind, labels, buckets) in REGISTRY._definitions.items():
+        registry.register(name, kind, labels, buckets=buckets)
+    monkeypatch.setattr(metrics, "REGISTRY", registry)
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        for index, (kind, state) in enumerate([
+            ("email", "failed"), ("email", "failed"), ("push", "retry"),
+            ("push_test", "failed"), ("email", "queued"), ("push", "sent"),
+        ]):
+            db.add(m.Outbox(department_id=h.seed["department_id"], kind=kind, state=state,
+                            event_key=f"private-event-{index}", payload={"private": "message"}, last_error="private-error"))
+    queries = []
+
+    def capture(_conn, _cursor, statement, *_args):
+        if "outbox" in statement.lower():
+            queries.append(statement.lower())
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        refresh_worker_gauges(engine, "synthetic")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    query, = queries
+    assert "group by" in query
+    assert all(field not in query for field in ("payload", "last_error", "event_key", "department_id"))
+    output = registry.render()
+    assert "private" not in output
+    prefix = "worker_delivery_backlog{"
+    assert [line for line in output.splitlines() if line.startswith(prefix)] == [
+        'worker_delivery_backlog{channel="email",state="failed"} 2',
+        'worker_delivery_backlog{channel="email",state="retry"} 0',
+        'worker_delivery_backlog{channel="push",state="failed"} 0',
+        'worker_delivery_backlog{channel="push",state="retry"} 1',
+    ]
+    with transaction(engine, write=True) as db:
+        db.execute(update(m.Outbox).where(m.Outbox.event_key.startswith("private-event-")).values(state="sent"))
+    refresh_worker_gauges(engine, "synthetic")
+    assert [line.split()[-1] for line in registry.render().splitlines() if line.startswith(prefix)] == ["0"] * 4
+
+
+def _worker_scrape(settings, pipe, instant):
     from apps.worker import main as worker
     from apps.worker.metrics_server import worker_metrics_server
+    from packages.domain.time import pin_clock
 
+    # Spawn does not inherit the harness's clock. A check must start before the heartbeat cutoff.
+    pin_clock(instant)
     engine = make_engine(settings.database_url, settings=settings)
     try:
         worker.heartbeat(engine, ping=False)
         with worker_metrics_server(settings.metrics_token, engine, worker.WORKER_ID, port=0) as port:
             pipe.send(port)
             if pipe.recv() == "process":
-                pipe.send(worker.process_one(engine, settings=settings, kinds={"validation"}))
+                pipe.send(worker.process_one(engine, settings=settings, kinds=worker.CHECK_KINDS))
                 pipe.recv()
     finally:
         engine.dispose()
@@ -220,11 +268,12 @@ def test_separate_worker_scrape_tracks_real_job_and_drained_queue(h):
     draft = h.workspace()
     job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "validation"},
                     revision=draft["revision"])["job"]
+    instant = m.now()
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Job, job["id"]).created_at = m.now() - timedelta(minutes=1)
+        db.get(m.Job, job["id"]).created_at = instant - timedelta(seconds=5)
     ctx = get_context("spawn")
     parent, child = ctx.Pipe()
-    process = ctx.Process(target=_worker_scrape, args=(settings, child))
+    process = ctx.Process(target=_worker_scrape, args=(settings, child, instant))
     process.start()
     child.close()
     try:

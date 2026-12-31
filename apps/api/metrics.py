@@ -171,6 +171,7 @@ for _name, _kind, _labels in (
     ("worker_heartbeat_age_seconds", "gauge", ()),
     ("worker_queue_depth", "gauge", ("queue",)),
     ("worker_queue_age_seconds", "gauge", ("queue",)),
+    ("worker_delivery_backlog", "gauge", ("channel", "state")),
     ("worker_job_duration_seconds", "histogram", ("kind",)),
     ("worker_job_attempts", "counter", ("kind", "outcome", "organisation_id")),
     ("worker_retry_events", "counter", ("kind", "outcome", "organisation_id")),

@@ -3280,6 +3280,9 @@ def apply(db, actor, command, settings):
                 "The selected records or inputs changed; preview this change again", 409)
     only = set(value["only"]) if value.get("only") is not None else None
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
+    from . import bulk_jobs
+    if async_reply := bulk_jobs.enqueue_if_needed(db, actor, value, items, settings):
+        return async_reply
     write = partial(_apply_prepared, db, actor, value, items, settings, only=only, undo_source=undo_source,
                     stage_owner=stage_owner, stage_review_role=stage_review_role)
     db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)

@@ -43,6 +43,7 @@ EXPECTED = {
     # A preview reports what each line would do; another revision and unknown people are findings, not refusals.
     ('POST', '/api/commands/preview'): {**LEFT_OUT, 'stale': (200, None), 'limited': ALL - roles('coordinator')},
     ('POST', '/api/account/password'): {'own_scope': dict.fromkeys(NEIGHBOURS, (409, 'ACCOUNT_NOT_MANAGED'))},
+    ('POST', '/api/ui-preference'): ELSEWHERE,
     ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit
     ('POST', '/api/schedule/export'): {'limited': frozenset({'staff'})},  # a draft; staff download published rotas
     ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme

@@ -76,6 +76,12 @@ export function sheetFields(collection:string,rows:SheetRow[]=[]):SheetField[]{
   return [...own,...related,...status];
 }
 
+/** The server-side sort key used before the table has drawn a row. */
+function defaultSortKey(fs:SheetField[]):string{
+  for(const key of ['person.display_name','display_name','name'])if(fs.some(f=>f.key===key))return key;
+  return fs.find(f=>f.key!=='definition'&&!f.related&&['text','number','date','datetime','select','toggle'].includes(f.kind))?.key||'id';
+}
+
 /** One field of a type as the Sheet reads, types and pastes it (`values`: the column's values, for its choices). */
 function fieldOf(collection:string,key:string,name:string,spec:Spec|undefined,values:unknown[],editable:boolean):SheetField{
   const p=plain(spec?.schema),items=plain(p.items);
@@ -556,7 +562,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   const counts=new Map<string,number>();
   let countsRead:Promise<{collections:Record<string,{count:number}>}>|null=null;
   // Each type's list keeps its As of day in the shared View: the rows read start from it, also on re-entry.
-  const collectionDefaults=(key:string)=>{const fs=sheetFields(key,[]),e=REGISTRY[key],defaultStatuses=key==='eligibilities'?[...(e.status?.defaults||[])]:[];return {sort:[fs.some(f=>f.key==='person.display_name')?'person.display_name':fs.some(f=>f.key==='display_name')?'display_name':'name','asc'] as [string,'asc'|'desc'],filters:defaultStatuses.length?{status:defaultStatuses}:{} as Record<string,string[]>};};
+  const collectionDefaults=(key:string)=>{const fs=sheetFields(key,[]),e=REGISTRY[key],defaultStatuses=key==='eligibilities'?[...(e.status?.defaults||[])]:[];return {sort:[defaultSortKey(fs),'asc'] as [string,'asc'|'desc'],filters:defaultStatuses.length?{status:defaultStatuses}:{} as Record<string,string[]>};};
   const initialDefaults=collectionDefaults(editorType);
   let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],displayRows:SheetRow[]=[],read=0,total=0,unfilteredTotal=0,page=0,loaded=false,showAllPermissions=false,pageSize=200,q=tableSearch('bulk-editor-'+editorType).trim(),sort:[string,'asc'|'desc']|null=(tableSort('bulk-editor-'+editorType) as [string,'asc'|'desc']|null)||initialDefaults.sort,filters:Record<string,string[]>=tableFiltered('bulk-editor-'+editorType)?tableFilters('bulk-editor-'+editorType):{...initialDefaults.filters},hasMore=false,table:ReturnType<typeof dataTable<SheetRow>>|null=null;
   let loading=false;
@@ -608,6 +614,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         ...(d?.operand_field&&id?{ids:(r:SheetRow)=>isBlank(r[id])?[]:Array.isArray(r[id])?(r[id] as unknown[]).map(String):String(r[id])}:{}),
         ...(f.kind==='date'||f.kind==='number'?{sort:(r:SheetRow)=>r[f.key] as string|number??''}:{})};});
     const shownByDefault=new Set([...fields.filter(f=>!f.related&&f.key!=='status').map(f=>f.key),'person.display_name','service.name']);
+    const defaultSort=defaultSortKey(fields);
     // Current permissions first within each person (then upcoming, then ended when shown), without mutating caller rows.
     const statusRank=(r:SheetRow)=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;};
     const permissionRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)}):rows;
@@ -626,7 +633,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     table=dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:displayRows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       ...(views?{views}:{}),
-      defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],
+      defaults:{layout:'sheet',sort:[defaultSort,'asc'],
         hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key),
         ...(defaultStatuses.length?{filters:{status:defaultStatuses}}:{})},
       ...(isPermissions?{filterAliases:{status:Object.fromEntries(statusOptions.map(o=>[o.label,o.value]))},serverFilters:['status']}:{}) ,

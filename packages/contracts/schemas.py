@@ -151,7 +151,11 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
 PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'notification.policy.update': ('admin',),
     'planning.configure': ('admin',),
+    'planning_group.update': ('admin',),
+    'planning_group.rollback': ('admin',),
     'planning.read': ('coordinator', 'approver', 'programme_lead', 'auditor'),
+    'closure.create': ('admin', 'coordinator'), 'closure.update': ('admin', 'coordinator'),
+    'closure.remove': ('admin', 'coordinator'),
     'workspace.publish': ('coordinator', 'approver'),
     'planning.draft': ('coordinator',),
     'score_check.add_missing': ('coordinator',),
@@ -255,6 +259,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'catalogue.programmes': ('admin', 'coordinator', 'programme_lead'),
     'request.withdraw': DEPARTMENT_MEMBER_ROLES,
 }
+PERMISSIONS['planning_group.update'] = PERMISSIONS['planning.configure']
+PERMISSIONS['planning_group.rollback'] = PERMISSIONS['planning.configure']
 PERMISSIONS['programme_membership.withdraw'] = PERMISSIONS['catalogue.programmes']
 PERMISSIONS['rotation.restore'] = PERMISSIONS['rotation.remove']
 for _family in ('membership', 'eligibility', 'programme_membership'):
@@ -14304,6 +14310,8 @@ BULK_REVERSE_KINDS = {
     'catalogue.create': 'catalogue.undo_create', 'catalogue.undo_create': 'catalogue.create',
     'catalogue.update': 'catalogue.update',
     'catalogue.bulk_update': 'catalogue.update', 'tag.members': 'tag.members',
+    'closure.create': 'closure.remove', 'closure.update': 'closure.update', 'closure.remove': 'closure.create',
+    'planning_group.update': 'planning_group.rollback', 'planning_group.rollback': 'planning_group.update',
     'membership.create': 'membership.undo_create', 'membership.bulk_create': 'result',
     'membership.end': 'membership.update_dates', 'membership.update_dates': 'membership.update_dates',
     'membership.undo_create': 'membership.create',
@@ -14532,8 +14540,10 @@ BULK_COLLECTIONS['services']['children'] = ('eligibilities', 'sessions', 'recurr
 BULK_COLLECTIONS['programmes']['children'] = ('programme_memberships', 'cohorts', 'programme_calendar_entries', 'mentorships')
 BULK_COLLECTIONS['cohorts']['children'] = ('rotations',)
 BULK_COLLECTIONS['programme_calendar_entries']['children'] = ('scheduling_facts',)
-BULK_COLLECTIONS['tags']['children'] = ('people', 'services', 'locations', 'assignment_types', 'programmes', 'policy_lines')
-for _key in ('people', 'services', 'locations', 'assignment_types', 'programmes'):
+BULK_COLLECTIONS['tags']['children'] = ('people', 'services', 'locations', 'assignment_types', 'programmes',
+    'policies', 'events', 'department_content', 'policy_lines')
+BULK_COLLECTIONS['locations']['children'] = (*BULK_COLLECTIONS['locations']['children'], 'closures')
+for _key in ('people', 'services', 'locations', 'assignment_types', 'programmes', 'events', 'department_content'):
     BULK_COLLECTIONS[_key]['parent_of']['tags'] = 'tag_id'
 for key, parents in {
     'programme_memberships': {'people': 'person_id', 'programmes': 'programme_id'},
@@ -14565,36 +14575,46 @@ BULK_COLLECTIONS.update({
     'requests': _bulk_collection('Requests', actions={'decide': 'request.decide'}, parent_of={'people': 'person_id'},
         related_columns=_PERSON_BULK_COLUMNS),
     'availability_patterns': _bulk_collection('Weekly availability', AvailabilityPatternInput,
-        actions={'propose': 'availability_pattern.propose', 'decide': 'availability_pattern.decide', 'end': 'availability_pattern.end'},
+        actions={'propose': 'availability_pattern.propose', 'decide': 'availability_pattern.decide', 'end': 'availability_pattern.end',
+                 'restore': 'availability_pattern.restore'},
         parent_of={'people': 'person_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'wishes': _bulk_collection('Preferences', StaffWishInput, actions={'update': 'wish.update', 'withdraw': 'wish.withdraw'},
         parent_of={'people': 'person_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'scheduling_facts': _bulk_collection('Scheduling facts', SchedulingFactInput, governed=True,
-        actions={f'{family}_{action}': f'{prefix}.{action}'
+        actions={**{f'{family}_{action}': f'{prefix}.{action}'
                  for family, prefix in (('workload', 'person.workload'), ('overtime', 'person.overtime'), ('protection', 'calendar.protection'))
-                 for action in ('propose', 'activate', 'retire')},
+                 for action in ('propose', 'activate', 'retire', 'decline')},
+                 'workload_restore': 'person.workload.restore_proposal',
+                 'overtime_restore': 'person.overtime.restore_proposal',
+                 'protection_restore': 'calendar.protection.restore_proposal'},
         parent_of={'people': 'person_id', 'programme_calendar_entries': 'calendar_entry_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'policies': _bulk_collection('Rules', RuleProposalInput, governed=True,
         actions={'propose': 'rule.propose', 'activate': 'policy.activate', 'decline': 'policy.decline',
-                 'retire': 'policy.retire'}, children=('policy_lines',)),
+                 'retire': 'policy.retire', 'restore': 'policy.restore', 'tag': 'tag.members'}, children=('policy_lines',)),
     'policy_lines': _bulk_collection('Rule lines', RuleLine, governed=True, actions={'propose': 'rule.propose'},
         parent_of={'people': 'person_id', 'services': 'service_id', 'policies': 'policy_id', 'tags': 'tag_id'},
         related_columns={**_PERSON_BULK_COLUMNS, **_SERVICE_BULK_COLUMNS}),
     'exceptions': _bulk_collection('Person exceptions', ExceptionInput, governed=True,
-        actions={'propose': 'exception.create', 'approve': 'exception.approve', 'end': 'exception.end'},
+        actions={'propose': 'exception.create', 'approve': 'exception.approve', 'end': 'exception.end', 'undo': 'exception.undo'},
         parent_of={'people': 'person_id', 'policies': 'policy_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'sessions': _bulk_collection('Planner sessions', ShiftInput,
         actions={'update': 'shift.update', 'action': 'shift.action', 'copy': 'shift.copy'},
         parent_of={'services': 'service_id', 'people': 'person_id'}, related_columns={**_PERSON_BULK_COLUMNS, **_SERVICE_BULK_COLUMNS}),
-    'roles': _bulk_collection('Account roles', RoleInput, actions={'grant': 'role.grant', 'revoke': 'role.revoke'},
+    'roles': _bulk_collection('Account roles', RoleInput, actions={'grant': 'role.grant', 'revoke': 'role.revoke', 'restore': 'role.restore'},
         parent_of={'identities': 'identity_id'}),
     'identities': _bulk_collection('Accounts', actions={'disable': 'identity.disable', 'enable': 'identity.enable'},
         parent_of={'people': 'person_id'}, children=('roles',)),
     'issues': _bulk_collection('Issues', actions={'resolve': 'issues.resolve'}),
+    'closures': _bulk_collection('Location closures', ClosureInput,
+        actions={'edit': 'closure.update', 'remove': 'closure.remove'}, parent_of={'locations': 'location_id'}),
+    'planning_groups': _bulk_collection('Planning groups', PlanningGroupInput,
+        actions={'edit': 'planning_group.update', 'rollback': 'planning_group.rollback'}),
     **{key: _bulk_collection(label) for key, label in (
         ('swaps', 'Swaps'), ('feedback', 'Feedback'), ('inbox', 'Inbox'), ('outbox', 'Outbox'),
         ('imports', 'Imports'), ('history', 'History'))},
 })
+for _key in ('policies',):
+    BULK_COLLECTIONS[_key]['parent_of']['tags'] = 'tag_id'
 # Workflow states remain workflow states even when their records also have dates.
 for _key, _field, _label in (('grants', 'capability_id', 'Skill'), ('memberships', 'category_id', 'Rank')):
     BULK_COLLECTIONS[_key]['columns'][_field] = {'label': _label, 'read_only': True}
@@ -14627,7 +14647,7 @@ _BULK_ACTION_LABELS = {'edit': 'Change details', 'tag': 'Change tags', 'rank': '
     'record_leave': 'Record leave', 'record': 'Record leave', 'rule_number': 'Set a rule number',
     'anonymise': 'Remove personal details', 'update_dates': 'Change dates', 'extend': 'Extend permission',
     'end': 'End', 'revoke': 'Revoke skill', 'update': 'Change details', 'retract': 'Retract', 'remove': 'Remove',
-    'decide': 'Review', 'propose': 'Propose a change', 'withdraw': 'Withdraw', 'activate': 'Approve',
+    'decide': 'Review', 'propose': 'Propose a change', 'withdraw': 'Withdraw', 'restore': 'Restore', 'rollback': 'Roll back', 'activate': 'Approve',
     'retire': 'Retire', 'decline': 'Decline', 'approve': 'Approve', 'action': 'Change sessions',
     'copy': 'Copy sessions', 'disable': 'Disable account', 'enable': 'Enable account', 'resolve': 'Resolve issues'}
 _BULK_ACTION_SCHEMAS = {
@@ -14641,6 +14661,8 @@ _BULK_ACTION_SCHEMAS = {
     'availability_pattern.decide': PatternDecision, 'wish.update': StaffWishInput,
     'exception.create': ExceptionInput, 'shift.update': ShiftEdit, 'shift.action': ShiftAction,
     'shift.copy': ShiftCopy, 'role.grant': RoleInput, 'issues.resolve': IssueBatch,
+    'closure.update': ClosureInput, 'planning_group.update': PlanningGroupInput,
+    'planning_group.rollback': PlanningRollback,
     **{f'{prefix}.{action}': (SchedulingFactInput if action == 'propose' else FactDecisionInput)
        for prefix in ('person.workload', 'person.overtime', 'calendar.protection')
        for action in ('propose', 'activate')},

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { configureApi } from '../../core/api/client';
-import { listRecords, refusalFields } from './api';
+import { listRecords, refusalFields, saveRecord } from './api';
 import {
   CONFIG_KINDS,
   descriptorForPath,
@@ -69,6 +69,25 @@ describe('Lane 2 descriptor-driven configuration', () => {
         },
       }),
     ).toEqual({ form: 'Stale revision', fields: { name: 'Name changed' } });
+  });
+
+  it('omits empty optional fields when creating a generated catalogue record', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    await saveRecord('locations', {
+      name: 'Synthetic room',
+      starts_on: '2026-01-01',
+      location_type_id: 'type-1',
+      parent_id: '',
+      ends_on: '',
+    });
+    const init = vi.mocked(globalThis.fetch).mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body)).payload.value).toEqual({
+      name: 'Synthetic room',
+      starts_on: '2026-01-01',
+      location_type_id: 'type-1',
+    });
   });
 });
 
@@ -223,7 +242,19 @@ describe('Lane 2 rendered behaviour', () => {
 
   it('opens a catalogue record with its existing values and saves updates', async () => {
     const fetchMock = laneFetch({
-      locations: [{ id: 'location-1', name: 'Clinic' }],
+      locations: [
+        {
+          id: 'location-1',
+          revision: 3,
+          created_at: '2026-01-01T00:00:00Z',
+          department_id: 'department-1',
+          code: 'LOC-1',
+          name: 'Clinic',
+          description: 'Read-only projection text',
+          starts_on: '2026-01-01',
+          location_type_id: 'location-type-1',
+        },
+      ],
     });
     const descriptor = {
       ...FALLBACK_DESCRIPTORS.locations,
@@ -254,6 +285,26 @@ describe('Lane 2 rendered behaviour', () => {
     );
     expect(JSON.parse(String(commandCall?.[1]?.body)).kind).toBe(
       'catalogue.update',
+    );
+    expect(JSON.parse(String(commandCall?.[1]?.body)).target_id).toBe(
+      'location-1',
+    );
+    expect(JSON.parse(String(commandCall?.[1]?.body)).expected_revision).toBe(3);
+    expect(JSON.parse(String(commandCall?.[1]?.body)).payload.value).toMatchObject(
+      {
+        starts_on: '2026-01-01',
+        location_type_id: 'location-type-1',
+      },
+    );
+    expect(JSON.parse(String(commandCall?.[1]?.body)).payload.value).not.toEqual(
+      expect.objectContaining({
+        id: 'location-1',
+        revision: 3,
+        created_at: '2026-01-01T00:00:00Z',
+        department_id: 'department-1',
+        code: 'LOC-1',
+        description: 'Read-only projection text',
+      }),
     );
   });
 

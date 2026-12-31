@@ -1409,8 +1409,8 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     ]
     included_scopes, excluded_scope, excluded_rotations, included_rotations = [], set(), {}, []
     for row in scoped_rotations:
-        included = set(row.get("include_service_ids") or ())
-        excluded = set(row.get("exclude_service_ids") or ())
+        included = set(rotation_service_ids(row))
+        excluded = rotation_excluded_service_ids(row)
         if len(included) > 1:
             included_scopes.append(included)
             if row.get("id"):
@@ -1751,6 +1751,65 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
         row['finding_key'] = finding_key({key: row[key] for key in ('code', 'service_id', 'assignment_type_id')})
         rows.append(row)
     return rows
+
+
+def rotation_service_ids(row):
+    """Return the hashable service ids covered by a legacy or scoped rotation row.
+
+    Snapshots from before multi-service rotations have only ``service_id``. Older
+    imports can also omit scope fields or contain malformed JSON values. Treat
+    those values as no service scope so quota and qualification readers fail
+    closed without raising while evaluating an otherwise readable snapshot.
+    """
+    included = row.get('include_service_ids')
+    if included is None:
+        legacy = row.get('service_id')
+        included = () if legacy is None else (legacy,)
+    elif isinstance(included, str):
+        included = (included,)
+    elif not isinstance(included, (list, tuple, set, frozenset)):
+        included = ()
+
+    excluded = rotation_excluded_service_ids(row)
+    result = []
+    for service_id in included:
+        try:
+            hash(service_id)
+        except TypeError:
+            continue
+        if service_id not in excluded:
+            result.append(service_id)
+    return tuple(result)
+
+
+def rotation_excluded_service_ids(row):
+    """Return hashable service ids excluded by a legacy or scoped rotation row."""
+    excluded = row.get('exclude_service_ids')
+    if excluded is None:
+        excluded_values = ()
+    elif isinstance(excluded, str):
+        excluded_values = (excluded,)
+    elif isinstance(excluded, (list, tuple, set, frozenset)):
+        excluded_values = excluded
+    else:
+        excluded_values = ()
+    excluded_ids = set()
+    for service_id in excluded_values:
+        try:
+            hash(service_id)
+        except TypeError:
+            continue
+        excluded_ids.add(service_id)
+    return excluded_ids
+
+
+def rotation_active_on(row, day):
+    """Whether a rotation row covers a local calendar day, including open ends."""
+    day_text = day.isoformat() if isinstance(day, date) else str(day)[:10]
+    starts = row.get('starts_on')
+    ends = row.get('ends_on')
+    return ((starts is None or day_text >= str(starts)[:10])
+            and (ends is None or day_text < str(ends)[:10]))
 
 
 def _qualification_setup(data, shift, definition):
@@ -2432,7 +2491,7 @@ def available_for_coverage(data, pid, a, b, *, override_reason=None):
         rows = []
         for row in rotation_block_rows(data, pid, a, b):
             rows.append((('code', 'EXTERNAL_ROTATION'), ('record_id', row.get('id')),
-                         ('starts_on', row['starts_on']), ('ends_on', row.get('ends_on'))))
+                         ('starts_on', row.get('starts_on')), ('ends_on', row.get('ends_on'))))
         for row, _, _ in unavailability_overlaps(data, pid, a, b):
             rows.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
                          ('start', row['start']), ('end', row['end'])))

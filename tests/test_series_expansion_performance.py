@@ -269,3 +269,147 @@ def test_expansion_over_a_thousand_sessions_with_sqlite_variable_limit(h):
         event.remove(engine, 'checkout', limit)
         for connection, previous in limits.items():
             connection.setlimit(SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+
+
+def test_linked_draft_closures_and_generation_check_the_saved_revision(cp_sat_engine, monkeypatch):
+    from apps.api.services import planning
+    from tests.test_absence_closure_automation import _absence_policy, _zero_min_type
+
+    h = cp_sat_engine
+    optional = _zero_min_type(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Location, h.seed['locations'][0]).capacity = 1000
+    october = create(h, series_ids(h, 49, typ=optional), '2026-11-01')
+    h.command('coordinator', 'availability.record', {
+        'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+        'start': '2026-11-01T00:00:00+02:00', 'end': '2026-11-08T00:00:00+02:00',
+        'leave_type': 'Annual leave', 'private_reason': 'Synthetic absence'})
+    november = h.command('coordinator', 'workspace.create', {
+        'name': 'Second draft', 'starts_on': '2026-11-01', 'ends_on': '2026-11-29',
+        'series_ids': series_ids(h, 1, typ=optional, fixed=True) + series_ids(h, 1)})
+    # Only the combined size crosses the threshold. The second series needs mandatory cover.
+    assert (october['setup']['created'], november['setup']['created']) == (196, 8)
+    original = november['workspace']
+    policy = _absence_policy(h, auto_close=True)
+
+    def deferred_command(workspace, kind, payload, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(planning, 'evaluate_complete', lambda *a, **kw: pytest.fail('Full check in writer'))
+            return h.command('coordinator', kind, payload, revision=workspace['revision'],
+                             hydrate_validation=False, **kwargs)
+
+    linked = deferred_command(original, 'workspace.context', {
+        'context_draft_id': october['workspace']['id'], 'reason': 'Count prior duties'}, target=original['id'])
+    assert linked['validation']['scope'] == 'command_changes'
+    checked = settle(h, linked['workspace'])
+    assert checked['workspace']['context_draft_id'] == october['workspace']['id']
+    assert any(f['code'] == 'COVERAGE_GAP' for f in checked['workspace']['validation']['findings'])
+
+    key = str(uuid.uuid4())
+    closed = deferred_command(linked['workspace'], 'workspace.reconcile_closures',
+                              {'workspace_id': original['id']}, target=original['id'], key=key)
+    shift_id, = closed['closed_shift_ids']
+    assert closed['closure_policy_ids'] == [policy['id']]
+    edited = closed['workspace']
+    assert h.committed('coordinator', key)['workspace']['undo_change_id'] == edited['undo_change_id']
+    assert_review_blocked(h, edited)
+    checked = settle(h, edited)
+    assert closed['delta']['current_fingerprint'] == checked['current_fingerprint']
+    assert h.lifecycle(edited, 'submit', status=409)['error']['code'] == 'CONTEXT_DRAFT_UNPUBLISHED'
+    assert [row['id'] for row in checked['shifts'] if row['auto_closed']] == [shift_id]
+    reopened = h.command('coordinator', 'workspace.undo', {
+        'reason': 'Reopen before scheduling', 'undo_of': edited['undo_change_id']},
+        edited['id'], edited['revision'])['workspace']
+    before = h.detail(reopened)
+    assert not any(row['cancelled'] for row in before['shifts'])
+
+    queued = deferred_command(reopened, 'job.create', {'workspace_id': reopened['id'], 'kind': 'generation'})
+    assert queued['auto_closed_shift_ids'] == [shift_id]
+    saved = h.detail(reopened)['workspace']
+    assert saved['revision'] == reopened['revision'] + 1
+    assert saved['content_revision'] == reopened['content_revision'] + 1
+    assert not saved['validation_current']
+    with transaction(h.app.state.engine) as db:
+        request = db.get(m.Job, queued['job']['id']).input_snapshot
+        assert request['generation_engine'] == 'cp_sat'
+        assert request['baseline']['hash'] == november['snapshot_hash']
+        for field in ('revision', 'content_revision', 'context_draft_id'):
+            assert request['workspace'][field] == saved[field]
+        audits = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.target_id == saved['id'], m.AuditEvent.action == 'workspace.reconcile_closures'))
+        automatic, = [row.detail for row in audits if row.detail.get('trigger') == 'pre_generation']
+        assert automatic['closed_shift_ids'] == [shift_id]
+        assert automatic['closure_policy_ids'] == [policy['id']]
+    checked = settle(h, saved)
+    assert checked['current_fingerprint'] != before['current_fingerprint']
+    with transaction(h.app.state.engine) as db:
+        job = db.get(m.Job, queued['job']['id'])
+        assert (job.status, job.error_code) == ('succeeded', None)
+        assert job.input_snapshot['baseline'] == request['baseline']
+        assert job.input_fingerprint == checked['current_fingerprint']
+        assert job.result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
+        assert job.result['validation']['valid'] and job.result['additions']
+
+
+def test_small_draft_context_and_closures_stay_synchronous(h):
+    from tests.test_absence_closure_automation import _absence_policy, _zero_min_type
+    from tests.test_closure_proposal import away_all_week
+
+    away_all_week(h, h.seed['people'][0])
+    draft = create(h, series_ids(h, 1, typ=_zero_min_type(h), fixed=True), '2026-10-11')['workspace']
+    _absence_policy(h, auto_close=True)
+    closed = h.command('coordinator', 'workspace.reconcile_closures', {'workspace_id': draft['id']},
+                       draft['id'], draft['revision'])
+    assert closed['applied_count'] == 1
+    assert h.detail(draft)['workspace']['validation_current']
+    prior = h.workspace('Prior draft', '2026-09-01', '2026-10-01')
+    linked = h.command('coordinator', 'workspace.context', {
+        'context_draft_id': prior['id'], 'reason': 'Count prior duties'}, draft['id'], closed['workspace']['revision'])
+    assert linked['validation']['valid'] and h.detail(draft)['workspace']['validation_current']
+    with transaction(h.app.state.engine) as db:
+        assert not db.scalar(select(m.Job.id).where(m.Job.workspace_id == draft['id']))
+
+
+def test_large_overlap_resolution_and_series_reconciliation_defer(h):
+    from tests.test_absence_closure_automation import _zero_min_type
+    from tests.test_schedule_overlaps import published_rota
+
+    published_rota(h)
+    ids = series_ids(h, 101, typ=_zero_min_type(h))
+    created = h.command('coordinator', 'workspace.create', {
+        'name': 'Overlapping draft', 'starts_on': '2026-10-08', 'ends_on': '2026-10-26', 'series_ids': ids})
+    assert created['setup']['created'] == 202
+    workspace = created['workspace']
+    settle(h, workspace)
+    after = h.command('coordinator', 'workspace.resolve_overlap', {
+        'choice': 'start_after', 'reason': 'Begin after publication'}, workspace['id'], workspace['revision'])
+    assert after['workspace']['starts_on'] == '2026-10-11'
+    assert after['validation']['scope'] == 'command_changes'
+    settle(h, after['workspace'])
+    reconciled = h.command('coordinator', 'series.reconcile', {
+        'workspace_id': workspace['id'], 'series_id': ids[0], 'expected_series_revision': 1,
+        'from_on': '2026-10-11', 'participant_policy': 'preserve_offsets', 'reason': 'Refresh future occurrences'},
+        revision=after['workspace']['revision'])
+    assert reconciled['updated_count'] == 2
+    assert reconciled['validation']['scope'] == 'command_changes'
+    settle(h, reconciled['workspace'])
+
+
+def test_linked_creation_and_initial_expansion_cross_the_combined_limit(h):
+    from tests.test_absence_closure_automation import _zero_min_type
+
+    ids = series_ids(h, 50, typ=_zero_min_type(h))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Location, h.seed['locations'][0]).capacity = 1000
+    prior = create(h, ids, '2026-11-01')
+    assert prior['setup']['created'] == 200
+    payload = {'name': 'Linked draft', 'starts_on': '2026-11-01', 'ends_on': '2026-11-08',
+               'context_draft_id': prior['workspace']['id']}
+    empty = h.command('coordinator', 'workspace.create', payload)
+    assert empty['validation']['valid'] and not empty['validation'].get('scope')
+    expanded = expand(h, empty['workspace'], ids[:1])
+    assert expanded['created_count'] == 1 and expanded['validation']['scope'] == 'command_changes'
+    settle(h, expanded['workspace'])
+    created = h.command('coordinator', 'workspace.create', {**payload, 'name': 'With series', 'series_ids': ids[:1]})
+    assert created['setup']['created'] == 1 and created['validation'] is None
+    settle(h, created['workspace'])

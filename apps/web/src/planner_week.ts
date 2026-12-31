@@ -221,7 +221,9 @@ export type SummaryCell={/** Sessions whose check is out of date: their mark. */
 /** The new Schedule's dressing of the Week grid (wb_grid.ts): it adds to the headings this grid drew, never to what they do. */
 /** A day's numbers in the grid of codes: places filled of needed, and sessions to fix. */
 export type DayNumbers={/** Sessions whose check is out of date: their mark. */waiting?:HTMLElement|null;have:number;need:number;short:boolean;over:boolean;pct:number;fix:number};
-export type TableLook={/** People with no duty in these days have a row too. */everyone:()=>boolean;/** Leave and wishes on a person's days. */leave:()=>boolean;
+/** What runs over several days of a person's row. */
+export interface Band{kind:'rot'|'leave'|'leave-soft';words:string;hue:string;/** Days it covers here. */days:number}
+export type TableLook={/** It is drawn once, from the first day it covers. */band:(b:Band)=>HTMLElement;/** People with no duty in these days have a row too. */everyone:()=>boolean;/** Leave and wishes on a person's days. */leave:()=>boolean;
   day:(head:HTMLElement,day:string,n:DayNumbers|null,/** More days than a week: the number of people away has no room. */narrow:boolean)=>void;chip:(chip:HTMLElement,session:Row,timed:boolean)=>void;
   /** The view's sort on people by id, given each one's load; ties by name. `day`: the one their rank is read on. */people:(load:(id:string)=>{hours:number;duties:number},day:string)=>(a:string,b:string)=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
@@ -241,8 +243,8 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
 export const ROW_FACTS=['time','location','service','hours'] as const;
 /** Whether supervision teams show as team boxes (the view's Supervisor property, for the kind of item drawn). */
 export const showPairs=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='supervisor'&&p.on);
-/** View › Supervision teams: Tree | Box (the property's form; when the view names none, Box in the new look and the contract's first form in today's). */
-export const teamLayout=():TeamLayout=>{if(weekView.look&&!weekView.props?.some(p=>p.key==='supervisor'))return 'box';const f=propertiesOf(weekView.props).find(p=>p.key==='supervisor')?.form;return f==='tree'||f==='box'?f:TEAM_LAYOUT_DEFAULT;};
+/** View › Supervision teams: Tree | Box (the property's form; when the view names none, the contract's first). */
+export const teamLayout=():TeamLayout=>{const f=propertiesOf(weekView.props).find(p=>p.key==='supervisor')?.form;return f==='tree'||f==='box'?f:TEAM_LAYOUT_DEFAULT;};
 /** View › Rule marks: could-improve markers too (D78). Must-fix markers always show: an essential conflict stays visible (AGENTS §2). */
 export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='rule'&&p.on);
 /** A session's open-place findings: their marker sits beside its "1 open" place, every other one at the cell's top right. */

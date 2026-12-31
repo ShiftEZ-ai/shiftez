@@ -404,6 +404,48 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 model.add(excess == 0).only_enforce_if(flag.Not())
         return excess
 
+    def const_val(expr):
+        if isinstance(expr, int):
+            return expr
+        if hasattr(expr, 'domain') and expr.domain.min() == expr.domain.max():
+            return expr.domain.min()
+        return None
+
+    def excused_only_groups(rows, group_of, is_excused):
+        """Groups (days or weeks) that can hold only excused work, as in the check: each maps to an expression
+        equal to 1 iff at least one excused row is chosen and zero unexcused rows are chosen."""
+        exc_vars, unexc_vars = defaultdict(list), defaultdict(list)
+        fixed_exc, fixed_unexc = set(), set()
+        for row in rows:
+            group = group_of(start_date(row[2]))
+            if is_excused(row):
+                exc_vars[group].append(row[4])
+                if fixed(row):
+                    fixed_exc.add(group)
+            else:
+                unexc_vars[group].append(row[4])
+                if fixed(row):
+                    fixed_unexc.add(group)
+        only_excused = {}
+        for group in sorted(exc_vars.keys() - fixed_unexc):
+            has_exc = 1 if group in fixed_exc else either(exc_vars[group])
+            has_unexc = either(unexc_vars[group]) if group in unexc_vars else 0
+            exc_c, unexc_c = const_val(has_exc), const_val(has_unexc)
+            if exc_c == 0 or unexc_c == 1:
+                continue
+            if exc_c == 1 and unexc_c == 0:
+                only_excused[group] = 1
+            elif exc_c == 1:
+                only_excused[group] = 1 - has_unexc
+            elif unexc_c == 0:
+                only_excused[group] = has_exc
+            else:
+                flag = model.new_bool_var('only_excused')
+                model.add_bool_and([has_exc, has_unexc.Not()]).only_enforce_if(flag)
+                model.add_bool_or([has_exc.Not(), has_unexc]).only_enforce_if(flag.Not())
+                only_excused[group] = flag
+        return only_excused, fixed_exc - fixed_unexc
+
     # Pre-scan by_person, external commitments, and exceptions once (read-only).
     sorted_people = sorted(by_person.items())
     slot_key_to_id = {}
@@ -422,6 +464,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
     person_has_fixed_cache = {}
     person_has_fixed_context = {}
     person_has_fixed_reason = {}
+    people_with_stays = set()
     person_has_overtime = {}
     person_bounds = {}
     shift_dept_cache = {}
@@ -485,6 +528,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 max_b = b
             if participant.get("overtime"):
                 has_ot = True
+            if participant.get("_stays_as_booked"):
+                people_with_stays.add(pid)
             # Inspect variable domain only if fixed_context or override_reason applies.
             need_fc = not has_fc and sid not in editable
             need_fr = (
@@ -1036,7 +1081,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
 
         def excused(row, _excuse=excuse):
             """A kept booking with a reason is left out of this limit's count."""
-            return _excuse(row[0]["id"], row[1], kept=fixed(row))
+            as_booked = row[1].get("_stays_as_booked") or fixed(row)
+            return _excuse(row[0]["id"], row[1], kept=as_booked)
 
         def reasoned_groups(rows, group_of):
             """Days (or weeks) whose kept work all has a stored reason, as in the check: each maps to the literal that
@@ -1069,7 +1115,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 )
 
             p_has_ot = person_has_overtime[pid]
-            p_has_fr = person_has_fixed_reason[pid]
+            p_has_stay = pid in people_with_stays
+            p_has_reason = person_has_fixed_reason[pid] or p_has_stay
             p_has_fc = person_has_fixed_context[pid]
             p_all_in_focus = person_all_in_focus[pid]
             p_has_approved_exc = (
@@ -1230,7 +1277,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 # Focus duties at identical times and place are one run (cp_sat.runs).
                 if not is_selected_sorted:
                     selected.sort(key=lambda row: (row[2], row[3]))
-                if travel_all_typed_named and p_all_in_focus and all_slots_valid_span:
+                if travel_all_typed_named and p_all_in_focus and all_slots_valid_span and not p_has_stay:
                     ordered = runs(
                         selected,
                         lambda row: (
@@ -1243,8 +1290,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 else:
                     ordered = runs(
                         selected,
-                        lambda row, _names=names: (
-                            (row[2], row[3], row[0]["location_id"], _names(row))
+                        lambda row, _names=names, _stay=p_has_stay, _excused=excused: (
+                            (row[2], row[3], row[0]["location_id"], _names(row), _stay and _excused(row))
                             if row[0]["id"] in focus and row[2] < row[3]
                             else None
                         ),
@@ -1277,7 +1324,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             continue
                         if (
                             known
-                            and p_has_fr
+                            and p_has_reason
                             and (excused(ordered[i]) or excused(ordered[j]))
                         ):
                             continue
@@ -1412,27 +1459,22 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             if p_has_fc
                             else w_max
                         )
-                        # The check excuses this window while one of its weeks holds only work with a reason: it breaks
-                        # the limit only if every weekend is worked and new work starts in every such week.
-                        if p_has_fr:
+                        # A week excuses the window only while all its chosen work is excused.
+                        if p_has_reason:
                             if span is None:
                                 span = (
                                     local_midnight(window[0], zone),
                                     local_midnight(last + timedelta(days=w_days), zone),
                                 )
-                            ended = reasoned_groups(
-                                [
-                                    row
-                                    for row in selected
-                                    if overlaps(*span, row[2], row[3])
-                                ],
+                            only_excused, fixed_excused_weeks = excused_only_groups(
+                                [row for row in selected if overlaps(*span, row[2], row[3])],
                                 lambda day: day - timedelta(days=day.weekday()),
+                                excused,
                             )
-                            if ended:
-                                expression, bound = (
-                                    expression + _sum_expr(list(ended.values())),
-                                    w_max + len(ended),
-                                )
+                            if only_excused:
+                                if fixed_excused_weeks:
+                                    bound = w_max
+                                expression = expression - _sum_expr(list(only_excused.values()))
                         model.add(expression <= bound).with_name(
                             focal_name()
                         ).only_enforce_if(enabled)
@@ -1443,7 +1485,13 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         penalise(violation, policy)
                 continue
             if kind == "max_consecutive_days":
-                ended = reasoned_groups(selected, lambda day: day) if p_has_fr else {}
+                has_removable_excused = p_has_stay and any(
+                    row[1].get("_stays_as_booked") and excused(row) for row in selected
+                )
+                ended = (
+                    reasoned_groups(selected, lambda day: day)
+                    if p_has_reason and not has_removable_excused else {}
+                )
                 groups = defaultdict(list)
                 for row in selected:
                     for day in span_days(row[2], row[3]):
@@ -1484,7 +1532,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     else {}
                 )
                 has_exceptions = p_has_any_exc
-                if is_mandatory and not has_exceptions and not extension:
+                if is_mandatory and not has_exceptions and not extension and not has_removable_excused:
                     # A run longer than the maximum that touches rota work always contains maximum+1
                     # consecutive worked days with rota work among them, and vice versa: one sliding
                     # window per day instead of run-length counters. Days with only reasoned work are always worked and
@@ -1605,6 +1653,11 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             _kept(focal_terms[day])
                             or kept_runs.get(day - _ONE_DAY, False)
                         )
+                if has_removable_excused:
+                    only_excused, fixed_excused_days = excused_only_groups(selected, lambda day: day, excused)
+                else:
+                    only_excused = {day: 1 - expr for day, expr in ended.items()}
+                    fixed_excused_days = set(ended)
                 previous_run, previous_focus, previous_ordinary, previous_excused = (
                     0,
                     0,
@@ -1632,7 +1685,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                     if not row[1].get("overtime")
                                 ]
                             ),
-                            reasoned + (day in ended),
+                            reasoned + (day in fixed_excused_days),
                         )
                     length = model.new_int_var(0, len(days), "consecutive_days")
                     model.add(length == previous_run + 1).only_enforce_if(worked[day])
@@ -1663,14 +1716,14 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         )
                         previous_ordinary = ordinary_length
                     unexcused = counted
-                    if ended:
+                    if only_excused:
                         excused_length = model.new_int_var(
                             0, len(days), "excused_consecutive_days"
                         )
                         model.add(
                             excused_length
                             == previous_excused
-                            + (1 - ended[day] if day in ended else 0)
+                            + only_excused.get(day, 0)
                         ).only_enforce_if(worked[day])
                         model.add(excused_length == 0).only_enforce_if(
                             worked[day].Not()
@@ -1762,9 +1815,10 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             model.add(length <= kept_length).with_name(
                                 focal_name()
                             ).only_enforce_if(here)
-                            model.add(ordinary_length <= plain).with_name(
-                                focal_name()
-                            ).only_enforce_if(here)
+                            if extension:
+                                model.add(ordinary_length <= plain).with_name(
+                                    focal_name()
+                                ).only_enforce_if(here)
                     else:
                         excess = soft_excess(
                             counted,
@@ -1973,7 +2027,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 if is_max_hours:
                     matching = (
                         [row for row in nearby if not excused(row)]
-                        if p_has_fr
+                        if p_has_reason
                         else nearby
                     )
                     counted_rows = matching
@@ -2011,7 +2065,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     if isinstance(extra, int):
                         unit = gcd(*(d for d, _ in hour_slices)) or 1
                     groups[None] = [(d // unit) * present for d, present in hour_slices]
-                elif group_by == "all" and not p_has_fr:
+                elif group_by == "all" and not p_has_reason:
                     maximum, ceiling = rule["maximum"], len(selected)
                     counted_rows = window_rows
                     groups[None] = [row[4] for row in window_rows]
@@ -2024,7 +2078,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     counted_rows = []
                     for row in window_rows:
                         shift, participant, c, d, x = row
-                        left_out = excused(row) if p_has_fr else False
+                        left_out = excused(row) if p_has_reason else False
                         if not left_out:
                             counted_rows.append(row)
                         if group_by == "supervisor":
@@ -2034,8 +2088,12 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             if left_out:
                                 # Not counted, but it still puts the limit in force for its supervisor.
                                 if all_selected_focal or id(row) in focal_ids:
-                                    for supervisor, pair in pairs:
-                                        focused_groups[supervisor].append(pair)
+                                    if participant.get("_stays_as_booked"):
+                                        if participant.get("supervisor_person_id"):
+                                            focused_groups[participant["supervisor_person_id"]].append(x)
+                                    else:
+                                        for supervisor, pair in pairs:
+                                            focused_groups[supervisor].append(pair)
                                 continue
                             if not pairs:
                                 if is_mandatory:

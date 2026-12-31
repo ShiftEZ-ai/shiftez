@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
 
+from .assignment_override import booking_stays_allowed
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
@@ -491,9 +492,15 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     # The frozen run option is the policy owner.  The private flag remains an
     # escape hatch for existing proof callers and for a resumed "continue" run.
     _diagnostic_continuation = _diagnostic_continuation or options.on_conflict == 'continue_flagged'
-    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', DEFAULT_TIME_ZONE))
+    manifest_job = (snapshot.get('generation_manifest') or {}).get('job')
+    controls = control.search_control() or {}
+    stop_by_anchor = (controls.get('requeued_at')
+                      or (manifest_job.get('created_at') if isinstance(manifest_job, dict) else None))
+    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', DEFAULT_TIME_ZONE),
+                                      stop_by_anchor=stop_by_anchor)
     if time_budget_seconds is None:
-        time_budget_seconds = options.search_minutes * 60
+        control_minutes = controls.get('minutes') if not deterministic else None
+        time_budget_seconds = (control_minutes if type(control_minutes) is int else options.search_minutes) * 60
     if not 0 < time_budget_seconds <= AUTO_SCHEDULE_LIMITS['maximum_minutes'] * 60 or not 1 <= workers <= 8:
         raise ValueError('Search budget is outside the supported range or workers are outside 1-8')
     if diagnostic_proposal and feasibility_only:
@@ -551,7 +558,8 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                 control.poll()
                 return control.cancelled() or control.stopped or control.clock_stop_due()
             # It has its own allowance after the search time: named in the timings, never counted as search.
-            result = repair_minima(snapshot, result, time_budget_seconds, cancelled=repair_cancelled, deterministic=deterministic,
+            repair_budget = control.search_budget if control.search_budget is not None else time_budget_seconds
+            result = repair_minima(snapshot, result, repair_budget, cancelled=repair_cancelled, deterministic=deterministic,
                                    on_start=lambda: control.phase('minimum_repair'))
             if result.get('minimum_repair'):
                 control.validated_result = result
@@ -1548,6 +1556,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     model = cp_model.CpModel()
     model._check_budget = control.check
     choices, participants, evidence, overtime_choices = {}, {}, [], {}
+    stays_choices = {}
     kept_participants = defaultdict(list)
     reusable_evidence = {(row['shift_id'], row['person_id']): row for row in _candidate_evidence or []}
     result['candidate_evidence_reused'] = 0
@@ -1812,29 +1821,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     or (has_series_filter and not allowed_series(pid))):
                 continue
             fixed = pid in fixed_people
+            orig_p = original.get(pid)
+            can_place_anew = True
+            can_stay = False
+            qualified_modes = None
             if is_editable_shift and not fixed:
                 if has_population_filter and not allowed_population(shift, pid):
                     continue
                 if _for_reconciliation and pid not in reports:
                     continue
                 report = reports[pid]
-                if not has_supervision:
-                    role = 'staff'
-                elif role_index is not None:
-                    role = role_index.participation_for(
-                        pid, sid, shift_dept, shift_svcs, effective_definition, a, b, sup_key=shift_sup_key)
-                else:
-                    role = participation_for(data, pid, shift, a, b)
-                part_id = str(uuid.uuid5(uuid.NAMESPACE_URL, shift_prefix + pid))
-                orig_p = original.get(pid)
-                participant = {'id': part_id,
-                    'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-                    'participation': role, 'overtime': extra_cover, 'revision': 1,
-                    'team_lead': bool(orig_p.get('team_lead')) if orig_p else False}
-                if orig_p and orig_p.get('segments'):
-                    # Rebalance may move people; it does not edit an existing person's booked breaks.
-                    participant.update({k: orig_p[k] for k in ('start', 'end', 'segments')})
-
                 # Candidate evidence is evaluated against a regular duty shape. A
                 # normal duty may also be assigned through its overtime literal,
                 # so retain a candidate when either canonical mode authorizes it.
@@ -1843,20 +1839,53 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                           effective_definition, a, b)
                     for is_overtime in (False, True)
                 }
-                if not report['eligible_and_available']:
-                    non_eligibility_exclusions = [
-                        reason for reason in report['exclusions']
-                        if reason.get('code') != 'ELIGIBILITY_MISSING'
-                    ]
-                    if not any(qualified_modes.values()) or non_eligibility_exclusions:
-                        continue
+                non_eligibility_exclusions = [
+                    reason for reason in report['exclusions']
+                    if reason.get('code') != 'ELIGIBILITY_MISSING'
+                ]
+                if (not report['eligible_and_available']
+                        and any(qualified_modes.values())
+                        and not non_eligibility_exclusions):
                     report = {**report, 'eligible_and_available': True,
                               'exclusions': non_eligibility_exclusions}
-                if not any(qualified_modes.values()):
+                can_place_anew = bool(report['eligible_and_available']) and any(qualified_modes.values())
+                orig_ot = bool(orig_p.get('overtime')) if orig_p is not None else False
+                stay_exclusions = non_eligibility_exclusions if qualified_modes[orig_ot] else report['exclusions']
+                can_stay = (orig_p is not None and qualified_modes[orig_ot]
+                            and booking_stays_allowed(data, shift, orig_p, stay_exclusions))
+                if not can_place_anew and not can_stay:
                     continue
+                if not has_supervision:
+                    role = 'staff'
+                elif role_index is not None:
+                    role = role_index.participation_for(
+                        pid, sid, shift_dept, shift_svcs, effective_definition, a, b, sup_key=shift_sup_key)
+                else:
+                    role = participation_for(data, pid, shift, a, b)
+                if can_stay and (orig_p.get('participation') != role
+                                 or not has_supervision and orig_p.get('supervisor_person_id') is not None):
+                    can_stay = False
+                    if not can_place_anew:
+                        continue
+                part_id = str(uuid.uuid5(uuid.NAMESPACE_URL, shift_prefix + pid))
+                participant = {'id': part_id,
+                    'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                    'participation': role, 'overtime': extra_cover if can_place_anew else bool(orig_p.get('overtime')),
+                    'revision': 1, 'team_lead': bool(orig_p.get('team_lead')) if orig_p else False}
+                if orig_p and orig_p.get('segments'):
+                    # Rebalance may move people; it does not edit an existing person's booked breaks.
+                    participant.update({k: orig_p[k] for k in ('start', 'end', 'segments')})
+                elif can_stay:
+                    participant.update(start=orig_p['start'], end=orig_p['end'])
                 if _round_check and not (trainee_intervals(data, shift, participant)
                                          and matching_groups(data, round_rules, shift, pid)):
                     continue
+                was_lead = bool(participant.get('team_lead'))
+                may_lead, can_promote = lead_options(data, shift, participant, lead, is_editable_shift)
+                if can_stay and lead and was_lead and not may_lead:
+                    can_stay = False
+                    if not can_place_anew:
+                        continue
                 x = model.new_bool_var(f'{sid}:{pid}')
                 score_math.domains[x.index] = (0, 1)
                 decisions.add((sid, pid))
@@ -1867,10 +1896,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             else:
                 participant, x = {**original[pid]}, model.new_constant(1)
                 score_math.domains[x.index] = (1, 1)
+                was_lead = bool(participant.get('team_lead'))
+                may_lead, can_promote = lead_options(data, shift, participant, lead, is_editable_shift)
 
             # Set lead eligibility before copying the participant into the workload rows.
-            was_lead = bool(participant.get('team_lead'))
-            may_lead, can_promote = lead_options(data, shift, participant, lead, is_editable_shift)
             if fixed and not can_promote:
                 lead_terms[sid, pid] = int(was_lead)  # Kept as booked.
             elif not lead:
@@ -1887,14 +1916,106 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if fixed:
                 kept_participants[sid].append(participant)
             editable_candidate = is_editable_shift and not fixed
-            editable_offer = editable_candidate and (wildcard_overtime or pid in overtime_audience)
+            editable_offer = editable_candidate and can_place_anew and (wildcard_overtime or pid in overtime_audience)
             ordinary_role = editable_offer and allocation_overtime_allowed(
                 data, shift, pid, participant={**participant, 'team_lead': False})
             needs_lead = (editable_offer and not ordinary_role and (may_lead or was_lead)
                           and allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': True}))
             part_start = a if participant['start'] == shift['start'] else aware(participant['start'])
             part_end = b if participant['end'] == shift['end'] else aware(participant['end'])
-            if editable_candidate and extra_cover:
+            if editable_candidate and can_stay:
+                orig_ot = bool(orig_p.get('overtime'))
+                stay_participant = {
+                    **participant, 'overtime': orig_ot, 'override_reason': orig_p['override_reason'],
+                    '_stays_as_booked': True,
+                    **({'supervisor_person_id': orig_p['supervisor_person_id']}
+                       if orig_p.get('supervisor_person_id') is not None else {}),
+                }
+                may_change_attrs = (sid, pid) in lead_vars or has_supervision
+                if not can_place_anew:
+                    stays = x
+                    if orig_ot:
+                        overtime_choices[sid, pid] = x
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                elif extra_cover:
+                    stays = model.new_bool_var('stays_as_booked')
+                    changed = model.new_bool_var('changed_booking')
+                    model.add(stays + changed == x)
+                    model.add_hint(stays, 1)
+                    if not ordinary_role:
+                        model.add(changed <= (lead_terms[sid, pid] if needs_lead else 0))
+                    overtime_choices[sid, pid] = x if orig_ot else changed
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                    by_person[pid].append((shift, {**participant, 'overtime': True}, part_start, part_end, changed))
+                elif ordinary_role or needs_lead:
+                    stays = model.new_bool_var('stays_as_booked')
+                    model.add_hint(stays, 1)
+                    if not orig_ot:
+                        overtime = model.new_bool_var('overtime')
+                        if may_change_attrs:
+                            regular = model.new_bool_var('regular')
+                            model.add(stays + regular + overtime == x)
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                            by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, regular))
+                        else:
+                            model.add(stays + overtime == x)
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                        if needs_lead:
+                            model.add(overtime <= lead_terms[sid, pid])
+                        overtime_choices[sid, pid] = overtime
+                        if qualified_modes[True]:
+                            by_person[pid].append((shift, {**participant, 'overtime': True}, part_start, part_end, overtime))
+                        else:
+                            model.add(overtime == 0)
+                    else:
+                        regular = model.new_bool_var('regular')
+                        if may_change_attrs:
+                            overtime_changed = model.new_bool_var('overtime_changed')
+                            overtime = model.new_bool_var('overtime')
+                            model.add(overtime == stays + overtime_changed)
+                            model.add(regular + overtime == x)
+                            if needs_lead:
+                                model.add(overtime_changed <= lead_terms[sid, pid])
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                            if qualified_modes[False]:
+                                by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, regular))
+                            else:
+                                model.add(regular == 0)
+                            by_person[pid].append((shift, {**participant, 'overtime': True}, part_start, part_end, overtime_changed))
+                        else:
+                            model.add(regular + stays == x)
+                            overtime = stays
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                            if qualified_modes[False]:
+                                by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, regular))
+                            else:
+                                model.add(regular == 0)
+                        overtime_choices[sid, pid] = overtime
+                elif orig_ot:
+                    stays = model.new_bool_var('stays_as_booked')
+                    changed = model.new_bool_var('changed_booking')
+                    model.add(stays + changed == x)
+                    model.add_hint(stays, 1)
+                    overtime_choices[sid, pid] = stays
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                    if qualified_modes[False]:
+                        by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, changed))
+                    else:
+                        model.add(changed == 0)
+                elif may_change_attrs:
+                    stays = model.new_bool_var('stays_as_booked')
+                    changed = model.new_bool_var('changed_booking')
+                    model.add(stays + changed == x)
+                    model.add_hint(stays, 1)
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                    by_person[pid].append((shift, participant, part_start, part_end, changed))
+                else:
+                    stays = x
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                stays_choices[sid, pid] = (stays, orig_p)
+                if (sid, pid) in lead_vars:
+                    model.add(stays <= lead_vars[sid, pid] if was_lead else stays + lead_vars[sid, pid] <= 1)
+            elif editable_candidate and extra_cover:
                 if not ordinary_role:
                     model.add(x <= (lead_terms[sid, pid] if needs_lead else 0))
                 overtime_choices[sid, pid] = x
@@ -1907,7 +2028,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 overtime_choices[sid, pid] = overtime
                 for is_overtime, choice in ((False, regular), (True, overtime)):
                     if qualified_modes[is_overtime]:
-                        by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, a, b, choice))
+                        by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, part_start, part_end, choice))
                     else:
                         model.add(choice == 0)
             else:
@@ -2517,7 +2638,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     # Availability is interval-specific. A promotable attendee on leave for
                     # one sub-interval stays eligible for other intervals of the same shift.
-                    if not leadership.available_lead(data, duty, participants[sid, pid],
+                    lead_participant = (stays_choices[sid, pid][1]
+                                        if (sid, pid) in stays_choices and stays_choices[sid, pid][1].get('team_lead')
+                                        else participants[sid, pid])
+                    if not leadership.available_lead(data, duty, lead_participant,
                                                      group['start'], group['end'],
                                                      overlap_pairs=data['_kept_double_booked']):
                         continue
@@ -2634,8 +2758,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             reaches(p, shift, start, end) and any(policy_applies(data, p, pid, shift, a, b)
                                                   for pid in by_shift[sid] for a, b in intervals)
             for p in spread_or_continuity_policies)
-        if spread_present or attachments_on(shift) or any((assignment_fixed(shift, p) or protects_existing(data, shift, p)) and (
-                _fast_role_on_duty(shift, p) == 'trainee' or p.get('supervisor_person_id')) for p in shift['participants']):
+        if spread_present or attachments_on(shift) or any(
+                (assignment_fixed(shift, p) or protects_existing(data, shift, p) or (sid, p['person_id']) in stays_choices)
+                and (_fast_role_on_duty(shift, p) == 'trainee' or p.get('supervisor_person_id'))
+                for p in shift['participants']):
             return None
         limits_here = [policy for policy in supervision_limits if reaches(policy, shift, start, end)]
         limit_universal = [
@@ -3444,12 +3570,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             for p in policies))
         read = pair_readers(unranked_pair_policies)
         # A fixed trainee keeps the recorded link, so the order may not replace that supervisor either.
-        needs_pairing = read or ranked_lines and supervision and (pair_readers(ranked_pair_policies) or any(
+        has_stay_pair = any((sid, p['person_id']) in stays_choices and p.get('supervisor_person_id')
+                            for p in shift['participants'])
+        needs_pairing = read or has_stay_pair or ranked_lines and supervision and (pair_readers(ranked_pair_policies) or any(
             p.get('supervisor_person_id') and (assignment_fixed(shift, p) or protects_existing(data, shift, p))
             for p in shift['participants']))
         pairing = supervision and sid in editable and needs_pairing and not companion_pairing and counted_pairing(
             shift, supervision, duty_intervals, sensitive=pairing_sensitive)
-        if (ranked_lines and not _for_reconciliation and sid in editable and needs_pairing and not companion_pairing):
+        if (ranked_lines and not _for_reconciliation and sid in editable and needs_pairing and not companion_pairing
+                and not has_stay_pair and not any(
+                    (sid, p['person_id']) in stays_choices and _fast_role_on_duty(shift, p) == 'trainee'
+                    for p in shift['participants'])):
             # Without the ranked lines this duty's links are named after the search (counted) or not at all. It is
             # compiled that way, and `start_order` adds the links the order reads once the places are settled.
             counted = read and counted_pairing(shift, supervision, duty_intervals, sensitive=named_without_order)
@@ -3511,6 +3642,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 constraint = total_links(model, links.values(), choices[sid, pid], required)
                 if required:
                     strict_constraints.add(constraint.with_name('duty:' + sid).index)
+        for pid in by_shift[sid]:
+            if (sid, pid) not in stays_choices:
+                continue
+            stays_var, orig_p = stays_choices[sid, pid]
+            orig_sup = orig_p.get('supervisor_person_id')
+            links = pairs_by_trainee.get((sid, pid), {})
+            if orig_sup is not None:
+                if orig_sup in links:
+                    model.add(stays_var <= links[orig_sup])
+                else:
+                    model.add(stays_var == 0)
+            elif links:
+                model.add(stays_var + cp_model.LinearExpr.sum(list(links.values())) <= 1)
         # Clinic, place, type and session lines are the same for every part of the duty: ask about them once.
         shift_staffing = shift_staffing_by_shift[sid]
         for a, b in duty_intervals:

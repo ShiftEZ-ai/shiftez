@@ -130,7 +130,7 @@ class SolverControl:
         self.stop_reason = None
         self.last_search_stop_reason = None
 
-    def configure_stop_conditions(self, options, timezone=DEFAULT_TIME_ZONE):
+    def configure_stop_conditions(self, options, timezone=DEFAULT_TIME_ZONE, *, stop_by_anchor=None):
         """Install the run's bounded, optional stop conditions from GenerationOptions."""
         self.stop_grace_seconds = options.generation_stop_grace_seconds
         self.latest_end_seconds = options.max_search_minutes * 60
@@ -141,7 +141,16 @@ class SolverControl:
             self._stop_by_zone = ZoneInfo(timezone or DEFAULT_TIME_ZONE)
         except Exception:
             self._stop_by_zone = ZoneInfo(DEFAULT_TIME_ZONE)
-        self._stop_by_date = utc_now().astimezone(self._stop_by_zone).date() if self.stop_by else None
+        if self.stop_by:
+            anchor = utc_now()
+            if stop_by_anchor is not None:
+                try:
+                    anchor = aware(stop_by_anchor)
+                except (TypeError, ValueError, OverflowError):
+                    anchor = utc_now()
+            self._stop_by_date = anchor.astimezone(self._stop_by_zone).date()
+        else:
+            self._stop_by_date = None
 
     def clock_stop_due(self):
         if self.stop_by is None or self._stop_by_date is None:

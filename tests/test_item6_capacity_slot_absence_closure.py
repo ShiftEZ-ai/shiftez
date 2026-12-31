@@ -763,3 +763,285 @@ def test_only_the_closures_route_answers_with_the_written_reason(h):
             assert [row['reason'] for row in response.json()['closures']] == [REASON]
         else:
             assert response.status_code == 403 and REASON not in response.text
+
+
+def _generated(h, draft):
+    from apps.worker.main import process_one
+
+    job = h.command('coordinator', 'job.create', {'workspace_id': draft['id'], 'kind': 'generation'},
+                    revision=draft['revision'])['job']
+    assert process_one(h.app.state.engine, settings=h.settings)
+    return h.get('coordinator', f"/api/jobs/{job['id']}")['job']
+
+
+@pytest.mark.parametrize('transient', [False, True])
+def test_overlay_recomputes_capacity_absence_canonically_without_mutating_caller(transient):
+    from packages.domain.input_manifest import manifest, shift_input
+    from packages.domain.proposal_reconciliation import overlay
+    from packages.domain.recurrence import with_series_state
+
+    start, end = '2026-10-05T08:00:00+00:00', '2026-10-05T12:00:00+00:00'
+    low_id = '00000000-0000-0000-0000-000000000001'
+    closed_id = '00000000-0000-0000-0000-000000000002'
+    high_id = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+    shift = {
+        'id': 'shift-1', 'lineage_id': 'shift-1', 'revision': 1, 'workspace_id': 'ws-1',
+        'assignment_type_id': 'type-1', 'type_revision': 1, 'location_id': 'loc-1',
+        'start': start, 'end': end, 'cancelled': False, 'locked': False,
+        'attributes': {}, 'service_ids': ['svc-1'],
+        'type_snapshot': {'id': 'type-1', 'department_id': 'dept-1', 'active': True, 'revision': 1,
+                          'starts_on': '2026-01-01', 'ends_on': None,
+                          'definition': {'requirements': [{'minimum': 2}]}},
+        'participants': [{'id': 'a-z', 'person_id': high_id, 'start': start, 'end': end,
+                          'participation': 'staff', 'overtime': False, 'fixed': False,
+                          'supervisor_person_id': None, 'team_lead': False, 'segments': [], 'revision': 1}],
+        'capacity_slot_closures': [{'id': 'c-1', 'shift_id': 'shift-1', 'person_id': closed_id,
+                                    'capacity_slot_key': closed_id, 'closure_scope': 'person_capacity',
+                                    'effective_start': start, 'effective_end': end, 'status': 'active'}],
+    }
+    base = with_series_state({
+        'organisation': {'id': 'org-1', 'timezone': 'UTC', 'week_start': 0},
+        'department': {'id': 'dept-1', 'operating_calendar_id': None, 'weekend_days': [5, 6]},
+        'workspace': {'id': 'ws-1', 'department_id': 'dept-1', 'starts_on': '2026-10-04',
+                      'ends_on': '2026-10-11', 'origin': 'manual', 'status': 'draft',
+                      'content_revision': 1, 'base_publication_id': None, 'replaces_publication_id': None,
+                      'rule_adjustments': [], 'target_overrides': []},
+        'focus_ids': ['shift-1'], 'shifts': [shift], 'policies': [], 'people': {},
+        'types': {'type-1': shift['type_snapshot']}, 'memberships': [], 'eligibilities': [],
+        'grants': [], 'rotations': [], 'availability': [], 'closures': [], 'locations': {},
+        'services': {}, 'categories': {}, 'capabilities': {}, 'location_types': {},
+        'operating_calendars': {}, 'date_sets': {}, 'resource_pools': {}, 'programmes': {},
+        'rotation_types': {}, 'cohorts': {}, 'recurring_series': [], 'exceptions': [],
+        'scheduling_facts': [], 'wishes': [], 'tags': [], 'programme_memberships': [],
+        'mentorships': [], 'rotation_type_service_grants': [], 'type_lead_ownership': [],
+    })
+    base['input_manifest'] = manifest(base)
+    base['fingerprint'] = base['input_manifest']['token']
+    saved = copy.deepcopy(base)
+
+    # Add a person whose id sorts BEFORE the existing participant to prove order-independent slots.
+    proposal = {'additions': [{'shift_id': 'shift-1', 'participant': {
+        'id': 'a-a', 'person_id': low_id, 'start': start, 'end': end,
+        'participation': 'staff', 'overtime': False, 'fixed': False,
+        'supervisor_person_id': None, 'team_lead': False, 'segments': []}}], 'removals': []}
+    overlaid = overlay(base, proposal, [0], [], transient=transient)
+
+    assert base == saved, 'overlay must not mutate the caller snapshot'
+    row = overlaid['shifts'][0]
+    assert [(s['person_id'], s['closed']) for s in row['capacity_absence']['slots']] == [
+        (low_id, False), (high_id, False), (closed_id, True)]
+    assert row['capacity_absence']['available_capacity'] == 2
+    assert row['capacity_absence']['closed_capacity'] == 1
+
+    # Compare against DB-sorted participant order (person-a before person-z).
+    db_row = {**row, 'participants': sorted(row['participants'], key=itemgetter('person_id'))}
+    db_row.pop('capacity_absence', None)
+    db_data = with_series_state({**overlaid, 'shifts': [db_row]})
+    assert shift_input(db_data['shifts'][0]) == shift_input(row)
+    if not transient:
+        assert overlaid['fingerprint'] == overlaid['input_manifest']['token'] == manifest(db_data)['token']
+
+
+def test_prepared_assignment_trial_recomputes_capacity_absence_for_closures():
+    from packages.contracts.schemas import TypeDefinition
+
+    start, end = '2026-10-05T08:00:00+00:00', '2026-10-05T12:00:00+00:00'
+    definition = TypeDefinition.model_validate({'requirements': [{'minimum': 1}]}).model_dump(mode='json')
+    shift = {
+        'id': 'shift-1', 'lineage_id': 'shift-1', 'revision': 1, 'workspace_id': 'ws-1',
+        'assignment_type_id': 'type-1', 'type_revision': 1, 'location_id': 'loc-1',
+        'start': start, 'end': end, 'cancelled': False, 'locked': False,
+        'attributes': {}, 'service_ids': ['svc-1'],
+        'type_snapshot': {'id': 'type-1', 'department_id': 'dept-1', 'active': True, 'revision': 1,
+                          'starts_on': '2026-01-01', 'ends_on': None, 'definition': definition},
+        'participants': [],
+        'capacity_slot_closures': [{'id': 'c-1', 'shift_id': 'shift-1', 'person_id': 'person-closed',
+                                    'capacity_slot_key': 'person-closed', 'closure_scope': 'person_capacity',
+                                    'effective_start': start, 'effective_end': end, 'status': 'active'}],
+    }
+    base = {
+        'organisation': {'id': 'org-1', 'timezone': 'UTC', 'week_start': 0},
+        'department': {'id': 'dept-1', 'operating_calendar_id': None, 'weekend_days': [5, 6]},
+        'workspace': {'id': 'ws-1', 'department_id': 'dept-1', 'starts_on': '2026-10-04',
+                      'ends_on': '2026-10-11', 'origin': 'manual', 'status': 'draft',
+                      'content_revision': 1, 'base_publication_id': None, 'replaces_publication_id': None,
+                      'rule_adjustments': [], 'target_overrides': []},
+        'focus_ids': ['shift-1'], 'shifts': [shift], 'policies': [],
+        'people': {'person-open': {'id': 'person-open', 'display_name': 'Open', 'active': True},
+                   'person-closed': {'id': 'person-closed', 'display_name': 'Closed', 'active': True}},
+        'types': {'type-1': shift['type_snapshot']}, 'memberships': [], 'eligibilities': [],
+        'grants': [], 'rotations': [], 'availability': [], 'closures': [], 'locations': {'loc-1': {
+            'id': 'loc-1', 'department_id': 'dept-1', 'location_type_id': 'lt-1',
+            'parent_id': None, 'capacity': 2, 'active': True}},
+        'services': {'svc-1': {'id': 'svc-1', 'department_id': 'dept-1', 'active': True}},
+        'categories': {}, 'capabilities': {},
+        'location_types': {'lt-1': {'id': 'lt-1', 'department_id': 'dept-1', 'active': True}},
+        'operating_calendars': {},
+        'date_sets': {}, 'resource_pools': {}, 'programmes': {}, 'rotation_types': {}, 'cohorts': {},
+        'recurring_series': [], 'exceptions': [], 'scheduling_facts': [], 'wishes': [], 'tags': [],
+        'programme_memberships': [], 'mentorships': [], 'rotation_type_service_grants': [],
+        'type_lead_ownership': [],
+    }
+    prepared = validation.prepare_assignment_trials(base)
+    assert prepared['shifts'][0]['capacity_absence']['available_capacity'] == 0
+    trial_shift = {**prepared['shifts'][0], 'participants': [{
+        'id': 'a-1', 'person_id': 'person-open', 'start': start, 'end': end,
+        'participation': 'staff', 'overtime': False, 'fixed': False,
+        'supervisor_person_id': None, 'team_lead': False, 'segments': [], 'revision': 1}]}
+    checked = validation.evaluate({**prepared, 'shifts': [trial_shift]})
+    state = checked['capacity_absence']['shift-1']
+    assert state['available_capacity'] == 1
+    assert [(s['person_id'], s['closed']) for s in state['slots']] == [
+        ('person-open', False), ('person-closed', True)]
+
+
+@pytest.mark.parametrize('full_check', [False, True], ids=['allow_partial', 'full_check'])
+def test_generation_apply_succeeds_on_capacity_slot_closure_and_roundtrips_undo_redo(
+    cp_sat_engine, monkeypatch, full_check
+):
+    from apps.api.services import planning
+
+    h = cp_sat_engine
+    if full_check:
+        monkeypatch.setattr(planning, 'background_checks_available', lambda _db: False)
+    draft = h.shift(h.workspace(), people=[])['workspace']
+    shift, = h.detail(draft)['shifts']
+    away = h.seed['people'][0]
+    close(h, shift, away)
+    draft = h.detail(draft)['workspace']
+
+    job = _generated(h, draft)
+    assert job['status'] == 'succeeded', job
+    assert job['result']['additions']
+    assert all(row['participant']['person_id'] != away for row in job['result']['additions'])
+
+    applied = h.command('coordinator', 'generation.apply', {
+        'workspace_id': draft['id'],
+        'job_id': job['id'],
+        'reason': 'Synthetic placements with capacity closure',
+    }, revision=draft['revision'])
+    assert applied['reconciliation']['status'] == 'applied'
+    applied_ws = applied['workspace']
+    saved_shift, = h.detail(applied_ws)['shifts']
+    added_people = sorted(row['participant']['person_id'] for row in job['result']['additions'])
+    assert sorted(p['person_id'] for p in saved_shift['participants']) == added_people
+    assert away not in added_people
+    assert saved_shift['capacity_absence']['closed_capacity'] == 1
+    assert saved_shift['capacity_absence']['available_capacity'] == len(added_people)
+    assert not saved_shift['capacity_absence']['closed_session']
+
+    validated = h.command('coordinator', 'workspace.validate', {'reason': 'Check applied closure rota'},
+                          applied_ws['id'], applied_ws['revision'])
+    assert validated['validation']['valid']
+    assert validated['validation']['capacity_absence'][shift['id']] == saved_shift['capacity_absence']
+    assert h.snapshot(applied_ws)['shifts'][0]['capacity_absence'] == saved_shift['capacity_absence']
+
+    undone = h.command('coordinator', 'workspace.undo', {'reason': 'Undo applied placements'},
+                       applied_ws['id'], validated['workspace']['revision'])['workspace']
+    undone_shift, = h.detail(undone)['shifts']
+    assert undone_shift['participants'] == []
+    assert undone_shift['capacity_absence']['closed_capacity'] == 1
+    assert [(s['person_id'], s['closed']) for s in undone_shift['capacity_absence']['slots']] == [(away, True)]
+
+    redone = h.command('coordinator', 'workspace.redo', {'reason': 'Redo applied placements'},
+                       undone['id'], undone['revision'])['workspace']
+    redone_shift, = h.detail(redone)['shifts']
+    assert sorted(p['person_id'] for p in redone_shift['participants']) == added_people
+    assert redone_shift['capacity_absence'] == saved_shift['capacity_absence']
+
+
+def test_generation_apply_succeeds_with_prestaffed_multi_slot_and_whole_session_closures(cp_sat_engine):
+    h = cp_sat_engine
+    ordered = sorted(h.seed['people'])
+    away, existing = ordered[0], ordered[-1]
+    typ = duty_type(h, 2)
+    workspace, (open_shift, closed_shift) = rota(h, typ, (EVENING, [existing]), (NEXT_MORNING, [away]))
+    # Open shift: existing has the lexicographically highest id so CP-SAT adds a person with a lower id.
+    close(h, open_shift, away)
+    # Second shift: whole-session closure stays closed while the open shift is filled.
+    close(h, closed_shift, away, closure_scope='whole_session')
+    draft = h.detail(workspace)['workspace']
+
+    job = _generated(h, draft)
+    assert job['status'] == 'succeeded', job
+    assert [row['shift_id'] for row in job['result']['additions']] == [open_shift['id']]
+    added_person = job['result']['additions'][0]['participant']['person_id']
+    assert added_person != away and added_person < existing
+
+    applied = h.command('coordinator', 'generation.apply', {
+        'workspace_id': draft['id'],
+        'job_id': job['id'],
+        'reason': 'Synthetic multi-slot and whole-session closure placements',
+    }, revision=draft['revision'])
+    assert applied['reconciliation']['status'] == 'applied'
+    shifts = {row['id']: row for row in h.detail(applied['workspace'])['shifts']}
+    assert sorted(p['person_id'] for p in shifts[open_shift['id']]['participants']) == [added_person, existing]
+    assert [(s['person_id'], s['closed']) for s in shifts[open_shift['id']]['capacity_absence']['slots']] == [
+        (added_person, False), (existing, False), (away, True)]
+    assert shifts[closed_shift['id']]['closed'] is True
+    assert shifts[closed_shift['id']]['capacity_absence']['closed_session'] is True
+
+    validated = h.command('coordinator', 'workspace.validate', {'reason': 'Validate multi-closure rota'},
+                          applied['workspace']['id'], applied['workspace']['revision'])
+    assert validated['validation']['valid']
+
+
+def test_generation_apply_succeeds_on_recurring_series_with_capacity_slot_closure(cp_sat_engine):
+    h = cp_sat_engine
+    away, existing = h.seed['people'][:2]
+    typ = duty_type(h, 2)
+    series = h.configure('recurring_series', {
+        'name': 'Synthetic recurring capacity closure series',
+        'starts_on': '2026-10-01',
+        'ends_on': '2026-11-01',
+        'assignment_type_id': typ,
+        'location_id': h.seed['locations'][0],
+        'definition': {
+            'timezone': 'Etc/GMT-2',
+            'anchor': '2026-10-04',
+            'days': [{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}],
+            'service_ids': [h.seed['services'][0]],
+            'default_person_ids': [away, existing],
+            'usual_assignees_fixed': False,
+        },
+    })['record']
+    draft = h.command('coordinator', 'workspace.create', {
+        'name': 'Synthetic recurring closure draft',
+        'starts_on': '2026-10-04',
+        'ends_on': '2026-10-11',
+        'series_ids': [series['id']],
+    })['workspace']
+    shift, = h.detail(draft)['shifts']
+    assert shift['series_id'] == series['id']
+    close(h, shift, away)
+    # Remove the closed usual assignee while keeping their colleague so the recurring occurrence stays open for CP-SAT cover.
+    edited = edit(h, draft, shift, [existing])['workspace']
+
+    job = _generated(h, edited)
+    assert job['status'] == 'succeeded', job
+    assert job['result']['additions']
+    assert all(row['participant']['person_id'] != away for row in job['result']['additions'])
+
+    applied = h.command('coordinator', 'generation.apply', {
+        'workspace_id': edited['id'],
+        'job_id': job['id'],
+        'reason': 'Apply recurring series placement around closed slot',
+    }, revision=edited['revision'])
+    assert applied['reconciliation']['status'] == 'applied'
+    saved_shift, = h.detail(applied['workspace'])['shifts']
+    assert saved_shift['series_modified'] is True
+    assert len(saved_shift['participants']) == 2
+    assert away not in {p['person_id'] for p in saved_shift['participants']}
+    assert saved_shift['capacity_absence']['closed_capacity'] == 1
+    assert saved_shift['capacity_absence']['available_capacity'] == 2
+
+    validated = h.command('coordinator', 'workspace.validate', {'reason': 'Validate recurring closure apply'},
+                          applied['workspace']['id'], applied['workspace']['revision'])
+    assert validated['validation']['valid']
+    assert validated['validation']['capacity_absence'][shift['id']] == saved_shift['capacity_absence']
+
+    undone = h.command('coordinator', 'workspace.undo', {'reason': 'Undo recurring series apply'},
+                       applied['workspace']['id'], validated['workspace']['revision'])['workspace']
+    undone_shift, = h.detail(undone)['shifts']
+    assert [p['person_id'] for p in undone_shift['participants']] == [existing]
+    assert undone_shift['capacity_absence']['closed_capacity'] == 1

@@ -173,12 +173,15 @@ export function treeMatches(n:Condition|Conditions,line:(c:Condition)=>boolean):
  *  in the browser). `got`: the row's values for the field, dates as yyyy-mm-dd. */
 export function lineMatches(c:Condition,got:unknown[],kind:ValueKind=kindOf(undefined,c.field),scope?:ResolveScope,ids?:unknown[]):boolean{
   const op=c.op||'any',present=(v:unknown)=>v!==null&&v!==undefined&&v!=='',held=got.filter(present);
+  // People rows keep display-name tags for presentation and canonical tag IDs
+  // in `tag_ids` for authored rule conditions. Compare both when available.
+  const comparedHeld=c.field==='tags'&&ids?.length?[...held,...ids.filter(present)]:held;
   // Is empty reads the row's own values (its ids when it has them), never a placeholder shown for none ("No current rank").
   if(op==='empty'||op==='not_empty'){const raw=(ids??got).filter(present);return op==='empty'?!raw.length:raw.length>0;}
   const same=comparable(c.field);
-  if(c.value===undefined||c.value===null){const have=held.map(same),want=c.values.map(same);  // tags as the server reads them
+  if(c.value===undefined||c.value===null){const have=comparedHeld.map(same),want=c.values.map(same);  // tags as the server reads them
     return op==='none'?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):!want.length||want.some(v=>have.includes(v));}
-  if(!held.length)return op==='none'||op==='is_not'||op==='not_contains';
+  if(!comparedHeld.length)return op==='none'||op==='is_not'||op==='not_contains';
   const operands=Array.isArray(c.value)?c.value:[c.value];
   if(kind==='date'){
     // A relative value not resolved yet (or decided per duty) holds back nothing until the server answers.
@@ -195,7 +198,7 @@ export function lineMatches(c:Condition,got:unknown[],kind:ValueKind=kindOf(unde
     return held.map(Number).some(v=>op==='between'?v>=lo&&v<=hi:op==='gt'?v>w:op==='gte'?v>=w:op==='lt'?v<w:op==='lte'?v<=w:op==='is_not'?v!==w:v===w);}
   if(kind==='text'){const w=String(absolute(operands[0])).toLowerCase();
     return held.map(v=>String(v).toLowerCase()).some(v=>op==='contains'?v.includes(w):op==='not_contains'?!v.includes(w):op==='starts_with'?v.startsWith(w):op==='ends_with'?v.endsWith(w):op==='is_not'?v!==w:v===w);}
-  const want=literalValues(c).map(same),have=held.map(same);
+  const want=literalValues(c).map(same),have=comparedHeld.map(same);
   return negativeOp(op)?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):want.some(v=>have.includes(v));
 }
 

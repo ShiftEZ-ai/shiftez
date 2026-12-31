@@ -230,6 +230,17 @@ button.wg-name:hover{background:var(--hover)}
 /* The first day has a width grip too (app.css): its menu stands beside the grip instead of making every heading taller. */
 @layer utilities {
 .wb-schedule .wk-day:has(>.dt-resize)>.wk-more{position:absolute;top:var(--space-1);inset-inline-end:var(--target-min)}
+/* Keep the open-place state readable in the new grid's compact cells. The full phrase remains
+   in the accessible name and tip, while the drawn label steps down before it can clip. */
+@container pill (width < 150px){
+  .wb-schedule .wk-cell .pchip.gap>.gap-full{display:none}
+  .wb-schedule .wk-cell .pchip.gap>.gap-short{display:block}
+}
+@container pill (width < 60px){
+  .wb-schedule .wk-cell .pchip.gap>.gap-full,
+  .wb-schedule .wk-cell .pchip.gap>.gap-short{display:none}
+  .wb-schedule .wk-cell .pchip.gap>.gap-count{display:block;text-align:center}
+}
 }
 /* The box says whole what it searches when that is people. */
 .wb-search:not(:focus-within,.on):has(>[placeholder="Search people"]){width:142px}

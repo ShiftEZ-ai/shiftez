@@ -175,13 +175,17 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     rotations = list(db.scalars(select(m.Rotation).where(m.Rotation.department_id == actor.department_id,
         m.Rotation.person_id.in_(ids), m.Rotation.starts_on < end, m.Rotation.ends_on > start,
         catalogue_scope(db, actor, "rotations", m.Rotation))))
-    services = dict(db.execute(select(m.Service.id, m.Service.name).where(m.Service.id.in_(
-        {r.service_id for r in rotations if r.service_id}))).all()) if rotations else {}
+    service_ids = {service_id for r in rotations
+                   for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else []))  # noqa: E501
+                   if service_id not in set(r.exclude_service_ids or ())}
+    services = dict(db.execute(select(m.Service.id, m.Service.name).where(
+        m.Service.department_id == actor.department_id, m.Service.id.in_(service_ids))).all()) if service_ids else {}
     rotation_types = dict(db.execute(select(m.RotationType.id, m.RotationType.name).where(m.RotationType.id.in_(
         {r.rotation_type_id for r in rotations if r.rotation_type_id}))).all()) if rotations else {}
     for r in rotations:
         rotation_start, rotation_end = local_date_span(r.starts_on, r.ends_on, timezone)
-        append({"id": r.id, "person_id": r.person_id, "kind": "rotation", "label": rotation_types.get(r.rotation_type_id) or services.get(r.service_id) or "Rotation",
+        labels = [services.get(service_id) for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else [])) if service_id in services]  # noqa: E501
+        append({"id": r.id, "person_id": r.person_id, "kind": "rotation", "label": rotation_types.get(r.rotation_type_id) or ", ".join(labels) or "Rotation",
             "start": rotation_start.isoformat(), "end": rotation_end.isoformat(),
             "state": "Assignable" if r.department_available else "Away · unavailable"})
     unavailable = list(db.scalars(select(m.Availability).where(m.Availability.department_id == actor.department_id,

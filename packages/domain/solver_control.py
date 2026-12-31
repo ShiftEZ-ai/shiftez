@@ -2,6 +2,7 @@
 import threading
 import time
 from math import isfinite
+from time import thread_time
 from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
@@ -33,6 +34,18 @@ class StopGraceExpired(TimeLimit):
     pass
 
 
+# Preparation and presentation use wall time. The canonical check gets CPU time:
+# a suspended worker must still check a schedule it has found. The worker's outer
+# wall deadline remains in force throughout, including pauses and native calls.
+PHASE_SECONDS = {'preparation': 900, 'validation': 240, 'summary': 90}
+
+
+def generation_ceiling(options):
+    # Reserve both conflict explanation and a possible minima repair, plus finish grace.
+    search = max(options.search_minutes, options.max_search_minutes) * 60
+    return search + sum(PHASE_SECONDS.values()) + 2 * options.diagnostic_seconds + options.generation_stop_grace_seconds
+
+
 class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
 
@@ -48,6 +61,9 @@ class SolverControl:
         self.preparation_reused = False
         self.phase_timings = {'preparation_seconds': 0, 'search_seconds': 0}
         self._phase, self._phase_started = 'preparation', self.started
+        self.phase_clock = time.monotonic
+        self.phase_deadline = None
+        self.phase_remaining = {}
         self.first_solution_seconds = None
         # Conservative admission estimate for optional improvement calls: includes search before the first
         # incumbent, not just fixed native startup. Keep the largest observed search-call sample.
@@ -81,6 +97,10 @@ class SolverControl:
         self.completion_budget = None
         self.completion_spent = 0
         self.diagnostic_deadline = None
+        # Wall-clock bound for the complete generation attempt, including the
+        # bounded finish grace.  Explanation uses this in addition to its own
+        # diagnostic allowance so a post-search phase cannot run forever.
+        self.hard_deadline = None
         self.stopped = False
         self.stop_grace_seconds = None
         self.stop_deadline = None
@@ -290,6 +310,13 @@ class SolverControl:
             return 0 if self.stopped or self.time_is_over() else max(0, self.search_budget - self.search_spent - active)
         return float('inf') if self.deadline is None else max(0, self.deadline - time.monotonic() - reserve)
 
+    def limit_phases(self):
+        self.phase_remaining = PHASE_SECONDS.copy()
+        self.phase_deadline = self.started + self.phase_remaining['preparation']
+
+    def summarizing(self):
+        return self._phase == 'summary' and self.phase_deadline is not None
+
     def phase(self, name):
         now = time.monotonic()
         if self._phase:
@@ -298,7 +325,13 @@ class SolverControl:
                 self.phase_timings[key] = self.search_spent
             else:
                 self.phase_timings[key] = self.phase_timings.get(key, 0) + now - self._phase_started
+        # Count all visits to the same phase, including a coupled projection.
+        # The public phase timings above always report elapsed wall time.
+        if self.phase_deadline is not None:
+            self.phase_remaining[self._phase] = self.phase_deadline - self.phase_clock()
         self._phase, self._phase_started = name, now
+        self.phase_clock = thread_time if name == 'validation' else time.monotonic
+        self.phase_deadline = self.phase_clock() + self.phase_remaining[name] if name in self.phase_remaining else None
 
     def check(self):
         if self.check_budget is not None:
@@ -309,10 +342,23 @@ class SolverControl:
             self.poll()
         if self.stop_deadline is not None:
             self.check_stop_grace()
+        if self.phase_deadline is not None and self.phase_clock() >= self.phase_deadline:
+            raise TimeLimit()
         if self.stopped and self.search_budget is None and self._phase == 'preparation':
             raise TimeLimit()
         if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
             raise TimeLimit()
+
+    def explanation_open(self, deadline):
+        """Return whether explanation work may continue without raising a null result.
+
+        Explanation timeout is a valid diagnostic outcome.  Cancellation still
+        propagates so an operator stop or lease loss can end the attempt cleanly.
+        """
+        if time.monotonic() >= deadline:
+            return False
+        self.check()
+        return time.monotonic() < deadline
 
     def stage(self, stage, **details):
         self.check()

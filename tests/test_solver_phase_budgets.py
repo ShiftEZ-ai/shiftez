@@ -76,6 +76,7 @@ def test_worker_stores_checked_schedule_before_summary(cp_sat_engine, monkeypatc
 
 def test_expired_post_search_validation_never_offers_unchecked_changes(h, monkeypatch, stop_clock):
     original = cp_sat.evaluate
+    monkeypatch.setattr(solver_control, 'thread_time', lambda: stop_clock[0])
 
     def delayed(data, **kwargs):
         checked = original(data, **kwargs)
@@ -112,7 +113,8 @@ def test_native_search_stops_at_frozen_minutes_without_rewriting_status(stop_clo
     assert calls == [2]
 
 
-def test_repeated_phase_shares_its_budget_but_never_spends_search_time(stop_clock):
+def test_repeated_phase_shares_its_budget_but_never_spends_search_time(stop_clock, monkeypatch):
+    monkeypatch.setattr(solver_control, 'thread_time', lambda: stop_clock[0])
     control = solver_control.SolverControl()
     control.limit_phases()
     control.search_budget = 60

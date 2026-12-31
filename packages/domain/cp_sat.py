@@ -500,7 +500,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError("A diagnostic proposal cannot certify feasibility")
     # Work-unit benchmarks retain their deterministic budgets. A nested
     # generation shares its caller's elapsed phase times and outer deadline.
-    if not deterministic and not control.phase_limits:
+    if not deterministic and not control.phase_remaining:
         control.limit_phases()
     if _hard_deadline is not None:
         control.hard_deadline = (_hard_deadline if control.hard_deadline is None

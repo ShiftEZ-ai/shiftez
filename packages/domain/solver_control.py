@@ -2,6 +2,7 @@
 import threading
 import time
 from math import isfinite
+from time import thread_time
 from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
@@ -33,9 +34,9 @@ class StopGraceExpired(TimeLimit):
     pass
 
 
-# Independent wall allowances for live jobs. Preparation includes model construction,
-# validation leaves room for the full result and objective checks, and display work
-# can end early. Native search has its own clock and may receive Add time.
+# Preparation and presentation use wall time. The canonical check gets CPU time:
+# a suspended worker must still check a schedule it has found. The worker's outer
+# wall deadline remains in force throughout, including pauses and native calls.
 PHASE_SECONDS = {'preparation': 900, 'validation': 240, 'summary': 90}
 
 
@@ -60,8 +61,9 @@ class SolverControl:
         self.preparation_reused = False
         self.phase_timings = {'preparation_seconds': 0, 'search_seconds': 0}
         self._phase, self._phase_started = 'preparation', self.started
+        self.phase_clock = time.monotonic
         self.phase_deadline = None
-        self.phase_limits = {}
+        self.phase_remaining = {}
         self.first_solution_seconds = None
         # Conservative admission estimate for optional improvement calls: includes search before the first
         # incumbent, not just fixed native startup. Keep the largest observed search-call sample.
@@ -300,8 +302,8 @@ class SolverControl:
         return float('inf') if self.deadline is None else max(0, self.deadline - time.monotonic() - reserve)
 
     def limit_phases(self):
-        self.phase_limits = PHASE_SECONDS
-        self.phase_deadline = self.started + self.phase_limits['preparation']
+        self.phase_remaining = PHASE_SECONDS.copy()
+        self.phase_deadline = self.started + self.phase_remaining['preparation']
 
     def summarizing(self):
         return self._phase == 'summary' and self.phase_deadline is not None
@@ -314,11 +316,13 @@ class SolverControl:
                 self.phase_timings[key] = self.search_spent
             else:
                 self.phase_timings[key] = self.phase_timings.get(key, 0) + now - self._phase_started
+        # Count all visits to the same phase, including a coupled projection.
+        # The public phase timings above always report elapsed wall time.
+        if self.phase_deadline is not None:
+            self.phase_remaining[self._phase] = self.phase_deadline - self.phase_clock()
         self._phase, self._phase_started = name, now
-        # A repeated phase (score completion, diagnostic continuation, coupled
-        # projection) shares its original allowance across all visits.
-        self.phase_deadline = (now + self.phase_limits[name] - self.phase_timings.get(name + '_seconds', 0)
-                               if name in self.phase_limits else None)
+        self.phase_clock = thread_time if name == 'validation' else time.monotonic
+        self.phase_deadline = self.phase_clock() + self.phase_remaining[name] if name in self.phase_remaining else None
 
     def check(self):
         if self.check_budget is not None:
@@ -329,7 +333,7 @@ class SolverControl:
             self.poll()
         if self.stop_deadline is not None:
             self.check_stop_grace()
-        if self.phase_deadline is not None and time.monotonic() >= self.phase_deadline:
+        if self.phase_deadline is not None and self.phase_clock() >= self.phase_deadline:
             raise TimeLimit()
         if self.stopped and self.search_budget is None and self._phase == 'preparation':
             raise TimeLimit()

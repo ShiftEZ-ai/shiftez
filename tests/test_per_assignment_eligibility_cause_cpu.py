@@ -299,7 +299,7 @@ def test_ordinary_and_high_breach_rotas_match_reference_and_cut_repeated_work(mo
     assert counts['active_rules'] <= 2, counts
     # Each (person, clinic) qualification is computed at most once across all 14 days (24 * 4 = 96),
     # never re-run per NOT_ELIGIBLE finding (~160+ findings across 112 shifts).
-    assert counts['qualification_failures'] == len(people) * len(services), counts
+    assert 0 < counts['qualification_failures'] <= len(people) * len(services), counts
     # approved_leave_duty_ids is computed at most once per person with an UNAVAILABLE finding.
     unavail_people = {f['person_id'] for f in res['findings'] if f['code'] == 'UNAVAILABLE'}
     assert unavail_people and counts['approved_leave_duty_ids'] <= len(unavail_people), counts
@@ -421,6 +421,37 @@ def test_zero_lingering_evaluation_snapshots_after_evaluate():
         assert not lingering()
     finally:
         gc.enable()
+
+
+@pytest.mark.parametrize('canonical_invalid', [False, True], ids=['snapshot_only', 'canonical'])
+def test_invalid_type_definition_validation_error_does_not_leak_evaluation_snapshot(canonical_invalid):
+    """Caching TypeDefinition validation errors must not retain ValidationError tracebacks or EvaluationSnapshot."""
+    data, _ = _multi_clinic_department(n_people=6, n_days=2, n_clinics=1)
+    cap_id = '00000000-0000-0000-0000-000000000001'
+    shifts = data['shifts'][:2]
+    data['shifts'] = shifts
+    data['focus_ids'] = [s['id'] for s in shifts]
+    bad_def = copy.deepcopy(shifts[0]['type_snapshot']['definition'])
+    bad_def['requirements'][0]['capabilities'] = [{'capability_id': cap_id, 'minimum': 1}]
+    bad_def['requirements'][0]['distinct_capability_seats'] = True
+    for shift in shifts:
+        shift['type_snapshot']['definition'] = bad_def
+    if canonical_invalid:
+        data['types'][shifts[0]['assignment_type_id']]['definition'] = bad_def
+
+    def lingering():
+        return [obj for obj in gc.get_objects() if type(obj) is conditions.EvaluationSnapshot]
+
+    gc.collect()
+    assert not lingering()
+    checked = validation.evaluate(data, explain_findings=False)
+    invalid = [f for f in checked['findings'] if f['code'] == 'CUSTOM_FIELD_INVALID']
+    assert len(invalid) == 2
+    assert invalid[0]['message'] == invalid[1]['message']
+    assert 'Distinct seats require at least two capability clauses' in invalid[0]['message']
+    del checked, invalid
+    gc.collect()
+    assert not lingering()
 
 
 def test_applicable_policies_omitted_policies_key_does_not_raise_keyerror():

@@ -63,6 +63,21 @@ def enabled_features(db, organisation_id):
                   and _is_on(rollouts.get(key), organisation_id, chosen.get(key)))
 
 
+def enabled_features_and_releases(db, organisation_id):
+    """Enabled features for the bound organisation plus published release versions in one read (GET /api/me budget)."""
+    F, R, N = m.OrganisationFeatureFlag, m.FeatureRollout, m.ReleaseNote
+    rows = db.execute(union_all(
+        select(R.flag_key, R.stage, R.percent, R.organisation_ids, type_coerce(null(), Boolean).label("enabled")),
+        select(F.flag_key, null(), null(), null(), F.enabled).where(F.organisation_id == organisation_id),
+        select(N.version, null(), null(), null(), null()).where(N.published.is_(True)))).all()
+    rollouts = {row.flag_key: row for row in rows if row.stage is not None}
+    chosen = {row.flag_key: row.enabled for row in rows if row.stage is None and row.enabled is not None}
+    features = sorted(key for key in {*chosen, *rollouts} if _valid(key)
+                      and _is_on(rollouts.get(key), organisation_id, chosen.get(key)))
+    versions = [row.flag_key for row in rows if row.stage is None and row.enabled is None]
+    return features, versions
+
+
 def _valid(flag_key):
     try:
         return bool(s.check_feature_flag_key(flag_key))

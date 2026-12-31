@@ -47,9 +47,11 @@ def test_every_person_and_directory_field_is_classified():
 # The other tables whose rows stay after a removal: which columns it clears and which it keeps. Kept columns hold
 # dates, states, links and choices from a list, never words about the person that somebody typed for them.
 RECORD = {"id", "revision", "created_at"}
+# Where a request or absence came from: a choice from a list, a link, a row number or a date.
+PROVENANCE = {"source_kind", "import_batch_id", "import_row_no", "category", "effective_from", "effective_until", "unresolved"}
 CLEARED_COLUMNS = {
-    m.RequestRecord: {"private_reason", "private_undo_note"},
-    m.Availability: {"private_reason"},
+    m.RequestRecord: {"private_reason", "private_undo_note", "source_ref"},
+    m.Availability: {"private_reason", "source_ref"},
     m.AvailabilityPattern: {"note"},
     m.StaffWish: {"note"},
     m.PersonContact: {"value", "visibility_override"},
@@ -61,9 +63,9 @@ CLEARED_COLUMNS = {
 KEPT_COLUMNS = {
     # decision_reason: the decider's words; the parts that tell of a removed person are replaced (tests/test_audit_filters.py).
     m.RequestRecord: {"department_id", "person_id", "kind", "leave_type_id", "counts_as_unavailable", "overtime", "start", "end",
-                      "status", "created_by", "decided_by", "decided_at", "decision_reason", "workspace_id", "rotation_id"},
+                      "status", "created_by", "decided_by", "decided_at", "decision_reason", "workspace_id", "rotation_id", *PROVENANCE},
     m.Availability: {"department_id", "person_id", "start", "end", "kind", "leave_type", "leave_type_id", "manual_type_override",
-                     "counts_as_unavailable", "recorded_by", "request_id", "retracted"},
+                     "counts_as_unavailable", "recorded_by", "request_id", "retracted", "status", *PROVENANCE},
     m.AvailabilityPattern: {"department_id", "person_id", "weekdays", "start_time", "end_time", "starts_on", "ends_on", "status",
                             "created_by", "decided_by", "decided_at"},
     m.StaffWish: {"department_id", "person_id", "first_day", "last_day", "kind", "assignment_type_id", "limit", "weekend_start",

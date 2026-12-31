@@ -57,6 +57,7 @@ def test_a_colleagues_save_elsewhere_keeps_the_form_and_both_changes_are_saved(d
     expect(role).to_have_value('supervisor')
     form.get_by_role('button', name='Save draft session', exact=True).click()
     expect(form).to_have_count(0)
+    expect(page.locator('#save-state.saving, .wk-saving')).to_have_count(0)
     shifts = {s['id']: s for s in desk.h.detail(rota)['shifts']}
     assert [p['participation'] for p in shifts[rota['first']]['participants']] == ['supervisor']
     assert shifts[rota['second']]['participants'] == []
@@ -85,6 +86,7 @@ def test_a_colleagues_save_of_the_same_session_asks_line_by_line(desk, rota):
     expect(form).to_contain_text('Not saved yet')  # the check of what was chosen; a press before it would wait for it
     form.get_by_role('button', name='Save draft session', exact=True).click()
     expect(form).to_have_count(0)
+    expect(page.locator('#save-state.saving, .wk-saving')).to_have_count(0)
     saved = next(s for s in desk.h.detail(rota)['shifts'] if s['id'] == rota['first'])
     assert (saved['end'], [p['participation'] for p in saved['participants']]) == (end, ['supervisor'])
 
@@ -124,6 +126,10 @@ def test_without_any_news_the_server_refuses_the_save_and_nothing_is_overwritten
     sent = []
     page.on('response', lambda r: sent.append(r.status) if r.url.endswith('/api/commands') else None)
     form.get_by_role('button', name='Save draft session', exact=True).click()
+    # #4591: the same-day edit parks immediately; a 409 refusal rolls it back with a lasting toast whose Open again restores the conflict view.
+    refused = page.locator('#toast-tray .toast').filter(has_text='was not saved')
+    expect(refused).to_be_visible(timeout=30000)
+    refused.get_by_role('button', name='Open again', exact=True).click()
     expect(page.get_by_role('group', name='This session changed. Nothing of yours is saved yet.', exact=True)).to_be_visible(timeout=30000)
     assert sent == [409]
     now = desk.h.detail(rota)

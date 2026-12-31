@@ -30,6 +30,9 @@ export const announcementReceipts=receipts.opens('announcementReceipts');
 const email=lazy(()=>import('./email.js'));
 export const emailPanel=email.opens('emailPanel');
 
+const orgBlueprints=lazy(()=>import('./org_blueprints.js'));
+export const blueprintsPanel=orgBlueprints.opens('blueprintsPanel');
+
 export const bulkChanges=lazy(()=>import('./bulk_change.js'));
 export const openChange=bulkChanges.opens('openChange');
 export const openStaged=bulkChanges.opens('openStaged');

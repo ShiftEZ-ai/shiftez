@@ -11,8 +11,10 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
-from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, SESSION_SETUP_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_person_lines, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
-from .time import aware, dated_span, local_midnight, parse_date, zone_info
+from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, SESSION_SETUP_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_person_lines, has_session_lines, read_for, replaced_people, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
+from .time import (
+    aware, dated_span, local_midnight, parse_date, week_start_of, zone_info,
+)
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
@@ -23,7 +25,8 @@ NUMBERS = {'handover_overlap': ('minutes', 'minutes', None), 'min_rest': ('hours
            'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
            'maximum_participants': ('maximum', 'people', None), 'travel_buffer': ('minutes', 'minutes', 'higher'),
            'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower'),
-           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher')}
+           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher'),
+           'day_pairing_limit': ('maximum', 'days', 'lower')}
 NUMBERS = {kind: (field, unit, {'min': 'lower', 'max': 'higher'}.get(safety_direction(kind, field), direction))
            for kind, (field, unit, direction) in NUMBERS.items()}
 NUMERIC_LIMITS = {'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
@@ -97,19 +100,32 @@ def rule_number(rule):
     """The number a rule uses, its unit and which way is stricter (a quota target has no stricter side). None: no number."""
     if rule['kind'] == 'catalogue':
         from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
-        lines = rule.get('lines') or []
+        lines = rule.get('lines')
         # One rota-wide input cannot choose between different lines or minimum/maximum/target numbers.
-        if len(lines) != 1 or len(lines[0]['numbers']) != 1:
+        if not isinstance(lines, list) or len(lines) != 1 or not isinstance(lines[0], dict):
             return None
         line = lines[0]
-        key, value = next(iter(line['numbers'].items()))
+        numbers = line.get('numbers')
+        if not isinstance(numbers, dict) or len(numbers) != 1:
+            return None
+        key, value = next(iter(numbers.items()))
+        if not isinstance(value, dict):
+            return None
         catalogue = catalogue_entry(rule['id'], rule.get('catalogue_version', 1))
-        slot = slot_for_number(catalogue, key, rule, line, line['numbers'])
+        slot = slot_for_number(catalogue, key, rule, line, numbers)
         if not slot['field'] or value.get('value') is None:
             return None
         kind = slot['kind']
-        number = rule_number({**catalogue['default_settings'].get(kind, {}), **rule.get('settings', {}).get(kind, {}),
-                              **line.get('settings', {}).get(kind, {}), **slot['fixed'], 'kind': kind, slot['field']: value['value']})
+        rule_settings = rule.get('settings') if 'settings' in rule else {}
+        line_settings = line.get('settings') if 'settings' in line else {}
+        if not isinstance(rule_settings, dict) or not isinstance(line_settings, dict):
+            return None
+        rule_block = rule_settings.get(kind, {})
+        line_block = line_settings.get(kind, {})
+        if not isinstance(rule_block, dict) or not isinstance(line_block, dict):
+            return None
+        number = rule_number({**catalogue['default_settings'].get(kind, {}), **rule_block,
+                              **line_block, **slot['fixed'], 'kind': kind, slot['field']: value['value']})
         return {**number, 'field': key} if number else None
     if rule['kind'] not in NUMBERS:
         return None
@@ -282,7 +298,7 @@ def _binding_values(data, a, b, zone):
                         catalogue_slots[policy['id'], ident, line.get('_source_index', i), key] = (rule['id'], slot['field'])
 
         numbers, zeroes = {}, set()
-        for copy in active_rules(policies, context=data):
+        for copy in active_rules(policies, context=data, counting=False):
             if not within_dates(copy, a, b, zone):
                 continue
             definition, template = copy['definition'], copy.get('template_line') or {}
@@ -403,16 +419,13 @@ def _listed(scope):
 
 
 def _ranges(mask):
-    out, i = [], 0
-    while mask >> i:
-        if mask >> i & 1:
-            j = i
-            while mask >> j & 1:
-                j += 1
-            out.append([i, j])
-            i = j
-        else:
-            i += 1
+    out = []
+    while mask:
+        start = (mask & -mask).bit_length() - 1
+        shifted = mask >> start
+        length = ((shifted ^ (shifted + 1)) >> 1).bit_length()
+        out.append([start, start + length])
+        mask &= ~(((1 << length) - 1) << start)
     return out
 
 
@@ -506,6 +519,10 @@ def line_check_scope(before, after, previous, policy_id):
     personal = {'min_rest', 'forbidden_transition', 'travel_buffer', 'max_hours',
                 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
     metadata = {'_catalogue_sources', 'seq', 'created_at', 'created_by', 'approved_by', 'owner', 'source'}
+    def bare(policy):
+        # `_read_as` and `_hours_by` say again what the copy itself says; `_others` are numbers beside it.
+        kept = {k: v for k, v in policy.items() if k not in metadata and k not in ('_read_as', '_hours_by')}
+        return {**kept, '_others': [bare(other) for other in kept['_others']]} if '_others' in kept else kept
     focus = set(before['focus_ids'])
     duties = [s for s in before['shifts'] if s['id'] in focus and not inactive(s)]
     compiled = []
@@ -520,7 +537,7 @@ def line_check_scope(before, after, previous, policy_id):
             sources = selector_sources(active, scope.get('conditions'), context['_line_index_cache'])
             # The trial has no audit metadata, and every copy carries the whole source directory.
             # Only sources read by this copy's predicates affect its stored checks.
-            signature = {k: v for k, v in policy.items() if k not in metadata}, sources
+            signature = bare(policy), sources
             groups[key].append((str(i), policy, signature))
         compiled.append((context, groups))
 
@@ -654,10 +671,26 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for i, signature in enumerate(session_signatures):
         setups[signature].append(i)
     day_of = lambda t: (t.astimezone(tz).date() - first).days
+    shift_days = [day_of(start) for start in starts]
+    span_cache = {}
+    range_cache = {}
+
+    def ranges(mask):
+        """Reuse the immutable bit-range decomposition while returning fresh response rows."""
+        cached = range_cache.get(mask)
+        if cached is None:
+            cached = range_cache[mask] = tuple(map(tuple, _ranges(mask)))
+        return [list(pair) for pair in cached]
 
     def span(lo, hi):  # the rota days that [lo, hi) touches
+        key = (lo, hi)
+        cached = span_cache.get(key)
+        if cached is not None:
+            return cached
         a, b = max(day_of(lo), 0), min(day_of(hi - timedelta(microseconds=1)) + 1, n)
-        return ((1 << b) - 1) ^ ((1 << a) - 1) if a < b else 0
+        result = ((1 << b) - 1) ^ ((1 << a) - 1) if a < b else 0
+        span_cache[key] = result
+        return result
 
     def dated(item):  # rota days inside an item's dates
         a = (date.fromisoformat(item['starts_on']) - first).days if item.get('starts_on') else 0
@@ -698,18 +731,22 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             for line in (policy.get('definition', {}).get('rule') or {}).get('lines') or ():
                 lines.setdefault(line['id'], line)
         display_lines[catalogue_id] = list(lines.values())
-    copies = [c for c in active_rules(raw, context=data) if within_dates(c, A, B, zone)]
+    copies = [c for c in active_rules(raw, context=data, counting=False) if within_dates(c, A, B, zone)]
     live = {c['id'] for c in copies} | {ref['rule_id'] for ref in unresolved}
     own_rows = [p for p in raw if p['id'] in live and not (
         p['id'] in mapped_source_ids and p['definition']['rule']['kind'] != 'catalogue')]
-    # The panel lists the lines of every row of an entry together. A line is only ever read with its own row (`own_rows`):
-    # the settings and dates of another row can make it a line that no check knows.
+    # The panel lists the lines of every entry together. Each line is read with
+    # its own source row, whose settings and dates determine readability.
     policies = [{**p, 'definition': {**p['definition'], 'rule': {**p['definition']['rule'],
         'lines': display_lines[p['definition']['rule']['id']]}}}
                 if p['definition']['rule'].get('kind') == 'catalogue' and p['definition']['rule'].get('id') in display_lines
                 else p for p in own_rows]
+    # Rule-map reach asks the same immutable person/session scope repeatedly while walking rule copies.
+    # Keep these caches on the private snapshot view so callers never observe mutation, while avoiding
+    # rebuilding clock windows, membership intersections, and scope answers for every copy.
     data = {**data, 'policies': copies, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
-            '_line_index_cache': {}, '_staffing_selection_cache': {}}
+            '_line_index_cache': {}, '_scope_interval_cache': {},
+            '_staffing_selection_cache': {}}
     from .date_sets import prepare_date_sets
     data['_date_set_cache'] = prepare_date_sets(data)
     duty_end = max(B, max(ends, default=B))
@@ -730,12 +767,14 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 by_id.setdefault(q['id'], []).append(q)
             pool_indexes[id(pool)] = by_id
         by_id = pool_indexes[id(pool)]
-        refs, todo = set(), [absolute_values(c) or () for c in _lines(scope.get('conditions'), internal)]
+
+        def named(scope):  # a limit can be replaced by some lines of a rule only: "id#lines"
+            return [{value.partition('#')[0] for value in absolute_values(c) or ()} for c in _lines(scope.get('conditions'), internal)]
+        refs, todo = set(), named(scope)
         while todo:
             new = set(todo.pop()) - refs
             refs |= new
-            todo += [absolute_values(c) or () for rid in new for q in by_id.get(rid, ())
-                     for c in _lines(q['definition']['scope'].get('conditions'), internal)]
+            todo += [found for rid in new for q in by_id.get(rid, ()) for found in named(q['definition']['scope'])]
         # Legacy policy rows are already indexed by refs; only catalogue descriptors carry source keys.
         sources = [s for s in selector_sources(pool, scope.get('conditions'), data['_line_index_cache']) if 'key' in s]
         key = (id(pool), tuple(sorted(refs)), tuple(s['key'] for s in sources))
@@ -764,8 +803,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     def person_masks(copy, pool):
         """Per person: rota days where the person side of this rule copy holds (its own dates not yet applied)."""
         scope = copy['definition']['scope']
-        listed = _listed(scope)
-        skey = (json.dumps({k: v for k, v in scope.items() if k not in SESSION_KEYS + CLOCK_KEYS}, sort_keys=True), pools[id(pool)])
+        who = person_side_scope(scope)
+        listed = _listed(who)
+        skey = (json.dumps(who, sort_keys=True), pools[id(pool)])
         view, cuts = sub(scope, pool)
         _, project = skill_context(scope, pool)
         if project:
@@ -774,11 +814,20 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 # Clinic-dependent absence cannot be inferred from the union of a person's grants.
                 projected_views[key] = {**view, '_project_clinic_skills': project, '_line_index_cache': {}}
             view = projected_views[key]
+        fixed_people = None
+        rule = copy.get('definition', {}).get('rule') or {}
+        if (copy.get('exclude_fixed_schedule') or
+                (rule.get('kind') == 'block_quota' and
+                 rule.get('exclude_fixed_schedule'))):
+            from .recurrence import fixed_schedule_people
+            fixed_people = fixed_schedule_people(data)
         out = {}
         for pid in (people if listed is None else [p for p in people if p in listed]):
+            if fixed_people is not None and pid in fixed_people:
+                continue
             if (skey, pid) not in person_cache:
                 person_cache[(skey, pid)] = sum(span(lo, hi) for lo, hi, matched in
-                    scope_segments(view, scope, pid, None, A, min(B, active_ends[pid]), extra_points=cuts) if matched)
+                    scope_segments(view, who, pid, None, A, min(B, active_ends[pid]), extra_points=cuts) if matched)
             out[pid] = person_cache[(skey, pid)]
         return out, view
 
@@ -898,7 +947,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                         continue  # nobody works it within their buffer
                     sessions.add(i)
                     mine.append(i)
-                    day = day_of(starts[i])
+                    day = shift_days[i]
                     if 0 <= day < n:
                         day_mask |= 1 << day
                 pairs = ((pid, i, a, b) for i in mine for pid, a, b, touched in crew.get(i, ()) if held.get(pid, 0) & touched)
@@ -956,14 +1005,15 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         window = dated(copy)
         for pid, mask in held.items():
             if mask & window:
-                line_people.setdefault(copy['id'], {}).setdefault(pid, []).extend((a, b, line['line']) for a, b in _ranges(mask & window))
+                line_people.setdefault(copy['id'], {}).setdefault(pid, []).extend((a, b, line['line']) for a, b in ranges(mask & window))
     replaced_by = {}
     for p in policies:
         for target in p['definition'].get('overrides') or []:
             replaced_by.setdefault(target, []).append(p['id'])
-    unreplaced = [c for c in active_rules(raw, overrides=False, context=data) if within_dates(c, A, B, zone)]
+    unreplaced = [c for c in active_rules(raw, overrides=False, context=data, counting=False) if within_dates(c, A, B, zone)]
     pools[id(unreplaced)] = 'unreplaced'
-    plain = mapped(unreplaced, set(replaced_by) & live)
+    replaced_ids = set(replaced_by) & live
+    plain = mapped(unreplaced, replaced_ids) if replaced_ids else {}
     sources = {p['id']: p for p in raw} | originals
     stored_adjustments = {r['policy_id']: r for r in ws.get('rule_adjustments') or [] if not r.get('line_id')}
     refused = {pid: reason for pid, r in stored_adjustments.items()
@@ -1017,8 +1067,8 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             'overrides': list(definition.get('overrides') or []), 'overridden_by': replaced_by.get(p['id'], []),
             'named': {**named(data, definition), 'dated': bool(dated(p) != full)},
             'person_side': person_side(definition), 'session_side': session_side(definition),
-            'sessions': sorted(sessions), 'people': {pid: _ranges(m) for pid, m in masks.items()},
-            'replaced': {pid: _ranges(m) for pid, m in gone.items() if m}, 'days': _days(day_mask), 'not_here': not_here or {},
+            'sessions': sorted(sessions), 'people': {pid: ranges(m) for pid, m in masks.items()},
+            'replaced': {pid: ranges(m) for pid, m in gone.items() if m}, 'days': _days(day_mask), 'not_here': not_here or {},
             'lines': [r for r in definition.get('per_person') or [] if dated(r)]}
         shown = {i: k for k, i in enumerate(i for i, r in enumerate(definition.get('per_person') or []) if dated(r))}
         entry['line_people'] = {pid: [[a, b, shown[n]] for a, b, n in spans if n in shown] for pid, spans in line_people.get(p['id'], {}).items()}
@@ -1036,7 +1086,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for p, own in zip(policies, own_rows, strict=True):
         entry, definition = entries[p['id']], p['definition']
         if definition['rule']['kind'] == 'catalogue':
-            _narrower_markers(own, entry, copies, person_masks, dated, marker)
+            _narrower_markers(data, own, entry, copies, person_masks, dated, marker)
             continue
         number = entry['number']
         for r in entry['lines']:
@@ -1130,7 +1180,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
                                   if n in display_index or n in shown] for pid, spans in line_people.get(p['id'], {}).items()}}
 
 
-def _narrower_markers(p, entry, copies, person_masks, dated, marker):
+def _narrower_markers(data, p, entry, copies, person_masks, dated, marker):
     """Where a catalogue line a more specific line outranks no longer applies: a marker per winning line, for its people."""
     from .rule_lines import outranking, source_key, source_lines
     lines = p['definition']['rule'].get('lines') or []
@@ -1141,6 +1191,10 @@ def _narrower_markers(p, entry, copies, person_masks, dated, marker):
         if copy is None or not dated(lines[w]):
             continue
         held, _ = person_masks(copy, copies)
+        if copy.get('exclude_fixed_schedule'):
+            from .recurrence import fixed_schedule_people
+            fixed_people = fixed_schedule_people(data)
+            held = {pid: mask for pid, mask in held.items() if pid not in fixed_people}
         people = [pid for pid, m in held.items() if m & dated(lines[w])]
         if people:
             marker('narrower_line', p['id'], f"A narrower line of “{p['name']}” replaces its broader line here", p.get('approved_by'),
@@ -1172,7 +1226,7 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
     zone = data['organisation']['timezone']
     live = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
     known = {p['id'] for p in live}
-    copies = active_rules(live, context=data)
+    copies = active_rules(live, context=data, counting=details)
     for p in policies:
         if p['id'] not in known:
             copies += active_rules([{**p, 'status': 'active', 'active': True}], overrides=False)
@@ -1204,6 +1258,9 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
         if not within_dates(c, a, b, zone):
             continue
         scope = c['definition']['scope']
+        if '_counted_scope' in c:  # a rule for a clinic, a place or a date takes work, not people: the same people as in the details
+            from . import quotas as _quotas
+            scope = _quotas.replaced_people(data, scope)
         lo, hi = dated_span(c, a, b, zone)
         key = (json.dumps(scope, sort_keys=True), lo, hi, c['department_id'])
         if key not in seen:
@@ -1227,7 +1284,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     """
     from .conditions import SESSION_FIELDS, _requirements, _scope_duty_contexts, bucket_keys, counting_key, counting_views, path_reader, rule_holds
     from .quotas import evaluate_quotas
-    from .validation import exception_for, workload_actual, workload_selected, workload_windows
+    from .validation import counted_in, deciding, exception_for, gives_number, workload_actual, workload_selected, workload_windows
     from .time import overlaps
     zone = data['organisation']['timezone']
     loaded = 'workspace' in data and 'shifts' in data
@@ -1320,11 +1377,12 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                 segment_cuts.setdefault((json.dumps(copy['definition']['scope'], sort_keys=True), copy['department_id']),
                                         set()).update(dated_span(copy, a, b, zone))
         segment_cuts = {group: sorted(bounds) for group, bounds in segment_cuts.items()}
+    repeated = {}
     for copy in counted:
         if not within_dates(copy, a, b, zone):
             continue
         scope, rule = copy['definition']['scope'], copy['definition']['rule']
-        source_scope = copy.get('_count_scope', scope)
+        source_scope = copy.get('_count_scope', read_for(copy)[0]['definition']['scope'])  # as written, not parted by whose rank changes
         tree = scope_tree(source_scope)
         flat = {key: value for key, value in source_scope.items()
                 if key not in {'conditions', 'tags', 'capability_ids', 'programme_id', 'rotation_type_id'}}
@@ -1343,6 +1401,11 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             dated = _duty_dated(view, scope, pool)
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
+            if '_counted_scope' in copy:
+                from . import quotas as _quotas
+                of_person = _quotas.replaced_people(view, scope)
+            else:
+                of_person = scope  # a rule for a clinic takes work, not people
 
             who = person_side_scope(scope)
             who, held = people_sides.setdefault(json.dumps(who, sort_keys=True), (who, {}))
@@ -1355,7 +1418,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     held[pid, start, end] = scope_matches_throughout(view, who, pid, None, start, end)
                 return held[pid, start, end]
 
-            def people_between(first, last):
+            def people_between(first, last, *, of_person=of_person, copy=copy):
                 found = {}
                 if dated and first < last and not _day_can_match(view, scope, first, last, copy['department_id']):
                     return found
@@ -1364,11 +1427,16 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                         continue
                     paths = set()
                     for lo, hi in spans_in(copy['department_id'], pid, first, last):
-                        contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
+                        contexts = (_scope_duty_contexts(view, [of_person], pid, lo, hi, copy['department_id'])
                                     if dated or pid in clinic_people else [(lo, hi, None)])
                         for start, end, duty in contexts:
                             duty = one_session(duty)
-                            if holds_for(pid, duty, start, end):
+                            # Ordinary catalogue rows can share the person-level answer across lines. A
+                            # counted-scope row must evaluate the rewritten work scope directly because
+                            # its replacement may differ from the source row's person scope.
+                            matches = (scope_matches_throughout(view, of_person, pid, duty, start, end)
+                                       if '_counted_scope' in copy else holds_for(pid, duty, start, end))
+                            if matches:
                                 if display_tree:
                                     context = (None, None) if for_anyone and duty is None else (pid, id(duty))
                                     paths.update(paths_of(display_key, display_bucket, *context, start, end,
@@ -1398,20 +1466,47 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             from .rule_lines import tier
             row['specificity'] = tier(source)
         unobserved = _reach_unobserved(rule, a, b) if not loaded and not copy.get('_unlimited') else []
+        count_sig = None
+        if loaded and not copy.get('_unlimited') and rule['kind'] in {
+                'max_duties', 'max_hours', 'max_consecutive_days', 'max_consecutive_weekends',
+                'run_length', 'days_off_run', 'min_rest', 'travel_buffer'}:
+            count_sig = json.dumps([
+                rule,
+                copy['definition'].get('severity'),
+                copy.get('_counted_scope'),
+                copy.get('_own_scope'),
+                copy.get('_lines_together'),
+                copy.get('_current_safety_scope'),
+                copy.get('_outrank_whole_window'),
+                [(other['id'], other.get('starts_on'), other.get('ends_on'),
+                  other.get('template_line'), other['definition'])
+                 for other in copy.get('_others') or ()],
+            ], sort_keys=True, default=str)
         for pid, paths in sorted(scope_people[key].items()):
             counts = []
             if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]
             elif rule['kind'] in {'max_duties', 'max_hours'}:
-                metric_key = (key, pid, copy['department_id'], json.dumps(rule, sort_keys=True))
+                metric_key = (key, pid, copy['department_id'], copy['id'], count_sig)
                 if metric_key not in count_cache:
                     selected, unknown = workload_selected(view, copy, pid, duties.get(pid, ()))
-                    windows = {window for _, _, lo, hi in selected for window in workload_windows(lo, hi, rule, zone, data['organisation'].get('week_start', 0))
-                               if overlaps(a, b, *window)}
-                    if not windows:
-                        windows = workload_windows(a, b, rule, zone, data['organisation'].get('week_start', 0))
+                    decide = deciding(view, copy, pid, duties.get(pid, ()))
+                    ws = week_start_of(data)
+                    windows = {
+                        window
+                        for _, _, lo, hi in selected
+                        for window in workload_windows(lo, hi, rule, zone, ws)
+                        if overlaps(a, b, *window)
+                    }
+                    worked = bool(windows)
+                    windows = {
+                        window for window in windows
+                        if gives_number(rule, decide, *window)
+                    }
+                    if not worked:
+                        windows = workload_windows(a, b, rule, zone, ws)
                     for lo, hi in sorted(windows):
-                        for group, actual in workload_actual(rule, selected, lo, hi, zone):
+                        for group, actual in workload_actual(rule, counted_in(rule, decide, selected, lo, hi), lo, hi, zone):
                             counts.append({'starts_on': lo.isoformat(), 'ends_on': hi.isoformat(), 'actual': round(actual, 4),
                                            'limit': rule['hours'] if rule['kind'] == 'max_hours' else rule['maximum'],
                                            'comparison': 'maximum', **({rule['group_by']: group} if rule.get('group_by') else {})})
@@ -1431,7 +1526,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     if count['status'] == 'unresolved':
                         count['actual'] = None
             elif rule['kind'] in {'max_consecutive_days', 'max_consecutive_weekends', 'run_length', 'days_off_run', 'min_rest', 'travel_buffer'}:
-                metric_key = (key, pid, json.dumps(rule, sort_keys=True))
+                metric_key = (key, pid, copy['id'], count_sig)
                 if metric_key not in count_cache:
                     count_cache[metric_key] = _reach_workload_observations(view, copy, pid, duties.get(pid, ()), a, b)
                 counts = count_cache[metric_key]
@@ -1525,7 +1620,18 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             if rule['kind'] == 'supervision_limit':
                 for person in row['people']:
                     person['counts'] = [count for count in row['sessions'] if count['person_id'] == person['person_id']]
-        out.setdefault(copy['id'], {'lines': []})['lines'].append(row)
+        lines = out.setdefault(copy['id'], {'lines': []})['lines']
+        same = (row['line'], row['slot'], bucket, json.dumps(rule, sort_keys=True, default=str))
+        if '_counted_scope' in copy and (first := repeated.setdefault((copy['id'], same), row)) is not row:  # one limit, read twice
+            most = {person['person_id']: person for person in first['people']}
+            for person in row['people']:
+                if max((count['actual'] or 0 for count in person['counts']), default=-1) > max(
+                        (count['actual'] or 0 for count in most.get(person['person_id'], {'counts': ()})['counts']), default=-1):
+                    most[person['person_id']] = person
+            first['people'] = list(most.values())
+            continue
+        repeated.setdefault((copy['id'], same), row)
+        lines.append(row)
     return out
 
 
@@ -1559,7 +1665,8 @@ def _reach_unobserved(rule, a, b, *, status=None):
     """The configured bounds without inventing a count when there is no loaded/observed comparison."""
     kind = rule['kind']
     bounds = []
-    if kind in {'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'maximum_participants', 'supervision_limit'}:
+    if kind in {'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'maximum_participants', 'supervision_limit',
+                'day_pairing_limit'}:
         if rule.get('maximum') is not None:
             bounds.append(('maximum', rule['maximum']))
     elif kind == 'max_hours':
@@ -1587,7 +1694,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     """Projection of the validator's run/gap metrics and the shape evaluator's observed runs."""
     from .patterns import shape_counts, shape_duties, shape_types
     from .time import overlaps
-    from .validation import consecutive_day_count, workload_day_observations, pair_scope, workload_gaps, workload_selected, workload_weekend_runs
+    from .validation import consecutive_day_count, deciding, workload_day_observations, pair_scope, workload_gaps, workload_selected, workload_weekend_runs
     rule, zone, rows = policy['definition']['rule'], data['organisation']['timezone'], []
     selected, unknown = workload_selected(data, policy, pid, entries)
     focus = {s['id'] for s, _, lo, hi in entries if s['id'] in data['focus_ids'] and overlaps(a, b, lo, hi)}
@@ -1601,7 +1708,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
         names = pair_scope(data, policy, pid)
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
-        for observation in workload_gaps(data, rule, selected, focus, names):
+        for observation in workload_gaps(data, rule, selected, focus, names, policy=policy, pid=pid):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
                          'actual': None if observation['unknown_location'] else round(observation['actual_hours'] * factor, 4),
                          'limit': observation['required_hours'] * factor, 'comparison': 'minimum',
@@ -1609,15 +1716,16 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                          'next_shift_id': observation['current']['id'],
                          **({'status': 'unresolved'} if observation['unknown_location'] else {})})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
+    decide = deciding(data, policy, pid, entries)
     if rule['kind'] == 'max_consecutive_days':
         observations = [(run[0], run[-1] + timedelta(days=1), consecutive_day_count(rule, len(run), ordinary))
-                        for run, ordinary in workload_day_observations(selected, zone)]
+                        for run, ordinary in workload_day_observations(selected, zone, decide)]
     else:
         targets = {s['id'] for s, p, lo, hi in entries if s['id'] in focus
-                   and policy_applies(data, policy, pid, s, lo, hi)
+                   and (decide is not None or policy_applies(data, policy, pid, s, lo, hi))
                    and (rule.get('include_overtime', True) or not p['overtime'])}
         observations = []
-        for run in workload_weekend_runs(data, policy, pid, selected, targets):
+        for run in workload_weekend_runs(data, policy, pid, selected, targets, decide):
             window = run[-(rule['maximum'] + 1):]
             if any(focused for _, _, focused in window) and (
                     not rule['overtime_only'] or any(overtime for _, overtime, _ in window)):

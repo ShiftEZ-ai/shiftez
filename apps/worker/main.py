@@ -47,7 +47,7 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_
                                     job_progress_record, progress_mapping, progress_stage,
                                     job_read_metadata, json_value)
 from apps.api.snapshots import currency_hint, fingerprint
-from apps.api.version import build
+from apps.api.version import build, release_evidence
 from apps.api.errors import Problem
 from apps.api.services.generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                                  prune_generation_resume, resume_current,
@@ -61,7 +61,7 @@ from apps.api.services.generation_scope import require_generation_sessions_in_sc
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
 from packages.domain.generation import generate
-from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
+from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, coupled_witness, generation_outcome, unvalidated_checkpoint
 from packages.domain.input_manifest import digest
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
@@ -71,7 +71,7 @@ from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from . import organisation_faults
-from .failure_logging import database_was_away, failure_code, job_exception_fields
+from .failure_logging import database_was_away, failure_code, job_exception_fields, preparation_input_fields
 from .orderly_stop import HandedOver, OrderlyStop
 
 log = logging.getLogger("rota.worker")
@@ -313,6 +313,9 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                 + (f": “{note['reason'][:300]}”" if note.get('reason') else '') + ". Open Schedule to change it, check it and submit it again.")
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         return overtaken_changes(db, event)
+    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+        from apps.api.services import published_limit_notices
+        return published_limit_notices.describe(db, event)
     if event.kind == "review":
         workspace = review_workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
@@ -519,6 +522,10 @@ def recipients_of(db, event, publication, roles, identities=None):
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
+    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+        active = set(db.scalars(select(m.Identity.id).where(
+            m.Identity.id.in_(roles), m.Identity.disabled.is_(False)))) if identities is None else set(identities)
+        return {iid for iid, held in roles.items() if iid in active and "coordinator" in held}
 
     if event.kind == "review":
         if "step_key" not in event.payload:
@@ -1062,7 +1069,7 @@ def recover_checkpoint_candidate(snapshot, result):
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
     candidate = overlay(snapshot, result, additions, removals)
-    validation = evaluate(candidate, allocation_round_source=snapshot)
+    validation = {**evaluate(candidate, allocation_round_source=snapshot), 'release_evidence': release_evidence()}
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
@@ -3000,6 +3007,11 @@ def watch_agreed_swaps(engine):
 
 ENDED_EARLIER_SECONDS = 600  # after a worker starts: by then no process of the earlier release publishes beside it
 _ended_earlier_due = WeakKeyDictionary()  # when to look, or None once done
+PUBLISHED_LIMIT_NOTICE_SECONDS = 600  # wait until no process of an earlier release can still publish beside this worker
+PUBLISHED_LIMIT_NOTICE_BATCH = 20  # max pre-#4592 candidate publications evaluated per housekeeping tick
+PUBLISHED_LIMIT_NOTICE_PASS_SECONDS = 2  # stop scanning after this much time; resume on the next tick
+_published_limit_notices_due = WeakKeyDictionary()  # when to look, or None once done
+_published_limit_notices_progress = WeakKeyDictionary()  # engine -> [organisations_deque, after_publication_id]
 
 
 def tell_swaps_ended_earlier(engine):
@@ -3025,6 +3037,66 @@ def tell_swaps_ended_earlier(engine):
                 return published_changes.tell_ended_earlier(db, department_id, person_id, entries)
             told += retry_write(engine, tell)
     _ended_earlier_due[engine] = None
+    return told
+
+
+def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
+                                 budget_seconds=PUBLISHED_LIMIT_NOTICE_PASS_SECONDS):
+    """Once per worker start: name each still-in-force pre-#4592 published rota that broke a mandatory limit on a
+    later list change, once per publication (#4619). Never alters the rota or its stored evidence.
+
+    Bounded per housekeeping tick by `limit` candidate publications and `budget_seconds` wall time; unfinished
+    scans keep a per-engine cursor and resume on the next tick until every organisation finishes."""
+    from apps.api.services import published_limit_notices
+
+    started = time.monotonic()
+    due = _published_limit_notices_due.setdefault(engine, started + PUBLISHED_LIMIT_NOTICE_SECONDS)
+    if due is None or started < due:
+        return 0
+    _published_limit_notices_due[engine] = started + PUBLISHED_LIMIT_NOTICE_SECONDS
+    progress = _published_limit_notices_progress.get(engine)
+    if progress is None:
+        with transaction(engine) as db:
+            organisations = deque(published_limit_notices.organisations_to_check(db))
+        progress = [organisations, None]
+        _published_limit_notices_progress[engine] = progress
+    organisations, after_publication_id = progress
+    deadline = started + budget_seconds
+    remaining = max(1, limit)
+    orgs_checked = 0
+    told = 0
+    now = m.now()
+    while organisations:
+        if remaining <= 0 or (orgs_checked > 0 and time.monotonic() >= deadline):
+            break
+        organisation_id = organisations[0]
+        bound = organisation_engine(engine, organisation_id)
+        _touch_alive_file()
+        with transaction(bound) as db:
+            found, next_cursor, evaluated = published_limit_notices.missed_limits_slice(
+                db, organisation_id, now, after_publication_id=after_publication_id,
+                limit=remaining, deadline=deadline)
+        if found:
+            def tell(db, batch=found):
+                require_current_schema(db)
+                return published_limit_notices.tell_missed_batch(db, batch)
+            try:
+                told += retry_write(bound, tell)
+            except DatabaseWriteDeferred:
+                _published_limit_notices_due[engine] = 0
+                raise
+        orgs_checked += 1
+        remaining -= evaluated
+        if next_cursor is not None:
+            progress[1] = next_cursor
+            break
+        organisations.popleft()
+        progress[1] = after_publication_id = None
+    if not organisations:
+        _published_limit_notices_progress.pop(engine, None)
+        _published_limit_notices_due[engine] = None
+    else:
+        _published_limit_notices_due[engine] = 0
     return told
 
 
@@ -3454,6 +3526,12 @@ def housekeeping(engine, settings):
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("ended_swap_notice_failed", extra={"error_code": type(exc).__name__})
     try:
+        tell_published_limit_notices(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("published_limit_notice_failed", extra={"error_code": type(exc).__name__})
+    try:
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("supersession_fill_failed", extra={"error_code": type(exc).__name__})
@@ -3531,11 +3609,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         progress = dict(progress_mapping(claim.get('progress')) or {
             "stage": progress_stage(claim.get('progress')) or "checking", "elapsed_seconds": 0})
         deferred_generation = claim['kind'] == 'generation' and claim['input'].get('_deferred_generation')
+        prep_phase = 'deferred_preparation' if deferred_generation else 'generation_preparation'
         try:
             if prepare_deferred_generation(engine, claim, settings, cancelled=stopped.is_set) and not deferred_generation:
                 deferred_generation = True
                 progress = dict(claim['progress'])
             if claim['kind'] == 'generation':
+                prep_phase = 'currency_inputs'
                 currency = copy.deepcopy(generation_currency_inputs(claim['input']))
                 claim[JOB_GENERATION_CURRENCY] = currency, digest(currency)
         except Exception as exc:
@@ -3544,8 +3624,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
                     error_detail = problem_payload(exc, cap=PROBLEM_DETAIL_LIMIT)
-            log.warning("generation_preparation_failed", extra={"job_id": claim["id"],
-                "error_code": error, **job_exception_fields(exc)})
+            log.warning("generation_preparation_failed", extra={
+                "job_id": claim["id"],
+                "phase": prep_phase,
+                **preparation_input_fields(claim),
+                "error_code": error,
+                **job_exception_fields(exc),
+            })
         preparation_elapsed = max(0, time.monotonic() - started)
         if deferred_generation and error:
             progress = {**progress, 'elapsed_seconds': preparation_elapsed,
@@ -3618,6 +3703,16 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
         lease_margin = heartbeat_seconds + lease_settings.db_pool_timeout_seconds
         lease_deadline = claim["lease_started"] + JOB_LEASE_SECONDS - lease_margin
+        hard_job_deadline = None
+        if claim['kind'] == 'generation':
+            from packages.contracts.schemas import GenerationOptions
+            run_options = GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
+            if claim['input'].get('generation_engine') == 'cp_sat':
+                from packages.domain.solver_control import generation_ceiling
+                hard_job_deadline = started + generation_ceiling(run_options)
+            else:
+                hard_job_deadline = started + run_options.search_minutes * 60 + run_options.generation_stop_grace_seconds
+
         def report(update):
             nonlocal progress, needs_resync, progress_reported_at
             with progress_lock:
@@ -3698,6 +3793,19 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 log.warning('generation_checkpoint_refused', extra={'job_id': claim['id'], 'error_code': type(exc).__name__})
         def checkpoint(state):
             nonlocal pending_checkpoint, encoded_preparation
+            # A live proposal has passed all checks. Commit it with the matching
+            # restart hint before spending time on optional presentation.
+            validated = state.get('before_summary', False)
+            if claim['input'].get('lookahead') == 'coupled':
+                # Only the checked projection can leave a joint solve. There is no
+                # group-only model or hint to resume alongside this candidate.
+                candidate = state.get('result')
+                if not (validated and candidate and coupled_witness(candidate, claim['input_fingerprint'])
+                        and store_candidate(with_generation_continuation(claim['input'], candidate))):
+                    stopped.set()
+                return
+            if validated:
+                state = {**state, 'result': store_evidence(state['result'], before_summary=True)}
             if ((state.get('result') or {}).get('score_completed')
                     and validated_proposal(state['result'], claim.get('input_fingerprint'))):
                 # The run is over and stores this result itself (store_candidate). A copy kept here would be encoded and
@@ -3716,7 +3824,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                       if key in RESUME_CHECKPOINT_FIELDS or key == 'key'}
                 # Incumbents are coalesced into the existing lease heartbeat; preparation and diagnostic resets
                 # still persist immediately so a worker can resume before its first solution.
-            if not state.get('result'):
+            if validated or not state.get('result'):
                 try:
                     persist_checkpoint()
                 except DatabaseCommitUnconfirmed:
@@ -3780,7 +3888,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             holds nothing yet that the sign could need."""
             _touch_alive_file()
             show_alive(within=2, ping=False)
-        def store_evidence(result, *, finishing=False):
+        stored_evidence = None
+
+        def store_evidence(result, *, finishing=False, before_summary=False):
             """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
             reference instead. Nobody reads the rows before that reference is stored in the job's row.
 
@@ -3790,11 +3900,16 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             portions already stored stay. The monitor has ended by then, so each portion this finish had not come to before
             renews the lease here, read back or written. Going through the same ones again does not, and so a finish that
             makes no progress gives up when the lease ends."""
-            nonlocal evidence_reached, own_losses
+            nonlocal evidence_reached, own_losses, stored_evidence
             from . import generation_evidence
             evidence = (result or {}).get('candidate_evidence')
             if not (evidence and validated_proposal(result, claim.get('input_fingerprint'))):
                 return result
+            # The solver keeps the same immutable evidence list through summarisation.
+            if evidence is stored_evidence:
+                stored_evidence = None
+                return {**{k: v for k, v in result.items() if k != 'candidate_evidence'},
+                        CANDIDATE_EVIDENCE_REF: claim['evidence_counts'][CANDIDATE_EVIDENCE_REF]}
             stored = 0
             try:
                 for batch in generation_evidence.evidence_batches(engine.dialect, claim['id'], evidence):
@@ -3837,6 +3952,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     raise DatabaseWriteTimeout() from exc  # tried again while the lease lasts, never a failed run
                 raise
             result, claim['evidence_counts'] = generation_evidence.reference_evidence(result)
+            stored_evidence = evidence if before_summary else None
             return result
         def checkpoint_snapshot(current_progress=None):
             with checkpoint_lock:
@@ -3932,7 +4048,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 return alive
         def maintain_lease():
             while True:
-                interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))
+                interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()),
+                               max(0, hard_job_deadline - time.monotonic()) if hard_job_deadline is not None else heartbeat_seconds)
                 page_ready = False
                 if progress_wake is None:
                     if finished.wait(interval):
@@ -3942,7 +4059,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     progress_wake.clear()
                 if finished.is_set():
                     return
-                if time.monotonic() >= lease_deadline:
+                if time.monotonic() >= lease_deadline or (hard_job_deadline is not None and time.monotonic() >= hard_job_deadline):
                     stopped.set()
                     return
                 try:
@@ -4005,7 +4122,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         'release_memory': release_search_memory,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence,
-                                        '_recovering_checkpoint': recovering_checkpoint} if native_cp_sat else {}), **diagnostic)
+                                        '_recovering_checkpoint': recovering_checkpoint,
+                                        '_hard_deadline': hard_job_deadline} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
                 held.computed()  # from here on a stop lets the result be stored
@@ -4020,6 +4138,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
                 if native_cp_sat:
+                    if isinstance(result, dict) and isinstance(result.get('deterministic_build'), dict):
+                        from .generation_preparation import detect_cross_process_determinism_drift
+                        result = detect_cross_process_determinism_drift(engine, claim, result)
                     result = store_evidence(result)
                 # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
                 # one is stored in one write with this proposal: an interruption leaves both or neither. When that write
@@ -4062,8 +4183,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                 pending_checkpoint = encoded_preparation = None  # none is accepted any more
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
+                        from packages.domain.solver_control import PHASE_SECONDS
+                        spent = (result.get('phase_timings') or {}).get('summary_seconds', 0)
+                        until = time.monotonic() + PHASE_SECONDS['summary'] - spent if native_cp_sat else None
                         projection = generation_fix_lists(claim['input'], result,
-                            stopped=lambda: bool((search_control() or {}).get('stop')))
+                            stopped=lambda: (bool(search_control().get('stop')) or until is not None and (
+                                result.get('summary_partial') or stopped.is_set() or time.monotonic() >= until)))
                         presentation_error = (projection.pop('_fix_list_presentation_error', None)
                                               or presentation_error)
                         if presentation_error:
@@ -4725,9 +4850,20 @@ def main():
                 if args.push_only:
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
-                    worked = process_one(engine, solver_workers=solver_workers, settings=settings, recover_owned=recover_owned,
-                                         recovered=recovered, stop=stop)
-                recover_owned = False
+                    from apps.api.services import bulk_jobs
+                    # Startup recovery owns the first pass.  It must finish and start short lanes before any
+                    # bulk claim can consume the worker's turn.
+                    if recover_owned:
+                        worked = process_one(engine, solver_workers=solver_workers, settings=settings,
+                                             recover_owned=True, recovered=recovered, stop=stop)
+                        # Keep bulk work out of the startup recovery pass. The next successful pass
+                        # may claim ordinary jobs alongside the bulk lane.
+                        recover_owned = False
+                    else:
+                        worked = process_one(engine, solver_workers=solver_workers, settings=settings,
+                                             recover_owned=False, recovered=recovered, stop=stop)
+                        bulk_worked = bulk_jobs.process_one(engine, settings, WORKER_ID, stop=stop)
+                        worked = worked or bulk_worked
             except DatabaseWriteDeferred:
                 queued = {'job_id': None, 'queued_seconds': 0}
                 if not args.push_only:

@@ -285,7 +285,8 @@ def test_the_number_of_a_line_has_a_place_of_its_own(browser, live_server, h):
     try:
         cards = page.locator('.wr-lines .wr-card')
         expect(cards).to_have_count(4)
-        expect(page.locator('.wr-lines .wr-reach').filter(has_text=re.compile(r'^\d+$'))).to_have_count(3)  # who is reached today
+        expect(page.locator('.wr-lines .wr-card .wr-reach').filter(has_text=re.compile(r'^\d+$'))).to_have_count(2)  # who is reached today
+        expect(page.locator('.wr-lines .wr-card .wr-reach').filter(has_text='Holds from 15 Mar 2090')).to_have_count(1)
         for width in (1100, 861, 860, 720, 560, 480):
             for digits in (1, 2, 3):
                 assert page.evaluate(TOUCHING, [width, digits]) == [], (width, digits)

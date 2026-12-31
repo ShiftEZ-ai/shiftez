@@ -43,6 +43,15 @@ console.log(JSON.stringify(text.split('\\n')));process.exit(0);"""
     ]
 
 
+def test_v2_rule_missing_from_v1_catalogue_keeps_canonical_reach_for_its_header(client_modules):
+    script = f"""const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
+const e=m.unlistedEntry({{not_on_catalogue:[{{id:'p-v2',reach:7}}]}},
+  {{id:'p-v2',status:'active',definition:{{rule:{{kind:'catalogue',id:'workload_limit',catalogue_version:2}}}}}});
+console.log(JSON.stringify({{people:e?.people||0}}));"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=20)
+    assert json.loads(out.stdout) == {'people': 7}
+
+
 def _rank_line():
     return {'id': 'l1', 'who': {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': ['k1']}]},
             'where': None, 'numbers': {'max': {'value': 5, 'level': 'mandatory'}}, 'measure': 'duties',

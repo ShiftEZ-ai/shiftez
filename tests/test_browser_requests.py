@@ -1799,8 +1799,10 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         no_horizontal_scroll(page)
     finally:
         context.close()
-    context, page = sign_in(browser, live_server, 'approver', PHONE, route=f"requests?open={made['id']}")
+    # On a phone the open panel covers the account menu that sign_in waits for, so the request opens after it.
+    context, page = sign_in(browser, live_server, 'approver', PHONE, route='requests')
     try:
+        page.evaluate('id=>{location.hash=`requests?open=${id}`}', made['id'])
         panel = page.locator('.request-panel')
         expect(panel.get_by_text('-1 calendar day after approval', exact=False)).to_be_visible()
         panel.get_by_role('button', name='Approve', exact=True).click()

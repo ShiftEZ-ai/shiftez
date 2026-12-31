@@ -1,5 +1,5 @@
 /** What the parts of the new Rules page share: the open view, the rules it lists and small pieces drawn alike. */
-import {el,button,plural,badge,type Child} from './dom.js';
+import {el,button,plural,badge,formatDate,type Child} from './dom.js';
 import {whenWords,daysText,numbersNode,sourceWords,appliesWord,unitText,unitWords,noLimitWords,effectiveOf,hasRunOut,linesOf,treeText,pills,replacedWords,setsSafety,safetyLock,valuesOf,settingsOf,
   type Entry,type Issue,type Namer,type RuleLines,type Settings} from './rule_catalogue.js';
 import type {RuleList} from './rules_tree.js';
@@ -18,7 +18,7 @@ export interface RulesDesk{view:()=>RulesView;list:()=>RuleList;
 const RULE_ICONS:Record<string,WbIcon>={people_per_session:'users',team_leads:'crown',handover_overlap:'arrow-left-right',absence_closure:'door-closed',companion_cover:'user-plus',
   supervision:'graduation-cap',spread_evenly:'split',supervision_continuity:'repeat',days_off_together:'coffee',weekends_in_a_row:'calendar-range',weekend_shape:'calendar-check',
   shift_order:'list-ordered',consecutive_duty_days:'layers',rest_after_duty_run:'bed',rest_after_series:'moon-star',travel_between_places:'car',workload_limit:'gauge',days_in_a_row:'calendar-days',
-  duty_spacing:'hourglass',duty_alternation:'shuffle',together_apart:'link-2-off',allocation_order:'arrow-down-wide-narrow',preferences:'star',fair_share:'scale'};
+  duty_spacing:'hourglass',duty_alternation:'shuffle',weekday_rotation:'calendar-days',slot_fairness:'shuffle',day_pairing_limit:'layers',together_apart:'link-2-off',allocation_order:'arrow-down-wide-narrow',preferences:'star',fair_share:'scale'};
 export const ruleIcon=(id:string,size:14|16|18|20=16)=>wbIcon(RULE_ICONS[id]||'list',size);
 /** A button with one of the new icons; named by its tooltip when it shows no words. */
 export function wbButton(icon:WbIcon,label:string,run:(b:HTMLButtonElement)=>void,o:{words?:boolean;cls?:string;pressed?:boolean}={}):HTMLButtonElement{
@@ -66,7 +66,7 @@ export const replacedBy=(r:RuleLines,l:RuleLine)=>replacedWords(r.entry,l,r.draf
 export const lockOf=(e:Entry,l:RuleLine):Child=>e.mixed_safety&&setsSafety(e,l)?safetyLock():'';
 export const whoPills=(r:RuleLines,l:RuleLine,shown=2)=>pills(r.ctx,l.who,r.names,'Everyone',r.openTag,'Who',shown,r.marks);
 export const wherePills=(r:RuleLines,l:RuleLine,shown=2)=>pills(r.ctx,l.where,r.names,'All clinics',r.openTag,'Where',shown,r.marks);
-export const reachMark=(n:number|null):Child=>n==null?'':n?el('span',{class:'wr-reach','data-tip':`Reaches ${plural(n,'person','people')} today`,'aria-label':plural(n,'person','people')},wbIcon('user',14),String(n)):badge('No one','warn');
+export const reachMark=(n:number|null,holdsAgain?:string|null):Child=>n==null?'':n?el('span',{class:'wr-reach','data-tip':`Reaches ${plural(n,'person','people')} today`,'aria-label':plural(n,'person','people')},wbIcon('user',14),String(n)):holdsAgain!==undefined?(holdsAgain?el('span',{class:'muted wr-reach','data-tip':`Replaced today; holds again from ${formatDate(holdsAgain)}`},`Holds from ${formatDate(holdsAgain)}`):''):badge('No one','warn');
 /** What a line outside its dates says in place of whom it reaches. */
 export const lineState=(l:RuleLine,day:string):HTMLElement|null=>{const at=effectiveOf(l,day);return at==='active'||hasRunOut(l)?null:el('span',{class:'muted wr-reach'},at==='ended'?'Ended':'Starts later');};
 /** A stored rule's lines and settings, for the parts that only read (week map, Which rule applies?). */

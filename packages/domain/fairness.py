@@ -19,8 +19,12 @@ from functools import lru_cache, reduce
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
-from .time import aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date, zone_info
+from .time import (
+    aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date,
+    week_start_of, zone_info,
+)
 from .score_normalization import goal_cost, share_satisfaction
+from .session_units import participant_session_units
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
@@ -88,11 +92,13 @@ def measurement_context(data):
     """Effective dates select the goal for this rota, never truncate the quantity it measures."""
     if legacy_semantics(data) or data.get('_fair_share_measurement'):
         return data
-    from .conditions import _active_policy, concurrent_active_versions, catalogue_source_policy
+    from .conditions import EvaluationSnapshot, _active_policy, concurrent_active_versions, catalogue_source_policy
     from .rule_lines import source_lines
     first, last = rota_dates(data)
+    is_snap = type(data) is EvaluationSnapshot
     attributed = hasattr(data, '__dict__')
-    key = (tuple((name, id(value)) for name, value in data.items() if not name.startswith('_')), first, last)
+    key = (('snap', data.fact_token, first, last) if is_snap
+           else (tuple((name, id(value)) for name, value in data.items() if not name.startswith('_')), first, last))
     cache = (getattr(data, '_fair_share_measurement_cache', None) if attributed
              else data.get('_line_index_cache'))
     if attributed or cache is not None:
@@ -128,20 +134,22 @@ def measurement_context(data):
         policies.append(policy)
     patch = {'policies': policies, '_fair_share_measurement': True, '_line_index_cache': {},
              '_scope_interval_cache': {}, '_policy_applies_cache': {}}
-    context = type(data)({**data, **patch}) if attributed else {**data, **patch}
+    if data.get('_active_policies') is data.get('policies'):
+        patch['_active_policies'] = policies
+    context = type(data)({**data, **patch}) if (attributed or is_snap) else {**data, **patch}
     if hasattr(data, 'read_quality'):
         context.read_quality = data.read_quality
     if cache is not None:
         # The key names the sources by address, so they stay alive with it.
         cache.context, cache.key = context, key
-        cache.sources = [value for name, value in data.items() if not name.startswith('_')]
+        cache.sources = None if is_snap else [value for name, value in data.items() if not name.startswith('_')]
     return context
 
 
 def _contributions(shift, participant):
     hours = duration_hours(participant['start'], participant['end'])
     overtime = bool(participant.get('overtime'))
-    return {'duties': 1, 'hours': hours, 'session_units': shift['type_snapshot']['definition'].get('session_units', 1),
+    return {'duties': 1, 'hours': hours, 'session_units': participant_session_units(shift, participant),
             'overtime_duties': int(overtime), 'overtime_hours': hours if overtime else 0,
             'lead_turns': int(bool(participant.get('team_lead'))), 'days_worked': 1}
 
@@ -584,9 +592,7 @@ def turn_periods(data, rule):
     if kind == 'rota':
         return [(first, last)]
     if kind == 'week':
-        week_start = data['organisation'].get('week_start')
-        if week_start is None:
-            raise ValueError('Weekly turn periods require the configured department week start')
+        week_start = week_start_of(data)
         cursor, step = first - timedelta(days=(first.weekday() - week_start) % 7), lambda day: day + timedelta(days=7)
     else:
         cursor, step = first.replace(day=1), lambda day: _month_shift(day, 1)
@@ -862,7 +868,8 @@ def _goal_context_key(data, policy):
     def inputs(source):
         # One monthly rule is a goal for each month of the rota, and only its period tells them apart.
         return ({key: source.get(key) for key in ('id', 'revision', 'name', 'definition', 'starts_on', 'ends_on',
-                 'template_line', 'count_bucket', '_count_scope', '_period_override', '_comparison_scope')},
+                 'template_line', 'count_bucket', '_count_scope', '_lines_together', '_own_scope', '_others', '_by_rank',
+                 '_period_override', '_comparison_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
 
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}
@@ -871,7 +878,8 @@ def _goal_context_key(data, policy):
             tuple(data['applied_planning_population']) if data.get('applied_planning_population') is not None else None,
             freeze_key(inputs(policy)),
             workspace['department_id'], str(workspace['starts_on']), str(workspace['ends_on']),
-            organisation['timezone'], organisation.get('week_start'), options.get('balance_measure', 'reserved_hours'),
+            organisation['timezone'], week_start_of(data),
+            options.get('balance_measure', 'reserved_hours'),
             focused_ids, tuple(sorted(
                 (s['id'], tuple(sorted(p['person_id'] for p in s['participants'])))
                 for s in usual)))
@@ -987,11 +995,14 @@ def eligible_people(data, policy, people):
         return views[key]
 
     if policy is not None:
+        from .conditions import is_universal_scope
         # Clinic, place, duty type and session lines have one answer for everyone, and no one matches without them.
-        rules = [(source['definition']['rule'], source['definition']['scope'])
+        rules = [(source['definition']['rule'], source['definition']['scope'],
+                  is_universal_scope(source['definition']['scope']))
                  for source in policy.get('_balance_sources') or [policy]]
         shifts = [(shift, context) for shift, context in shifts if shift.get('_date_projection') or any(
-            counts(rule, shift) and session_matches(measured(shift, context), scope, shift) for rule, scope in rules)]
+            counts(rule, shift) and (univ or session_matches(measured(shift, context), scope, shift))
+            for rule, scope, univ in rules)]
     participants = {id(shift): {p.get('person_id') for p in shift['participants']} for shift in historical}
     found = []
     spans, service_scopes, eligibility_contexts = {}, {}, {}
@@ -1030,8 +1041,11 @@ def eligible_people(data, policy, people):
             if key not in cache:
                 context_key = id(context), sid
                 if context_key not in eligibility_contexts:
-                    eligibility_contexts[context_key] = {**context,
-                        'policies': data.get('_fair_share_eligibility_policies', context['policies'])}
+                    elig_policies = data.get('_fair_share_eligibility_policies')
+                    if elig_policies is None or elig_policies is context['policies']:
+                        eligibility_contexts[context_key] = context
+                    else:
+                        eligibility_contexts[context_key] = {**context, 'policies': elig_policies}
                 cache[key] = candidate_eligible(eligibility_contexts[context_key], pid, shift)
             if cache[key]:
                 found.append(pid)
@@ -1147,19 +1161,20 @@ def workload_parameters(data, policy):
     independent = not policy.get('_balance_people') and all(
         source['definition']['rule'].get('period') != 'block'
         and person_free(source['definition']['scope']) for source in sources)
+    measured_view = measurement_context(data)
     if independent:
         probe = who[0] if who else None
         def matches(s):
             if probe is None:
                 return False
             a, b = aware(s['start']), aware(s['end'])
-            return goal_applies(data, policy, probe, s, a, b)
+            return goal_applies(data, policy, probe, s, a, b, measured=measured_view)
     else:
         def matches(s):
             if not who:
                 return False
             a, b = aware(s['start']), aware(s['end'])
-            return any(goal_applies(data, policy, pid, s, a, b) for pid in who)
+            return any(goal_applies(data, policy, pid, s, a, b, measured=measured_view) for pid in who)
 
     closure_policies = active_absence_closure_policies(data)
     all_focused_shifts = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
@@ -1168,7 +1183,8 @@ def workload_parameters(data, policy):
         demand = sum((1 if measure == 'duties' else (aware(p['end']) - aware(p['start'])) // timedelta(microseconds=1))
                      for s in shifts for p in s['participants'] if p['person_id'] in who)
     elif len(shifts) != len(all_focused_shifts):
-        _, demand = workload_normalization({**data, 'shifts': shifts}, measure, **norm_kwargs)
+        shifts_view = data.view(shifts=shifts) if hasattr(data, 'view') else {**data, 'shifts': shifts}
+        _, demand = workload_normalization(shifts_view, measure, **norm_kwargs)
     quantities = [1] if measure == 'duties' else [
         (aware(s['end']) - aware(s['start'])) // timedelta(microseconds=1) for s in shifts]
     quantum = reduce(gcd, quantities, 0) or 1
@@ -1188,7 +1204,9 @@ def workload_parameters(data, policy):
                           (aim + max(Fraction(str(minimum)), aim * Fraction(str(pct)) / 100)) * unit)
     # An unchanged singleton spread has no comparison; a custom overload bound can still matter.
     present = len(who) > 1 or (bool(who) and not legacy and demand > 0
-                              and limits[who[0]] != workload_limit({**data, 'shifts': shifts}, measure, who, demand))
+                              and limits[who[0]] != workload_limit(
+                                  data.view(shifts=shifts) if hasattr(data, 'view') else {**data, 'shifts': shifts},
+                                  measure, who, demand))
     result = {'people': who, 'demand': demand, 'limits': limits, 'expected': expected, 'present': present,
             'legacy': legacy,
             'unit': unit, 'measure': measure, 'quantum': quantum, 'largest': largest}
@@ -1209,6 +1227,7 @@ def workload_report(data, policy, planned_values=None):
     focus = set(data['focus_ids'])
     closure_policies = active_absence_closure_policies(data)
     is_duties = parameters['measure'] == 'duties'
+    measured_view = measurement_context(data)
     for shift in data['shifts']:
         if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
@@ -1216,7 +1235,7 @@ def workload_report(data, policy, planned_values=None):
             pid = p['person_id']
             if pid in loads:
                 a, b = aware(p['start']), aware(p['end'])
-                if goal_applies(data, policy, pid, shift, a, b):
+                if goal_applies(data, policy, pid, shift, a, b, measured=measured_view):
                     loads[pid] += 1 if is_duties else (b - a) // timedelta(microseconds=1)
     if planned_values is not None:
         loads = {pid: planned_values[0].get(pid, 0) * unit for pid in who}
@@ -1485,7 +1504,8 @@ def _goal_audience_label(data, policy):
 def goal_report(data, policy, planned_values=None, *, _cost_only=False):
     """Per person (or pair): history, this rota, aim and band, normalized cost 0-1. `planned_values` lets the solver
     and a preview pass their own counts; by default they are read from the rota."""
-    data = {**data, '_fair_share_eligibility': data.get('_fair_share_eligibility', {})}
+    elig = data.get('_fair_share_eligibility', {})
+    data = data.view(_fair_share_eligibility=elig) if hasattr(data, 'view') else {**data, '_fair_share_eligibility': elig}
     data.get('_check_budget', lambda: None)()
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
     if rule['metric'] == 'workload':
@@ -1659,7 +1679,12 @@ def balance_goals(data):
     from .conditions import active_rules, _narrowed, OVERRIDDEN, OUTRANKED
     from .rule_lines import scoring_default_id, source_key
     # As the checks read rules (a catalogue Fair share rule's lines are goals); overrides as before: none.
-    goals = [p for p in active_rules(data['policies'], overrides=False, context=data) if p['status'] == 'active' and p.get('active', True)
+    raw_policies = data['policies']
+    if data.get('_active_policies') is raw_policies:
+        active = raw_policies
+    else:
+        active = active_rules(raw_policies, overrides=False, context=data)
+    goals = [p for p in active if p['status'] == 'active' and p.get('active', True)
              and p['definition']['rule']['kind'] == 'balance_goal'
              and p['department_id'] == data['workspace']['department_id']
              and (not p.get('starts_on') or str(p['starts_on']) < str(data['workspace']['ends_on']))]
@@ -1885,7 +1910,8 @@ def goal_sources(policy, pid):
 
 def goal_reports(data, groups=None, planned_values=None):
     """The validator, score, solver and dashboard compare the same across-line audiences and amounts."""
-    data = {**data, '_fair_share_eligibility': data.get('_fair_share_eligibility', {})}
+    elig = data.get('_fair_share_eligibility', {})
+    data = data.view(_fair_share_eligibility=elig) if hasattr(data, 'view') else {**data, '_fair_share_eligibility': elig}
     return [goal_report(data, comparison_goal(policies), planned_values=planned_values)
             for policies in (goal_groups(data) if groups is None else groups)]
 

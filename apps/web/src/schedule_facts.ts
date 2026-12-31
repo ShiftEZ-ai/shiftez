@@ -2,7 +2,7 @@
  *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
 import {coverOf,ownDutyNotice,OPEN_PLACE_CODES} from './planner_week.js';
 import {clashesOf} from './double_booking.js';
-import {ABSENCE_CODES,isCoverCode,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck} from './planner_logic.js';
+import {ABSENCE_CODES,isCoverCode,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck,capacityAbsenceProjection} from './planner_logic.js';
 import {toLocal} from './dom.js';
 import type {Finding,Row,WorkspaceData} from './types.js';
 
@@ -40,11 +40,11 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
   const of=(s:Row):SessionFacts=>{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
-    const closed=isClosed(s),c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
+    const capacity=capacityAbsenceProjection(s),closed=isClosed(s)||capacity?.session_state==='closed_session',c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
     const counts=!!c&&!dated&&(checked&&!old||c.required>0);
     const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&counts?Math.max(0,c.available):people(s).length-away.size,need:dated?0:c?.required||0,known:counts,old};
     const urgent=must.length||clashes||away.size;
-    const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
+    const state:SessionState=closed?'closed':capacity?.state==='unfilled_capacity'?'open':capacity?.state==='unavailable_staff'?'fix':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
     const troubles=closed?[]:troublesOf(s,base,!!s.context||status==='published'),facts:SessionFacts={...base,state,trouble:troubles[0]||null,troubles};
     known.set(s,facts);return facts;
   };

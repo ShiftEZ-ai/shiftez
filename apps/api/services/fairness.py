@@ -39,7 +39,7 @@ from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHED
                                 _snapshot_policy_where, scheduling_inputs, scheduling_sources, tag_data)
 from .common import scoped
 from .date_sets import data as date_set_data
-from .people import period_records
+from .people import attach_rotation_mentors, period_records, period_sources
 from .schedule import (any_archived, as_worked, counted_publications, current_publications, in_force_snapshot, know_archived,
                        worked_days, zone_of)
 from apps.api.services.common import neutral_rota_name, rota_names
@@ -68,7 +68,45 @@ def _service_context_stamp(db, department_id, workspace_id):
         observation_scope(department_id, workspace_id)))
 
 
-def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_offers=False):
+from packages.contracts.rule_catalogue import CATALOGUE_BY_ID as _CATALOGUE_BY_ID
+
+_OVERTIME_CATALOGUE_IDS = frozenset(
+    cid for cid, entry in _CATALOGUE_BY_ID.items()
+    if any(
+        slot.get('kind') == 'allocation_overtime'
+        for group in (entry.get('numbers') or {}).values()
+        for slot in (group if isinstance(group, list) else ())
+    )
+)
+
+
+def _has_overtime_sources(policies, scheduling_facts):
+    if any(fact.get('kind') == 'overtime_offer' for fact in scheduling_facts):
+        return True
+    for policy in policies:
+        if policy.get('kind') == 'allocation_overtime':
+            return True
+        rule = (policy.get('definition') or {}).get('rule') or {}
+        if rule.get('kind') == 'allocation_overtime' or (rule.get('kind') == 'catalogue' and rule.get('id') in _OVERTIME_CATALOGUE_IDS):
+            return True
+    return False
+
+
+def _has_overtime_sources_clause(department_id):
+    P, F = m.Policy, m.SchedulingFact
+    overtime_policy = select(P.id).where(
+        P.department_id == department_id,
+        or_(P.kind == 'allocation_overtime',
+            P.definition['rule']['kind'].as_string() == 'allocation_overtime',
+            P.definition['rule']['id'].as_string().in_(_OVERTIME_CATALOGUE_IDS)),
+    ).exists()
+    overtime_fact = select(F.id).where(
+        F.department_id == department_id, F.kind == 'overtime_offer'
+    ).exists()
+    return or_(overtime_policy, overtime_fact)
+
+
+def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_offers=False, return_meta=False):
     """Revision stamps of a dashboard read; `with_publications` adds the current publications to a named rota's."""
     viewer(actor)
     P, W, L = m.Publication, m.Workspace, m.FairnessLedger
@@ -78,11 +116,14 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_
                        func.max(P.created_at)).where(P.department_id == actor.department_id,
                                                      P.current.is_(True)).subquery()
     D, O = m.Department, m.Organisation
-    query = (select(*ledger.c, D.revision, O.revision, O.input_revision, O.availability_revision, *published.c)
+    query = (select(*ledger.c, D.revision, O.revision, O.input_revision, O.availability_revision, *published.c,
+                    D.catalogue_revision.label('_catalogue_revision'), O.timezone.label('_timezone'),
+                    any_archived(actor.department_id).label('_any_archived'),
+                    _has_overtime_sources_clause(actor.department_id).label('_has_overtime'))
              .select_from(D).join(O, O.id == D.organisation_id).join(ledger, true()).join(published, true())
              .where(D.id == actor.department_id))
     if with_offers:
-        query = query.add_columns(_service_context_stamp(db, actor.department_id, workspace_id))
+        query = query.add_columns(_service_context_stamp(db, actor.department_id, workspace_id).label('_offer_stamp'))
     if workspace_id:
         options = (defer(W.validation), defer(W.review_snapshot))
         planner_goals = with_publications and sees_everyone(actor)
@@ -110,12 +151,21 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_
         workspace = None
         revisions = db.execute(query).one()
         target = revisions[8:12]
+    if _read_only(db):
+        know_archived(db, actor.department_id, revisions._any_archived)
+    offer_stamp = revisions._offer_stamp if with_offers else None
     inputs = (tuple(target), revisions[:4], *revisions[4:8])
     if with_offers:
-        inputs = (*inputs, revisions[12])
+        inputs = (*inputs, offer_stamp)
     if workspace_id and with_publications:
         inputs = (*inputs, tuple(revisions[8:12]))
-    return inputs, workspace
+    if not return_meta:
+        return inputs, workspace
+    meta = {'dept_revisions': (revisions[5], revisions[6], revisions[7], revisions[4], revisions._catalogue_revision),
+            'timezone': revisions._timezone, 'published_count': revisions[8],
+            'has_overtime': bool(revisions._has_overtime),
+            'offer_stamps': {workspace_id: offer_stamp} if with_offers else {}}
+    return inputs, workspace, meta
 
 
 def _dashboard_tag(kind, actor, values, inputs):
@@ -136,19 +186,22 @@ def goals_etag(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=N
     return _goals_tag(actor, workspace_id, who, first, last, inputs), inputs
 
 
-def _organisation_today(db, department_id):
-    D, O = m.Department, m.Organisation
-    zone = db.scalar(select(O.timezone).join(D, D.organisation_id == O.id).where(D.id == department_id))
+def _organisation_today(db, department_id, *, timezone=None):
+    if timezone is not None:
+        zone = timezone
+    else:
+        D, O = m.Department, m.Organisation
+        zone = db.scalar(select(O.timezone).join(D, D.organisation_id == O.id).where(D.id == department_id))
     return clock_now().astimezone(ZoneInfo(zone)).date()
 
 
 def _goals_inputs(db, actor, workspace_id):
     """The rota (or, unnamed, the organisation's local day that picks one), the dashboard revisions and the
     current publications, whose scores form the trend whichever rota is read."""
-    inputs, workspace = _dashboard_inputs(db, actor, workspace_id, with_publications=True)
+    inputs, workspace, meta = _dashboard_inputs(db, actor, workspace_id, with_publications=True, return_meta=True)
     today = None
     if not workspace_id:
-        today = _organisation_today(db, actor.department_id)
+        today = _organisation_today(db, actor.department_id, timezone=meta['timezone'])
         inputs = (today.isoformat(), *inputs[1:], inputs[0])
     if sees_everyone(actor):
         # Planner responses include the saved score's current check status.
@@ -452,12 +505,20 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
     for publication_id, snapshot in (snapshots if snapshots is not None else published_snapshots(db, department_id, start, end)):
         zone = snapshot.get('timezone') or data['organisation']['timezone']
         # Match old duties against their publication's frozen place ancestry, with publication-local caches.
-        context = (prepared_context if prepared_context is not None else
-                   {**data, **published_places(data, issued_places(snapshot)),
-                    '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}) if policy is not None else data
-        closure_policies = active_absence_closure_policies(context if context is not None else snapshot)
+        if policy is not None:
+            context = (prepared_context if prepared_context is not None else
+                       {**data, **published_places(data, issued_places(snapshot)),
+                        '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}})
+        elif data is not None:
+            context = data
+        elif db is not None and any(inactive(shift) for shift in snapshot.get('shifts') or ()):
+            from apps.api.snapshots import publication_closure_context
+            context = publication_closure_context(db, db.get(m.Publication, publication_id), snapshot)
+        else:
+            context = snapshot
+        closure_policies = active_absence_closure_policies(context)
         counted = [shift for shift in snapshot['shifts'] if counts_in_workload_targets(
-            context if context is not None else snapshot, shift, policies=closure_policies)]
+            context, shift, policies=closure_policies)]
         shared_leads = lead_turn_pairs(snapshot, counted) if metric == 'lead_turns' else None
         for shift in counted:
             if (policy is None or not policy.get('_balance_sources')) and not f.counts(rule, shift):
@@ -956,7 +1017,8 @@ def _single_flight(cache, building, key, build):
         event.set()
 
 
-def department_data(db, actor, first, last, *, include_offers=False, workspace_id=None, include_period_facts=True):
+def department_data(db, actor, first, last, *, include_offers=False, workspace_id=None, include_period_facts=True,
+                    _meta=None):
     """The records the condition evaluator needs, for conditions over [first, last) without a rota.
 
     Read-only requests share one build per department, period, variant and input revision; each caller gets its own
@@ -966,69 +1028,99 @@ def department_data(db, actor, first, last, *, include_offers=False, workspace_i
         # Check before cache lookup: only the authorized subject may add private observations.
         scoped(db, m.Workspace, workspace_id, actor, options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     if not _read_only(db):
-        return _department_data(db, actor.department_id, first, last, include_offers, workspace_id, include_period_facts)
+        return _department_data(db, actor.department_id, first, last, include_offers, workspace_id, include_period_facts,
+                                organisation_id=actor.organisation_id)
     from .rule_catalogue import _cache_database
-    D, O = m.Department, m.Organisation
-    # Read before the build: a commit in between can only file newer records under an older stamp.
-    query = (select(O.revision, O.input_revision, O.availability_revision, D.revision, D.catalogue_revision)
-             .select_from(D).join(O, O.id == D.organisation_id).where(D.id == actor.department_id))
-    if include_offers:
-        query = query.add_columns(_service_context_stamp(db, actor.department_id, workspace_id))
-    revisions = tuple(db.execute(query).one())
+    revisions = None
+    tz = _meta.get('timezone') if _meta else None
+    if _meta and 'dept_revisions' in _meta:
+        if not include_offers:
+            revisions = _meta['dept_revisions']
+        elif workspace_id in _meta.get('offer_stamps', {}):
+            revisions = (*_meta['dept_revisions'], _meta['offer_stamps'][workspace_id])
+    if revisions is None:
+        D, O = m.Department, m.Organisation
+        # Read before the build: a commit in between can only file newer records under an older stamp.
+        query = (select(O.revision, O.input_revision, O.availability_revision, D.revision, D.catalogue_revision, O.timezone)
+                 .select_from(D).join(O, O.id == D.organisation_id).where(D.id == actor.department_id))
+        if include_offers:
+            query = query.add_columns(_service_context_stamp(db, actor.department_id, workspace_id))
+        row = db.execute(query).one()
+        tz = row[5]
+        revisions = (*row[:5], row[6]) if include_offers else tuple(row[:5])
     key = (_cache_database(db), actor.department_id, first, last, include_offers, workspace_id, include_period_facts,
            revisions)
     shared = _single_flight(_department_data_cache, _department_data_building, key, lambda: _department_data(
-        db, actor.department_id, first, last, include_offers, workspace_id, include_period_facts))
+        db, actor.department_id, first, last, include_offers, workspace_id, include_period_facts,
+        organisation_id=actor.organisation_id, timezone=tz))
     data = DomainSnapshot(shared, read_quality=dict(shared.read_quality))
     data['workspace'] = dict(shared['workspace'])
     return data
 
 
-def _department_data(db, department_id, first, last, include_offers, workspace_id, include_period_facts):
-    department = db.get(m.Department, department_id)
-    org = db.get(m.Organisation, department.organisation_id)
-    sources = {'people': (m.Person, m.Person.organisation_id == org.id),
-               **{name: (cls, cls.department_id == department.id) for name, cls in DEPARTMENT_CATALOGUES.items()},
-               'tags': (m.Tag, m.Tag.department_id == department.id),
-               'tag_members': (m.TagMember, m.TagMember.department_id == department.id),
-               'date_sets': (m.DateSet, m.DateSet.department_id == department.id)}
-    lo, hi = local_midnight(first, org.timezone), local_midnight(last, org.timezone)
+def _department_data(db, department_id, first, last, include_offers, workspace_id, include_period_facts,
+                     *, organisation_id=None, timezone=None):
+    if organisation_id is None or (include_offers and timezone is None):
+        D, O = m.Department, m.Organisation
+        organisation_id, timezone = db.execute(
+            select(D.organisation_id, O.timezone).join(O, O.id == D.organisation_id).where(D.id == department_id)
+        ).one()
+    sources = {'_department': (m.Department, m.Department.id == department_id),
+               '_organisation': (m.Organisation, m.Organisation.id == organisation_id),
+               'people': (m.Person, m.Person.organisation_id == organisation_id),
+               **{name: (cls, cls.department_id == department_id) for name, cls in DEPARTMENT_CATALOGUES.items()},
+               'tags': (m.Tag, m.Tag.department_id == department_id),
+               'tag_members': (m.TagMember, m.TagMember.department_id == department_id),
+               'date_sets': (m.DateSet, m.DateSet.department_id == department_id)}
+    if include_period_facts:
+        sources.update(period_sources(department_id, first, last))
     if include_offers:
-        sources['location_types'] = (m.LocationType, m.LocationType.department_id == department.id)
-        sources.update(scheduling_sources([department.id]))
+        lo, hi = local_midnight(first, timezone), local_midnight(last, timezone)
+        sources['location_types'] = (m.LocationType, m.LocationType.department_id == department_id)
+        sources.update(scheduling_sources([department_id]))
         # Current rules and only the retired rows their lineage or a frozen binding still reaches.
-        sources['policies'] = (m.Policy, _snapshot_policy_where(db, [department.id], sources['source_bindings'][1]))
+        sources['policies'] = (m.Policy, _snapshot_policy_where(db, [department_id], sources['source_bindings'][1]))
         A = m.Availability
-        sources['availability'] = (A, A.person_id.in_(select(m.Person.id).where(m.Person.organisation_id == org.id))
+        sources['availability'] = (A, A.person_id.in_(select(m.Person.id).where(m.Person.organisation_id == organisation_id))
                                    & (A.start < hi) & (A.end > lo) & A.retracted.is_(False)
                                    & A.counts_as_unavailable.is_(True))
     acquired = records_many(db, sources, exclude={'availability': ('private_reason',)},
                             order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER})
-    data = DomainSnapshot({'organisation': record(org), 'department': record(department),
-            'workspace': {'department_id': department.id, 'starts_on': first.isoformat(), 'ends_on': last.isoformat()},
+    org = acquired['_organisation'][0]
+    department = acquired['_department'][0]
+    data = DomainSnapshot({'organisation': org, 'department': department,
+            'workspace': {'department_id': department_id, 'starts_on': first.isoformat(), 'ends_on': last.isoformat()},
             'people': {r['id']: r for r in acquired['people']},
             'policies': [], 'shifts': [], 'focus_ids': [], 'availability': []})
     data.update({name: {r['id']: r for r in acquired[name]} for name in DEPARTMENT_CATALOGUES})
     if include_period_facts:
-        # Separate ORM reads: rotations resolve their mentor through the attachment relationship.
-        data.update(period_records(db, department.id, first, last))
-    data['tags'] = tag_data(db, [department.id], acquired=acquired)
-    data['date_sets'] = date_set_data(db, [department.id], acquired=acquired['date_sets'])
+        attach_rotation_mentors(acquired['rotations'], acquired['_rotation_attachments'], acquired['_rotation_mentorships'])
+        for name in ('memberships', 'eligibilities', 'grants', 'rotations', 'programme_memberships'):
+            data[name] = acquired[name]
+    data['tags'] = tag_data(db, [department_id], acquired=acquired)
+    data['date_sets'] = date_set_data(db, [department_id], acquired=acquired['date_sets'])
     if include_offers:
-        from .overtime_availability import overtime_observations
         data['location_types'] = {r['id']: r for r in acquired['location_types']}
-        data['_overtime_observations'] = overtime_observations(
-            db, department.id, data, first, last, workspace_id=workspace_id)
-        data.update(scheduling_inputs(db, [department.id], include_offer_history=True, acquired=acquired))
+        has_overtime = _has_overtime_sources(acquired['policies'], acquired['scheduling_facts'])
+        if has_overtime:
+            from .overtime_availability import overtime_observations
+            data['_overtime_observations'] = overtime_observations(
+                db, department_id, data, first, last, workspace_id=workspace_id)
+        else:
+            data['_overtime_observations'] = []
+        data.update(scheduling_inputs(db, [department_id], include_offer_history=True, acquired=acquired))
         from packages.domain.rule_lines import read_quality_for
         data['policies'] = bound_policies(acquired['policies'], data, read_quality=read_quality_for(data))
         data['_catalogue_v2_materialized'] = True
         data['policies'] = [p for p in data['policies'] if p['definition'].get('workspace_id') in (None, workspace_id)]
-        from packages.domain.generation import overtime_authority
-        data['_overtime_authority'], _ = overtime_authority(data, {**data, 'policies': acquired['policies']}, department.id, ())
+        if has_overtime:
+            from packages.domain.generation import overtime_authority
+            data['_overtime_authority'], _ = overtime_authority(data, {**data, 'policies': acquired['policies']}, department_id, ())
+        else:
+            data['_overtime_authority'] = []
         from .availability_patterns import expand
-        data['availability'] = acquired['availability'] + expand(db, [department.id], list(data['people']), lo, hi,
-                                                                 org.timezone)
+        data['availability'] = acquired['availability'] + expand(db, [department_id], list(data['people']), lo, hi,
+                                                                 org['timezone'])
     from packages.domain.validation import index_person_rows
     data['_person_rows'] = index_person_rows(data)
     return with_tags(data)
@@ -1343,8 +1435,18 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
     # audience.  Eligibility is only needed for the people-facing comparison.
     audience = metric not in f.WISH_METRICS and group_by not in SESSION_GROUPS
     # The shared audience's stamp is read before its inputs (see department_data).
-    inputs = _dashboard_inputs(db, actor, None)[0] if audience else None
-    data = department_data(db, actor, first, last, include_offers=metric not in f.WISH_METRICS)
+    needs_offers = metric in ('overtime_duties', 'overtime_hours')
+    if audience:
+        inputs, _, meta = _dashboard_inputs(db, actor, None, with_offers=needs_offers, return_meta=True)
+        # Shared eligibility keys on publication/input stamps, never draft offer observations.
+        if needs_offers:
+            inputs = inputs[:-1]
+    else:
+        inputs, meta = None, None
+    skip_audience = (audience and _read_only(db) and meta is not None
+                     and meta.get('published_count') == 0 and not meta.get('has_overtime'))
+    load_offers = metric not in f.WISH_METRICS and not skip_audience
+    data = department_data(db, actor, first, last, include_offers=load_offers, _meta=meta)
     rule = metric_rule(metric, type_ids, service_ids, location_ids=places(data['locations'], location_ids, within),
                        weekend_days=data['department'].get('weekend_days'))
     group_keys = {}  # ledger key -> group id, when grouping by what the work was
@@ -1358,28 +1460,35 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
     who_filter = parse_tree(who)
     people = matching(data, who_filter, first, last)
     if audience:
-        people = sorted(_distribution_audience(db, actor, data, rule, first, last, people, inputs,
-                                               filtered=who_filter is not None))
+        if skip_audience:
+            people = sorted(set(people) if who_filter is not None else set())
+        else:
+            people = sorted(_distribution_audience(db, actor, data, rule, first, last, people, inputs,
+                                                   filtered=who_filter is not None))
     L = m.FairnessLedger
     monthly = defaultdict(lambda: defaultdict(float))
     per_group = defaultdict(float)  # (group id, person) -> value
-    if metric in f.WISH_METRICS:
+    available = None
+    if people and metric in f.WISH_METRICS:
         W = m.WishLedger
         for pid, day, value in db.execute(select(W.person_id, W.period_start, W.value).where(
                 W.department_id == actor.department_id, W.metric == metric, W.period_start >= first, W.period_start < last,
                 W.person_id.in_(people), in_force(db, actor.department_id, W.publication_id))):
             monthly[pid][day.strftime('%Y-%m')] += float(value)
-    else:
+    elif people:
         wanted = set(f.keys_for(rule))
-        _, person = ledger_measure(sorted(wanted))
 
-        def per_key(*columns, group=()):
+        def per_key(*columns, group=(), extra_keys=()):
             # One indexed read per key, as one statement: a key list makes SQLite (no planner statistics) leave the
             # (department, key, day) index for a whole-department scan.
-            parts = [select(*columns, literal(key).label('key')).where(
-                L.department_id == actor.department_id, L.metric_key == ledger_measure([key])[0][0], L.bucket >= first, L.bucket < last,
-                person.in_(people), in_force(db, actor.department_id, L.publication_id)).group_by(*group)
-                for key in sorted(wanted | set(group_keys))]
+            parts = []
+            for key in sorted(wanted | set(group_keys) | set(extra_keys)):
+                stored_keys, person_col = ledger_measure([key])
+                arm_cols = [person_col if col is None else col for col in columns]
+                arm_group = [person_col if col is None else col for col in group]
+                parts.append(select(*arm_cols, literal(key).label('key')).where(
+                    L.department_id == actor.department_id, L.metric_key == stored_keys[0], L.bucket >= first, L.bucket < last,
+                    person_col.in_(people), in_force(db, actor.department_id, L.publication_id)).group_by(*arm_group))
             return db.execute(parts[0] if len(parts) == 1 else union_all(*parts))
 
         if metric == 'weekends':  # a weekend counts once per person (and group), however many duties or keys: read the days
@@ -1395,16 +1504,22 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
                             per_group[group, pid] += 1
         else:  # summed per month in the database: a year of a big department is ~2,000 rows, not ~50,000
             year, month = func.extract('year', L.bucket), func.extract('month', L.bucket)
-            for pid, y, mo, value, key in per_key(person, year, month, func.sum(L.value), group=(person, year, month)):
+            available = defaultdict(float)
+            for pid, y, mo, value, key in per_key(None, year, month, func.sum(L.value),
+                                                  group=(None, year, month), extra_keys=(f.AVAILABLE,)):
+                if key == f.AVAILABLE:
+                    available[pid] += float(value)
                 if key in wanted:
                     monthly[pid][f'{int(y)}-{int(mo):02}'] += float(value)
                 if key in group_keys:
                     per_group[group_keys[key], pid] += float(value)
+            available = dict(available)
             if clinic_union(list(wanted)):
                 monthly.clear()
                 for _, pid, _, day, value in publication_facts(db, actor.department_id, sorted(wanted), first, last, people):
                     monthly[pid][day.strftime('%Y-%m')] += value
-    available = sums(db, actor.department_id, [f.AVAILABLE], first, last, people)
+    if available is None:
+        available = sums(db, actor.department_id, [f.AVAILABLE], first, last, people)
     offered = f.offered_amounts(data, first, last, people=people) if metric in ('overtime_duties', 'overtime_hours') else None
     totals = {pid: sum(monthly[pid].values()) for pid in people}
     basis = available if offered is None else offered
@@ -1445,16 +1560,20 @@ def _distribution_audience(db, actor, data, rule, first, last, people, inputs, *
     """The people a reference distribution compares: shared department-wide eligibility when publications fix the
     measured duties, else this request's own evaluation (offered intervals then depend on the requested people)."""
     shared = None
+    snapshots_holder = []
     if set(people) <= _department_members(data):
-        shared = _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs)
+        shared = _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs,
+                                                  snapshots_out=snapshots_holder)
     if shared is None or not shared['published']:
-        return _eligible_distribution_people(db, actor, data, rule, first, last, people, filtered=filtered)
+        snapshots = snapshots_holder[0] if snapshots_holder else None
+        return _eligible_distribution_people(db, actor, data, rule, first, last, people,
+                                             filtered=filtered, snapshots=snapshots)
     if not shared['has_shifts']:
         return set(people) if filtered else set()
     return set(people) & set(shared['eligible_ids'])
 
 
-def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_stamp):
+def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_stamp, *, snapshots_out=None):
     """Solver eligibility of every department member for one duty filter, shared by each measure and reader.
 
     With publications fixed, a person's eligibility depends only on the measured duties (type, clinic and place
@@ -1469,6 +1588,8 @@ def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_
 
     def build():
         snapshots = published_snapshots(db, actor.department_id, first, last)
+        if snapshots_out is not None:
+            snapshots_out.append(snapshots)
         if not snapshots:
             return {'published': False, 'has_shifts': False, 'eligible_ids': []}
         shifts = _measured_shifts(data, rule, first, last, None, snapshots)
@@ -1511,9 +1632,10 @@ def _measured_shifts(data, rule, first, last, people, snapshots):
     return shifts
 
 
-def _eligible_distribution_people(db, actor, data, rule, first, last, people, *, filtered=False):
+def _eligible_distribution_people(db, actor, data, rule, first, last, people, *, filtered=False, snapshots=None):
     """Use the solver's candidate eligibility for the duties being measured."""
-    snapshots = published_snapshots(db, actor.department_id, first, last)
+    if snapshots is None:
+        snapshots = published_snapshots(db, actor.department_id, first, last)
     shifts = _measured_shifts(data, rule, first, last, people, snapshots)
     if not shifts:
         # An explicit audience still has a zero count when there are no duties to measure.
@@ -1650,9 +1772,14 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
                                              'outcome_reasons': outcome_reasons(actor, w.outcome_reasons)})
     elif goal is not None:
         from .schedule import in_force_snapshot
-        snapshots = [(pub.id, in_force_snapshot(db, pub))
-                     for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id],
-                                                     defer_validation=True)]
+        archived_for_ws = worked_days(db, actor.department_id)
+        snapshots = [
+            (pub.id, in_force_snapshot(
+                db, as_worked(pub, date.fromisoformat(archived_for_ws[pub.id]['until']))
+                if pub.id in archived_for_ws else pub))
+            for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id],
+                                            also=archived_for_ws, defer_validation=True)
+        ]
         for publication_id, _, _, day, amount in publication_facts(db, actor.department_id, f.keys_for(rule),
                 first, last, [person_id], snapshots=snapshots, policy=goal, data=goal_data):
             value[publication_id] += amount
@@ -1686,7 +1813,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     base = f.LEDGER_KEY.get(metric)
     publications, total, truncated = [], 0, False
     from .schedule import in_force_snapshot
-    archived = {} if metric in f.WISH_METRICS or goal is not None else worked_days(db, actor.department_id)
+    from apps.api.snapshots import publication_closure_context
+    archived = {} if metric in f.WISH_METRICS else worked_days(db, actor.department_id)
     counted = db.execute(select(P, WS.name).options(defer(P.validation))
                          .join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value)))
                          .order_by(P.starts_on, P.sequence)).all()
@@ -1696,16 +1824,22 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         worked = as_worked(pub, date.fromisoformat(archived[pub.id]['until'])) if pub.id in archived else pub
         snap, rows = in_force_snapshot(db, worked), []
         zone = snap['timezone']
-        context = {**goal_data, **published_places(goal_data, issued_places(snap)),
-                   '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}} if goal is not None else None
-        closure_policies = active_absence_closure_policies(context if context is not None else goal_data)
+        # The drill-down must use the same closure policy as the value ledger.
+        # For ordinary fairness metrics there is no goal context, so enrich
+        # the publication snapshot with its stored rules + organisation context.
+        fact_data = (
+            {**goal_data, **published_places(goal_data, issued_places(snap)),
+             '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
+            if goal is not None else publication_closure_context(db, worked, snap)
+        )
+        closure_policies = active_absence_closure_policies(fact_data)
         for shift in snap['shifts'] if days[pub.id] else []:
-            if not counts_in_workload_targets(context if context is not None else goal_data, shift, policies=closure_policies) or not f.counts(rule, shift):
+            if not counts_in_workload_targets(fact_data, shift, policies=closure_policies) or not f.counts(rule, shift):
                 continue
             for p in f.metric_participants(metric, shift):
                 if p.get('person_id') != person_id or f.local_day(p['start'], zone) not in days[pub.id]:
                     continue
-                if goal is not None and not f.goal_applies(context, goal, person_id, shift, aware(p['start']), aware(p['end'])):
+                if goal is not None and not f.goal_applies(fact_data, goal, person_id, shift, aware(p['start']), aware(p['end'])):
                     continue
                 if metric == 'pair_exposure':
                     partners = ({q['person_id'] for q in shift['participants']} - {person_id} if pairing == 'present'

@@ -7,7 +7,7 @@ import {lastIncludedDate} from './date_picker.js';
 import {get} from './api.js';
 import {RULE_FIELDS,conditionsText,entriesWords,isDateCondition,placeWord,literalValues,negativeOp} from './conditions.js';
 import {safetyRule,catalogueEntryOf,MODE_LABELS} from './form_facts.js';
-import {CALENDAR_DAY,runWords,rangeParts,isZeroMax,partsText,VARIES,UNRESOLVED,variesLevel} from './rule_numbers.js';
+import {CALENDAR_DAY,runWords,rangeParts,isZeroMax,partsText,levelWords,VARIES,UNRESOLVED,variesLevel} from './rule_numbers.js';
 import {NEVER_OVERRIDDEN,STAFFING_COMBINATION_KIND} from './generated.js';
 import {goalMeasure} from './balance_goal.js';
 import {staffingCombinationChanges} from './staffing_combinations.js';
@@ -43,6 +43,15 @@ export function numberParts(line:LineNumbers|undefined,inh?:Inherited,applies='a
 /** A number's blank strength as the live read applies it (`applied`, the server's applied_strengths for it): one level,
  *  VARIES with the levels for several (variesLevel), UNRESOLVED for null; undefined when the server does not list it (then read as before). */
 export const appliedLevel=(cell:AppliedLine[string]|undefined):string|undefined=>cell===undefined?undefined:cell?.length===1?cell[0]:cell?.length?variesLevel(cell):UNRESOLVED;
+/** One future date on which an inherited blank strength changes (the server's strength_changes). */
+export type StrengthChange={from:string;levels:AppliedLine[string]};
+export type StrengthChangesLine=Record<string,StrengthChange[]>;
+export type StrengthChanges=Record<string,StrengthChangesLine>;
+/** "advisory · medium from 11 Oct 2026" (or several joined by ", "); '' when no future change. */
+export function strengthChangeWords(changes?:readonly StrengthChange[]):string{
+  if(!changes?.length)return '';
+  return changes.map(c=>`${levelWords(appliedLevel(c.levels)).toLowerCase()} from ${formatDate(c.from)}`).join(', ');
+}
 export const numbersText=(line:LineNumbers|undefined,inh?:Inherited,applies?:string,unit='',applied?:AppliedLine)=>{const p=numberParts(line,inh,applies,applied);return p.length?partsText(p,unit):'';};
 /** Supervision's number-free slot restricts which trainee ranks a supervisor may take (mode: allowed_ranks). */
 export const allowedRanksApply=(e:Pick<RuleCatalogueEntry,'numbers'>)=>!!e.numbers?.apply?.some(s=>s.kind==='supervision_limit'&&s.fixed?.mode==='allowed_ranks');
@@ -257,7 +266,8 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   allow_closure:'Allow closure when all usual assignees are unavailable',
   auto_close:'Automatically close eligible draft sessions',
   exclude_from_workload_targets:'Exclude closed sessions from workload targets',
-  block_when_mandatory_cover_affected:'Block auto-closure when mandatory cover is affected'};
+  block_when_mandatory_cover_affected:'Block auto-closure when mandatory cover is affected',
+  mandatory_cover_block_scope:'Mandatory cover scope for auto-closure'};
 /** A field that means something different in two kinds of one rule reads differently in each (QA, 13 Oct 2026: a
  *  quota's counting block and a limit's run were both "Days in the run", side by side with different values). */
 const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days in each counting block','block_quota.window_alignment':'Counting blocks start',
@@ -277,8 +287,14 @@ export function lineChanges(before:RuleLine[],after:RuleLine[]):Change[]{
 }
 export const lineScopeWords=(l:RuleLine,names:Namer,max:number)=>`${treeText(l.who,names,'Everyone',max)} ${placeWord(l.where)} ${treeText(l.where,names,'all clinics',max)}`;
 /** "Everyone at #VIP_Clinics · Sun–Sat · 2 – 5! → 4 · 1 Sep → 30 Nov": one line in a sentence (`applied`: its live
- *  applied strengths, for a blank strength). */
-export const lineWords=(e:RuleCatalogueEntry,l:RuleLine,names:Namer,max=4,rule:Settings={},applied?:AppliedLine)=>`${lineScopeWords(l,names,max)} · ${daysText(l)} · ${numbersText(l,undefined,appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,rule),applied)||noLimitWords(l).toLowerCase()||'no number'} · ${validText(l)}`;
+ *  applied strengths, for a blank strength; `changes`: any future dates when a blank strength changes). */
+export const lineWords=(e:RuleCatalogueEntry,l:RuleLine,names:Namer,max=4,rule:Settings={},applied?:AppliedLine,changes?:StrengthChangesLine)=>{
+  const numbers=numbersText(l,undefined,appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,rule),applied)||noLimitWords(l).toLowerCase()||'no number';
+  const future=changes?Object.entries(l.numbers||{}).filter(([k,n])=>n?.level===null&&(k==='apply'||n.value!=null))
+    .map(([k])=>strengthChangeWords(changes[k])).filter(Boolean):[];
+  const scheduled=future.length?`${numbers} (${future.join('; ')})`:numbers;
+  return `${lineScopeWords(l,names,max)} · ${daysText(l)} · ${scheduled} · ${validText(l)}`;
+};
 /** A long list's first items and "Show N more", which shows the rest in place (a move into the catalogue can list
  *  hundreds of lines or rules). */
 export function capped(items:HTMLElement[],noun:[string,string],limit=20):HTMLElement[]{
@@ -290,11 +306,11 @@ const lineScopeChanged=(c:Change)=>!!c.was&&(lineJSON(c.was.who)!==lineJSON(c.li
 export const applyLimitWords=(line:RuleLine)=>line.apply_max_deficit==null?'No Apply deficit limit':`Apply deficit limit ${line.apply_max_deficit}`;
 /** A change in words, [was, now]. A changed who or where reads in full on both sides, so a change past the shortened
  *  lists (the fifth person E → F) shows even when a number changed too. */
-export function changeWords(e:RuleCatalogueEntry,c:Change,names:Namer,rule:Settings={},beforeRule:Settings=rule):[string|undefined,string]{
+export function changeWords(e:RuleCatalogueEntry,c:Change,names:Namer,rule:Settings={},beforeRule:Settings=rule,applied?:Applied,beforeApplied?:Applied,changes?:StrengthChanges):[string|undefined,string]{
   const max=lineScopeChanged(c)?Infinity:4;
   const showLimit=c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null;
-  const words=(line:RuleLine,settings:Settings)=>lineWords(e,line,names,max,settings)+(showLimit?' · '+applyLimitWords(line):'');
-  return [c.was&&words(c.was,beforeRule),words(c.line,c.kind==='removed'?beforeRule:rule)];
+  const words=(line:RuleLine,settings:Settings,lineApplied?:AppliedLine,lineChanges?:StrengthChangesLine)=>lineWords(e,line,names,max,settings,lineApplied,lineChanges)+(showLimit?' · '+applyLimitWords(line):'');
+  return [c.was&&words(c.was,beforeRule,beforeApplied?.[c.was.id]),words(c.line,c.kind==='removed'?beforeRule:rule,(c.kind==='removed'?beforeApplied:applied)?.[c.line.id],c.kind==='removed'?undefined:changes?.[c.line.id])];
 }
 /** A changed line read once, only its changed parts as was → now ("Everyone at … · Sun–Sat · ≤ 7 → ≤ 8 · Mandatory · …");
  *  the whole line on both sides when its parts do not line up. */
@@ -303,9 +319,9 @@ export const delta=(was:string,now:string,sides?:[string,string])=>{const a=was.
   const pair=(x:string,y:string)=>sides?`${sides[0]} ${x} · ${sides[1]} ${y}`:`${x} → ${y}`;
   return a.length===b.length?b.map((part,i)=>part===a[i]?part:pair(a[i],part)).join(' · '):pair(was,now);};
 /** The changes as a list: + added, − removed, ~ changed (what it was → what it is). */
-export function changeList(e:RuleCatalogueEntry,before:RuleLine[],after:RuleLine[],names:Namer,rule:Settings={},sides?:[string,string],beforeRule:Settings=rule):HTMLElement{
+export function changeList(e:RuleCatalogueEntry,before:RuleLine[],after:RuleLine[],names:Namer,rule:Settings={},sides?:[string,string],beforeRule:Settings=rule,applied?:Applied,beforeApplied?:Applied,changes?:StrengthChanges):HTMLElement{
   const list=lineChanges(before,after);
-  return el('ul',{class:'rc-diff'},...(list.length?capped(list.map(c=>{const [was,now]=changeWords(e,c,names,rule,beforeRule);
+  return el('ul',{class:'rc-diff'},...(list.length?capped(list.map(c=>{const [was,now]=changeWords(e,c,names,rule,beforeRule,applied,beforeApplied,changes);
     const equivalentLabels=c.was&&lineScopeChanged(c)&&lineScopeWords(c.was,names,Infinity)===lineScopeWords(c.line,names,Infinity);
     const combinations=combinationChangeList(c,names);
     const detail=was&&was!==now?delta(was,now,sides):now;

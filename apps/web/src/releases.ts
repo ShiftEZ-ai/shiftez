@@ -10,13 +10,15 @@ type Kind=typeof RELEASE_ITEM_KINDS[number];type Stage=typeof ROLLOUT_STAGES[num
 const KINDS:Record<Kind,{label:string;tone:BadgeTone}>={new:{label:'New',tone:'ok'},improved:{label:'Improved',tone:'info'},fixed:{label:'Fixed',tone:'neutral'},security:{label:'Security',tone:'warn'}};
 const STAGES:Record<Stage,{label:string;tone:BadgeTone}>={off:{label:'Off',tone:'neutral'},gradual:{label:'Gradual',tone:'warn'},everyone:{label:'Everyone',tone:'ok'}};
 
-export interface ReleasesHost {me:Me;zone:string;/** The page shows the managing controls (not on a phone). */editing:boolean;readsFeatures:boolean;refresh:()=>unknown}
+export interface ReleasesHost {me:Me;zone:string;/** The page shows the managing controls (not on a phone). */editing:boolean;readsFeatures:boolean;refresh:()=>unknown;onSeen?:(version:string)=>void}
 
 export async function releasesPage(target:HTMLElement,h:ReleasesHost){
   const page=await get<ReleaseList>('/api/releases'),manage=page.can_manage&&h.editing;
+  const latest=page.releases.find(r=>!!r.published_at&&!r.upcoming)?.version??h.me.latest_release_version??null;
+  if(latest)h.onSeen?.(latest);
   const notes=el('div',{class:'rel-notes'},...page.releases.map(r=>noteCard(r,page.version,manage,h)));
   if(!page.releases.length)notes.append(empty('No release notes yet','',null,'sparkle'));
-  target.append(sectionHead('Release notes','',badge(`Running ${page.version}`,'neutral'),
+  target.append(sectionHead('Release notes','',badge(`Running v${page.version}`,'neutral'),
     manage?formButton('Write notes',()=>noteDialog(null,page,h),'primary'):null),notes);
   await Promise.all([
     h.readsFeatures?section(target,'Optional features',async box=>{

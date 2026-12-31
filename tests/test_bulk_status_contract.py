@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.commands import command_roles
 from apps.api.db import transaction
 from apps.api.services import bulk_selection as bulk
-from apps.api.services.bulk_selection import MODELS, collection_readers
+from apps.api.services.bulk_selection import DATED_STATUS_MODELS, MODELS, collection_readers
 from packages.contracts import schemas as s
 from packages.domain.worker_contract import OUTBOX_STATES
 from tests.generated_tables import generated_table
@@ -37,6 +37,9 @@ def test_registry_status_metadata_matches_workflow_constraints_and_generated_con
         choices = {option['value'] for option in status['options']}
         assert set(status['defaults']) <= choices
         assert all(option['label'] and '_' not in option['label'] for option in status['options'])
+        if MODELS[key] in DATED_STATUS_MODELS:
+            assert choices == {'current', 'future', 'ended'}, key
+            continue
         for constraint in MODELS[key].__table__.constraints:
             if isinstance(constraint, CheckConstraint):
                 match = re.fullmatch(r"status IN \(([^)]+)\)", str(constraint.sqltext))

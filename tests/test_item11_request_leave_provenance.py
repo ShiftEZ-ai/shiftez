@@ -1,11 +1,12 @@
 """Regression coverage for durable request/leave provenance lifecycle semantics."""
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import pytest
 
 from apps.api import models as m
 from packages.domain.request_leave_provenance import effective_status, provenance_values, row_is_operational
+from packages.domain.time import now
 from packages.domain.validation import attendance_blockers
 
 
@@ -34,7 +35,7 @@ def test_unresolved_period_is_fail_closed_and_visible():
 
 
 def test_effective_until_retires_without_mutating_the_row():
-    until = datetime.now(UTC) - timedelta(days=1)
+    until = now() - timedelta(days=1)
     row = SimpleNamespace(unresolved=False, status="approved", retracted=False,
                           effective_until=until, end=until + timedelta(days=2))
     assert effective_status(row) == "retired"
@@ -44,7 +45,7 @@ def test_effective_until_retires_without_mutating_the_row():
 
 def test_snapshot_mapping_preserves_unresolved_and_retired_states():
     unresolved = {"unresolved": True, "status": "unresolved", "effective_until": None, "retracted": False}
-    retired = {"unresolved": False, "status": "approved", "effective_until": datetime.now(UTC) - timedelta(days=1),
+    retired = {"unresolved": False, "status": "approved", "effective_until": now() - timedelta(days=1),
                "retracted": False}
     assert effective_status(unresolved) == "unresolved"
     assert effective_status(retired) == "retired"
@@ -95,6 +96,48 @@ def test_unresolved_availability_with_false_count_is_kept_and_blocks_generation(
     assert any(row['code'] == 'UNAVAILABLE' for row in evaluation['findings'])
     result = generate(snapshot, 5, workers=1, deterministic=True)
     assert not result['additions']
+
+
+def test_a_snapshot_row_retires_by_its_iso_text():
+    row = {"unresolved": False, "status": "approved", "retracted": False,
+           "effective_until": (now() - timedelta(days=1)).isoformat()}
+    assert effective_status(row) == "retired"
+    assert effective_status(row, now() - timedelta(days=2)) == "approved"
+
+
+@pytest.mark.parametrize("harness", ["h", pytest.param("pg", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"])
+def test_an_unresolved_request_is_stored_and_listed_on_the_migrated_schema(harness, request):
+    """The first schema's status check refused both new states until 0195 replaced it."""
+    h = request.getfixturevalue(harness)
+    made = h.command("staff", "request.create", {
+        "person_id": h.seed["people"][0], "start": "2026-10-08T00:00:00+03:00", "end": "2026-10-09T00:00:00+03:00",
+        "private_reason": "Synthetic unresolved period", "unresolved": True})["record"]
+    assert made["status"] == "unresolved" and made["source_kind"] == "unresolved_source"
+    listed, = [row for row in h.get("staff", "/api/requests/all")["items"] if row["id"] == made["id"]]
+    assert (listed["stage"], listed["effective_status"]) == ("unresolved", "unresolved")
+
+
+def test_bulk_reads_the_dates_of_an_absence_and_not_its_provenance(h):
+    from apps.api.db import transaction
+    from apps.api.services import bulk_selection as bulk
+    from packages.domain.time import aware
+    from .test_bulk_selection import actor
+
+    states = {"2026-10-01": "ended", "2026-10-04": "current", "2026-10-06": "future"}
+    with transaction(h.app.state.engine, write=True) as db:
+        rows = {}
+        for day, expected in states.items():
+            row = m.Availability(
+                department_id=h.seed["department_id"], person_id=h.seed["people"][0], start=aware(day + "T08:00:00+00:00"),
+                end=aware(day + "T12:00:00+00:00"), kind="recorded_leave", private_reason="Synthetic absence",
+                recorded_by=h.seed["identities"]["coordinator"], status="unresolved", unresolved=True)
+            db.add(row)
+            db.flush()
+            rows[row.id] = expected
+    with transaction(h.app.state.engine) as db:
+        found = bulk.rows(db, actor(db, h, "coordinator"), {"selection": {"collection": "availability",
+            "where": {"as_of": "2026-10-04"}}, "columns": ["status"], "limit": 100})["rows"]
+    assert {row["id"]: row["status"] for row in found} == rows
 
 
 @pytest.mark.parametrize("bad", [-1, "1"])

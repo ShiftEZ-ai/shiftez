@@ -2203,7 +2203,9 @@ class ImportBatch(InsertionOrdered, Record, DepartmentRecord, Base):
     status: Mapped[str] = mapped_column(String(24), default="preview")
     created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     workspace_revision: Mapped[int] = mapped_column(Integer)
-    __table_args__ = (UniqueConstraint("workspace_id", "source_hash"),)
+    # Requests and absences name the batch they came from together with its department.
+    __table_args__ = (UniqueConstraint("workspace_id", "source_hash"),
+                      Index("uq_import_batches_department_id_id", "department_id", "id", unique=True))
 
 
 class AiProviderProfile(Record, DepartmentRecord, Base):

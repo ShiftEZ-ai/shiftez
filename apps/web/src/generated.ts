@@ -558,6 +558,15 @@ export type AvailabilityList = {
 };
 
 export type AvailabilityListItem = {
+  "source_kind"?: string;
+  "source_ref"?: string | null;
+  "import_batch_id"?: string | null;
+  "import_row_no"?: number | null;
+  "category"?: string;
+  "effective_from"?: string | null;
+  "effective_until"?: string | null;
+  "unresolved"?: boolean;
+  "effective_status"?: string;
   "id": string;
   "revision": number;
   "created_at": string;
@@ -574,16 +583,7 @@ export type AvailabilityListItem = {
   "request_id": string | null;
   "retracted": boolean;
   "leave_type_name": string;
-  "source_kind"?: string;
-  "source_ref"?: string | null;
-  "import_batch_id"?: string | null;
-  "import_row_no"?: number | null;
-  "category"?: string;
-  "effective_from"?: string | null;
-  "effective_until"?: string | null;
   "status"?: "approved" | "unresolved" | "retired";
-  "unresolved"?: boolean;
-  "effective_status"?: string;
 };
 
 export type AvailabilityPatternInput = {
@@ -4989,6 +4989,15 @@ export type PersonRecordWorkspace = {
 };
 
 export type PersonRequestItem = {
+  "source_kind"?: string;
+  "source_ref"?: string | null;
+  "import_batch_id"?: string | null;
+  "import_row_no"?: number | null;
+  "category"?: string;
+  "effective_from"?: string | null;
+  "effective_until"?: string | null;
+  "unresolved"?: boolean;
+  "effective_status"?: string;
   "id": string;
   "revision": number;
   "created_at": string;
@@ -6092,6 +6101,15 @@ export type ReadingContext = {
 };
 
 export type RecordedAvailabilityItem = {
+  "source_kind"?: string;
+  "source_ref"?: string | null;
+  "import_batch_id"?: string | null;
+  "import_row_no"?: number | null;
+  "category"?: string;
+  "effective_from"?: string | null;
+  "effective_until"?: string | null;
+  "unresolved"?: boolean;
+  "effective_status"?: string;
   "id": string;
   "revision": number;
   "created_at": string;
@@ -6105,6 +6123,7 @@ export type RecordedAvailabilityItem = {
   "impact_count"?: number;
   "schedule_impact"?: RequestScheduleImpact | null;
   "source": "availability";
+  "status"?: "approved" | "unresolved" | "retired";
   "type": "leave" | "weekly";
   "kind": string;
   "start": string;

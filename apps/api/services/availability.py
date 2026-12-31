@@ -215,6 +215,11 @@ def _route_rotation_leave(db, actor, value, values, findings):
         'message': 'Submitted for approval because leave or time away during this rotation requires approval. No availability has changed.'}
 
 
+def availability_record(row, at=None):
+    """A recorded absence as every reply shows it: its own fields without the private reason, and its state at `at`."""
+    return {**record(row, exclude=('private_reason',)), 'effective_status': effective_status(row, at)}
+
+
 def _update_snapshot(row):
     return {key: aware(getattr(row, key)) if key in {'start', 'end'} else getattr(row, key)
             for key in UPDATE_SNAPSHOT_FIELDS}
@@ -222,7 +227,7 @@ def _update_snapshot(row):
 
 def _update_reply(db, actor, row, previous, reason, findings):
     operation_id = m.uid()
-    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    return {'record': leave_types.names(db, actor.department_id, [availability_record(row)])[0],
             'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
             'previous_value': json_value({key: previous[key] for key in UPDATE_FIELDS}),
             'previous_snapshot': json_value(previous), 'operation_id': operation_id,
@@ -282,7 +287,7 @@ def record_availability(db, actor, command):
         finding['detail']['availability_id'] = row.id
     bump_inputs(db, actor, availability=True)
     outbox(db, actor, "availability:" + row.id, "availability", {"person_id": row.person_id, "availability_id": row.id}, undoable=True)
-    recorded = record(row, exclude=("private_reason",))
+    recorded = availability_record(row)
     if permission is not None:
         recorded["self_approved"] = True
     return {"record": leave_types.names(db, actor.department_id, [recorded])[0],
@@ -398,7 +403,7 @@ def retract(db, actor, command):
     if not cancelled or last_sent and not last_sent.startswith('availability-retracted:'):
         outbox(db, actor, f"availability-retracted:{row.id}:{row.revision}", "availability",
                {"person_id": row.person_id, "availability_id": row.id}, undoable=True)
-    return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0],
+    return {"record": leave_types.names(db, actor.department_id, [availability_record(row)])[0],
             'undo': {'kind': 'availability.restore', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': command.payload['reason']}}}
 
@@ -499,12 +504,8 @@ def list_for_window(db, actor, start, end):
         query = query.where(a.person_id == actor.person_id)
     rows = list(db.scalars(query.order_by(a.start.desc(), a.id.desc()).limit(AVAILABILITY_LIST_LIMIT + 1)))
     department = current_request_parent(db, m.Department, actor.department_id)
-    projected = []
-    for row in rows[:AVAILABILITY_LIST_LIMIT]:
-        item = record(row, exclude=("private_reason",))
-        item['effective_status'] = effective_status(row, lo)
-        projected.append(item)
-    items = leave_types.names(db, actor.department_id, projected)
+    items = leave_types.names(db, actor.department_id,
+        [availability_record(row, lo) for row in rows[:AVAILABILITY_LIST_LIMIT]])
     for item in items:
         if leave_display_mode(department, actor, item['person_id']) == 'none':
             item.update(leave_type_id=None, leave_type='', leave_type_name='')
@@ -557,7 +558,7 @@ def restore_availability(db, actor, command):
     outbox(db, actor, f'availability-restored:{row.id}:{row.revision}', 'availability',
            {'person_id': row.person_id, 'availability_id': row.id}, undoable=True,
            undo_of=f'availability-retracted:{row.id}:{command.expected_revision}')
-    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    return {'record': leave_types.names(db, actor.department_id, [availability_record(row)])[0],
             'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
             'undo': {'kind': 'availability.retract', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': value.reason}}}
@@ -1505,7 +1506,8 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
             item["summary"] = change_summary(db, row, rotation_names)
     elif source == "availability":
         item = {**record(row, exclude=() if recorded_details else ("private_reason",)), "type": "leave" if row.kind in LEAVE_KINDS else "weekly",
-                "stage": "withdrawn" if row.retracted else effective_status(row), "created_by": row.recorded_by}
+                "effective_status": effective_status(row),
+                "stage": "withdrawn" if row.retracted else REQUEST_STAGE[effective_status(row)], "created_by": row.recorded_by}
     elif source == "pattern":
         item = {**record(row), "type": "weekly", "stage": PATTERN_STAGE.get(row.status, "withdrawn")}
     elif source == "wish":

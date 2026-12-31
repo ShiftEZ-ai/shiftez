@@ -1301,7 +1301,23 @@ class PersonRotations(Schema):
     rotations: list[RotationRecord]
 
 
-class AvailabilityListItem(Schema):
+AvailabilityProvenanceStatus = Literal['approved', 'unresolved', 'retired']
+
+
+class ProvenanceProjection(Schema):
+    """Where a request or a recorded absence came from and its state now. The defaults read rows stored before 0195."""
+    source_kind: str = 'manual'
+    source_ref: str | None = None
+    import_batch_id: ID | None = None
+    import_row_no: int | None = None
+    category: str = 'leave'
+    effective_from: str | None = None
+    effective_until: str | None = None
+    unresolved: bool = False
+    effective_status: str = 'approved'
+
+
+class AvailabilityListItem(ProvenanceProjection):
     id: ID
     revision: int
     created_at: str
@@ -1318,16 +1334,7 @@ class AvailabilityListItem(Schema):
     request_id: ID | None
     retracted: bool
     leave_type_name: str
-    source_kind: str = 'manual'
-    source_ref: str | None = None
-    import_batch_id: ID | None = None
-    import_row_no: int | None = None
-    category: str = 'leave'
-    effective_from: str | None = None
-    effective_until: str | None = None
-    status: Literal['approved', 'unresolved', 'retired'] = 'approved'
-    unresolved: bool = False
-    effective_status: str = 'approved'
+    status: AvailabilityProvenanceStatus = 'approved'
 
 
 class AvailabilityList(Schema):
@@ -14624,7 +14631,7 @@ _BULK_WORKFLOW_STATUSES = {
     'policy_lines': (('proposed', 'active', 'retired'), ('active', 'proposed')),
     'scheduling_facts': (('proposed', 'active', 'retired', 'declined'), ('active', 'proposed')),
     'exceptions': (('proposed', 'approved', 'ended', 'withdrawn'), ('approved', 'proposed')),
-    'requests': (('submitted', 'approved', 'rejected', 'withdrawn'), ('submitted', 'approved')),
+    'requests': (('submitted', 'approved', 'rejected', 'withdrawn', 'unresolved', 'retired'), ('submitted', 'approved', 'unresolved')),
     'availability_patterns': (('proposed', 'active', 'declined', 'ended'), ('active', 'proposed')),
     'wishes': (('open', 'withdrawn'), ('open',)),
     'swaps': (('offered', 'counteroffered', 'accepted', 'reviewing', 'published', 'withdrawn', 'rejected'),
@@ -15941,7 +15948,7 @@ class RequestWithImpact(RequestListItem):
     schedule_impact: RequestScheduleImpact | None = None
 
 
-class PersonRequestItem(RequestWithImpact):
+class PersonRequestItem(RequestWithImpact, ProvenanceProjection):
     source: Literal['request']
     type: Literal['leave', 'other']
     status: str
@@ -15972,8 +15979,9 @@ class PersonRequestItem(RequestWithImpact):
     note: str | None = None
 
 
-class RecordedAvailabilityItem(RequestWithImpact):
+class RecordedAvailabilityItem(RequestWithImpact, ProvenanceProjection):
     source: Literal['availability']
+    status: AvailabilityProvenanceStatus = 'approved'
     type: Literal['leave', 'weekly']
     kind: str
     start: str

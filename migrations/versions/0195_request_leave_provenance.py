@@ -8,12 +8,17 @@ branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"
 DESTRUCTIVE_REVIEWED = (
     "Adds nullable/defaulted provenance and lifecycle columns, status checks, lookup indexes, and a composite "
-    "department/import-batch foreign key. Existing request and availability rows remain unchanged. SQLite batch "
-    "recreation restores insertion-order triggers and PostgreSQL keeps tenant-scoped referential integrity."
+    "department/import-batch foreign key, and widens the request status check to the two new states. Existing "
+    "request and availability rows remain unchanged. SQLite batch recreation restores insertion-order triggers "
+    "and PostgreSQL keeps tenant-scoped referential integrity."
 )
 
 _SOURCE_KINDS = "'manual','import','roster_feed','api','unresolved_source'"
 _CATEGORIES = "'request','leave','break','absence','availability'"
+
+
+def _sqlite() -> bool:
+    return op.get_context().dialect.name == "sqlite"
 
 
 def _add_columns(table: str, *, availability: bool) -> None:
@@ -25,7 +30,7 @@ def _add_columns(table: str, *, availability: bool) -> None:
         existing_checks.append(sa.CheckConstraint("kind IN ('recorded_leave','approved_leave','actual_absence','external_commitment','protected_time','off_duty')"))
     with op.batch_alter_table(
         table,
-        recreate="always" if op.get_bind().dialect.name == "sqlite" else "auto",
+        recreate="always" if _sqlite() else "auto",
         table_args=tuple(existing_checks),
     ) as batch:
         batch.add_column(sa.Column("source_kind", sa.String(32), nullable=False, server_default="manual"))
@@ -37,6 +42,9 @@ def _add_columns(table: str, *, availability: bool) -> None:
         batch.add_column(sa.Column("effective_until", sa.DateTime(timezone=True), nullable=True))
         if availability:
             batch.add_column(sa.Column("status", sa.String(24), nullable=False, server_default=status_default))
+        elif not _sqlite():
+            # The first schema's unnamed check knows neither unresolved nor retired; SQLite's copy leaves it behind.
+            batch.drop_constraint("requests_status_check", type_="check")
         batch.add_column(sa.Column("unresolved", sa.Boolean, nullable=False, server_default=sa.false()))
         batch.create_foreign_key(
             f"fk_{table}_import_batch_department",
@@ -71,7 +79,7 @@ def _add_columns(table: str, *, availability: bool) -> None:
 
 
 def _restore_insertion_triggers() -> None:
-    if op.get_bind().dialect.name == "sqlite":
+    if _sqlite():
         op.execute("""CREATE TRIGGER availability_insertion_order
                      AFTER INSERT ON availability
                      BEGIN
@@ -88,7 +96,7 @@ def _restore_insertion_triggers() -> None:
                      END""")
 
 
-def upgrade():
+def _expand() -> None:
     # Alembic requires a unique target key for the composite tenant FK. This is
     # an index-only expand step and does not rewrite retained import batches.
     op.create_index("uq_import_batches_department_id_id", "import_batches", ["department_id", "id"], unique=True)
@@ -105,6 +113,30 @@ def upgrade():
         ["department_id", "person_id", "effective_until", "status"],
     )
     _restore_insertion_triggers()
+
+
+def upgrade():
+    if not _sqlite():
+        _expand()
+        return
+    # Absences reference requests, so SQLite's table copy needs its foreign keys off, which only works outside a transaction.
+    connection = op.get_bind()
+    foreign_keys = connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one()
+    with op.get_context().autocommit_block():
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        try:
+            connection.exec_driver_sql("SAVEPOINT request_leave_provenance")
+            try:
+                _expand()
+                if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+                    raise RuntimeError("Request and leave provenance migration failed its foreign-key check")
+            except BaseException:
+                connection.exec_driver_sql("ROLLBACK TO SAVEPOINT request_leave_provenance")
+                raise
+            finally:
+                connection.exec_driver_sql("RELEASE SAVEPOINT request_leave_provenance")
+        finally:
+            connection.exec_driver_sql(f"PRAGMA foreign_keys={foreign_keys}")
 
 
 def downgrade():

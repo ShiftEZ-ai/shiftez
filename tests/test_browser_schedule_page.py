@@ -764,7 +764,7 @@ def test_groups_and_sorts_stand_one_in_another_and_an_order_by_hand_is_kept(brow
         moved = [start[1], start[0], *start[2:]]
         assert names_in(page) == moved
         row_of(page, moved[3]).locator('.grip').click()
-        page.get_by_role('button', name='Move to the top', exact=True).click()
+        page.get_by_role('button', name='Move first', exact=True).click()
         page.keyboard.press('Escape')
         top = [moved[3], *moved[:3]]
         assert names_in(page) == top

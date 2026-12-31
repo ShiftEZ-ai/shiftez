@@ -82,12 +82,14 @@ const quicks:[string,string,(s:PageSession)=>boolean][]=[['','Everything',()=>tr
   ...((r:string[])=>r.length>1&&r.length<6?r.map(k=>['rank:'+k,k,(s:PageSession)=>(s.w||[]).some(w=>D.people[w.p].r===k)] as [string,string,(s:PageSession)=>boolean]):[])([...new Set(D.people.map(p=>p.r||'').filter(Boolean))].sort(collate.compare))];
 /** What a reader may leave out of the view; what is open or missing always stays. */
 const PARTS=([['time','Times',has.time],['place','Locations',D.places.length>0],['marks','Roles',D.sessions.some(s=>s.w?.some(w=>/[LSTOE]/.test(w.m||'')))],['away','Away',!!D.away]] as [string,string,boolean][]).filter(p=>p[2]);
+/** Stands for both names of the two kinds, which are the reader's to change. */
+const PAIR='\npair',pairWords=(w:string)=>w===PAIR?`${U.pair[0]} and ${U.pair[1].toLowerCase()}`:w;
 /** The two kinds: a duty is of the first when it is ticked, or, until any is, when the first's own name is in it. */
 const DUTIES=[...new Set(D.sessions.map(duty))].sort(collate.compare),stem=(w:string)=>fold(w.trim()).replace(/s$/,''),ofFirst=(name_:string)=>U.first?U.first.includes(name_):!!stem(U.pair[0])&&fold(name_).includes(stem(U.pair[0]));
 const isFirst=(s:PageSession)=>ofFirst(duty(s)),paired=()=>DUTIES.some(ofFirst)&&!DUTIES.every(ofFirst);
 /** What the last column can count of a person's duties. `split`: into two, this and the rest. */
 const SIDES:{key:string;label:string;ok:boolean;two?:()=>[string,string,(x:Duty)=>boolean]}[]=[{key:'hours',label:'Hours',ok:has.hours||!!D.goal},{key:'duties',label:'Duties',ok:true},{key:'services',label:'Services',ok:D.services.length>1},
-  {key:'pair',label:'Clinics and shifts',ok:DUTIES.length>1,two:()=>[...U.pair,x=>isFirst(x.s)]},{key:'nights',label:'Nights and days',ok:D.kinds.some(k=>k.night),two:()=>['Nights','Days',x=>nightOf(x.s,x.w)]},{key:'weekend',label:'Weekends and weekdays',ok:D.weekend.length>0,two:()=>['Weekend','Weekdays',x=>weekend(x.s.d)]},{key:'none',label:'None',ok:true}];
+  {key:'pair',label:PAIR,ok:DUTIES.length>1,two:()=>[...U.pair,x=>isFirst(x.s)]},{key:'nights',label:'Nights and days',ok:D.kinds.some(k=>k.night),two:()=>['Nights','Days',x=>nightOf(x.s,x.w)]},{key:'weekend',label:'Weekends and weekdays',ok:D.weekend.length>0,two:()=>['Weekend','Weekdays',x=>weekend(x.s.d)]},{key:'none',label:'None',ok:true}];
 /** The figures of the bar, each of the days and sessions shown: how many, and of how many where that is known. */
 const covered=(xs:PageSession[]):[number,number]=>{const known=xs.filter(s=>s.q);return [known.filter(s=>!lacks(s)&&s.q![0]>=s.q![1]).length,known.length];};
 const FIGURES:{key:string;label:()=>string;ok:boolean;of:(xs:PageSession[])=>[number,number?]|null}[]=[
@@ -132,7 +134,7 @@ const settle=(kept_:unknown):State=>{const x=(kept_&&typeof kept_==='object'?kep
     sum:Array.isArray(x.sum)?FIGURES.map(f=>f.key).filter(k=>(x.sum as unknown[]).includes(k)):FIRST.sum,first:Array.isArray(x.first)?DUTIES.filter(k=>(x.first as unknown[]).includes(k)):null,
     pair:Array.isArray(x.pair)&&x.pair.length===2&&x.pair.every(w=>typeof w==='string'&&w.trim()&&w.length<=24)?x.pair as [string,string]:FIRST.pair,
     mine:Object.fromEntries(Object.entries(x.mine&&typeof x.mine==='object'?x.mine as Record<string,unknown>:{}).filter((e):e is [string,string[]]=>Array.isArray(e[1])&&e[1].length<5000&&e[1].every(k=>typeof k==='string')).slice(0,20))};};
-function groups():[string,string][]{return [...(D.services.length?[['service','Service'] as [string,string]]:[]),...(D.places.length?[['place','Location'] as [string,string]]:[]),...(D.kinds.length?[['duty','Duty'] as [string,string]]:[]),...(D.kinds.length>1?[['pair','Clinics and shifts'] as [string,string]]:[]),['none','No groups']];}
+function groups():[string,string][]{return [...(D.services.length?[['service','Service'] as [string,string]]:[]),...(D.places.length?[['place','Location'] as [string,string]]:[]),...(D.kinds.length?[['duty','Duty'] as [string,string]]:[]),...(D.kinds.length>1?[['pair',PAIR] as [string,string]]:[]),['none','No groups']];}
 function teams():[string,string][]{return [...(has.rank?[['rank','Rank'] as [string,string]]:[]),...(has.programme?[['programme','Programme'] as [string,string]]:[]),...(has.tags?[['tag','Tag'] as [string,string]]:[]),...(D.services.length?[['service','Main service'] as [string,string]]:[]),['none','No groups']];}
 let U:State=settle(kept<unknown>('view',{}));
 const folded=new Set<string>(),phone=matchMedia('(max-width:700px)');
@@ -392,7 +394,7 @@ function personWindow(p:number):void{const o=D.people[p],l=loadOf(p),mine=byPers
     el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{dialog.close();input.value=o.n;set({q:o.n});}}},icon('filter'),el('span',{},'Show only')),el('button',{type:'button',class:'btn',on:{click:()=>csv(mine.flatMap(({s,w})=>spansOf(s,w).length?spansOf(s,w).map(x=>({s,x})):[{s}]),o.n)}},icon('save'),el('span',{},'Calendar (CSV)'))));}
 
 // ---- Menus ----
-const pick=(s:Setting,again:()=>void)=>{const id='set-'+s.key,options=s.options.filter(o=>!s.taken||o[0]!==s.taken()),box=el('select',{id,on:{change:()=>{const v=options[(box as HTMLSelectElement).selectedIndex][0];set({[s.key]:v} as Partial<State>);again();document.getElementById(id)?.focus();}}},options.map(([v,t])=>el('option',{value:v,selected:U[s.key]===v},t)));return el('div',{class:'set'},el('label',{for:id},s.label),el('span',{class:'box'},box,icon('fold')));};
+const pick=(s:Setting,again:()=>void)=>{const id='set-'+s.key,options=s.options.filter(o=>!s.taken||o[0]!==s.taken()),box=el('select',{id,on:{change:()=>{const v=options[(box as HTMLSelectElement).selectedIndex][0];set({[s.key]:v} as Partial<State>);again();document.getElementById(id)?.focus();}}},options.map(([v,t])=>el('option',{value:v,selected:U[s.key]===v},pairWords(t))));return el('div',{class:'set'},el('label',{for:id},s.label),el('span',{class:'box'},box,icon('fold')));};
 /** Several of a list: closed it is one line that says what is chosen; a long list is searched. */
 function several(label_:string,rows:{v:string;t:string;n?:number}[],on:()=>readonly string[],flip:(v:string)=>void,none:string,/** What is chosen narrows nothing. */plain=false):HTMLElement{
   const said=el('span',{class:'said'}),say=()=>{const at=rows.filter(r=>on().includes(r.v));said.textContent=!at.length?none:at.length===rows.length?'All':at.length<3?at.map(r=>r.t).join(', '):`${at.length} of ${rows.length}`;said.classList.toggle('some',!plain&&at.length>0&&at.length<rows.length);};
@@ -421,6 +423,8 @@ const actions=()=>{const all=[...document.querySelectorAll<HTMLElement>('[data-b
     tile('Reset view','Reset','reset',()=>{folded.clear();set({...FIRST,view:U.view,tab:U.view,span:U.span,q:U.q,quick:U.quick,on:U.on});viewMenu();}),
     tile('Save what is shown (CSV)','CSV','save',()=>{const ds=shownDays(),all=D.sessions.filter(s=>ds.includes(s.d)),list=all.filter(passes);csv(list.map(s=>({s,x:spansOf(s)[0]})),'schedule',list.length<all.length);}),
     tile('Print','Print','print',()=>{dialog.close();setTimeout(()=>print());}),tile('Light or dark','Theme','theme',turn)];};
+/** What a file's name may not hold. */
+const NOT_IN_NAMES=/[\\/:*?"<>|\p{C}]/gu;
 /** The rows shown, through the app's one CSV writer: what a spreadsheet would run stays text. Each row is a stretch of time with its
  *  own dates; beside a session's, whoever is there for a part of it has theirs. A draft, and what is left out here or before, are in its name. */
 function csv(list:{s:PageSession;x?:PageSpan}[],what:string,fewer=false):void{
@@ -428,12 +432,12 @@ function csv(list:{s:PageSession;x?:PageSpan}[],what:string,fewer=false):void{
     ['People',has.who,s=>whoWords(s,w=>D.people[w.p].n+(w.v||w.m||w.n?` (${[w.v?time(s,w):'',...[...w.m||''].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(', ')})`:''),'; ')],['Open places',has.open,s=>s.o?String(s.o):''],['Also needed',has.gap,s=>s.g||''],
     // A closed session has no one on it, and would else read as one nobody works.
     ['Status',D.sessions.some(s=>s.x==='closed'||s.x==='published'),s=>s.x==='closed'?'Closed':s.x==='published'||!D.draft?'Published':'Draft']],on=cols.filter(c=>c[1]);
-  const url=URL.createObjectURL(new Blob(['\uFEFF'+csvText([on.map(c=>c[0]),...list.map(({s,x})=>on.map(c=>c[2](s,x)))])],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`${what.replace(/[\\/:*?"<>|\p{C}]/gu,'-').slice(0,80)}${D.draft?' (draft, not published)':''}${D.left||fewer?' filtered':''}.csv`}) as HTMLAnchorElement;
+  const url=URL.createObjectURL(new Blob(['\uFEFF'+csvText([on.map(c=>c[0]),...list.map(({s,x})=>on.map(c=>c[2](s,x)))])],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`${what.replace(NOT_IN_NAMES,'-').slice(0,80)}${D.draft?' (draft, not published)':''}${D.left||fewer?' filtered':''}.csv`}) as HTMLAnchorElement;
   a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
 // ---- Moving by hand: drag a row or a group by its handle, press the handle, or Alt and the arrows ----
 const said=el('div',{class:'said-only','aria-live':'polite'});
-const beside=(n:HTMLElement)=>[...main.querySelectorAll<HTMLElement>(`[data-own="${CSS.escape(n.dataset.own!)}"]`)].filter(x=>x.dataset.in===n.dataset.in);
+const beside=(n:HTMLElement)=>[...main.querySelectorAll<HTMLElement>('[data-own]')].filter(x=>x.dataset.own===n.dataset.own&&x.dataset.in===n.dataset.in);
 /** Everything of one order as it stands, also what a filter hides: moving one leaves all the others where they are. */
 function standing(scope:string):string[]{const kind=scope.slice(3),all=scope==='people'?D.people.map((_,p)=>p).sort(byPeople(new Set(shownDays()))).map(p=>D.people[p].n)
   :scope==='lines'?[...main.querySelectorAll<HTMLElement>('[data-own=lines]')].map(n=>n.dataset.key!):[...new Set(U.view==='staff'?D.people.map((_,p)=>teamOf(kind,p)):D.sessions.map(s=>groupKey(s,kind)[0]))].sort(byGroup(kind));
@@ -441,10 +445,10 @@ function standing(scope:string):string[]{const kind=scope.slice(3),all=scope==='
 function place_(n:HTMLElement,to:number):HTMLElement|null{const list=beside(n),from=list.indexOf(n),at=Math.max(0,Math.min(list.length-1,to));if(at===from)return n;
   const scope=n.dataset.own!,key=n.dataset.key!,next=standing(scope).filter(k=>k!==key),by=next.indexOf(list[at].dataset.key!);next.splice(at>from?by+1:by,0,key);
   set({mine:{...U.mine,[scope]:next}});said.textContent=`${n.dataset.words} is ${at+1} of ${list.length}`;
-  return [...main.querySelectorAll<HTMLElement>(`[data-own="${CSS.escape(scope)}"][data-key="${key}"]`)].find(x=>x.dataset.in===n.dataset.in)||null;}
+  return [...main.querySelectorAll<HTMLElement>('[data-own]')].find(x=>x.dataset.own===scope&&x.dataset.key===key&&x.dataset.in===n.dataset.in)||null;}
 const focusOf=(n:HTMLElement|null)=>(n?.matches('.band')?n.querySelector('button'):n)?.focus();
 function moveMenu(n:HTMLElement):void{const list=beside(n),at=list.indexOf(n),go=(to:number)=>{const next=place_(n,to);if(next)moveMenu(next);};
-  open('menu',el('header',{},el('h2',{},el('bdi',{},n.dataset.words!)),closeButton()),el('div',{class:'sec'},`${at+1} of ${list.length}`),el('div',{class:'tiles'},tile('Move to the top','Top','first',()=>go(0)),tile('Move up','Up','up',()=>go(at-1)),tile('Move down','Down','down',()=>go(at+1)),tile('Move to the end','End','last',()=>go(list.length-1))));}
+  open('menu',el('header',{},el('h2',{},el('bdi',{},n.dataset.words!)),closeButton()),el('div',{class:'sec'},`${at+1} of ${list.length}`),el('div',{class:'tiles'},tile('Move first','First','first',()=>go(-1)),tile('Move up','Up','up',()=>go(at-1)),tile('Move down','Down','down',()=>go(at+1)),tile('Move last','Last','last',()=>go(list.length))));}
 let held:{n:HTMLElement;y:number;moved:boolean;to:number}|null=null;
 const marksOff=()=>main.querySelectorAll('.drop-above,.drop-below,.held').forEach(x=>x.classList.remove('drop-above','drop-below','held'));
 main.addEventListener('pointerdown',e=>{const g=(e.target as Element).closest<HTMLElement>('.grip'),n=g?.closest<HTMLElement>('[data-own]');if(!g||!n||e.button)return;e.preventDefault();hideTip();g.setPointerCapture(e.pointerId);held={n,y:e.clientY,moved:false,to:-1};});

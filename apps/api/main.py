@@ -1,6 +1,6 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from datetime import date, timedelta, timezone
+from datetime import date, timedelta, timezone, UTC
 from zoneinfo import ZoneInfo
 import base64
 import hashlib
@@ -4236,14 +4236,14 @@ def create_app(settings: Settings | None = None, engine=None):
             return overtime_availability.eligibility(db, actor_for(request, db), starts_on, ends_on, person_id)
 
     @app.get("/api/requests")
-    def requests_list(request: Request, status: str | None = Query(None, pattern="^(submitted|approved|rejected|withdrawn)$")):
+    def requests_list(request: Request, status: str | None = Query(None, pattern="^(submitted|approved|rejected|withdrawn|unresolved|retired)$")):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return availability.list_requests(db, actor, status)
 
     @app.get("/api/requests/all", response_model=s.RequestListPage | s.RequestListDetail)
     def requests_all(request: Request, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
-                     status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired))*$"),
+                     status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved))*$"),
                      person_id: str | None = None, id: str | None = None,
                      limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
                      q: str | None = Query(None, max_length=200), person_ids: str | None = Query(None, max_length=20000),
@@ -6042,9 +6042,9 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
         if f["start"]:
-            query = query.where(e.created_at >= datetime.combine(f["start"], clock(), zone).astimezone(timezone.utc))
+            query = query.where(e.created_at >= datetime.combine(f["start"], clock(), zone).astimezone(UTC))
         if f["end"]:
-            query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
+            query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(UTC))
         if f["actor_id"]:
             query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
@@ -6105,7 +6105,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 ids = audit_log.expand(ids, run_id)
             if before_at is not None:
                 from packages.domain.time import aware
-                instant = aware(before_at).astimezone(timezone.utc)
+                instant = aware(before_at).astimezone(UTC)
                 ids = ids.where(audit_log._older(ids, instant, before_id))
             if fold:
                 if whole:

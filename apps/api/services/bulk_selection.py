@@ -495,9 +495,15 @@ def _parent_ids(row, field):
     return set(value if isinstance(value, list) else [value] if value else [])
 
 
+# Here a record's status is its place in time; its stored status says whether its source is settled (effective_status).
+DATED_STATUS_MODELS = frozenset({m.Availability})
+
+
 def _status_column(cls, day, zone):
     ended = [getattr(cls, flag).is_(True) for flag in ("revoked", "retracted") if hasattr(cls, flag)]
-    if hasattr(cls, "status"):
+    if cls in DATED_STATUS_MODELS:
+        ended.append(cls.status == "retired")
+    if hasattr(cls, "status") and cls not in DATED_STATUS_MODELS:
         status = cls.status
     elif cls is m.Person:
         from .people import active_people_on

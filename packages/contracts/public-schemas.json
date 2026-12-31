@@ -30340,6 +30340,100 @@
         "minLength": 3,
         "title": "Private Reason",
         "type": "string"
+      },
+      "source_kind": {
+        "default": "manual",
+        "enum": [
+          "manual",
+          "import",
+          "roster_feed",
+          "api",
+          "unresolved_source"
+        ],
+        "title": "Source Kind",
+        "type": "string"
+      },
+      "source_ref": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source Ref"
+      },
+      "import_batch_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Batch Id"
+      },
+      "import_row_no": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Row No"
+      },
+      "category": {
+        "default": "leave",
+        "enum": [
+          "request",
+          "leave",
+          "break",
+          "absence",
+          "availability"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "effective_from": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective From"
+      },
+      "effective_until": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective Until"
+      },
+      "unresolved": {
+        "default": false,
+        "title": "Unresolved",
+        "type": "boolean"
       }
     },
     "required": [
@@ -42004,6 +42098,100 @@
         ],
         "title": "Kind",
         "type": "string"
+      },
+      "source_kind": {
+        "default": "manual",
+        "enum": [
+          "manual",
+          "import",
+          "roster_feed",
+          "api",
+          "unresolved_source"
+        ],
+        "title": "Source Kind",
+        "type": "string"
+      },
+      "source_ref": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source Ref"
+      },
+      "import_batch_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Batch Id"
+      },
+      "import_row_no": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Row No"
+      },
+      "category": {
+        "default": "request",
+        "enum": [
+          "request",
+          "leave",
+          "break",
+          "absence",
+          "availability"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "effective_from": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective From"
+      },
+      "effective_until": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective Until"
+      },
+      "unresolved": {
+        "default": false,
+        "title": "Unresolved",
+        "type": "boolean"
       }
     },
     "required": [
@@ -50248,6 +50436,87 @@
       "AvailabilityListItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Id",
@@ -50330,6 +50599,16 @@
           },
           "leave_type_name": {
             "title": "Leave Type Name",
+            "type": "string"
+          },
+          "status": {
+            "default": "approved",
+            "enum": [
+              "approved",
+              "unresolved",
+              "retired"
+            ],
+            "title": "Status",
             "type": "string"
           }
         },
@@ -125541,6 +125820,87 @@
       "PersonRequestItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -125574,7 +125934,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -125908,6 +126269,87 @@
       "RecordedAvailabilityItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -125941,7 +126383,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -125988,6 +126431,16 @@
           "source": {
             "const": "availability",
             "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "default": "approved",
+            "enum": [
+              "approved",
+              "unresolved",
+              "retired"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "type": {
@@ -126793,7 +127246,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -127194,7 +127648,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -127367,7 +127822,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -127904,6 +128360,87 @@
       "PersonRequestItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -127937,7 +128474,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -128271,6 +128809,87 @@
       "RecordedAvailabilityItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -128304,7 +128923,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -128351,6 +128971,16 @@
           "source": {
             "const": "availability",
             "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "default": "approved",
+            "enum": [
+              "approved",
+              "unresolved",
+              "retired"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "type": {
@@ -129147,7 +129777,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -129548,7 +130179,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -129721,7 +130353,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"

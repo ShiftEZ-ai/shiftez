@@ -1,5 +1,5 @@
-import {el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
-import {sessionChanged,onSessionReset} from './api.js';
+import {el,icon,menu,opens,menuItem,button,empty,note,unavailableNote,plural,departmentToday,departmentDateTime} from './dom.js';
+import {readOutcome,sessionChanged,onSessionReset} from './api.js';
 import {skeleton} from './loading.js';
 import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
 import type {SearchOptions} from './search.js';
@@ -135,14 +135,24 @@ export async function relatedPage(target:HTMLElement,child:string){
     if(carry){
       // Parent narrowing must validate the old picks against the complete narrowed scope. The rows endpoint applies
       // the parent selection and include_ids, so later-page picks survive without loading the whole child collection.
-      const valid:string[]=[],carryRead=read;
-      try{for(let i=0;i<carry.length;i+=500){
-        const chunk=carry.slice(i,i+500);
-        const sel=selection(),r=await bulkRows({...sel,where:{...sel.where,filters:{...sel.where?.filters,id:chunk}}},{columns:[],limit:chunk.length});
-        if(carryRead!==read)return;
-        valid.push(...r.rows.map(row=>String(row.id)));
-      }}catch(e){if(sessionChanged(e)||carryRead!==read)return;loading=false;table=null;section.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>void load(0),'secondary small'));return false;}
-      keepSelection(selectionKey('related-'+child,parentSelection(p!)),[...new Set(valid)]);carry=null;
+      const carryRead=read;
+      const scope=await readOutcome(async()=>{
+        const members:Record<string,any>[]=[];
+        for(let i=0;i<carry!.length;i+=500){
+          const chunk=carry!.slice(i,i+500),sel=selection();
+          const result=await bulkRows({...sel,where:{...sel.where,filters:{...sel.where?.filters,id:chunk}}},{columns:[],limit:chunk.length});
+          if(result.rows.length<result.count)throw new Error('Some related records are missing.');
+          members.push(...result.rows);
+        }
+        return members;
+      }).catch(e=>{if(!sessionChanged(e))throw e;return null;});
+      if(!scope||carryRead!==read||onScreen?.target!==target)return;
+      if(scope.status==='unavailable'){
+        loading=false;table=null;
+        section.replaceChildren(unavailableNote('the full list of related records',scope.error,{after:'Your selection is pending.',retry:()=>void load(0),what:'related records'}));
+        return false;
+      }
+      keepSelection(selectionKey('related-'+child,parentSelection(p!)),[...new Set(scope.data.map(row=>String(row.id)))]);carry=null;
     }
     loading=false;
     table=dataTable<Record<string,any>>({id:'related-'+child,noun:nounOf(child),rows,rowId:r=>String(r.id),

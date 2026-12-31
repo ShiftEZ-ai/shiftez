@@ -579,6 +579,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   function draw(){
     const key=editorType,e=REGISTRY[key],fields=sheetFields(key,rows),noun=nounOf(key);
     const changes=!!rows.length&&roleOk(editAction(key)?.roles)&&fields.some(f=>f.editable);
+    const canPaste=changes||!!addFields(key);
     const definitions=(TABLE_CONDITION_DEFINITIONS as unknown as Record<string,Record<string,{value_kind:string;operand_field?:string}>>)[key]||{};
     const isPermissions=key==='eligibilities'&&!!e.status?.options?.length;
     const statusOptions=isPermissions?e.status!.options:[],statusLabels=statusOptions.map(o=>o.label);
@@ -638,7 +639,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
-      actions:changes||addFields(key)?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
+      actions:canPaste?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
       empty:[`No ${noun[1]} yet`,'']});
     host.replaceChildren(table!.root);
     if(host.isConnected)liftFooterStatus(host);
@@ -693,6 +694,5 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
           ...(retractions?{reviewNote:LEAVE_IMPORT_NOTE}:{}),
           message:'Rows added: {n}',onDone:()=>load()}));}};
   }
-  draw();
   void load();
 }

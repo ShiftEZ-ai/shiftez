@@ -237,7 +237,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       const said:Map<string,string[]>[]=[];
       if(rows&&matchCols.length){summary.replaceChildren('Matching names…');hold();
         try{for(const c of matchCols){const vals=[...new Set(data.map(r=>(r[c]||'').trim()).filter(Boolean))];const all:{line:string;ids:string[]}[]=[];
-          for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.resolve!(batch));summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
+          const chunks=Math.ceil(vals.length/500);
+          for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.resolve!(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
           said.push(new Map(all.map(m=>[m.line,m.ids] as [string,string[]])));}}
         catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
       // Only the latest reading of the text now pasted may enable Stage.
@@ -265,8 +266,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       const n=named(),c=n?goes.indexOf(n):-1;let said=new Map<string,string[]>();
       const name=(cells:string[])=>c>=0?(cells[c]||'').trim():source&&n?(every.get(n)||'').trim():'';
       if((source||c>=0)&&o.add!.resolve){const vals=[...new Set(data.map(name).filter(Boolean))];
-        if(vals.length){summary.replaceChildren(`Matching 0 / ${vals.length.toLocaleString()}…`);hold();
-          try{const all:{line:string;ids:string[]}[]=[];for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.add!.resolve(batch));summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
+        if(vals.length){summary.replaceChildren('Matching names…');hold();
+          try{const all:{line:string;ids:string[]}[]=[];const chunks=Math.ceil(vals.length/500);for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.add!.resolve(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
             said=new Map(all.map(m=>[m.line,m.ids] as [string,string[]]));}
           catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}}
       if(!reads.current(mine))return;

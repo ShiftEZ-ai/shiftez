@@ -29,6 +29,7 @@ import {ruleConditionFields,safetyRule,catalogueEntryOf,setsSafety} from './form
 export {setsSafety};
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
+import {organisationFloors,type FloorResponse} from './org_floors_view.js';
 import {numbersEl,levelBadge,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,CALENDAR_DAY,NIGHT_ON_BOTH,isVaries,type NumberPart} from './rule_view.js';
 import {withUnitParts,partsText,levelWords,UNRESOLVED} from './rule_numbers.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
@@ -534,6 +535,8 @@ const forgetCapturedCatalogue=(ctx:Context,version:number|undefined,workspace:st
  *  Options.ahead), so every request is still sent once. The questions are asked for the department's today, the day the
  *  catalogue answers with; if it answers another day (midnight), the page asks for that day as before. Same conditions
  *  as the page's own reads. */
+let aheadFloors:Promise<FloorResponse>|null=null;
+onSessionReset(()=>{aheadFloors=null;});
 export function readRulesAhead(ctx:Context):Promise<Catalogue>{
   const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>undefined);return p;};  // each is awaited (and its failure handled) where the page uses it
   void quiet(capabilities(background));
@@ -541,6 +544,7 @@ export function readRulesAhead(ctx:Context):Promise<Catalogue>{
   void quiet(departmentRules(departmentToday(),background));
   void quiet(ruleTreeViews());
   if(readsSimplify(ctx))void quiet(conversions(true,background));
+  aheadFloors=quiet(organisationFloors(background));
   return quiet(readRuleCatalogue(ctx,{read:background}));
 }
 export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options){
@@ -584,9 +588,13 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
   // The list's other reads start beside the catalogue, not after it (as readRulesAhead does at boot): the questions are
   // asked for today, the day the catalogue answers with; an answer for another day asks again below, as before.
+  const takenAheadFloors=o.ahead?aheadFloors:null;
+  aheadFloors=null;
   let early:{day:string;rules:ReturnType<typeof departmentRules>}|null=null;
+  let earlyFloors:Promise<FloorResponse>|null=o.ahead&&!o.parts[0]&&!o.source?.workspace?takenAheadFloors:null;
   if(!o.parts[0]&&!o.ahead&&!o.source?.workspace){
     const day=departmentToday(),rules=departmentRules(day);rules.catch(()=>undefined);early={day,rules};
+    earlyFloors=organisationFloors();earlyFloors.catch(()=>undefined);
     ruleTreeViews().catch(()=>undefined);if(readsSimplify(ctx))conversions().catch(()=>undefined);  // each failure is told where it is used
   }
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
@@ -656,12 +664,14 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     }
     let failed:unknown=null;
     const begun=early;early=null;  // the first draw's only: Retry and another source ask for themselves
+    const begunFloors=earlyFloors;earlyFloors=null;
     const byQuestion=await (begun&&!current.source&&begun.day===current.day?begun.rules:departmentRules(current.day,get,current.source)).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
     if(serial!==drawSerial)return;
     const selected=data.source_options?.find(option=>option.workspace_id===workspace);
     target.replaceChildren();
     rulesDatabase(ctx,target,current,o,canEdit&&!workspace,redraw,byQuestion,sourceControl,
-      selected&&sourceLabel({...selected,captured_at:current.source?.captured_at??selected.captured_at}));
+      selected&&sourceLabel({...selected,captured_at:current.source?.captured_at??selected.captured_at}),
+      current.source?undefined:begunFloors??undefined);
     o.frame?.();
     // A refusal (403) is the role's, not a fault: the list by family is the whole answer, with nothing to retry (B128).
     if(!failed||refused(failed))return;

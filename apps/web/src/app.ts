@@ -2167,8 +2167,7 @@ function shell(){
   mobileAccount.addEventListener('click',()=>accountMenu(mobileAccount));
   const actions=el('div',{class:'page-actions'});
   const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},allowed('inbox')?bell:null,allowed('releases')?versionPill():null,mobileAccount));
-  const narrowActionsNeedWrap=()=>top.clientWidth<=480&&!!actions.querySelector(':scope > :not(.icon-button)');
-  fitRow(actions,['tight','tighter'],()=>!!actions.childElementCount&&(actions.scrollWidth>actions.clientWidth+1||top.scrollWidth>top.clientWidth+1),wrapped=>top.classList.toggle('actions-wrapped',!!actions.childElementCount&&(wrapped||narrowActionsNeedWrap())));
+  fitRow(actions,['tight','tighter'],()=>!!actions.childElementCount&&(actions.scrollWidth>actions.clientWidth+1||top.scrollWidth>top.clientWidth+1),wrapped=>top.classList.toggle('actions-wrapped',wrapped));
   const content=el('main',{id:'main',class:'page',tabindex:-1});top.append(topProgress());
   // Production vs test must be unmistakable: shared deploymentBadge uses warning emphasis for test and neutral for production.
   // An explicit landmark (live check): the status footer is "Status" (contentinfo) on every page, the Fix list page too,

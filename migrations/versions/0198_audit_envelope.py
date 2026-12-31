@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0197_audit_envelope"
-down_revision = "0196_capacity_slot_closures"
+revision = "0198_audit_envelope"
+down_revision = "0197_accounting_calendars"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 

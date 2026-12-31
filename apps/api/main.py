@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 import secrets
 import time
 import traceback
@@ -5582,8 +5582,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                tool: str | None = Query(None, max_length=128),
                                outcome: str | None = Query(None, max_length=80),
                                start: s.date | None = Query(None, alias="from"),
-                               end: s.date | None = Query(None, alias="to"),
-                               cursor: str | None = Query(None, max_length=1000)):
+                               end: Annotated[s.date | None, Query(alias="to")] = None,
+                               cursor: Annotated[str | None, Query(max_length=1000)] = None):
         from .services.agent_grants import agent_calls
         with transaction(engine) as db:
             actor = actor_for(request, db)

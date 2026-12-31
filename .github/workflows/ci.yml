@@ -6,6 +6,8 @@ on:
   # A draft runs static checks only, so marking it ready starts a new run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
   schedule:
@@ -179,7 +181,7 @@ jobs:
           CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}
           CI_PR_WEB_BLAST_THRESHOLD: ${{ vars.CI_PR_WEB_BLAST_THRESHOLD }}
           CI_PR_FULL_WEB_WORKERS: ${{ vars.CI_PR_FULL_WEB_WORKERS }}
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

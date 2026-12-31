@@ -354,6 +354,16 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         known_people = (people & series_context['people'] if series_context is not None else
             set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
                                                    m.Person.id.in_(people)))) if people else set())
+        if existing_id and people - known_people and actor.permits('admin', 'coordinator'):
+            # Retention belongs to this series alone, even within a batch editing several series.
+            saved = scoped(db, m.RecurringSeries, existing_id, actor)
+            retained = (people - known_people).intersection(saved.definition.get('default_person_ids', ()))
+            if retained:
+                if series_context is not None:
+                    known_people.update(retained & series_context['organisation_people'])
+                else:
+                    known_people.update(db.scalars(select(m.Person.id).where(
+                        m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(retained))))
         known_people -= {row.id for row in db.deleted if isinstance(row, m.Person)}
         require(known_people == people, 'NOT_FOUND', 'Person not found', 404)
         typ = scoped(db, m.AssignmentType, value.assignment_type_id, actor)

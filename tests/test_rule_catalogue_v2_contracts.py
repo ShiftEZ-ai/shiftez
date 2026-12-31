@@ -32,6 +32,8 @@ def test_embedded_selector_metadata_distinguishes_trees_lists_and_enum_settings(
     assert PRIMITIVE_CONDITION_FIELDS['spread_evenly'] == {}
     assert PRIMITIVE_CONDITION_FIELDS['balance_goal'] == {'within': False, 'partners': False, 'tiers': True}
     assert PRIMITIVE_CONDITION_FIELDS['minimum_cover'] == {'credit_conditions': False, 'selection_order': True, 'when_conditions': False}
+    for kind in ('min_rest', 'forbidden_transition', 'shift_succession'):
+        assert PRIMITIVE_CONDITION_FIELDS[kind] == {'from_where': False, 'to_where': False}
 
 
 def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registry():

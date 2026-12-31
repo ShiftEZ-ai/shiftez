@@ -139,7 +139,10 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
   const rotationsNow=()=>all(ctx,'rotations').filter(r=>{if(r.person_id!==personId||!on(r))return false;const c=lookup(ctx,'cohorts',r.cohort_id);
     if(ctx.catalogues.cohorts&&!on(c))return false;return !c?.programme_id||!ctx.catalogues.programmes||on(lookup(ctx,'programmes',c.programme_id));});
   const mine=(kind:string,key:string)=>ctx.catalogues[kind]?new Set(all(ctx,kind).filter(r=>r.person_id===personId&&on(r)).map(r=>r[key])):null;
-  const holds=(f:string):Set<string>|null=>f==='person_ids'?new Set([personId]):f==='tags'?new Set((lookup(ctx,'people',personId)?.tags||[]) as string[])
+  const holds=(f:string):Set<string>|null=>f==='person_ids'?new Set([personId]):f==='tags'?new Set([
+    ...((lookup(ctx,'people',personId)?.tags||[]) as string[]),
+    ...((lookup(ctx,'people',personId)?.tag_ids||[]) as string[]),
+  ])
     :f==='category_ids'?mine('memberships','category_id'):f==='capability_ids'?mine('grants','capability_id'):f==='programme_ids'?mine('programme_memberships','programme_id')
     :f==='eligible_service_ids'?mine('eligibilities','service_id'):f==='rotation_type_ids'&&ctx.catalogues.rotations?new Set(rotationsNow().filter(r=>!ctx.catalogues.rotation_types||on(lookup(ctx,'rotation_types',r.rotation_type_id))).map(r=>r.rotation_type_id))
     :f==='cohort_ids'&&ctx.catalogues.rotations?new Set(rotationsNow().map(r=>r.cohort_id)):null;
@@ -1526,6 +1529,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     const service=select('Only at clinic',options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
     // Onboarding usually covers several clinics: eligibility takes many clinics, one record each, same dates.
     const services=kind==='eligibility'?multi('Clinics',options(all(ctx,'services')),[],'Choose one or more clinics'):null;
+    const scopeKind=kind==='eligibility'?select('Permission scope',[
+      {value:'service',label:'Each service separately'},
+      {value:'composite',label:'Exact shared service combination'},
+    ],'service'):null;
+    const dutyMode=kind==='eligibility'?select('Duty mode',[{value:'any',label:'Regular and overtime'},
+      {value:'regular',label:'Regular duties only'},{value:'overtime',label:'Overtime duties only'}],'any'):null;
     const choice=services?services.wrap:category.wrap;
     // Nothing to choose yet (P-24): say what is missing and where it is set up, instead of an empty required field.
     // Judged by the choices offered: a retired rank or skill is still a choice for historical dates.
@@ -1552,12 +1561,18 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       syncRankHint();
     }
     // SW3-D-14: opened from a person's panel, the person is fixed: said, never a picker.
-    form.append(person?el('div',{class:'field relationship-person'},el('span',{class:'field-label'},'Person'),el('strong',{},fullNameOf(person))):who.wrap,choice,dateRange('Dates',start,end),...(rankHint?[rankHint]:[]));
+    form.append(person?el('div',{class:'field relationship-person'},el('span',{class:'field-label'},'Person'),el('strong',{},fullNameOf(person))):who.wrap,
+      ...(scopeKind?[scopeKind.wrap]:[]),choice,...(dutyMode?[dutyMode.wrap]:[]),dateRange('Dates',start,end),...(rankHint?[rankHint]:[]));
     if(kind==='grant'){evidence.input.required=true;evidence.input.minLength=3;evidence.input.maxLength=500;form.append(service.wrap,evidence.wrap);}
     if(services)return async()=>{
       const ids=services.values();if(!ids.length)throw new Error(none?'Set up clinics first.':'Choose at least one clinic.');
+      const scoped=scopeKind?.input.value==='composite';
+      if(scoped&&ids.length<2)throw new Error('Choose at least two services for an exact shared-service permission.');
+      const mode=dutyMode?.input.value||'any';
+      const items=scoped ? [{payload:{service_id:ids[0],scope_service_ids:ids,duty_mode:mode}}]
+        : ids.map(id=>({payload:{service_id:id,duty_mode:mode}}));
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
-        onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
+        onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items,reason:'Clinic permissions authorised'}});};
     // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
     if(kind==='grant'){
       refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
@@ -1617,18 +1632,35 @@ const LINE_COLS:[LineCol,string][]=[['programme','Programme'],['ranks','Ranks'],
 const EXTRA_COLS:LineCol[]=['ranks','days','hours','clinics','types'];
 const settingChoices=(options:Record<string,string>)=>Object.entries(options).map(([value,label])=>({value,label}));
 const gapLimits=(mode:unknown)=>({min:SPREAD_GAP_LIMITS.bounds[0],step:1,
-  max:mode==='levelled'?SPREAD_GAP_LIMITS.levelled:SPREAD_GAP_LIMITS.bounds[1]});
+  max:mode==='levelled'||mode==='round_robin'?SPREAD_GAP_LIMITS.levelled:SPREAD_GAP_LIMITS.bounds[1]});
+/** Keep optional spread settings absent when they carry no information, matching the API's canonical defaults. */
+function cleanSpreadSettings(settings:Record<string,unknown>){
+  const conditions=settings.supervisor_conditions;
+  const conditionList=conditions&&typeof conditions==='object' ? (conditions as {conditions?:unknown}).conditions : null;
+  if(!Array.isArray(conditionList)||!conditionList.length)delete settings.supervisor_conditions;
+  if(!settings.tie_breaker||settings.tie_breaker==='person_id')delete settings.tie_breaker;
+  return settings;
+}
 /** The same catalogue settings and numeric limits for a new rota rule and a reviewed amendment. */
-export function spreadFields(given:Record<string,unknown>={}){
+export function spreadFields(given:Record<string,unknown>={},ctx?:Context){
   const defaults=spread.default_settings[spread.id];
-  const fields=LINE_SETTINGS[spread.id].map(key=>[key,select(settingLabel(spread.id,key),
-    settingChoices(settingOptions(spread.id,key)!),String(given[key]??defaults[key]))] as const);
+  const fields: [string, any][]=LINE_SETTINGS[spread.id].map(key=>{
+    if(key==='supervisor_conditions'){
+      const conditions=conditionBuilder(ctx?ruleConditionFields(ctx):[], supervisorConditions(given), {allOf:true,startEmpty:true,context:'rule'});
+      return [key, {wrap:conditions.root,read:conditions.read}] as const;
+    }
+    const choices=settingChoices(settingOptions(spread.id,key)!);
+    // The contract omits canonical defaults from the stored settings. Keep the
+    // required control valid while cleanSpreadSettings removes that default on read.
+    const value=given[key]??defaults[key]??choices[0]?.value;
+    return [key,select(settingLabel(spread.id,key),choices,String(value??''))] as const;
+  });
   const mode=fields.find(([key])=>key==='mode')![1].input;
-  const gap=field(lineLabel(spread.id,lineField(spread.id)),'number',Number(given.maximum_gap??spread.default_line.numbers!.max.value),
+  const gap=field(lineLabel(spread.id,lineField(spread.id)),'number',mode.value==='round_robin'?1:Number(given.maximum_gap??spread.default_line.numbers!.max.value),
     {required:true,...gapLimits(mode.value)});
-  mode.addEventListener('change',()=>{gap.input.max=String(gapLimits(mode.value).max);});
+  mode.addEventListener('change',()=>{gap.input.max=String(gapLimits(mode.value).max);if(mode.value==='round_robin')gap.input.value='1';});
   return {wrap:el('div',{class:'span-2 form-grid'},...fields.map(([,f])=>f.wrap),gap.wrap,note(spread.setting_help!.maximum_gap)),
-    read:()=>({...Object.fromEntries(fields.map(([k,f])=>[k,f.input.value])),maximum_gap:Number(gap.input.value)})};
+    read:()=>cleanSpreadSettings({...Object.fromEntries(fields.map(([k,f])=>[k,k==='supervisor_conditions'?f.read():f.input.value])),maximum_gap:Number(gap.input.value)})};
 }
 /** An allocation order's numbers from the lines' positions: 50, 40 … 10 for five lines (under 100 for long orders). */
 export const orderAmounts=(n:number)=>{const step=Math.max(1,Math.min(10,Math.floor(100/n)));return Array.from({length:n},(_,i)=>(n-i)*step);};
@@ -1793,8 +1825,8 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
     if(r.person_id)o.person_id=r.person_id;if(on()&&r.programme_id)o.programme_id=r.programme_id;if(numberField&&(order||num()&&lineHasNumber(ruleNow(),r))&&r.amount!=null&&!Number.isNaN(r.amount))o.amount=r.amount;
     if(!goal){if(r.starts_on)o.starts_on=r.starts_on;if(r.ends_on)o.ends_on=r.ends_on;}
     if(on()){if(r.category_ids?.length)o.category_ids=r.category_ids;if(r.weekdays?.length)o.weekdays=r.weekdays;if(r.start_time&&r.end_time){o.start_time=r.start_time;o.end_time=r.end_time;}if(r.service_ids?.length)o.service_ids=r.service_ids;if(r.assignment_type_ids?.length)o.assignment_type_ids=r.assignment_type_ids;}
-    if(readOnlySpread&&r.settings)o.settings={...r.settings};
-    if(on()||anyLine){const own=Object.fromEntries(settingKeys.filter(k=>setIn(r,k)&&cols().some(c=>c[0]===k)).map(k=>[k,(r.settings as Record<string,unknown>)[k]]));if(Object.keys(own).length)o.settings=own as LineSettings;}
+    if(readOnlySpread&&r.settings)o.settings=kind===spread.id?cleanSpreadSettings({...r.settings}):{...r.settings};
+    if(on()||anyLine){const own=Object.fromEntries(settingKeys.filter(k=>setIn(r,k)&&cols().some(c=>c[0]===k)).map(k=>[k,(r.settings as Record<string,unknown>)[k]]));if(Object.keys(own).length)o.settings=(kind===spread.id?cleanSpreadSettings(own):own) as LineSettings;}
     return o as PersonAmount;};
   // A spread line can set a gap or dates for every supervisor. Leave wholly empty rows out.
   const read=()=>{const out=rows.map(clean).filter(r=>Object.keys(r).some(k=>kind===spread.id||!['amount','starts_on','ends_on'].includes(k)));
@@ -2338,10 +2370,15 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const autoClose=check('Automatically close eligible draft sessions',given.auto_close??false);
         const excludeTargets=check('Exclude closed sessions from workload targets',given.exclude_from_workload_targets??true);
         const blockCover=check('Block auto-closure when mandatory cover is affected',given.block_when_mandatory_cover_affected??true);
+        const blockScope=select('Mandatory cover scope for auto-closure',[
+          {value:'external_only',label:'External obligations only'},
+          {value:'all_mandatory',label:'All mandatory obligations'},
+        ],given.mandatory_cover_block_scope??'external_only');
         const syncAuto=()=>{if(!allow.input.checked)autoClose.input.checked=false;autoClose.input.disabled=!allow.input.checked;};
         allow.input.addEventListener('change',syncAuto);syncAuto();
-        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap));
-        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked});
+        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap,blockScope.wrap));
+        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked,
+          ...(blockScope.input.value==='all_mandatory'?{mandatory_cover_block_scope:blockScope.input.value}:{})});
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
         const own=departmentWeekend(),first=select('Weekend starts',weekdayOptions(),String(own.weekend_start));
@@ -2359,7 +2396,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         attachEmptySetup(ctx,from,'locations','',false);attachEmptySetup(ctx,to,'locations','',false);
         minutes.wrap.classList.add('span-2');config.append(el('div',{class:'form-grid'},from.wrap,to.wrap,minutes.wrap));readRule=()=>({kind:value,from_location_id:from.input.value,to_location_id:to.input.value,minutes:Number(minutes.input.value)});
       }else if(value===spread.id){
-        const fields=spreadFields(scope.rule);config.append(fields.wrap);readRule=()=>({kind:value,...fields.read()});
+        const fields=spreadFields(scope.rule,ctx);config.append(fields.wrap);readRule=()=>({kind:value,...fields.read()});
       }else if(value==='min_rest'||value==='max_consecutive_days'){
         const amount=field(value==='min_rest'?'Minimum rest hours':'Maximum consecutive duty days','number',value==='min_rest'?11:6,{min:1,max:value==='min_rest'?168:31,required:true,step:value==='min_rest'?'any':1});config.append(amount.wrap);readRule=()=>({kind:value,[value==='min_rest'?'hours':'maximum']:Number(amount.input.value)});
       }else{

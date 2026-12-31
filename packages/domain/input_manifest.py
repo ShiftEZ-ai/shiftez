@@ -25,7 +25,7 @@ FIELDS = {
     'people': ('id', 'active', 'inactive_from', 'tags'),
     'tags': ('id', 'name', 'labels', 'members'),
     'memberships': ('id', 'department_id', 'person_id', 'category_id', 'starts_on', 'ends_on'),
-    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'starts_on', 'ends_on'),
+    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'scope_service_ids', 'duty_mode', 'starts_on', 'ends_on'),
     'grants': ('id', 'department_id', 'person_id', 'capability_id', 'service_id', 'starts_on', 'ends_on', 'revoked'),
     'rotations': ('id', 'department_id', 'person_id', 'rotation_type_id', 'cohort_id', 'service_id',  # noqa: E501
                   'include_service_ids', 'exclude_service_ids', 'mentor_id',
@@ -50,6 +50,8 @@ FIELDS = {
     'resource_pools': ('id', 'department_id', 'capacity', 'location_id', 'calendar_id', 'active', 'starts_on', 'ends_on'),
     'programmes': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'rotation_types': ('id', 'department_id', 'leave_policy', 'tags', 'active', 'starts_on', 'ends_on'),
+    'rotation_type_service_grants': ('id', 'organisation_id', 'department_id', 'rotation_type_id', 'programme_id',
+                                     'service_id', 'duty_type_ids', 'duty_mode'),
     'cohorts': ('id', 'department_id', 'programme_id', 'starts_on', 'ends_on', 'tags', 'active'),
     'recurring_series': ('id', 'department_id', 'name', 'description', 'assignment_type_id', 'location_id',
                          'definition', 'active', 'starts_on', 'ends_on'),

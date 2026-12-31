@@ -82,24 +82,28 @@ class EvaluationSnapshot(dict):
     def __reduce_ex__(self, protocol):
         return dict, (dict(self),)  # copy, deepcopy and pickle also give a plain dict
 
+    def share_answers(self, target):
+        """Share immutable-fact slot caches with another EvaluationSnapshot holding the same facts."""
+        target.has_current_safety = self.has_current_safety
+        target.avail_people = self.avail_people
+        target.away_rot_people = self.away_rot_people
+        target.session_selectors, target.scope_answers, target.session_kinds = (
+            self.session_selectors, self.scope_answers, self.session_kinds)
+        target.location_ancestors, target.scope_person_answers = (
+            self.location_ancestors, self.scope_person_answers)
+        target.universal_scopes, target.interval_meta, target.person_change_points = (
+            self.universal_scopes, self.interval_meta, self.person_change_points)
+        target.session_match_meta, target.session_sigs = self.session_match_meta, self.session_sigs
+        target.clock_boundaries, target.clock_matches, target.policy_meta = (
+            self.clock_boundaries, self.clock_matches, self.policy_meta)
+        return target
+
     def view(self, **private):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
         view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
-        view.has_current_safety = self.has_current_safety
-        view.avail_people = self.avail_people
-        view.away_rot_people = self.away_rot_people
-        view.session_selectors, view.scope_answers, view.session_kinds = (
-            self.session_selectors, self.scope_answers, self.session_kinds)
-        view.location_ancestors, view.scope_person_answers = (
-            self.location_ancestors, self.scope_person_answers)
-        view.universal_scopes, view.interval_meta, view.person_change_points = (
-            self.universal_scopes, self.interval_meta, self.person_change_points)
-        view.session_match_meta, view.session_sigs = self.session_match_meta, self.session_sigs
-        view.clock_boundaries, view.clock_matches, view.policy_meta = (
-            self.clock_boundaries, self.clock_matches, self.policy_meta)
-        return view
+        return self.share_answers(view)
 
 
 def beside_facts(data, private):
@@ -555,13 +559,28 @@ def with_tags(data, *, explain=False):
         data['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': tagged['people']}
     # Callers can share the person maps with a frozen snapshot, including the live safety overlay.
     people = data.get('people', {})
-    for t in tags.values():
-        for pid in t['members'].get('people', []):
+    for tag_key, t in tags.items():
+        if not isinstance(t, dict):
+            continue
+        # Catalogue snapshots use the mapping key as the canonical tag UUID.
+        # Older or partial records may omit the redundant ``id`` field.
+        tag_id = tag_key or t.get('id')
+        name = t.get('name')
+        members = t.get('members')
+        if not tag_id or not name or not isinstance(members, dict):
+            continue
+        for pid in members.get('people', []):
             person = people.get(pid)
-            if person is not None and t['name'].lower() not in {h.lower() for h in person.get('tags') or []}:
-                if people is data['people']:
-                    people = dict(people)
-                people[pid] = {**person, 'tags': (person.get('tags') or []) + [t['name']]}
+            if person is not None:
+                names = person.get('tags') or []
+                tag_ids = person.get('tag_ids') or []
+                if name.lower() not in {h.lower() for h in names} or tag_id not in tag_ids:
+                    if people is data['people']:
+                        people = dict(people)
+                    people[pid] = {**person,
+                                   'tags': names if name.lower() in {h.lower() for h in names}
+                                   else [*names, name],
+                                   'tag_ids': tag_ids if tag_id in tag_ids else [*tag_ids, tag_id]}
     if 'people' in data:
         data['people'] = people
 
@@ -633,6 +652,21 @@ def with_tags(data, *, explain=False):
     if changed:
         data['policies'] = new_policies
     return data
+
+
+def person_tag_values(data, person_id):
+    """Return a person's canonical tag IDs and display names for condition matching.
+
+    Person catalogue rows retain the historical display-name ``tags`` field, while
+    authored condition trees and ``selection_order`` use tag IDs.  Keeping both
+    representations in the evaluator makes raw snapshots and catalogue previews
+    agree without ever comparing an ID to a name by accident.
+    """
+    people = data.get('_safety_person_tags', data.get('people', {})) or {}
+    person = people.get(person_id, {}) or {}
+    values = {str(tag).lower() for tag in person.get('tags') or ()}
+    values.update(str(tag).lower() for tag in person.get('tag_ids') or ())
+    return values
 
 
 def _tagged_line(data, line, *, explain=False):
@@ -1454,8 +1488,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
         if field == OVERRIDDEN:
             return overridden(values, False)
         if field == 'tags':
-            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
-            return {t.lower() for t in person.get('tags') or []}
+            return person_tag_values(data, person_id)
         if field == 'category_ids':
             return categories_for(data, person_id, held_a, held_b)
         if field == 'capability_ids':
@@ -2653,7 +2686,8 @@ def cover_trigger_ids(data, rule, shift, person_ids):
 COMPANION_PREVIEW_DAYS = 31
 
 
-def companion_supervision_preview(data, rule, scope, department_id, people, a, b):
+def companion_supervision_preview(data, rule, scope, department_id, people, a, b, *,
+                                  equivalence_policy=None):
     """Authoring preview of one per-supervisor Companion cover line on its own dates [a, b), before any duty exists:
     (whether a duty type its where can reach has supervision set up, whether one of `people`, active that day, whom the
     trigger selects is a qualified supervisor on one in force that day). With no supervised duty type in reach,
@@ -2692,8 +2726,10 @@ def companion_supervision_preview(data, rule, scope, department_id, people, a, b
                     # Trigger fields are person facts (COMPANION_TRIGGER_FIELDS): one answer per day for every duty.
                     here = [pid for pid in people if person_active_for_interval(view, pid, lo, hi)]
                     triggers = sorted(cover_trigger_ids(view, rule, duty, here))
-                if any(qualified_supervisor(view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
-                                            definition=typ['definition']) for pid in triggers):
+                if any(qualified_supervisor(
+                        view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
+                        definition=typ['definition'],
+                        equivalence_policy=equivalence_policy) for pid in triggers):
                     return bool(reached), True
     return bool(reached), False
 
@@ -3593,7 +3629,7 @@ PERSON_FACTS = {
     'category_ids': _held('memberships', 'category_id'),
     'programme_ids': _held('programme_memberships', 'programme_id'),
     'tags': lambda data, person_id, line, a, b: _asked_for(
-        line, data.get('_safety_person_tags', data['people']).get(person_id, {}).get('tags') or (), lambda tag: str(tag).lower()),
+        line, person_tag_values(data, person_id), lambda tag: str(tag).lower()),
     'person_ids': lambda data, person_id, line, a, b: _asked_for(line, (person_id,)),
     # The dates of a person's own number are none of the person's: all of them count.
     OWN_LINE: lambda data, person_id, line, a, b: frozenset(
@@ -4131,8 +4167,7 @@ def _witness_profile(data, cache, scope, person_id, a, b, department_id):
              frozenset(lines for lines, ids in alike.items() if any(sid not in at for sid in ids))]
     for field in sorted(reading['fields']):
         if field == 'tags':
-            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
-            facts.append(frozenset(tag.lower() for tag in person.get('tags') or []))
+            facts.append(frozenset(person_tag_values(data, person_id)))
         elif field in _WITNESS_ROWS:
             table, columns = _WITNESS_ROWS[field]
             facts.append(frozenset((*(row.get(column) for column in columns), *span(row))

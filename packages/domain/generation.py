@@ -28,7 +28,7 @@ from .assignment_override import has_override_reason
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
-from .supervision_levelling import levelled_order, session_spread_policies
+from .supervision_levelling import levelled_order, session_spread_policies, spread_policy_key, spread_tie_key  # noqa: E501
 from .participation import presence_intervals
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
@@ -1488,6 +1488,7 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
         # Greedy placements cannot certify a global round optimum.
         from .cp_sat import generate as solve
         return solve(snapshot, time_budget_seconds, cancelled=cancelled, deterministic=deterministic)
+    explicit_budget = time_budget_seconds is not None
     placement_budget = time_budget_seconds
     if placement_budget is None:
         from packages.contracts.schemas import GenerationOptions
@@ -1499,14 +1500,28 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
     result = _generate_with_redistribution(snapshot, placement_budget, cancelled=cancelled)
     finished_placement = time.monotonic()
     remaining = deadline - finished_placement
-    open_required = deficit_score(result['validation'])[0] if result['status'] == 'candidate_with_gaps' else 0
+    open_required = (deficit_score(result['validation'])[0]
+                     if result['status'] in {'candidate_with_gaps', 'unknown_time_limit'}
+                     and isinstance(result.get('validation'), dict) else 0)
+    cancelled_before_repair = bool(cancelled and cancelled())
+    placement_exhausted = (result['status'] == 'unknown_time_limit'
+                           or finished_placement >= started + placement_budget)
     unresolved = [i for i in result.get('issues', []) if i['code'] == 'HANDOVER_OVERLAP']
     repaired = {}
     # shortcut: repair up to 4 open places (1 repaired in 0.01-3.6 s; 36-38 took 36-40 s); revisit with larger successful repairs.
-    if open_required > 4:
+    if open_required and placement_exhausted and not cancelled_before_repair:
+        next_step = (
+            'Run it again with more time or narrow the scope.'
+            if explicit_budget else
+            'Run it again or narrow the scope; adding search time does not extend placement.'
+        )
+        result.setdefault('warnings', []).append(
+            'Required-cover repair skipped because placement used up its time limit. '
+            f'The open required places were not checked again and may still be fillable. {next_step}')
+    elif open_required > 4 and not cancelled_before_repair:
         result.setdefault('warnings', []).append(
             f'Required-cover repair skipped because {open_required:g} required places were open.')
-    elif open_required and finished_placement < started + placement_budget and not (cancelled and cancelled()):
+    elif open_required and not cancelled_before_repair:
         try:
             from .cp_sat import generate as required_cover
             from .solver_control import SolverControl
@@ -2458,6 +2473,35 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
 
     name_leads()
     draft_safety = data.get('_draft_type_safety', {})
+
+    def current_period_count(policy, supervisor_id, duty, trainee_intervals_for_duty):
+        rule = policy['definition']['rule']
+        first, last = trainee_intervals_for_duty[0][0], trainee_intervals_for_duty[-1][1]  # noqa: E501
+        return sum(p.get('supervisor_person_id') == supervisor_id
+                   and policy_applies(data, policy, p['person_id'], duty, first, last)
+                   and (rule.get('supervisor_conditions') is None
+                        or supervisor_id in eligible_supervisors(data, rule, duty, [supervisor_id]))  # noqa: E501
+                   for p in duty['participants'])
+
+    scoped_spread_loads = Counter()
+    for duty in data.get('shifts', ()):
+        for participant in duty.get('participants', ()):
+            supervisor_id = participant.get('supervisor_person_id')
+            if not supervisor_id:
+                continue
+            for policy in data['policies']:
+                rule = policy['definition']['rule']
+                if (rule.get('kind') != 'spread_evenly' or policy.get('status', 'active') != 'active'  # noqa: E501
+                        or rule.get('within', 'session') not in {'calendar_week', 'week', 'rota'}):  # noqa: E501
+                    continue
+                if not policy_applies(data, policy, participant['person_id'], duty,
+                                      aware(duty['start']), aware(duty['end'])):
+                    continue
+                if rule.get('supervisor_conditions') is not None and supervisor_id not in eligible_supervisors(  # noqa: E501
+                        data, rule, duty, [supervisor_id]):
+                    continue
+                period_key = 'rota' if rule['within'] == 'rota' else allocation_week(data, duty)  # noqa: E501
+                scoped_spread_loads[spread_policy_key(policy), period_key, supervisor_id] += 1  # noqa: E501
     for strict_first, overflow_phase, stage, round_place, shift in (
             (strict_first, phase, stage, round_place, shift)
             for strict_first in _sweep_modes(baseline)
@@ -2704,9 +2748,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     continue
                 supervision = definition.get("supervision")
                 participation = participation_for(data, pid, shift, a, b)
-                participant = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, data["fingerprint"] + shift["id"] + pid)),
-                               "person_id": pid, "shift_id": shift["id"], "start": shift["start"], "end": shift["end"],
-                               "participation": participation, "overtime": overtime, "revision": 1}
+                participant = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, data["fingerprint"] + shift["id"] + pid)),  # noqa: E501
+                               "person_id": pid, "shift_id": shift["id"], "start": shift["start"], "end": shift["end"],  # noqa: E501
+                               "participation": participation, "overtime": overtime, "revision": 1}  # noqa: E501
                 lead = leadership.summary(data, shift)
                 pairings = [None]
                 open_pairs = set()
@@ -2714,26 +2758,51 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 intervals = trainee_intervals(data, shift, participant)
                 attached = attached_to(data, pid, shift, a, b) if intervals else {}
                 order_trainee = intervals and any(
-                    allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
-                needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(
-                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'} or
-                            p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
-                            p['definition']['rule']['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
+                    allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)  # noqa: E501
+                needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(  # noqa: E501
+                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'} or  # noqa: E501
+                            p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or  # noqa: E501
+                            p['definition']['rule']['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'  # noqa: E501
                                 or has_supervisor_preference(p['definition']['rule'])))
                         for p in data['policies']))
                 if needs_pair or order_trainee:
                     from .validation import can_supervise_rank
-                    pairings = sorted(p['person_id'] for p in shift['participants'] if all(
+                    pairings = sorted(p['person_id'] for p in shift['participants'] if all(  # noqa: E501
                         qualified_supervisor(data, shift, p, lo, hi)
-                        and can_supervise_rank(data, shift, p['person_id'], pid, lo, hi) for lo, hi in intervals))
-                    level = any(session_spread_policies(
+                        and can_supervise_rank(data, shift, p['person_id'], pid, lo, hi) for lo, hi in intervals))  # noqa: E501
+                    spread_policies = [policy for lo, hi in intervals for policy in session_spread_policies(  # noqa: E501
                         data['policies'],
-                        lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),
-                        pid, shift, lo, hi)
-                        for lo, hi in intervals)
-                    loads = [p.get('supervisor_person_id') for p in shift['participants']]
+                        lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),  # noqa: E501
+                        pid, shift, lo, hi)]
+                    period_policies = [policy for policy in data['policies']
+                                       if policy['definition']['rule'].get('kind') == 'spread_evenly'  # noqa: E501
+                                       and policy['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'}  # noqa: E501
+                                       and policy_applies(data, policy, pid, shift, intervals[0][0], intervals[-1][1])]  # noqa: E501
+                    spread_policies.extend(policy for policy in period_policies if policy not in spread_policies)  # noqa: E501
+                    conditioned = [policy for policy in spread_policies
+                                   if policy['definition']['rule'].get('supervisor_conditions') is not None]  # noqa: E501
+                    if conditioned:
+                        pairings = [supervisor_id for supervisor_id in pairings if all(
+                            supervisor_id in eligible_supervisors(data, policy['definition']['rule'], shift, [supervisor_id])  # noqa: E501
+                            for policy in conditioned)]
+                    loads = [p.get('supervisor_person_id') for p in shift['participants']]  # noqa: E501
+                    scoped_loads = Counter({sid: sum(scoped_spread_loads[
+                                                         spread_policy_key(policy),
+                                                         'rota' if policy['definition']['rule'].get('within') == 'rota'  # noqa: E501
+                                                         else allocation_week(data, shift), sid]  # noqa: E501
+                                                     - current_period_count(policy, sid, shift, intervals)  # noqa: E501
+                                                     for policy in spread_policies)
+                                           for sid in pairings})
+                    loads.extend(sid for sid, count in scoped_loads.items() for _ in range(count))  # noqa: E501
+                    level = bool(spread_policies)
                     spread_order = level or companion_gap
-                    balanced = levelled_order(pairings, loads) if spread_order else list(pairings)
+                    balanced = levelled_order(pairings, loads) if spread_order else list(pairings)  # noqa: E501
+                    if spread_policies:
+                        policy = spread_policies[0]
+                        balanced.sort(key=lambda supervisor_id: (
+                            loads.count(supervisor_id),
+                            spread_tie_key(policy, data.get('people', {}).get(supervisor_id, {'person_id': supervisor_id})),  # noqa: E501
+                        ))
                     ordered_pairs = {s: policy for s in pairings if order_trainee
                         and (policy := trainee_place_policies(data, shift, pid, {s}, order_rules).get(ordinal)) is not None
                         and (ordinal == 1 or stage == policy['definition']['rule']['session_priority'])

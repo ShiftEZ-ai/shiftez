@@ -1,13 +1,18 @@
 """Durable bulk-job invariants that do not require a browser or external worker process."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import func, select, text
 
+from apps.api import models as m
+from apps.api.db import transaction
 from apps.api.services.bulk_jobs import _chunk_safe, _job_dict
 from apps.api.services import bulk_jobs
 from apps.api.errors import Problem
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
+from .test_organisation_row_security import owned  # noqa: F401
+from .test_postgres_roles import runtime  # noqa: F401
 
 
 def job(**overrides):
@@ -150,7 +155,7 @@ class WorkerTransaction:
 def test_worker_commits_chunks_then_observes_cancellation(monkeypatch):
     current = job(status='queued', total_items=3, chunk_size=2, total_chunks=2, current_chunk=0,
                   processed_items=0,
-                  request_payload={'items': [{'id': 1}, {'id': 2}, {'id': 3}]}, expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+                  request_payload={'items': [{'id': 1}, {'id': 2}, {'id': 3}]}, expires_at=datetime.now(UTC) + timedelta(days=1),
                   heartbeat_at=None, worker_id=None, changed_items=0, unchanged_items=0, failed_items=0, revision=1)
     department = SimpleNamespace(id='department', organisation_id='organisation')
     identity = SimpleNamespace(id='identity', display_name='Synthetic worker', person_id=None)
@@ -181,18 +186,10 @@ def test_worker_commits_chunks_then_observes_cancellation(monkeypatch):
 
 def test_terminal_progress_can_report_cancellation_without_full_completion():
     projected = _job_dict(job(status='cancelled', processed_items=5, total_items=10,
-                              cancel_requested=True, completed_at=datetime.now(timezone.utc)))
+                              cancel_requested=True, completed_at=datetime.now(UTC)))
     assert projected['status'] == 'cancelled'
     assert projected['percent'] == 50.0
     assert projected['cancel_requested'] is True
-
-from sqlalchemy import func, select
-from apps.api import models as m
-from apps.api.db import transaction
-from sqlalchemy import text
-from .test_organisation_row_security import owned  # noqa: F401
-from .test_postgres_roles import runtime  # noqa: F401
-
 
 def _async_people(h, count=51):
     """Create enough synthetic rows to cross the configured minimum chunk size."""
@@ -340,7 +337,9 @@ def test_real_http_job_tenant_scope_and_paused_org_skip(h):
             requested_by=other['identities']['b_admin'], idempotency_key='synthetic-foreign-job-key',
             total_items=1, chunk_size=50, total_chunks=1, request_payload={'items': []},
             expires_at=m.now() + timedelta(days=1), result_summary={'chunks': []})
-        db.add(foreign); db.flush(); foreign_id = foreign.id
+        db.add(foreign)
+        db.flush()
+        foreign_id = foreign.id
         db.get(m.Organisation, h.seed['organisation_id']).paused_at = m.now()
         db.get(m.Organisation, other['organisation_id']).paused_at = m.now()
     from apps.api.services import bulk_jobs as worker

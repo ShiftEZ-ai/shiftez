@@ -182,7 +182,7 @@ def process_one(engine, settings, worker_id: str, *, stop=None) -> bool:
             job.started_at = job.started_at or now
             job.revision += 1
             job_id, department_id = job.id, job.department_id
-        def execute_chunk(db):
+        def execute_chunk(db, job_id=job_id, department_id=department_id, organisation_id=organisation_id):
             job = db.scalar(select(m.BulkJob).where(m.BulkJob.id == job_id, m.BulkJob.department_id == department_id)
                             .with_for_update())
             if job is None or job.status != 'running' or job.worker_id != worker_id:

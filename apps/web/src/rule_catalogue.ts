@@ -3242,11 +3242,12 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   // Workload v2 stores the canonical metric and counting window in
   // settings.block_quota. Flattened measure/period fields remain readable for
   // older rows and generated display payloads, but must not be the only source.
-  const blockSettings=()=>({...rule.block_quota,...w.settings?.block_quota});
-  const quota=blockSettings();
+  const quota={...rule.block_quota,...w.settings?.block_quota};
   const configuredPeriod=():WorkloadPeriod|undefined=>{
     if(!Object.keys(quota).some(k=>['window_alignment','window_days','window_anchor_on','repeat','starts_on','ends_on'].includes(k)))return w.period||undefined;
-    const kind=(quota.window_alignment||'rolling') as WorkloadPeriod['kind'];
+    // workload_fields represents rolling alignment without a day count as one whole block.
+    const alignment=quota.window_alignment??'rolling';
+    const kind=alignment==='rolling'&&quota.window_days==null?'block':alignment;
     return {kind,...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
       ...(quota.repeat!=null?{repeat:quota.repeat}:{}),...(quota.starts_on?{starts_on:quota.starts_on}:{}),...(quota.ends_on?{ends_on:quota.ends_on}:{}),
       ...(quota.prorate_partial_windows?{prorate_partial_windows:true}: {})} as WorkloadPeriod;

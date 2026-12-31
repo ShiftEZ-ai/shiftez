@@ -179,6 +179,27 @@ assert.equal(named(root,'Period').value,'calendar_month');
 """)
 
 
+def test_quota_period_round_trips_whole_blocks_and_rolling_windows(client_modules):
+    run(client_modules, r"""
+const {countFields}=await mod('rule_catalogue.js');
+const dates={starts_on:'2026-09-01',ends_on:'2026-12-01'};
+for(const [window,period] of [
+  [{window_alignment:'rolling'},{kind:'block'}],
+  [{window_days:null},{kind:'block'}],
+  [{window_alignment:'rolling',window_days:7},{kind:'rolling',days:7}],
+]){
+  const line={numbers:{min:{value:2}},settings:{block_quota:{metric:'duties',...window,...dates}}};
+  const read=[],root=countFields({measures:['duties'],periods:['block','rolling']},line,true,read);
+  main.append(root);
+  assert.equal(named(root,'Period').value,period.kind);
+  assert.equal(named(root,'Period days').required,period.kind==='rolling');
+  read.forEach(f=>f());
+  assert.equal(line.measure,'duties');
+  assert.deepEqual(line.period,{...period,...dates});
+}
+""")
+
+
 def test_overtime_retry_adds_the_kind_and_checks_dates_without_sending(client_modules):
     run(client_modules, r"""
 const {requestsPage}=await mod('requests.js');

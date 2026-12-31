@@ -1,6 +1,7 @@
 """One dated interpretation of the named leader role, including frozen legacy inputs."""
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 import json
 
 from .conditions import (EvaluationSnapshot, _condition_points, _session_answer, absolute_values, active_rules,
@@ -875,12 +876,35 @@ def _permitted_clinics(data, pid, branch, lo, hi, zone):
                     and all(map(open_clinic, clinics))), key=sorted))
 
 
-def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=True):
-    """Whether some duty inside the branch is one this person qualifies for (`check_types=False`: has the clinics for).
+def _holds_a_clinic_set(passes, branch, singles, shared):
+    """Whether `passes` accepts some clinic set of the branch.
 
-    A clinic set passes the canonical check when a shared permission names exactly that set, or when every clinic in
-    it passes alone. So the person's own shared sets, and one passing clinic for each clinic condition, are all the
+    A set passes the canonical check when a shared permission names exactly that set, or when every clinic in it
+    passes alone. So the person's own shared sets, and one passing clinic for each clinic condition, are all the
     sets worth asking about: no combination of clinics is searched."""
+    alone = {}
+
+    def passes_alone(sid):
+        if sid not in alone:
+            alone[sid] = sid in singles and passes((sid,))
+        return alone[sid]
+
+    chosen = set(branch.svc_all) if all(passes_alone(sid) for sid in sorted(branch.svc_all)) else None
+    for group in branch.svc_any if chosen is not None else ():
+        if chosen & group:
+            continue
+        found = next((sid for sid in sorted(group & singles) if passes_alone(sid)), None)
+        if found is None:
+            chosen = None
+            break
+        chosen.add(found)
+    if chosen is not None and (len(chosen) == 1 or passes(chosen)):
+        return True
+    return any(passes(clinics) for clinics in shared)
+
+
+def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=True):
+    """Whether some duty inside the branch is one this person qualifies for (`check_types=False`: has the clinics for)."""
     from .validation import has_eligibility_for_shift, qualified
 
     if env is None:
@@ -891,40 +915,16 @@ def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=
     singles, shared = _permitted_clinics(data, pid, branch, lo, hi, zone) if names_clinics else ((), ())
     if names_clinics and not singles and not shared:
         return False
-    for tid, definition, witness_lid in env:
+
+    def passes(choice, clinics):
+        tid, definition, witness_lid = choice
         check = qualified if check_types and tid is not None else has_eligibility_for_shift
+        return check(data, pid, {'assignment_type_id': tid, 'service_ids': sorted(clinics),
+                                 'location_id': witness_lid, 'start': lo, 'end': hi}, definition, lo, hi)
 
-        def passes(clinics):
-            return check(data, pid, {'assignment_type_id': tid, 'service_ids': sorted(clinics),
-                                     'location_id': witness_lid, 'start': lo, 'end': hi}, definition, lo, hi)
-
-        # Rank, membership and programme do not depend on the clinic: one question settles them for the duty type.
-        if not passes(()):
-            continue
-        if not names_clinics:
-            return True
-        alone = {}
-
-        def passes_alone(sid):
-            if sid not in alone:
-                alone[sid] = sid in singles and passes((sid,))
-            return alone[sid]
-
-        if all(passes_alone(sid) for sid in sorted(branch.svc_all)):
-            chosen = set(branch.svc_all)
-            for group in branch.svc_any:
-                if chosen & group:
-                    continue
-                found = next((sid for sid in sorted(group & singles) if passes_alone(sid)), None)
-                if found is None:
-                    break
-                chosen.add(found)
-            else:
-                if len(chosen) == 1 or passes(chosen):
-                    return True
-        if any(passes(clinics) for clinics in shared):
-            return True
-    return False
+    # Rank, membership and programme do not depend on the clinic: one question settles them for each duty type.
+    return any(passes(choice, ()) and (not names_clinics or _holds_a_clinic_set(
+        partial(passes, choice), branch, singles, shared)) for choice in env)
 
 
 def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=None, selection_order=None):

@@ -338,16 +338,16 @@ def _brute_force(data, leaves, named):
     sets = [clinics for size in range(len(CLINICS) + 1) for clinics in map(frozenset, combinations(CLINICS, size))
             if all(holds[op](clinics, values) for op, values in leaves)]
     found = set()
+
+    def valid(row, today):
+        return row.get('starts_on', '') <= today and today < row.get('ends_on', '9999')
     for day in range(3):
         lo = A + timedelta(days=day)
         hi, today = lo + timedelta(days=1), lo.date().isoformat()
-
-        def valid(row):
-            return row.get('starts_on', '') <= today and today < row.get('ends_on', '9999')
         for tid in named or data['types']:
             typ = data['types'][tid]
-            for clinics in sets if valid(typ) else ():
-                if all(valid(data['services'][sid]) for sid in clinics):
+            for clinics in sets if valid(typ, today) else ():
+                if all(valid(data['services'][sid], today) for sid in clinics):
                     shift = {'assignment_type_id': tid, 'service_ids': sorted(clinics), 'location_id': None,
                              'start': lo, 'end': hi}
                     found.update(pid for pid in data['people'] if pid not in found

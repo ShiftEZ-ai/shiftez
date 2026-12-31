@@ -315,6 +315,8 @@ def openapi_file() -> str:
     )
     paths: dict[str, Any] = {}
     for path, operations in sorted(spec.get("paths", {}).items()):
+        if path == "/assets-v2" or path.startswith("/assets-v2/"):
+            continue
         methods = {}
         for method, operation in sorted(operations.items()):
             if method not in {

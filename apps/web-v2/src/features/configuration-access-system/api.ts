@@ -87,14 +87,36 @@ export async function loadSettings(kind: string): Promise<Row> {
     : (row as Row);
 }
 
-export async function saveRecord(kind: string, values: Row, id?: string) {
-  return sendCommand<{ kind: string; payload: Row }, unknown>(
+export async function saveRecord(
+  kind: string,
+  values: Row,
+  id?: string,
+  expectedRevision?: number,
+) {
+  const createValues = id
+    ? values
+    : Object.fromEntries(
+        Object.entries(values).filter(([, value]) => value !== ''),
+      );
+  return sendCommand<
+    {
+      kind: string;
+      target_id?: string;
+      expected_revision?: number;
+      payload: Row;
+    },
+    unknown
+  >(
     '/api/commands',
     {
       kind: `catalogue.${id ? 'update' : 'create'}`,
+      ...(id ? { target_id: id } : {}),
+      ...(id && expectedRevision !== undefined
+        ? { expected_revision: expectedRevision }
+        : {}),
       payload: {
         catalogue: kind,
-        value: id ? { ...values, id } : values,
+        value: createValues,
         reason: id
           ? 'Update configuration record'
           : 'Create configuration record',

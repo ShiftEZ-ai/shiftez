@@ -26,6 +26,27 @@ import {
   type Row,
 } from './api';
 
+const READ_ONLY_RECORD_FIELDS = new Set([
+  'id',
+  'revision',
+  'created_at',
+  'department_id',
+  'code',
+]);
+
+function editableRecordValues(
+  kind: string,
+  selected: Row,
+  values: Record<string, string>,
+): Row {
+  const merged = { ...selected, ...values };
+  const omitted = new Set(READ_ONLY_RECORD_FIELDS);
+  if (kind === 'locations') omitted.add('description');
+  return Object.fromEntries(
+    Object.entries(merged).filter(([key]) => !omitted.has(key)),
+  );
+}
+
 function fieldToSchema(field: ConfigField, initial: Row = {}): FieldSchema {
   const value = initial[field.name];
   return {
@@ -235,6 +256,11 @@ export function CollectionCatalogue({
     queryKey,
     queryFn: () => listRecords(descriptor.kind),
   });
+  const locationTypes = useQuery({
+    queryKey: scopedKey(session?.orgId, session?.deptId, 'configuration', 'location_types'),
+    queryFn: () => listRecords('location_types'),
+    enabled: false,
+  });
   const rows = useMemo(
     () =>
       (query.data ?? []).filter(
@@ -250,13 +276,16 @@ export function CollectionCatalogue({
   );
   const columns = useMemo(
     () => [
-      ...descriptor.fields.slice(0, 5).map((field) => ({
+      ...[...descriptor.fields]
+        .sort((a, b) => Number(b.name === 'name') - Number(a.name === 'name'))
+        .slice(0, 5)
+        .map((field) => ({
         accessorKey: field.name,
         header: field.label,
         cell: ({ getValue }: { getValue: () => unknown }) => (
           <Bdi>{String(getValue() ?? '—')}</Bdi>
         ),
-      })),
+        })),
       {
         id: 'actions',
         header: 'Actions',
@@ -282,10 +311,25 @@ export function CollectionCatalogue({
     setCreating(false);
   };
   const save = async (values: Record<string, string>) => {
-    await saveRecord(descriptor.kind, values, selected?.id);
+    await saveRecord(
+      descriptor.kind,
+      selected
+        ? editableRecordValues(descriptor.kind, selected, values)
+        : values,
+      selected?.id,
+      selected?.revision,
+    );
     await queryClient.invalidateQueries({ queryKey });
     close();
     pushToast(`${descriptor.singular} saved`);
+  };
+  const openCreate = () => {
+    setSelected(null);
+    if (descriptor.kind === 'locations' && !locationTypes.data) {
+      void locationTypes.refetch().finally(() => setCreating(true));
+      return;
+    }
+    setCreating(true);
   };
   const remove = async () => {
     if (!selected?.id) return;
@@ -294,7 +338,17 @@ export function CollectionCatalogue({
     close();
     pushToast(`${descriptor.singular} archived`);
   };
-  const formValues = selected ?? {};
+  const formValues = selected ?? (
+    creating && descriptor.kind === 'locations'
+      ? {
+          starts_on: new Date().toISOString().slice(0, 10),
+          location_type_id: locationTypes.data?.find((row) => row.id)?.id ?? '',
+        }
+      : {}
+  );
+  const formKey = selected?.id ?? (
+    creating ? `new-${String(formValues.location_type_id ?? '')}` : 'new'
+  );
 
   return (
     <CollectionPage
@@ -310,8 +364,7 @@ export function CollectionCatalogue({
       actions={
         <Button
           onClick={() => {
-            setSelected(null);
-            setCreating(true);
+            openCreate();
           }}
           disabled={!canCreate}
           disabledWhy="You do not have permission to create records"
@@ -349,7 +402,7 @@ export function CollectionCatalogue({
         kind={descriptor.kind}
       >
         <RecordForm
-          key={selected?.id ?? 'new'}
+          key={formKey}
           fields={descriptor.fields.map((field) =>
             fieldToSchema(field, formValues),
           )}

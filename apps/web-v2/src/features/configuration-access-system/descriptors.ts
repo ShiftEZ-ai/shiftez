@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { request } from '../../core/api/client';
 import { scopedKey } from '../../core/query/client';
+import { COLLECTION_DESCRIPTORS } from '../../contracts/descriptors';
 
 export type ConfigField = {
   name: string;
@@ -308,6 +309,37 @@ const defaultFields: ConfigField[] = [
   { name: 'name', label: 'Name', required: true },
   { name: 'description', label: 'Description' },
 ];
+
+function generatedFields(kind: ConfigKind): ConfigField[] {
+  const descriptor = (COLLECTION_DESCRIPTORS as Record<string, unknown>)[kind];
+  if (!descriptor || typeof descriptor !== 'object') return [];
+  const actions = (descriptor as Record<string, unknown>).actions;
+  const edit = actions && typeof actions === 'object'
+    ? (actions as Record<string, unknown>).edit
+    : undefined;
+  const fields = edit && typeof edit === 'object'
+    ? (edit as Record<string, unknown>).fields
+    : undefined;
+  if (!fields || typeof fields !== 'object') return [];
+  return Object.entries(fields).flatMap(([name, value]) => {
+    if (!value || typeof value !== 'object') return [];
+    const field = value as Record<string, unknown>;
+    const schema = field.schema && typeof field.schema === 'object'
+      ? field.schema as Record<string, unknown>
+      : {};
+    const type = schema.format === 'date'
+      ? 'date'
+      : schema.type === 'integer' || schema.type === 'number'
+        ? 'number'
+        : 'text';
+    return [{
+      name,
+      label: typeof field.label === 'string' ? field.label : name,
+      required: field.required === true,
+      type: type as ConfigField['type'],
+    }];
+  });
+}
 const settingPermissions: Partial<Record<ConfigKind, string>> = {
   times_of_day: 'catalogue.department',
   closures: 'catalogue.department',
@@ -337,6 +369,7 @@ const settingPermissions: Partial<Record<ConfigKind, string>> = {
 const descriptorFor = (kind: ConfigKind): ConfigDescriptor => {
   const item = metadata[kind];
   const settingPermission = settingPermissions[kind];
+  const fields = generatedFields(kind);
   return {
     kind,
     label: item.label,
@@ -345,7 +378,7 @@ const descriptorFor = (kind: ConfigKind): ConfigDescriptor => {
     settings: !!item.settings,
     address: item.address ?? kind,
     purpose: item.purpose,
-    fields: defaultFields,
+    fields: fields.length ? fields : defaultFields,
     capabilities: {
       read: 'catalogue.read',
       write: settingPermission ?? 'catalogue.update',

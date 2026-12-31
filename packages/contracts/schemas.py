@@ -7023,15 +7023,20 @@ class FixListDeltaBase(Schema):
     checked_at: datetime | None = None
 
 
+class FixListLeanPatch(Schema):
+    rows: list[tuple[str, str]] | None = None
+    causes: list[dict[str, Any]]
+    patches: dict[str, dict[str, Any]]
+
+
 class FixListDelta(Schema):
     base: FixListDeltaBase | None = None
     fingerprint: str | None = None
-    rows: list[list[str]] | None = None
     cleared: list[str]
     new: list[str]
     changed: list[str]
-    causes: list[dict[str, Any]]
-    patches: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    lean_patch: FixListLeanPatch | None = None
+    causes: list[FixListCause] | None = Field(default=None, exclude_if=lambda value: value is None)
     summary: FixListLeanSummary | FixListSummary | None = None
     pending: bool = Field(default=False, exclude_if=lambda value: not value)
     reread_required: bool = Field(default=False, exclude_if=lambda value: not value)

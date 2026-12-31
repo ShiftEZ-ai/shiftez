@@ -80,6 +80,20 @@ def test_after_an_assign_the_footer_popover_and_panel_say_one_count(browser, liv
         later = must_counts(page)  # then the full read
         assert later[0] == later[1] == later[2], later
         expect(done).to_have_count(1)
+
+        def displayed_causes():
+            return page.locator('.dock-panel.fix-side li[data-cause]').evaluate_all(
+                '''items => items.map(item => [item.dataset.cause, item.dataset.level,
+                   item.querySelector('.home-need-text strong').textContent])''')
+
+        # A fresh page has no in-memory list or completed chips. Its row order,
+        # sentences, level, New and Safety marks must agree with the edited page.
+        edited = displayed_causes()
+        assert edited
+        page.reload()
+        open_panel_at(page, w, gap)
+        assert must_counts(page) == later
+        assert displayed_causes() == edited
     finally:
         context.close()
 

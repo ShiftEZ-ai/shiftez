@@ -331,10 +331,14 @@ def test_one_rule_chooses_the_words_and_leaves_stored_checks_as_they_are(monkeyp
     stored = {'causes': [{'sentence': 'Duties during approved leave', 'action': {'scope': {'classification': FACT}},
                           'attribution': {'classification': 'shared'},
                           'evidence': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty']}]}]}
+    stored['fix_list_delta'] = {'lean_patch': {'patches': {'one': {'$d': {
+        'sentence': 'Duties during approved leave', 'action': {'$d': {'available': True}},
+    }}}}}
     before = deepcopy(stored)
     assert general_leave_wording(department, actor) is general
     for answer in (with_leave_wording(None, actor, stored), overlap_labels(None, actor, stored),
                    disclose_leave(None, actor, stored)):
         assert not set(kinds_named(answer)) if general else answer == before
+        assert ('lean_patch' in answer['fix_list_delta']) is not general
         assert answer['causes'][0]['attribution'] == {'classification': 'shared'}
     assert stored == before

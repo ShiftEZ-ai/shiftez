@@ -40,18 +40,14 @@ def test_bulk_session_creation_checks_the_draft_once(request, database, count, m
     for field in ('health', 'issues', 'fix_list_delta'):
         assert sum(field in reply for reply in replies) == 1, field
     assert 'fix_list' not in result and not any('fix_list' in reply for reply in replies)
-    # The delta names the canonical lean causes & row hashes the batch produced;
-    # without a prior stored check, base is None.
+    # A first check of 768+ open sessions would send an oversized patch.
     lean_url = f"/api/workspaces/{workspace['id']}/fix-list?view=lean"
-    canonical_lean = h.client('coordinator').get(lean_url).json()
+    canonical_lean = h.get('coordinator', lean_url)
     fixes = replies[0]['fix_list_delta']
-    assert fixes['base'] is None
-    assert {cause['id'] for cause in fixes['causes']} == set(fixes['new'])
-    assert set(fixes['patches']) == set(fixes['changed'])
-    expected_rows = [
-        [cause['id'], cause['row_hash']] for cause in canonical_lean['causes']
-    ]
-    assert fixes['rows'] == expected_rows
+    assert fixes['base'] is None and fixes['reread_required'] is True
+    assert 'lean_patch' not in fixes and 'causes' not in fixes
+    assert fixes['new'] == sorted(cause['id'] for cause in canonical_lean['causes'])
+    assert fixes['changed'] == fixes['cleared'] == []
     assert fixes['summary']['must'] == canonical_lean['summary']['must']
     # The fixed allowance includes the 768-session draft's existing issue/impact metadata.
     assert metrics['reply_bytes'] <= 3_000_000 + count * 20_000, metrics

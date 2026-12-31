@@ -1034,8 +1034,7 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change, *
             'cleared': [],
             'new': [],
             'changed': [],
-            'causes': [],
-            'patches': {},
+            'lean_patch': {'causes': [], 'patches': {}},
             'pending': True,
             'summary': pending_summary,
         }
@@ -1440,7 +1439,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                 if isinstance(row, dict) and row.get('cause_id')
             }
             if ack_ids:
-                patches = raw_fix_delta.get('patches') or {}
+                patches = (raw_fix_delta.get('lean_patch') or {}).get('patches') or {}
                 touched_ids = set(raw_fix_delta.get('cleared') or ()) | set(
                     raw_fix_delta.get('new') or ()
                 )

@@ -3084,12 +3084,11 @@ export type FixListCause = {
 export type FixListDelta = {
   "base"?: FixListDeltaBase | null;
   "fingerprint"?: string | null;
-  "rows"?: Array<Array<string>> | null;
   "cleared": Array<string>;
   "new": Array<string>;
   "changed": Array<string>;
-  "causes": Array<Record<string, unknown>>;
-  "patches"?: Record<string, Record<string, unknown>>;
+  "lean_patch"?: FixListLeanPatch | null;
+  "causes"?: Array<FixListCause> | null;
   "summary"?: FixListLeanSummary | FixListSummary | null;
   "pending"?: boolean;
   "reread_required"?: boolean;
@@ -3186,6 +3185,12 @@ export type FixListLeanCause = {
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: FixListLeanAttribution | null;
   "row_hash"?: string | null;
+};
+
+export type FixListLeanPatch = {
+  "rows"?: Array<[string, string]> | null;
+  "causes": Array<Record<string, unknown>>;
+  "patches": Record<string, Record<string, unknown>>;
 };
 
 export type FixListLeanSummary = {

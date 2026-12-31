@@ -128,7 +128,7 @@ def _assert_reply_matches_reload(
     assert applied_py == reloaded, (
         f"applied_py={applied_py is not None}, held={held_key}, "
         f"base={delta.get('base')}, reread={delta.get('reread_required')}, "
-        f"groups={groups_n}, rows_match={delta.get('rows') == expected_rows}"
+        f"groups={groups_n}, rows_match={(delta.get('lean_patch') or {}).get('rows') == expected_rows}"
     )
 
     # TypeScript applier matches view=lean order, new flags, hashes, shifts, summary.
@@ -407,7 +407,7 @@ def test_exact_guards_reject_wrong_base_missed_edit_amendment_and_group_view(
     hidden = {"secret-policy": ("other-dept", "Secret Dept Policy", {})}
     secret_delta = {
         **r1["fix_list_delta"],
-        "patches": {
+        "lean_patch": {"patches": {
             "c1": {
                 "$d": {
                     "sentence": "Violates Secret Dept Policy",
@@ -415,12 +415,13 @@ def test_exact_guards_reject_wrong_base_missed_edit_amendment_and_group_view(
                     "finding_keys": {"$s": {"a": ["MIN_REST|secret-policy|s1|p1|"]}},
                 }
             }
-        },
+        }},
     }
     redacted = _project_fix_list_delta(secret_delta, hidden)
     assert redacted["base"] is None and redacted["reread_required"] is True
-    assert "secret-policy" not in json.dumps(redacted["patches"])
-    assert "Secret Dept Policy" not in json.dumps(redacted["patches"])
+    assert "lean_patch" not in redacted
+    assert "secret-policy" not in json.dumps(redacted)
+    assert "Secret Dept Policy" not in json.dumps(redacted)
 
 
 def test_amendment_edit_marks_fix_list_delta_reread_required(h):

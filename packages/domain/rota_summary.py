@@ -1357,53 +1357,50 @@ def _apply_lean_patch(before, patch):
     return patch
 
 
+# Bound the optional patch independently of the IDs used for edit notifications.
+MAX_FIX_PATCH_ROWS = 64
+MAX_FIX_PATCH_BYTES = 32 * 1024
+
+
 def fix_list_delta(before, after):
-    """Exact lean-row + set-difference delta with base identity and row hashes."""
-    old = {
-        c['id']: lean_cause_row(c, include_hash=False, include_new=False)
-        for c in (before or {}).get('causes', [])
-    }
-    after_causes = (after or {}).get('causes', [])
-    new_plain = {}
-    rows = []
-    for cause in after_causes:
-        cid = cause['id']
-        full_lean = lean_cause_row(cause, include_hash=False, include_new=True)
-        rows.append([cid, lean_row_hash(full_lean)])
-        new_plain[cid] = {k: v for k, v in full_lean.items() if k != 'new'}
-    common = old.keys() & new_plain.keys()
-    changed = sorted(cid for cid in common if old[cid] != new_plain[cid])
-    added = sorted(new_plain.keys() - old.keys())
-    cleared = sorted(old.keys() - new_plain.keys())
-    patches = {cid: _diff_lean_value(old[cid], new_plain[cid]) for cid in changed}
-    before_summary = (before or {}).get('summary') or {}
-    has_base = bool(
-        before and before.get('fingerprint') and before_summary.get('checked_at')
-    )
-    base = (
-        {
-            'fingerprint': before.get('fingerprint'),
-            'checked_at': before_summary.get('checked_at'),
-        }
-        if has_base
-        else None
-    )
+    """Older readers require top-level causes to apply a delta. Keep partial rows
+    together under lean_patch so they reread, as do readers after redaction."""
+    old = {c['id']: c for c in (before or {}).get('causes', [])}
+    current = {c['id']: c for c in (after or {}).get('causes', [])}
+    added = sorted(current.keys() - old.keys())
+    cleared = sorted(old.keys() - current.keys())
+    changed = sorted(cid for cid in old.keys() & current.keys() if old[cid] != current[cid])
     after_summary = (after or {}).get('summary')
-    summary = (
-        lean_fix_list_summary(after_summary)
-        if isinstance(after_summary, dict)
-        else None
-    )
-    return {
-        'base': base,
-        'rows': rows,
+    delta = {
+        'base': None,
         'cleared': cleared,
         'new': added,
         'changed': changed,
-        'causes': [new_plain[cid] for cid in added],
-        'patches': patches,
-        'summary': summary,
+        'summary': lean_fix_list_summary(after_summary) if isinstance(after_summary, dict) else None,
     }
+    if len(added) + len(changed) + len(cleared) > MAX_FIX_PATCH_ROWS:
+        return {**delta, 'reread_required': True}
+
+    rows, causes, patches = [], {}, {}
+    for cid, cause in current.items():
+        row = lean_cause_row(cause, include_hash=False)
+        rows.append([cid, lean_row_hash(row)])
+        row.pop('new')
+        if cid not in old:
+            causes[cid] = row
+        elif old[cid] != cause:
+            previous = lean_cause_row(old[cid], include_hash=False, include_new=False)
+            if previous != row:
+                patches[cid] = _diff_lean_value(previous, row)
+    patch = {'rows': rows, 'causes': [causes[cid] for cid in added], 'patches': patches}
+    delta['changed'] = sorted(patches)
+    encoded = json.dumps(patch, ensure_ascii=False, separators=(',', ':'), default=str)
+    if len(encoded.encode('utf-8', errors='backslashreplace')) > MAX_FIX_PATCH_BYTES:
+        return {**delta, 'reread_required': True}
+    before_summary = (before or {}).get('summary') or {}
+    if before and before.get('fingerprint') and before_summary.get('checked_at'):
+        delta['base'] = {'fingerprint': before['fingerprint'], 'checked_at': before_summary['checked_at']}
+    return {**delta, 'lean_patch': patch}
 
 
 def apply_fix_list_delta(
@@ -1476,10 +1473,13 @@ def apply_fix_list_delta(
     cleared = delta.get('cleared') or []
     added_ids = delta.get('new') or []
     changed_ids = delta.get('changed') or []
-    added_causes = delta.get('causes') or []
-    patches = delta.get('patches')
-    if patches is None:
-        patches = {}
+    patch = delta.get('lean_patch')
+    if not isinstance(patch, dict):
+        return None
+    added_causes = patch.get('causes')
+    patches = patch.get('patches')
+    if not isinstance(added_causes, list) or not isinstance(patches, dict):
+        return None
     summary = delta.get('summary')
     if not isinstance(summary, dict):
         return None
@@ -1495,8 +1495,8 @@ def apply_fix_list_delta(
 
     if held_summary.get('checking'):
         return None
-    rows = delta.get('rows')
-    if not isinstance(rows, list) or not isinstance(patches, dict):
+    rows = patch.get('rows')
+    if not isinstance(rows, list):
         return None
 
     use_unassigned_attribution = isinstance(planning_context, dict) or any(

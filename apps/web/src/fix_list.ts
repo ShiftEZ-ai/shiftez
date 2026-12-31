@@ -8,7 +8,7 @@ import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,savedViewItems,readViews,conditionFilter,joinFilter,mentions,keepPageState,keptPageState,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
-import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
+import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListSummary,FixListDelta,FixListLeanPatch,RotaReviewItem,RotaItemDecision} from './generated.js';
 import {DIAGNOSTICS_EXPORT_FORMATS,FIX_ACTION_LABELS} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleProblemMark,type RuleNotice} from './rule_notices.js';
@@ -83,7 +83,7 @@ export type ReviewDecision=RotaItemDecision;
 export const loadDetail=(c:FixCause)=>deferredEvidence.get(c)?.()||null;
 
 import {LEVEL_WORDS} from './issue_marker.js';
-import {actionLabel,ASSIGN_KINDS,byLevel,readFixList,deferredEvidence,deferredLists,STALE,forgetFixList,checkTiming,FIX_LIST_PAGE_SIZE,checkedAgo,couldWords,mustWords,leanRowHash} from './fix_facts.js';
+import {actionLabel,ASSIGN_KINDS,byLevel,readFixList,deferredEvidence,deferredLists,STALE,forgetFixList,checkTiming,FIX_LIST_PAGE_SIZE,checkedAgo,couldWords,mustWords} from './fix_facts.js';
 export {actionLabel,ASSIGN_KINDS,replaceableSession,agrees,byLevel,heldFixList,readFixList,fixDeltaOf,applyFixDelta,forgetFixList,lastFixList,deltaWords,checkTiming,FIX_LIST_PAGE_SIZE,fixSummaryOf,fixListOf,checkedAgo,couldWords,mustWords,leanRowHash} from './fix_facts.js';
 const LEVEL_HELP:Record<FixLevel,string>={must:'Breaks a mandatory rule, so the rota cannot be submitted. Safety rules cannot be waived: assign someone or change the rule.',
   could:'Advisory goals and fairness: they never block submitting and only move the score.'};
@@ -762,20 +762,5 @@ export function reviewedWithRota(items:ReviewItem[],causes:FixCause[],h:FixHooks
         return {item_id:i.id,kind:kind(i),accept:c.accept,...(eh?{evidence_hash:eh}:{}),...(c.accept?{}:{reason:c.reason.value.trim()})};}):null};
 }
 
-/** Base check identity for an exact `fix_list_delta` (Rule 1: revision, check fingerprint, checked_at). */
-export interface FixDeltaBase{revision?:number|null;fingerprint?:string|null;checked_at?:string|null}
-/** An edit's exact `fix_list_delta` (lean rows + set-difference patches, base check identity, and per-row hashes):
- *  applied to a held `view=lean` Fix list only when base, order, and every row hash match; otherwise drop & reload. */
-export type FixDelta={
-  base?:FixDeltaBase|null;
-  fingerprint?:string|null;
-  rows?:[string,string][]|null;
-  cleared:string[];
-  new:string[];
-  changed:string[];
-  causes:FixCause[];
-  patches?:Record<string,Record<string,unknown>>;
-  summary?:FixSummary|null;
-  pending?:boolean;
-  reread_required?:boolean;
-};
+/** Only a complete lean patch can stand in for a read. Legacy whole causes are used for wording only. */
+export type FixDelta=Omit<FixListDelta,'summary'|'causes'|'lean_patch'>&FixListLeanPatch&{summary?:FixSummary|null};

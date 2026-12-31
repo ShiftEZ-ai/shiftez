@@ -169,12 +169,41 @@ def _apply_via_node(client_modules, held_lean, delta, opts=None):
     script = (
         f"const m=await import({mod_uri});"
         "const a=JSON.parse(process.argv[1]);"
-        "const res=m.applyFixDelta(a.held,a.delta,a.opts||{});"
+        "const d=m.fixDeltaOf({fix_list_delta:a.delta});"
+        "const res=d?.complete?m.applyFixDelta(a.held,d,a.opts||{}):null;"
         "console.log(JSON.stringify(res));"
     )
     return _node(
         client_modules, script, {"held": held_lean, "delta": delta, "opts": opts or {}}
     )
+
+
+def test_high_churn_rereads_before_projecting_and_limits_utf8_bytes(monkeypatch):
+    from packages.domain import rota_summary as rs
+
+    before = _full_list([])
+    row = _full_cause("one", new=True, sentence="界" * (rs.MAX_FIX_PATCH_BYTES // 2))
+    delta = fix_list_delta(before, _full_list([row]))
+    assert delta["new"] == ["one"] and delta["reread_required"] is True
+    assert "lean_patch" not in delta and "causes" not in delta
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("large imports must not project individual rows")
+
+    monkeypatch.setattr(rs, "lean_cause_row", unexpected)
+    causes = [_full_cause(str(i), new=True) for i in range(rs.MAX_FIX_PATCH_ROWS + 1)]
+    delta = fix_list_delta(before, _full_list(causes))
+    assert delta["new"] == sorted(cause["id"] for cause in causes)
+    assert delta["reread_required"] is True and "lean_patch" not in delta
+
+
+def test_existing_cause_unexpectedly_marked_new_requires_reload(client_modules):
+    before = _full_list([_full_cause("same")])
+    after = _full_list([_full_cause("same", new=True)], revision=4)
+    delta = fix_list_delta(before, after)
+    delta["base"]["revision"] = before["revision"]
+    assert delta["new"] == []
+    assert _apply_via_node(client_modules, lean_fix_list(before), delta, {"revision": 4}) is None
 
 
 def test_typescript_lean_row_hash_matches_python_exactly(client_modules):
@@ -321,7 +350,7 @@ def test_typescript_lean_row_hash_surrogates_unicode_and_escapes(client_modules)
     ts_hashes = _node(client_modules, script, vectors)
     assert ts_hashes == py_hashes
     assert all(len(h) == 16 for h in ts_hashes)
-    assert py_hashes[0] != lean_row_hash({"id": "lone_high", "v": "\\ud800"})
+    assert py_hashes[1] != lean_row_hash({"id": "lone_high", "v": "\\ud800"})
 
 
 def test_exact_delta_with_scientific_float_applies_without_reread(client_modules):
@@ -352,12 +381,14 @@ def test_exact_delta_with_scientific_float_applies_without_reread(client_modules
     direct_held = {**held_lean, "causes": [base_row]}
     direct_delta = {
         **delta,
-        "rows": [["x", next_hash]],
         "cleared": [],
         "new": [],
         "changed": ["x"],
-        "causes": [],
-        "patches": {"x": {"$d": {"scope": {"$d": {"a": 1e-7}}}}},
+        "lean_patch": {
+            "rows": [["x", next_hash]],
+            "causes": [],
+            "patches": {"x": {"$d": {"scope": {"$d": {"a": 1e-7}}}}},
+        },
     }
     direct_applied = _apply_via_node(client_modules, direct_held, direct_delta, opts)
     assert direct_applied is not None
@@ -415,10 +446,12 @@ def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
         and delta["new"] == ["d"]
         and delta["cleared"] == ["b"]
     )
-    assert [c["id"] for c in delta["causes"]] == ["d"]
-    assert delta["causes"][0]["absence_open"] == after_lean["causes"][0]["absence_open"] == "supervision"
-    assert "new" not in delta["causes"][0] and "row_hash" not in delta["causes"][0]
-    assert "a" in delta["patches"]
+    assert "causes" not in delta  # Older pages require this field before applying a delta.
+    patch = delta["lean_patch"]
+    assert [c["id"] for c in patch["causes"]] == ["d"]
+    assert patch["causes"][0]["absence_open"] == after_lean["causes"][0]["absence_open"] == "supervision"
+    assert "new" not in patch["causes"][0] and "row_hash" not in patch["causes"][0]
+    assert "a" in patch["patches"]
 
     # Exercise readFixList -> applyFixDelta -> loadDetail (Rule 4) with mocked fetch.
     mod_uri = json.dumps((client_modules / "fix_list.js").as_uri())
@@ -439,7 +472,7 @@ def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
         "};"
         "const held=await m.readFixList('w1');"
         "const opts={workspaceId:'w1',revision:4,fingerprint:'fp-2'};"
-        "const next=m.applyFixDelta(held,a.delta,opts);"
+        "const next=m.applyFixDelta(held,m.fixDeltaOf({fix_list_delta:a.delta}),opts);"
         "if(!next)throw new Error('delta rejected unexpectedly');"
         "await m.loadDetail(next.causes[1]);"  # changed cause 'a' at index 1
         "await m.loadDetail(next.causes[0]);"  # new cause 'd' at index 0
@@ -507,6 +540,11 @@ def test_exact_delta_fails_closed_on_every_violation(client_modules):
     # Sanity: valid delta applies cleanly.
     assert _apply_via_node(client_modules, held_lean, delta, opts) is not None
 
+    # A stored pre-upgrade reply and a stripped patch both require a read.
+    stripped = {key: value for key, value in delta.items() if key != "lean_patch"}
+    assert _apply_via_node(client_modules, held_lean, stripped, opts) is None
+    assert _apply_via_node(client_modules, held_lean, {**stripped, "causes": []}, opts) is None
+
     # Rule 1: wrong base revision / fingerprint / checked_at / missing base -> null.
     assert (
         _apply_via_node(
@@ -545,13 +583,13 @@ def test_exact_delta_fails_closed_on_every_violation(client_modules):
         _apply_via_node(
             client_modules,
             held_lean,
-            {**delta, "rows": [["a", "0000000000000000"]]},
+            {**delta, "lean_patch": {**delta["lean_patch"], "rows": [["a", "0000000000000000"]]}},
             opts,
         )
         is None
     )
     assert (
-        _apply_via_node(client_modules, held_lean, {**delta, "rows": []}, opts) is None
+        _apply_via_node(client_modules, held_lean, {**delta, "lean_patch": {**delta["lean_patch"], "rows": []}}, opts) is None
     )
 
     # Rule 5: group view, active planning groups, attribution, amendment,

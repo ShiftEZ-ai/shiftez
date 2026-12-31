@@ -105,16 +105,11 @@ def _neutral(node):
     if not isinstance(node, dict):
         return node
     # Other parts of an answer use `classification` for something else.
-    out = _same_away_cause({
-        key: _neutral(child)
-        for key, child in node.items()
-        if key != 'leave_shift_ids'
-        and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)
-    })
-    delta = out.get('fix_list_delta')
-    if isinstance(delta, dict) and delta != node.get('fix_list_delta'):
-        out['fix_list_delta'] = {**delta, 'base': None, 'reread_required': True}
-    return out
+    # Partial rows do not have the full cause and action needed to choose
+    # neutral words. These readers must use their own projected Fix list.
+    return _same_away_cause({key: _neutral(child) for key, child in node.items()
+                             if key not in ('leave_shift_ids', 'lean_patch')
+                             and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
 
 
 def _same_away_cause(cause):

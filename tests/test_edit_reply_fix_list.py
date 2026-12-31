@@ -63,7 +63,9 @@ def test_an_edit_its_retry_and_its_undo_carry_the_delta_and_no_whole_list(h):
     after = whole_list(h, workspace)
     assert 'fix_list' not in reply
     delta = reply['fix_list_delta']
-    assert {'cleared', 'new', 'changed', 'causes', 'summary'} <= delta.keys()
+    assert {'cleared', 'new', 'changed', 'lean_patch', 'summary'} <= delta.keys()
+    assert 'causes' not in delta  # Older clients only apply a reply with top-level causes and changed.
+    assert set(delta['lean_patch']['patches']) == set(delta['changed'])
     assert delta['cleared'] or delta['new'] or delta['changed']
     assert (delta['summary']['must'], delta['summary']['could']) == (after['summary']['must'], after['summary']['could'])
     assert reply['health']['checked'] and reply['delta'] and reply['issues'] and reply['shifts']
@@ -151,8 +153,8 @@ def test_an_applied_auto_schedule_and_a_check_still_carry_the_whole_list(h):
     assert [c['id'] for c in checked['fix_list']['causes']] == [c['id'] for c in listed['causes']]
 
 
-def test_a_page_open_since_before_this_change_draws_the_same_list_from_the_reply(h, client_modules):
-    """The page's code did not change, so this is the released page too: a real reply, as sent now and as sent before."""
+def test_a_whole_list_beside_the_delta_changes_nothing_on_the_page(h, client_modules):
+    """The page can still receive a stored whole list alongside the edit receipt."""
     workspace = drafted(h)
     held = whole_list(h, workspace, 'lean')
     reply = fill(h, workspace)

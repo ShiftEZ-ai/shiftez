@@ -8,7 +8,7 @@ import {isClosed} from './planner_logic.js';
 import {FIX_ACTION_LABELS} from './generated.js';
 import type {KeptReadOptions} from './api.js';
 import type {Row} from './types.js';
-import type {FixListDetail,FixListLean} from './generated.js';
+import type {FixListDetail,FixListLean,FixListDelta} from './generated.js';
 import type {FixCause,FixLevel,FixList,FixSummary,ReviewItem,FixDelta} from './fix_list.js';
 
 /** Fix kinds done in place by Assign (the Fix list's fill box), not by opening another step. */
@@ -429,16 +429,18 @@ export function applyFixDelta(l:FixList,d:FixDelta,opts:ApplyFixDeltaOptions={})
  *  deferred marker) that can stand for a read; a reply with only ids can still be said in toast words, not applied. */
 export const fixDeltaOf=(reply:unknown):(FixDelta&{complete:boolean})|null=>{
   if((reply as Row|null|undefined)?.workspace_reread_required===true)return null;
-  const d=(reply as {fix_list_delta?:Partial<FixDelta>|null}|null|undefined)?.fix_list_delta;
+  const d=(reply as {fix_list_delta?:Partial<FixListDelta>}|null|undefined)?.fix_list_delta;
   if(!d)return null;
-  const complete=Array.isArray(d.causes)&&Array.isArray(d.changed)&&(d.pending===true||Array.isArray(d.rows));
-  return {base:d.base??null,fingerprint:d.fingerprint??null,rows:Array.isArray(d.rows)?d.rows:null,
-    cleared:d.cleared||[],new:d.new||[],changed:d.changed||[],causes:d.causes||[],patches:d.patches||{},
-    summary:d.summary||null,pending:d.pending===true,reread_required:d.reread_required===true,complete};};
+  const patch=d.lean_patch;
+  const complete=Array.isArray(patch?.causes)&&isPlainObject(patch.patches)&&Array.isArray(d.changed)
+    &&(d.pending===true||Array.isArray(patch.rows));
+  return {base:d.base??null,fingerprint:d.fingerprint??null,rows:patch?.rows??null,
+    cleared:d.cleared||[],new:d.new||[],changed:d.changed||[],causes:patch?.causes??d.causes??[],patches:patch?.patches??{},
+    summary:(d.summary as FixSummary|null)??null,pending:d.pending===true,reread_required:d.reread_required===true,complete};};
 /** R3: what a draft edit cleared and broke, in the edit's own message ("1 cleared · 1 new: he is now over Duties per
  *  period"), from the reply's fix_list_delta (its causes name the new ones). Nothing said without it. */
 export function deltaWords(reply:unknown):string{
   const d=fixDeltaOf(reply);if(!d||!(d.cleared.length||d.new.length))return '';
   const first=d.causes.find(c=>c.id===d.new[0]);
-  return [d.cleared.length?`${d.cleared.length} cleared`:'',d.new.length?`${d.new.length} new${first?`: ${first.sentence.replace(/[.\s]+$/,'')}`:''}`:''].filter(Boolean).join(' · ')+'.';  // ME-20: one period
+  return [d.cleared.length?`${d.cleared.length} cleared`:'',d.new.length?`${d.new.length} new${typeof first?.sentence==='string'?`: ${first.sentence.replace(/[.\s]+$/,'')}`:''}`:''].filter(Boolean).join(' · ')+'.';  // ME-20: one period
 }

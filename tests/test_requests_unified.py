@@ -61,34 +61,40 @@ def test_staff_see_their_own_requests_of_every_kind(h):
     assert everything(h, "approver")["total"] == 6
 
 
-@pytest.mark.parametrize("role", ["operator"])
-def test_other_roles_have_no_requests_list(h, role):
-    h.get(role, "/api/requests/all", status=403)
+def test_operator_has_no_requests_list(h):
+    h.get("operator", "/api/requests/all", status=403)
 
 
-def test_linked_credentialer_reads_only_own_requests(h):
+def test_linked_credentialer_reads_only_own_requests(both):
+    h = both
     person, other = h.seed["people"][:2]
     identity(h, "linked_credentialer", ["credentialer"], person=person)
     row = leave(h)
-    leave(h, "coordinator", other)
+    foreign = leave(h, "coordinator", other)
     listed = everything(h, "linked_credentialer")
     assert [item["id"] for item in listed["items"]] == [row["id"]]
     assert listed["items"][0]["private_reason"] == "Family matter"
-    h.get("linked_credentialer", "/api/requests/all?id=" + row["id"])
-    h.get("linked_credentialer", "/api/requests/all?id=" + listed["items"][0]["id"])
+    assert everything(h, "linked_credentialer", id=row["id"])["item"]["id"] == row["id"]
+    assert [r["id"] for r in h.get("linked_credentialer", "/api/requests")["requests"]] == [row["id"]]
+    h.get("linked_credentialer", "/api/requests/all?id=" + foreign["id"], status=404)
+    assert everything(h, "credentialer")["total"] == 0
 
 
 @pytest.mark.parametrize("role", ["auditor", "programme_lead"])
-def test_auditor_reads_redacted_department_requests(h, role):
+def test_auditor_reads_redacted_department_requests(both, role):
+    h = both
     if role == "programme_lead":
         identity(h, role, [role])
     row = leave(h)
     response = everything(h, role)
     if role == "auditor":
         item = next(item for item in response["items"] if item["id"] == row["id"])
-        assert "private_reason" not in item
+        assert not item["can_decide"] and response["counts"]["to_decide"] == 0
+        assert "Family matter" not in json.dumps(response)
+        assert "Family matter" not in json.dumps(h.get(role, "/api/requests"))
         detail = everything(h, role, id=row["id"])
         assert detail["item"]["id"] == row["id"] and "private_reason" not in detail["item"]
+        assert "Family matter" not in json.dumps(detail)
     else:
         assert response["items"] == []
         h.get(role, "/api/requests/all?id=" + row["id"], status=404)

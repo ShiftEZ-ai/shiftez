@@ -165,6 +165,41 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
 
 
 @pytest.mark.todays_rules
+@pytest.mark.parametrize('close', [False, True], ids=['stop', 'close'])
+def test_approver_stops_a_queued_review_check_without_changing_the_rule(browser, live_server, h, close):
+    flag(h)
+    workspace = h.shift(h.workspace('Check only'))['workspace']
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'duties_per_week', 'lines': [line({'max': {'value': 5, 'level': 'mandatory'}})],
+        'on': True, 'reason': 'Synthetic check'})['record']
+    context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'rules/duties_per_week')
+        page.locator('.rc-waiting').get_by_role('button', name='Review and approve', exact=True).click()
+        panel = page.locator('.rc-line-panel')
+        stop = panel.get_by_role('button', name='Stop', exact=True)
+        expect(panel.locator('.rc-effect')).to_contain_text('Not checked')
+        expect(stop).not_to_be_visible()
+        panel.get_by_role('button', name='Check', exact=True).click()
+        expect(stop).to_be_visible()
+        [job] = [j for j in h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+                 if j['kind'] == 'feasibility']
+        assert job['status'] == 'queued'
+        with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'bulk.apply') as cancelled:
+            if close:
+                page.keyboard.press('Escape')
+            else:
+                stop.click()
+        assert cancelled.value.ok, cancelled.value.text()
+        expect(stop).not_to_be_visible()
+        assert h.get('approver', '/api/jobs/' + job['id'])['job']['status'] == 'cancelled'
+        assert policy(h, proposal['id'])['status'] == 'proposed'
+    finally:
+        context.close()
+
+
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('origin', ['new', 'revision', 'off'])
 def test_catalogue_approval_checks_an_overlapping_rota_before_activation(browser, live_server, h, origin):
     flag(h)

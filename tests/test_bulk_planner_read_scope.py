@@ -20,7 +20,7 @@ def test_only_planning_readers_get_draft_sessions_and_issues_from_any_endpoint(p
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, workspace["id"]).validation = {"findings": [
             {"code": "SYNTHETIC_PRIVATE_FINDING", "severity": "error", "message": finding}]}
-    readers = {"admin", "coordinator", "approver", "programme_lead", "auditor"}
+    readers = set(s.TEAM_READER_ROLES)
     assert {"admin", *s.PERMISSIONS["planning.read"]} == readers
     for role in s.ROLE_NAMES:
         if role not in h.seed["identities"]:

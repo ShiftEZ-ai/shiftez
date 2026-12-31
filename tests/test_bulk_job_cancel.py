@@ -63,12 +63,24 @@ def test_bulk_job_cancel_keeps_single_job_permissions(h, role):
     assert states(h, ids) == before
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_approver_can_cancel_feasibility_but_not_other_jobs(h):
-    feasibility = jobs(h, ['queued'])
+    feasibility = jobs(h, ['queued', 'running'])
     result = h.command('approver', 'bulk.apply', body(feasibility), key=str(uuid.uuid4()))
-    assert result['counts']['changed'] == 1
-    assert states(h, feasibility) == {feasibility[0]: 'cancelled'}
+    assert result['counts']['changed'] == 2
+    assert states(h, feasibility) == dict.fromkeys(feasibility, 'cancelled')
 
-    other = jobs(h, ['queued'], kind='catalogue_proof')
-    assert h.command('approver', 'bulk.apply', body(other), status=403)['error']['code'] == 'FORBIDDEN'
-    assert states(h, other) == {other[0]: 'queued'}
+    for kind in ('generation', 'validation', 'catalogue_proof'):
+        other = jobs(h, ['queued'], kind=kind)
+        assert h.command('approver', 'bulk.apply', body(other), status=403)['error']['code'] == 'FORBIDDEN'
+        assert states(h, other) == {other[0]: 'queued'}
+
+
+def test_approver_cannot_cancel_a_private_draft_check(h):
+    from .test_planning_groups_drafts import private
+
+    workspace = private(h)
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility'},
+                    revision=workspace['revision'])['job']
+    h.command('approver', 'job.cancel', {'reason': 'Stop check'}, job['id'], job['revision'], status=404)
+    assert states(h, [job['id']]) == {job['id']: 'queued'}

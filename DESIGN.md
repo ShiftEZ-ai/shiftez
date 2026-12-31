@@ -1685,11 +1685,21 @@ and a desktop window narrowed below it gets the same rule at once.
   counts scroll beside their names.
 - **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, light, dark, on a phone, and
   landscape on paper, always light. The schedule has the screen: one bar above it and nothing below. The bar has whose schedule it is,
-  the *View* and *Dates* lists (its weeks and months in one), the services and sessions covered of the days shown, and four icons: search, filter, view settings, key.
+  the views, the figures of the days shown, the dates (weeks and months in one list), and four icons: search, filter, view settings, key.
+  - The views are tabs, as the Schedule's own are: up to three favourites, and *All views* with the rest. A view of the reader's own keeps
+    its groups, sorts, order, filters and figures. The browser keeps an order by hand as one-way marks: it names no one.
   - A month is drawn as a week is, with its names, and scrolls sideways beside a fixed first column; *Columns* also has *Balanced*
     and *Fit screen* (every day at once, in numbers and codes). A file of more than two weeks opens as a month. On paper a scrolling month is its weeks, one after another.
   - *View settings* and *Filter* are lists that say their value when closed, several of a list with a search. Each choice is one
     row of `SETTINGS` in `schedule_page.ts`: the window, *Reset view* and the check of what a browser kept all read it.
+  - In *Staff* every pill is of one height, one gap and one corner, its words on two lines at most. With a morning and an afternoon on one
+    day, a person's row has both places on every day, so a free one is seen; a duty over both stands between them. Leave and rotations
+    are bands over their days, a leave as high as a pill; a duty on a day away keeps its pill, dashed.
+  - Groups and sorts have a second one inside them. Ranks stand in the department's order. *My order* gives every row and group a
+    handle: drag it, press it, or Alt and the arrows.
+  - The figures of the bar and the last column of *Staff* are chosen. Two kinds of duty (*Clinics* and *Shifts*, both names the reader's to
+    change) are told apart by the first's name, or by ticking its duties; nothing in the product says what a clinic is.
+  - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
   - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
   - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
     written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.

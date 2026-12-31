@@ -74,20 +74,20 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         view.get_by_role('button', name='Filter', exact=True).click()
         expect(view.locator('.quicks .q[aria-pressed=true]')).to_have_text('Everything')
         view.keyboard.press('Escape')
-        view.get_by_role('button', name='View settings', exact=True).click()
+        settings(view)
         expect(view.get_by_label('Names', exact=True).locator('option:checked')).to_have_text('Full name')
         view.get_by_role('button', name='Collapse all', exact=True).click(); view.keyboard.press('Escape')
         expect(view.locator('.g.grid .s')).to_have_count(0)
         view.locator('.band button').first.click()
         expect(view.locator('.g.grid .s').first).to_be_visible()
         for name in ('Grid', 'Staff', 'Coverage'):
-            view.get_by_label('View', exact=True).select_option(label=name)
+            view.get_by_role('navigation', name='Views').get_by_role('button', name=name, exact=True).click()
             for width in (1440, 1000):
                 view.set_viewport_size({'width': width, 'height': 900})
                 at = view.evaluate(UNDER)
                 assert at['n'] and not at['wrong'] and at['wide'] <= 0, (name, width, at)
         view.set_viewport_size({'width': 1440, 'height': 900})
-        view.get_by_label('View', exact=True).select_option(label='Staff')
+        view.get_by_role('navigation', name='Views').get_by_role('button', name='Staff', exact=True).click()
         person = view.locator('button.r').first
         name = person.locator('b').inner_text(); person.click()
         window = view.get_by_role('dialog')
@@ -101,7 +101,7 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         expect(view.locator('.chip')).to_be_visible()
         view.keyboard.press('Escape'); expect(view.locator('.chip')).to_have_count(0)
         view.set_viewport_size({'width': 390, 'height': 844})
-        view.get_by_label('View', exact=True).select_option(label='Grid')
+        view.get_by_role('navigation', name='Views').get_by_role('button', name='Grid', exact=True).click()
         expect(view.locator('.list .s').first).to_be_visible()
         assert view.evaluate('document.documentElement.scrollWidth') <= 390
     finally:
@@ -182,15 +182,21 @@ def read_page(browser, url, script='', **options):
 
 
 def view_as(page, view, span='Week'):
-    page.get_by_label('View', exact=True).select_option(label=view)
+    page.get_by_role('navigation', name='Views').get_by_role('button', name=view, exact=True).click()
     dates = page.get_by_label('Dates', exact=True)
     if dates.input_value().split()[0] != span.lower() and dates.locator('optgroup').count() > 1:
         chosen(page, Period=span)
 
 
+def settings(page):
+    """The View window with all its groups open."""
+    page.get_by_role('button', name='View settings', exact=True).click()
+    page.locator('details.part').evaluate_all('ns => ns.forEach(n => { n.open = true; })')
+
+
 def chosen(page, **choices):
     """Choices of the View window, by their row's name."""
-    page.get_by_role('button', name='View settings', exact=True).click()
+    settings(page)
     for name, value in choices.items():
         page.get_by_role('dialog').get_by_label(name.replace('_', ' '), exact=True).select_option(label=value)
     page.keyboard.press('Escape')
@@ -421,7 +427,7 @@ def test_a_missing_team_lead_never_reads_as_a_full_day(browser, client_modules, 
     context, page = read_page(browser, made(client_modules, tmp_path, {**data, 'checked': False}, draft=False, status='Published', check='Showing the check from publication')[0])
     try:
         expect(page.locator('.who')).to_contain_text('Published · Showing the check from publication')
-        expect(page.get_by_label('View', exact=True).locator('option', has_text='Coverage')).to_have_count(0)
+        expect(page.get_by_role('navigation', name='Views').get_by_role('button', name='Coverage')).to_have_count(0)
     finally:
         context.close()
 
@@ -513,7 +519,7 @@ def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):
         for view, text in (('Staff', 'person 04'), ('Grid', 'number 4')):
             view_as(page, view, 'Month')
             page.evaluate('made()')
-            page.get_by_role('button', name='View settings', exact=True).click()
+            settings(page)
             colour = page.get_by_label('Colour', exact=True)
             colour.select_option(label='Duty')
             page.evaluate('made()')
@@ -525,7 +531,7 @@ def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):
             key = page.evaluate('made()')
             assert key * 5 < whole, (view, key, whole)
             found = page.locator('main').inner_html()
-            page.get_by_role('button', name='View settings', exact=True).click()
+            settings(page)
             for name in ('Duty', 'Service'):
                 colour.select_option(label=name)
             page.keyboard.press('Escape')
@@ -605,22 +611,213 @@ def test_the_sum_is_of_the_days_and_sessions_shown(browser, client_modules, tmp_
     said = page.locator('.sum')
     try:
         view_as(page, 'Grid', 'Week')
-        expect(said).to_have_text('2 services1/2 sessions covered')
+        expect(said).to_have_text('Services2All sessions1/2')
         view_as(page, 'Grid', 'Month')
-        expect(said).to_have_text('3 services2/3 sessions covered')
+        expect(said).to_have_text('Services3All sessions2/3')
         page.locator('.find input').fill('Person 019')
-        expect(said).to_have_text('1 service0/1 sessions covered')
+        expect(said).to_have_text('Services1All sessions0/1')
         page.locator('.find input').fill('')
-        # What was switched off stays off when the page is opened again.
-        page.get_by_role('button', name='View settings', exact=True).click()
-        page.locator('summary', has_text='Show').click()
-        page.get_by_role('dialog').get_by_role('checkbox', name='Summary').uncheck()
+        # Two kinds of duty told apart by a name, or by ticking them; and only the figures asked for.
+        chosen_kind = page.get_by_label('Name of the first kind', exact=True)
+        settings(page)
+        chosen_kind.fill('Duty 0')
+        chosen_kind.press('Tab')
+        page.keyboard.press('Escape')
+        expect(said).to_contain_text('Duty 02/2')
+        expect(said).to_contain_text('Shifts0/1')
+        settings(page)
+        page.locator('summary', has_text='In the bar').click()
+        for name in ('Services', 'Duty 0', 'Shifts', 'All sessions'):
+            page.get_by_role('group', name='In the bar').get_by_role('checkbox', name=name).uncheck()
         page.keyboard.press('Escape')
         expect(said).to_be_hidden()
-        page.get_by_role('button', name='View settings', exact=True).click()
+        settings(page)
         page.get_by_role('button', name='Reset view', exact=True).click()
         page.keyboard.press('Escape')
         expect(said).to_be_visible()
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+# What spills out of its box, is cut without a sign, or stands in another size than its like.
+SPILLS = """() => {const out = [], main = document.querySelector('main'), seen = n => n.getClientRects().length > 0;
+  for (const n of document.querySelectorAll('.bar *,main *')) {
+    if (!seen(n) || n.closest('svg') || n.matches('option,optgroup,select,.g,.c')) continue;
+    const s = getComputedStyle(n);
+    if (n.clientWidth && s.overflowX === 'visible' && s.display !== 'inline' && n.scrollWidth > n.clientWidth + 1) out.push('spills ' + n.className + ' ' + n.textContent.slice(0, 40));
+    if (n.matches('.k,.s')) {const c = n.closest('.c').getBoundingClientRect(), r = n.getBoundingClientRect(); if (r.left < c.left - 1 || r.right > c.right + 1 || r.top < c.top - 1 || r.bottom > c.bottom + 1) out.push('outside its day ' + n.textContent);}}
+  const sizes = new Set([...document.querySelectorAll('.staff .k')].map(n => {const r = n.getBoundingClientRect(), c = n.closest('.c').getBoundingClientRect(); return Math.round(r.height) + ' ' + Math.round(r.left - c.left);}));
+  if (sizes.size > 1) out.push('pills of ' + [...sizes].join(', '));
+  const last = main.querySelector('.h.c9'), edge = last ? last.getBoundingClientRect().left : main.getBoundingClientRect().left + main.clientWidth;
+  for (const h of main.querySelectorAll('.h[data-day]')) {const r = h.getBoundingClientRect(); if (r.left < edge - 2 && r.right > edge + 2) out.push('a day cut at the edge');}
+  if (document.documentElement.scrollWidth > innerWidth) out.push('the page is wider than the screen');
+  return [...new Set(out)].slice(0, 8);}"""
+
+
+def halved():
+    """People with a morning and an afternoon on one day, an all-day duty, leave with and without a duty on it, and rotations."""
+    period = days('2026-12-01', 31)
+    data = schedule([x for d, day in enumerate(period) for x in (
+        session(d * 4, day, ['p018', 'p019'], start='08:00', hours=4, type_name='Early clinic', service=0),
+        session(d * 4 + 1, day, ['p018'] if d % 3 else ['p020'], start='13:00', hours=4, kind=1, type_name='Late clinic', service=1),
+        session(d * 4 + 2, day, ['p021'], start='08:00', hours=9, kind=2, type_name='Outreach visit to community clinics', service=2),
+        session(d * 4 + 3, day, ['p020'] if d % 3 else ['p019'], start='20:00', hours=11, kind=3, type_name='Night shift', service=2))], people(40), period)
+    return data, period
+
+
+def halved_page(browser, client_modules, tmp_path):
+    """The file as the app's own writer makes it, with leave, rotations and the department's order of ranks."""
+    data, period = halved()
+    out = run(client_modules, WRITE.replace('...input.src,', '...input.src, away: new Map(input.away.map(([id, d]) => [id, new Set(d)])),'), {
+        'src': {'schedule': data, 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'filters': [], 'left': None,
+                'made': '7 Dec 2026, 03:00', 'revision': 14, 'ranks': ['Rank 1', 'Rank 7', 'Rank 0'],
+                'rotations': [{'person_id': 'p018', 'first': period[4], 'last': period[13], 'name': 'Cardiology rotation', 'hue': 'coral'}, {'person_id': 'p018', 'first': period[14], 'last': '2027-01-20', 'name': 'Research block', 'hue': 'green'}]},
+        'away': [['p020', period[1:6]], ['p021', period[24:27]]], 'parts': None, 'css': STYLE.read_text(encoding='utf-8'), 'program': (bundle_directory(WEB) / 'schedule_page.js').read_text(encoding='utf-8')},
+        pageData='page_data', pageNames='page_data', PAGE_PARTS='page_data', pageFile='page_file')
+    path = tmp_path / 'halved.html'
+    path.write_text(out['file'], encoding='utf-8')
+    return read_page(browser, path.as_uri())
+
+
+def row_of(page, who):
+    return page.locator('.g.staff > .r', has_text=who)
+
+
+def cell_of(page, who, day):
+    """One day's cell of somebody: each row is a name, its days, its last column."""
+    return row_of(page, who).locator(f'xpath=following-sibling::*[contains(concat(" ", @class, " "), " c ")][{day}]')
+
+
+def test_a_morning_and_an_afternoon_stand_in_their_own_halves(browser, client_modules, tmp_path):
+    context, page = halved_page(browser, client_modules, tmp_path)
+    try:
+        view_as(page, 'Staff', 'Month')
+        both, morning = cell_of(page, 'Person 018', 2), cell_of(page, 'Person 018', 1)
+        expect(both.locator('.half')).to_have_text(['Early clinic', 'Late clinic'])
+        # A day with the morning alone keeps the afternoon's place, so a free one is seen.
+        expect(morning.locator('.half')).to_have_text(['Early clinic', ''])
+        assert morning.locator('.k').bounding_box()['height'] == both.locator('.k').first.bounding_box()['height']
+        # Who never has two on a day has one row; what goes on past noon is not in a half.
+        expect(cell_of(page, 'Person 021', 1).locator('.half')).to_have_count(0)
+        chosen(page, Two_in_a_day='One after another')
+        expect(page.locator('.half')).to_have_count(0)
+        expect(both.locator('.k')).to_have_text(['Early clinic', 'Late clinic'])
+        chosen(page, Start_times='Shown')
+        expect(both.locator('.k')).to_have_text(['08:00 Early clinic', '13:00 Late clinic'])
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_leave_and_rotations_are_bands_over_their_days(browser, client_modules, tmp_path):
+    context, page = halved_page(browser, client_modules, tmp_path)
+    try:
+        view_as(page, 'Staff', 'Month')
+        chosen(page, Columns='Fit screen')
+        spans = lambda n: n.evaluate("n => {const r = n.getBoundingClientRect(); return [...document.querySelectorAll('.h[data-day]')].filter(h => {const b = h.getBoundingClientRect(), x = (b.left + b.right) / 2; return x > r.left && x < r.right;}).map(h => Number(h.dataset.day) + 1);}")
+        bands = page.locator('.rot')
+        expect(bands).to_have_text(['Cardiology rotation', 'Research block'])
+        assert spans(bands.nth(0)) == list(range(5, 15)) and spans(bands.nth(1)) == list(range(15, 32))
+        # Away on 2 to 6 December: on duty in the night of the 3rd and 6th, whose pills are marked and not covered.
+        leave = page.locator('.off')
+        taken = sorted(d for n in leave.all() for d in spans(n))
+        marked = page.locator('.k.clash')
+        clash = sorted({int(n.get_attribute('data-of')) + 1 for n in marked.all()})
+        assert not set(taken) & set(clash) and set(taken) | set(clash) == {*range(2, 7), *range(25, 28)} and clash
+        expect(marked.first).to_have_attribute('data-tip', re.compile('Away on this day'))
+        # The Grid says who is away, by day and by name; the bands of a rotation are the Staff view's.
+        view_as(page, 'Grid', 'Month')
+        chosen(page, Columns='Wide')
+        expect(page.locator('.c.out').nth(1)).to_have_text('Person 020 Sample')
+        page.locator('.find input').fill('Person 018')
+        expect(page.locator('.c.out')).to_have_count(0)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_groups_and_sorts_stand_one_in_another_and_an_order_by_hand_is_kept(browser, client_modules, tmp_path):
+    context, page = halved_page(browser, client_modules, tmp_path)
+    try:
+        view_as(page, 'Staff', 'Month')
+        bands = page.locator('.g.staff > .band bdi')
+        names = lambda: page.locator('.g.staff > .r b').all_inner_texts()
+        expect(bands).to_have_text(['Rank 1', 'Rank 0'])  # the department's order, not the alphabet's
+        chosen(page, Then_by='Main service')
+        assert len(bands.all_inner_texts()) > 2
+        chosen(page, Group_by='No groups', Sort_by='Most hours first')
+        assert names()[0] == 'Person 021 Sample' and len(names()) == 4
+        page.locator('.h.c9 .sorter').click()
+        assert names()[-1] == 'Person 021 Sample'
+        # By hand: with the keys, with the handle's own window, and by dragging.
+        chosen(page, Sort_by='My order')
+        start = names()
+        row_of(page, start[0]).focus()
+        page.keyboard.press('Alt+ArrowDown')
+        moved = [start[1], start[0], *start[2:]]
+        assert names() == moved
+        row_of(page, moved[3]).locator('.grip').click()
+        page.get_by_role('button', name='Move to the top', exact=True).click()
+        page.keyboard.press('Escape')
+        top = [moved[3], *moved[:3]]
+        assert names() == top
+        grip, target = row_of(page, top[2]).locator('.grip').bounding_box(), row_of(page, top[0]).bounding_box()
+        page.mouse.move(grip['x'] + 6, grip['y'] + 8)
+        page.mouse.down()
+        page.mouse.move(target['x'] + 30, target['y'] + 4, steps=5)
+        page.mouse.up()
+        hand = [top[2], top[0], top[1], top[3]]
+        assert names() == hand
+        # A view of one's own has the order with it, stands among the tabs, and names no one in the browser's store.
+        page.get_by_role('button', name='All views', exact=True).click()
+        expect(page.get_by_role('button', name='Favourite: Grid', exact=True)).to_have_attribute('aria-pressed', 'true')
+        page.get_by_role('button', name='Favourite: Coverage', exact=True).click()
+        page.get_by_label('Name this view', exact=True).fill('Ward order')
+        page.get_by_role('button', name='Save view', exact=True).click()
+        page.keyboard.press('Escape')
+        tabs = page.get_by_role('navigation', name='Views')
+        expect(tabs.get_by_role('button')).to_have_text(['Grid', 'Staff', 'Ward order'])
+        tabs.get_by_role('button', name='Grid', exact=True).click()
+        page.reload()
+        tabs.get_by_role('button', name='Ward order', exact=True).click()
+        assert names() == hand
+        assert 'Person' not in page.evaluate('JSON.stringify({...localStorage})')
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_the_last_column_counts_what_is_asked(browser, client_modules, tmp_path):
+    context, page = halved_page(browser, client_modules, tmp_path)
+    try:
+        view_as(page, 'Staff', 'Month')
+        said = lambda who: ' '.join(row_of(page, who).locator('xpath=following-sibling::*[contains(@class,"load")][1]').inner_text().split())
+        assert said('Person 018') == str(31 * 4 + 20 * 4)
+        chosen(page, Last_column='Clinics and shifts')
+        expect(page.locator('.h.c9')).to_have_text('ClinicsShifts')
+        assert (said('Person 018'), said('Person 019')) == ('51 0', '31 11')
+        chosen(page, Last_column='Nights and days')
+        assert said('Person 019') == '11 31'
+        chosen(page, Last_column='None')
+        expect(page.locator('.h.c9')).to_have_count(0)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+@pytest.mark.parametrize('size', [(1440, 900), (1024, 700), (390, 844)], ids=['desktop', 'small', 'phone'])
+def test_nothing_spills_and_every_pill_is_of_one_size(browser, client_modules, tmp_path, size):
+    context, page = halved_page(browser, client_modules, tmp_path)
+    page.set_viewport_size({'width': size[0], 'height': size[1]})
+    try:
+        if size[0] < 700:
+            chosen(page, Layout='Columns')
+        for view in ('Grid', 'Staff', 'Coverage'):
+            view_as(page, view, 'Month')
+            for columns in ('Wide', 'Balanced', 'Fit screen'):
+                chosen(page, Columns=columns)
+                assert page.evaluate(SPILLS) == [], (view, columns)
     finally:
         context.close()
     assert page.faults == []

@@ -336,3 +336,17 @@ def test_the_departments_own_marks_go_with_the_file(client_modules):
     page = run(client_modules, code, source(schedule=schedule([session(0, '2026-12-07', who)], people(3), ['2026-12-07'])), pageData='page_data', PAGE_PARTS='page_data', configureLegendMarks='dom')
     assert page['marks'] == {'L': ['IC', 'In charge'], 'T': ['TR', 'Trainee'], 'E': ['E', 'External']}
     assert [w.get('m') for w in page['sessions'][0]['w']] == ['L', 'T', 'E']
+
+
+def test_ranks_go_in_the_departments_order_and_the_afternoon_begins_where_it_does_there(client_modules):
+    """Only the ranks of people on the page, in the order of the catalogue; noon only where the department has another."""
+    who = [{'person_id': 'p000', 'dims': {'rank': ['Resident'], 'programme': [], 'tag': []}}, {'person_id': 'p001', 'dims': {'rank': ['Consultant'], 'programme': [], 'tag': []}}]
+    day = '2026-12-07'
+    for start, noon in (('12:00', None), ('13:30', '13:30')):
+        data = schedule([session(0, day, who, part={'key': 'A', 'name': 'Afternoon', 'start': start})], people(2), [day])
+        src = {**source(schedule=data)['src'], 'ranks': ['Consultant', 'Unused rank', 'Resident']}
+        page = run(client_modules, "return pageData({...input.src, name: String}, PAGE_PARTS, true);", {'src': src}, pageData='page_data', PAGE_PARTS='page_data')
+        assert page['ranks'] == ['Consultant', 'Resident']
+        assert page.get('noon') == noon
+    without = run(client_modules, "return pageData({...input.src, name: String}, ['people', 'time'], true);", {'src': src}, pageData='page_data')
+    assert 'ranks' not in without

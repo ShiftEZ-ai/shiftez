@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import secrets
 import time
 from datetime import UTC, timedelta
@@ -181,22 +182,33 @@ def subscribe(db, actor, endpoint_id, value, correlation_id=""):
 
 def _project_public_data(value, schema):
     """Project internal event data to the fields declared by a public catalog schema."""
-    if not isinstance(schema, dict):
-        return {}
-    if isinstance(value, dict):
-        properties = schema.get("properties")
-        if not isinstance(properties, dict):
-            # Public catalogs fail closed. JSON Schema's default for
-            # additionalProperties is unsafe for internal event payloads.
-            return {}
-        projected = {key: _project_public_data(value[key], child)
-                     for key, child in properties.items() if key in value}
-        if schema.get("additionalProperties") is True:
-            projected.update({key: item for key, item in value.items() if key not in properties})
-        return projected
-    if isinstance(value, list) and isinstance(schema.get("items"), dict):
-        return [_project_public_data(item, schema["items"]) for item in value]
-    return value
+    omitted = object()  # A declared JSON null must survive filtering.
+
+    def project(data, field):
+        match field:
+            case {"type": "object", "properties": dict(properties)} if isinstance(data, dict):
+                # Even an open schema cannot authorize undeclared internal fields.
+                return {
+                    key: result for key, child in properties.items()
+                    if key in data and (result := project(data[key], child)) is not omitted
+                }
+            case {"type": "array", "items": {"type": str()} as items} if isinstance(data, list):
+                return [result for item in data if (result := project(item, items)) is not omitted]
+            case {"type": "string"} if isinstance(data, str):
+                return data
+            case {"type": "boolean"} if isinstance(data, bool):
+                return data
+            case {"type": "integer" | "number"} if isinstance(data, int) and not isinstance(data, bool):
+                return data
+            case {"type": "number"} if isinstance(data, float) and math.isfinite(data):
+                return data
+            case {"type": "null"} if data is None:
+                return None
+            case _:
+                return omitted
+
+    result = project(value, schema)
+    return {} if result is omitted else result
 
 
 def queue_for_event(db, event: m.Outbox):

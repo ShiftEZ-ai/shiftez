@@ -84,6 +84,40 @@ def test_webhook_public_projection_drops_internal_fields_and_projects_nested_val
     assert webhooks._project_public_data({"open": True, "internal_reason": "private"}, {"type": "object"}) == {}
 
 
+def test_webhook_projection_requires_explicit_fields_and_matching_types_at_every_depth():
+    row = {"type": "object", "additionalProperties": True, "properties": {
+        "ids": {"type": "array", "items": {"type": "integer"}},
+        "untyped": {"type": "array"}, "unknown": {}, "label": {"type": "string"},
+        "enabled": {"type": "boolean"}, "score": {"type": "number"}, "end": {"type": "null"},
+    }}
+    schema = {"type": "object", "additionalProperties": True, "properties": {
+        "rows": {"type": "array", "items": row}, "wrong": {"type": "string"},
+    }}
+    private = {"internal": "private"}
+    value = {**private, "wrong": [private], "rows": [
+        "private", [private],
+        {
+            **private, "ids": [0, True, [private], private, "private", 2],
+            "untyped": [private], "unknown": "private", "label": 1,
+            "enabled": False, "score": 1.5, "end": None,
+        },
+        {"ids": "private", "label": "public", "enabled": 1, "score": True, "end": "private"},
+    ]}
+    assert webhooks._project_public_data(value, schema) == {
+        "rows": [
+            {"ids": [0, 2], "enabled": False, "score": 1.5, "end": None},
+            {"label": "public"},
+        ],
+    }
+
+
+def test_webhook_projection_keeps_only_declared_nested_arrays():
+    numbers = {"type": "array", "items": {"type": "number"}}
+    schema = {"type": "array", "items": numbers}
+    value = [[1, 0.5, float("inf")], 2, [], [False, ["private"], 3]]
+    assert webhooks._project_public_data(value, schema) == [[1, 0.5], [], [3]]
+
+
 def test_webhook_worker_binds_each_discovered_organisation_before_pass(monkeypatch):
     engine = object()
     bound = object()

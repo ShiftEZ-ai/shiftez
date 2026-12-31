@@ -332,6 +332,7 @@ def test_c4_f05_a_hidden_list_column_comes_back_from_view_settings(browser, live
         context.close()
 
 
+@pytest.mark.both_looks
 def test_c4_f06_people_group_toggle_keeps_the_focus(browser, live_server, h):
     w = week_rota(h, 'People group rota', people=h.seed['people'][:2])
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)

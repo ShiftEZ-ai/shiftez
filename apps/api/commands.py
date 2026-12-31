@@ -1501,6 +1501,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           and command.payload.get('kind') == 'absence_report'
                                                           and command.payload.get('category') is not None else {}),
                                                        **({"person_id": note["person_id"]} if note else {}),
+                                                       **({"identity_id": result["session"]["identity_id"]}
+                                                          if command.kind == "session.revoke" and result.get("session", {}).get("identity_id")
+                                                          else {}),
                                                        **({'person_id': result['record']['person_id'],
                                                            'contact_type_id': result['record']['contact_type_id'],
                                                            'contact_id': result['record']['id']}

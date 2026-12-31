@@ -1,5 +1,6 @@
 """People rows of the new Schedule (`?look=new`), with codes (the People by rank tab) as with duties: search by person,
 rotations and protected time, the academic calendar, and one line a row."""
+from datetime import date, timedelta
 import re
 
 import pytest
@@ -150,6 +151,43 @@ def test_codes_show_rotations_protected_time_and_the_academic_calendar(browser, 
         expect(page.locator('#schedule-view .pg-rot, #schedule-view .pg-pt, #schedule-view .cal-academic')).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_a_rotation_and_leave_are_each_one_band_over_their_days(browser, live_server, h, placed):  # noqa: F811
+    """As on the exported page: a rotation once above the week's duties, leave once over its free days, and a duty on a day
+    away keeps its chip, dashed. In one line a row the rotation stands on the free days alone."""
+    w, person, day, other = placed
+    colleague, first = h.seed['people'][1], date.fromisoformat(min(day, other))
+    first -= timedelta(days=(first.weekday() - h.get('coordinator', '/api/me')['organisation']['week_start']) % 7)
+    at = [(first + timedelta(days=n)).isoformat() for n in range(7)]
+    h.command('coordinator', 'availability.record', {'person_id': colleague, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': f'{at[1]}T00:00:00+02:00', 'end': f'{at[4]}T00:00:00+02:00', 'private_reason': 'Fictional leave'})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    row = lambda who: page.locator(f'#schedule-view .sg-grid [data-row-person="{who}"]')  # noqa: E731
+    # The days a band lies over, by the middle of each.
+    under = """n => {const b = n.getBoundingClientRect(); return [...n.closest('.pg-row').querySelectorAll('.pg-cell')].filter(c => {const r = c.getBoundingClientRect(), x = (r.left + r.right) / 2; return x > b.left && x < b.right;}).map(c => c.dataset.col);}"""
+    try:
+        show_new(page, f"schedule/week/{day}?edit={w['id']}&look=new")
+        tab(page, 'People by rank')
+        rotation, away = row(person).locator('.wg-band.rot'), row(colleague).locator('.wg-band.leave')
+        expect(rotation).to_have_count(1)
+        expect(rotation).to_have_text(TYPE)
+        drawn = row(person).locator('.pg-cell[data-col]').evaluate_all('ns => ns.map(n => n.dataset.col)')
+        assert set(at) <= set(drawn) and rotation.evaluate(under) == drawn
+        chip, band = row(person).locator('.pg-chip').bounding_box(), rotation.bounding_box()
+        assert chip['y'] >= band['y'] + band['height'], 'the duty stands below its rotation'
+        expect(away).to_have_count(1)
+        expect(away).to_contain_text('Away')
+        assert away.evaluate(under) == at[1:4]
+        # Drawn once, said on each day.
+        expect(row(colleague).locator('.pg-cell.leave')).to_have_count(3)
+        assert away.get_attribute('aria-hidden') == rotation.get_attribute('aria-hidden') == 'true'
+        page.evaluate(CHANGE, {'size.row': 'same'})
+        expect(page.locator('.sg-grid.uniform')).to_be_visible()
+        expect(rotation.first).to_be_visible()
+        assert sorted(d for n in rotation.all() for d in n.evaluate(under)) == [d for d in drawn if d != day]
+    finally:
         context.close()
 
 

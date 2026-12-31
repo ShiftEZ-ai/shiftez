@@ -102,6 +102,12 @@ def test_the_list_and_the_rule_page_reach_the_same_people_on_the_same_day(databa
         dated[0]['starts_on'], str(today + timedelta(days=11)), 1)
     assert (own['starts_on'], own['ends_on'], own['reach'][record['id']]) == (str(today), str(later), 1)
 
+    # A future-line detail deep link evaluates its embedded check on the line's
+    # first active day, so catalogue and check reach cannot disagree.
+    detail = h.get('coordinator', f'/api/rules/catalogue/workload_limit/detail?version=2&day={today}&line_id={dated[0]["id"]}')
+    assert detail['day'] == dated[0]['starts_on']
+    assert detail['entry']['reach'][dated[0]['id']] == detail['check']['reach'][dated[0]['id']] == 1
+
     # The unsaved preview of the same lines reaches the same people.
     preview = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
     shown = {source['id']: {p['person_id'] for row in preview['reach_details']['lines'] if row['line_id'] == source['id'] for p in row['people']}

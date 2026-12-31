@@ -1,6 +1,6 @@
 """Bounded schema contract: reject unknown fields and unsupported semantics."""
 from copy import deepcopy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, UTC
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 import logging
@@ -141,7 +141,7 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
         'operating_calendars', 'resource_pools', 'categories', 'capabilities', 'location_types',
         'locations', 'services', 'people', 'tags', 'assignment_types', 'programmes', 'rotation_types',
         'cohorts', 'rotations', 'recurring_series', 'programme_memberships', 'mentorships',
-        'programme_calendar_entries', 'rotation_templates', 'memberships', 'eligibilities', 'grants',
+        'programme_calendar_entries', 'rotation_templates', 'rotation_type_service_grants', 'memberships', 'eligibilities', 'grants',
         'closures', 'tag_members',
     )},
     **{kind: {'permission': 'rules.read'} for kind in ('policies', 'policy_lines', 'exceptions')},
@@ -151,7 +151,11 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
 PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'notification.policy.update': ('admin',),
     'planning.configure': ('admin',),
+    'planning_group.update': ('admin',),
+    'planning_group.rollback': ('admin',),
     'planning.read': ('coordinator', 'approver', 'programme_lead', 'auditor'),
+    'closure.create': ('admin', 'coordinator'), 'closure.update': ('admin', 'coordinator'),
+    'closure.remove': ('admin', 'coordinator'),
     'workspace.publish': ('coordinator', 'approver'),
     'planning.draft': ('coordinator',),
     'score_check.add_missing': ('coordinator',),
@@ -255,6 +259,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'catalogue.programmes': ('admin', 'coordinator', 'programme_lead'),
     'request.withdraw': DEPARTMENT_MEMBER_ROLES,
 }
+PERMISSIONS['planning_group.update'] = PERMISSIONS['planning.configure']
+PERMISSIONS['planning_group.rollback'] = PERMISSIONS['planning.configure']
 PERMISSIONS['programme_membership.withdraw'] = PERMISSIONS['catalogue.programmes']
 PERMISSIONS['rotation.restore'] = PERMISSIONS['rotation.remove']
 for _family in ('membership', 'eligibility', 'programme_membership'):
@@ -297,7 +303,7 @@ RequestKind = Literal['leave', 'clinic_change', 'meeting', 'administrative', 'ov
 REQUEST_KINDS: tuple[str, ...] = get_args(RequestKind)
 REQUEST_STAGE_LABELS = {'waiting': 'Waiting for approval', 'reply': 'Waiting for colleague',
     'accepted': 'Accepted by colleague', 'open': 'Open', 'approved': 'Approved', 'declined': 'Declined',
-    'withdrawn': 'Withdrawn', 'expired': 'Expired'}
+    'withdrawn': 'Withdrawn', 'expired': 'Expired', 'unresolved': 'Unresolved'}
 EventAttendance = Literal['optional', 'expected', 'must_acknowledge']
 # Sortable Requests facts: shared by API query validation and the generated collection controls.
 RequestSortField = Literal["type", "person", "when", "proposed_at", "decided"]
@@ -1295,7 +1301,23 @@ class PersonRotations(Schema):
     rotations: list[RotationRecord]
 
 
-class AvailabilityListItem(Schema):
+AvailabilityProvenanceStatus = Literal['approved', 'unresolved', 'retired']
+
+
+class ProvenanceProjection(Schema):
+    """Where a request or a recorded absence came from and its state now. The defaults read rows stored before 0195."""
+    source_kind: str = 'manual'
+    source_ref: str | None = None
+    import_batch_id: ID | None = None
+    import_row_no: int | None = None
+    category: str = 'leave'
+    effective_from: str | None = None
+    effective_until: str | None = None
+    unresolved: bool = False
+    effective_status: str = 'approved'
+
+
+class AvailabilityListItem(ProvenanceProjection):
     id: ID
     revision: int
     created_at: str
@@ -1312,6 +1334,7 @@ class AvailabilityListItem(Schema):
     request_id: ID | None
     retracted: bool
     leave_type_name: str
+    status: AvailabilityProvenanceStatus = 'approved'
 
 
 class AvailabilityList(Schema):
@@ -1434,6 +1457,14 @@ class RotationTypeInput(NamedInput):
     short_name: str = Field(default="", max_length=40, json_schema_extra={"bulk": True})
     leave_policy: Literal['not_allowed', 'needs_approval', 'allowed'] = Field(
         default='not_allowed', json_schema_extra={"bulk": True})
+
+
+class RotationTypeServiceGrantInput(Schema):
+    rotation_type_id: ID
+    programme_id: ID | None = None
+    service_id: ID
+    duty_type_ids: list[ID] = Field(default_factory=list, max_length=64)
+    duty_mode: Literal['any', 'regular', 'overtime'] = 'any'
 
 
 class LeaveTypeInput(Schema):
@@ -1931,6 +1962,8 @@ DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the w
 # A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
 NO_NUMBER = 'This rule has no number, so it limits nothing.'
 NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+DATES_NEVER_MEET = 'A line’s dates and counting block never meet, so this rule applies on no day.'
+DATES_NEVER_MEET_FIX = 'Choose dates that overlap, or retire the rule.'
 LIMIT_ALREADY_ENDED = 'This limit would already have ended on {day}. Enter a later start.'
 # A mandatory limit counted over one block, which the app itself ends after a year (rule_lines.limits_running_out).
 LIMIT_RUNS_OUT = 'This mandatory limit runs out. After its last day it is no longer checked.'
@@ -1979,7 +2012,8 @@ def duty_relative_dates(node):
 
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
                                  'max_consecutive_weekends', 'run_length', 'days_off_run', 'weekend_shape',
-                                 'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer'})
+                                 'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer',
+                                 'weekday_rotation', 'day_pairing_limit'})
 
 
 def workload_counts(tree: 'Conditions | None'):
@@ -3761,6 +3795,24 @@ QuotaProrationWeekdays = Annotated[
 ]
 
 
+def _duty_selector_errors(where, start_time, end_time, label):
+    """One duty selector: session conditions, and an optional window for the local time a duty starts."""
+    only_fields(where, SESSION_SCOPE_FIELDS, label)
+    if (start_time is None) != (end_time is None):
+        raise ValueError(f'{label}: set both the first and the last start time, or neither')
+    if start_time is not None and start_time >= end_time:
+        raise ValueError(f'{label}: the last start time must be after the first')
+
+
+def _session_selector():
+    return Field(default=None, exclude_if=lambda value: value is None,
+                 json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+
+
+def _optional_setting(**bounds):
+    return Field(default=None, exclude_if=lambda value: value is None, **bounds)
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3800,10 +3852,19 @@ class BlockQuota(Schema):
     # Opt-in exclusion of fixed-schedule employees (`usual_assignees_fixed`) from generic quota enforcement
     # while keeping their own explicit workbook/fixed quotas audited.
     exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Conditional modifier: a duty matching the trigger in the same counting period changes this person's number for it.
+    # offset: add `adjust_by` (never below zero); zero: the number becomes 0; skip: the number does not apply.
+    adjust_mode: Literal['offset', 'zero', 'skip'] | None = _optional_setting()
+    adjust_by: float | None = _optional_setting(ge=-QUOTA_AMOUNT_MAX, le=QUOTA_AMOUNT_MAX, allow_inf_nan=False)
+    adjust_when: Conditions | None = _session_selector()
+    adjust_weekdays: QuotaProrationWeekdays | None = _optional_setting()
+    adjust_start_time: Clock | None = _optional_setting()
+    adjust_end_time: Clock | None = _optional_setting()
 
     @model_validator(mode="after")
     def bounded_meaning(self):
         self.explicit_proration_errors()
+        self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
@@ -3850,6 +3911,24 @@ class BlockQuota(Schema):
             if len(values) != len(set(values)):
                 raise ValueError("Quota filter values must be unique")
         return self
+
+    def adjustment_errors(self):
+        """A modifier names its effect and its trigger; half of one would silently change nothing."""
+        _duty_selector_errors(self.adjust_when, self.adjust_start_time, self.adjust_end_time, 'Adjusting duties')
+        trigger = any(value is not None for value in (self.adjust_when, self.adjust_weekdays, self.adjust_start_time))
+        if self.adjust_mode is None:
+            if trigger or self.adjust_by is not None:
+                raise quota_setting_error('adjust_mode', 'Choose how the matching duties change the number')
+            return
+        if not trigger:
+            raise quota_setting_error('adjust_when', 'Choose the duties that change the number')
+        if (self.adjust_mode == 'offset') != bool(self.adjust_by):
+            raise quota_setting_error('adjust_by', 'An offset needs an amount other than zero; skip and zero take none')
+        if self.workload_mode == 'exact':
+            raise quota_setting_error('adjust_mode', 'An exact workload is one fixed amount; it cannot change with other duties')
+        if (self.adjust_by is not None and self.metric in WHOLE_COUNT_METRICS and self.comparison != 'target'
+                and not self.adjust_by.is_integer()):
+            raise quota_setting_error('adjust_by', 'Whole counts change by whole numbers')
 
     def explicit_proration_errors(self):
         """Refuse opt-in combinations with two readings; the legacy reading needs neither field."""
@@ -4131,10 +4210,24 @@ class SupervisionContinuity(Schema):
     same_supervisor: bool = Field(default=True, strict=True)
     chain_rotations: bool = Field(default=True, strict=True)
     supervisor_conditions: Conditions | None = Field(default=None)
+    # Stepped cadence (advisory): missing the usual window costs `primary_miss_percent` of the rule, missing the longer
+    # fallback window too costs all of it. Without a fallback window every miss counts in full.
+    fallback_period_days: int | None = _optional_setting(ge=2, le=SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS, strict=True)
+    fallback_minimum_pairings: int | None = _optional_setting(ge=1, le=100, strict=True)
+    primary_miss_percent: int | None = _optional_setting(ge=1, le=99, strict=True)
 
     @model_validator(mode='after')
     def valid_supervisor_conditions(self):
         only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
+        if self.fallback_period_days is None:
+            if self.fallback_minimum_pairings is not None or self.primary_miss_percent is not None:
+                raise ValueError('Set the fallback window before its pairings or the cost of a missed usual window')
+            return self
+        steps, rest = divmod(self.fallback_period_days, self.period_days)
+        if rest or steps < 2:
+            raise ValueError('The fallback window must be two or more whole usual windows')
+        if (self.fallback_minimum_pairings or 1) > self.minimum_pairings * steps:
+            raise ValueError('The fallback asks for more pairings than the usual windows inside it')
         return self
 
 
@@ -4484,9 +4577,45 @@ class DutyAlternation(Schema):
     priority_groups: StaffingSelectionOrder = Field(default_factory=list)
 
 
-SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation)
+class WeekdayRotation(Schema):
+    """A matching duty falls on a different weekday than in the week before."""
+    kind: Literal['weekday_rotation']
+
+
+class SlotFairness(Schema):
+    """The line's Who, Where, weekdays and hours are one slot: people take it in turn, not week after week, and evenly."""
+    kind: Literal['slot_fairness']
+    avoid_consecutive_weeks: bool = Field(default=True, strict=True)
+    tolerance_units: float = Field(default=1, ge=0, le=MAX_SCORE_INPUT, allow_inf_nan=False)
+
+
+class DayPairingLimit(Schema):
+    """At most `maximum` days in any `window_weeks` weeks in a row on which one person works both a first and a second
+    duty. Each selector is a set of session conditions, a window for the local start time, or both."""
+    kind: Literal['day_pairing_limit']
+    maximum: int = Field(default=1, ge=0, le=28, strict=True)
+    window_weeks: int = Field(default=2, ge=1, le=4, strict=True)
+    first_where: Conditions | None = _session_selector()
+    first_start_time: Clock | None = _optional_setting()
+    first_end_time: Clock | None = _optional_setting()
+    second_where: Conditions | None = _session_selector()
+    second_start_time: Clock | None = _optional_setting()
+    second_end_time: Clock | None = _optional_setting()
+
+    @model_validator(mode='after')
+    def configured(self):
+        for side in ('first', 'second'):
+            where, start = getattr(self, side + '_where'), getattr(self, side + '_start_time')
+            _duty_selector_errors(where, start, getattr(self, side + '_end_time'), f'{side.capitalize()} duty')
+            if where is None and start is None:
+                raise ValueError(f'Choose the {side} duty of the pair by its conditions or start time')
+        return self
+
+
+SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, WeekdayRotation,
+               SlotFairness)
 SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
-                         'duty_alternation'})
+                         'duty_alternation', 'weekday_rotation', 'slot_fairness'})
 
 # The rule catalogue: one rule per catalogue entry (packages/contracts/rule_catalogue.py),
 # its lines saying who, where, when and the numbers. packages/domain/rule_lines.py reads it as the old kinds above.
@@ -4507,7 +4636,8 @@ PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, 
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, SupervisionContinuity, TeamLeadRequirement, AbsenceClosurePolicy, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
-                    WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, BalanceGoal, StaffingCombinations)
+                    WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, WeekdayRotation, SlotFairness, DayPairingLimit,
+                    BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
 # One canonical combining class per primitive rule kind. Consumers must use this
@@ -4519,7 +4649,7 @@ COMBINING_OPERATOR_BY_KIND: dict[PrimitiveKind, CombiningOperator] = {
         'restriction', 'min_rest', 'handover_overlap', 'forbidden_transition',
         'max_consecutive_duty_days', 'rest_after_duty_run', 'minimum_cover',
         'maximum_participants', 'supervision_limit', 'spread_evenly',
-        'team_lead_requirement',
+        'team_lead_requirement', 'day_pairing_limit',
     )},
     **{kind: 'partitioned_subject_override' for kind in (
         'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
@@ -4528,7 +4658,7 @@ COMBINING_OPERATOR_BY_KIND: dict[PrimitiveKind, CombiningOperator] = {
     'absence_closure': 'nearest_scope_setting',
     **{kind: 'objective_pool' for kind in (
         'allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run',
-        'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
+        'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'weekday_rotation', 'slot_fairness',
         'balance_goal', 'staffing_combinations',
     )},
 }
@@ -4961,7 +5091,8 @@ PER_PERSON_FIELD = {'block_quota': 'amount', 'max_hours': 'hours', 'max_duties':
                     'max_consecutive_weekends': 'maximum', 'allocation_preference': 'priority', 'min_rest': 'hours',
                     'max_consecutive_duty_days': 'maximum', 'rest_after_duty_run': 'hours',
                     'minimum_cover': 'minimum', 'maximum_participants': 'maximum', 'supervision_limit': 'maximum',
-                    'spread_evenly': 'maximum_gap', 'supervision_continuity': 'minimum_pairings'}
+                    'spread_evenly': 'maximum_gap', 'supervision_continuity': 'minimum_pairings',
+                    'day_pairing_limit': 'maximum'}
 # Numbers a line may set instead (a rule chooses one with `line_number`): an allocation order ranks sessions, so its
 # lines set the session priority. The first is the usual one.
 LINE_NUMBER_FIELDS = {kind: [field] for kind, field in PER_PERSON_FIELD.items()} | {'allocation_preference': ['priority', 'session_priority']}
@@ -4976,7 +5107,7 @@ def line_field(definition):
 # Rules checked person by person, so a line can narrow them to one person (with their own number when the rule has one).
 PER_PERSON_KINDS = frozenset({'block_quota', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
                               'allocation_preference', 'restriction', 'allocation_overtime', 'forbidden_transition', 'min_rest',
-                              'supervision_continuity'})
+                              'supervision_continuity', 'day_pairing_limit'})
 # Rules whose lines may also pick a programme, ranks or sessions (clinics, duty types, days, hours) instead of a person:
 # a rule for its lines only, each line one narrower copy of the rule. On staffing levels a line's person or ranks are
 # who counts (a placement: this fellow attends this clinic); on supervision limits, the supervisors it limits.
@@ -4987,7 +5118,8 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],  # noqa: E501
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode', 'supervisor_conditions', 'tie_breaker'],  # noqa: E501
-                 'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions'],
+                 'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions',
+                                            'fallback_period_days', 'fallback_minimum_pairings', 'primary_miss_percent'],
                  'block_quota': ['maximum_amount', 'target_amount']}
 # Kinds whose every line may set its own settings (a quota line's own at-most and target), not only a rule for its lines.
 ANY_LINE_SETTINGS = frozenset({'block_quota'})
@@ -5694,6 +5826,8 @@ class PolicyDefinition(Schema):
             raise ValueError(SAFETY_MANDATORY_REASON)
         if isinstance(self.rule, SHAPE_RULES) and (self.severity != 'advisory' or self.exception_allowed):
             raise ValueError('Run, days-off, weekend, succession and together/apart rules are advisory preferences')
+        if isinstance(self.rule, SupervisionContinuity) and self.rule.fallback_period_days and self.severity != 'advisory':
+            raise ValueError('A fallback window steps up a preference; a mandatory rule has one window')
         if isinstance(self.rule, StaffingCombinations) and (
                 self.severity != 'advisory' or self.exception_allowed
                 or not (context.get('resolved_catalogue_line') or context.get('historical'))):
@@ -5887,7 +6021,8 @@ def validate_blueprint_definition(rule_kind: str, definition_json: dict) -> dict
         value = getattr(rule, field, None)
         if value:
             raise ValueError(f'Organisation policy blueprints cannot bind department-local rule field {field!r}')
-    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within', 'from_where', 'to_where'):
+    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within', 'from_where', 'to_where',
+                 'adjust_when', 'first_where', 'second_where'):
         _check_blueprint_conditions(getattr(rule, attr, None), attr)
     for attr in ('selection_order', 'groups', 'priority_groups', 'tiers'):
         for item in getattr(rule, attr, None) or ():
@@ -5959,7 +6094,7 @@ class ExceptionInput(Schema):
 
 def _utc_instant(value):
     try:
-        return value.astimezone(timezone.utc)
+        return value.astimezone(UTC)
     except OverflowError:
         raise ValueError("Dated instants must be representable in UTC") from None
 
@@ -6017,6 +6152,14 @@ class AvailabilityInput(InstantInterval):
     leave_type: str = Field(default='', max_length=80)
     leave_type_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     private_reason: str = Field(min_length=3, max_length=1000)
+    source_kind: Literal['manual', 'import', 'roster_feed', 'api', 'unresolved_source'] = 'manual'
+    source_ref: str | None = Field(default=None, max_length=500)
+    import_batch_id: ID | None = None
+    import_row_no: int | None = Field(default=None, ge=0)
+    category: Literal['request', 'leave', 'break', 'absence', 'availability'] = 'leave'
+    effective_from: datetime | None = None
+    effective_until: datetime | None = None
+    unresolved: bool = False
 
 
 class LeaveImportLine(InstantInterval):
@@ -6064,6 +6207,14 @@ class LeaveInput(InstantInterval):
     leave_type_id: ID | None = None
     private_reason: str = Field(min_length=3, max_length=1000)
     kind: Literal['leave', 'clinic_change', 'meeting', 'administrative'] = 'leave'
+    source_kind: Literal['manual', 'import', 'roster_feed', 'api', 'unresolved_source'] = 'manual'
+    source_ref: str | None = Field(default=None, max_length=500)
+    import_batch_id: ID | None = None
+    import_row_no: int | None = Field(default=None, ge=0)
+    category: Literal['request', 'leave', 'break', 'absence', 'availability'] = 'request'
+    effective_from: datetime | None = None
+    effective_until: datetime | None = None
+    unresolved: bool = False
 
 
 class RequestEditUndo(Schema):
@@ -8003,6 +8154,54 @@ class ClosureSourceAbsence(Schema):
     ends_at: datetime
 
 
+CapacityAbsenceState = Literal['closed_session', 'unavailable_staff', 'closed_person_capacity', 'unfilled_capacity']
+
+
+class CapacitySlotAbsenceClosure(Schema):
+    """Tenant-scoped absence closure evidence for a person or capacity slot."""
+    organisation_id: ID
+    shift_id: ID
+    service_id: ID | None = None
+    person_id: ID | None = None
+    capacity_slot_key: Annotated[str | None, StringConstraints(max_length=160)] = None
+    closure_scope: Literal['whole_session', 'person_capacity']
+    reason: Reason
+    source_leave_id: ID | None = None
+    effective_start: AwareDatetime
+    effective_end: AwareDatetime
+    status: Literal['active', 'ended', 'superseded'] = 'active'
+
+    @model_validator(mode='after')
+    def has_target(self):
+        if self.person_id is None and self.capacity_slot_key is None:
+            raise ValueError('A person or capacity slot is required')
+        if self.effective_end <= self.effective_start:
+            raise ValueError('The effective interval must end after it starts')
+        return self
+
+
+class CapacitySlotAbsenceClosureInput(Schema):
+    """Write contract for a tenant-scoped capacity-slot closure."""
+    shift_id: ID
+    service_id: ID | None = None
+    person_id: ID | None = None
+    capacity_slot_key: Annotated[str | None, StringConstraints(max_length=160)] = None
+    closure_scope: Literal['whole_session', 'person_capacity']
+    reason: Reason
+    source_leave_id: ID | None = None
+    effective_start: AwareDatetime
+    effective_end: AwareDatetime
+    status: Literal['active', 'ended', 'superseded'] = 'active'
+
+    @model_validator(mode='after')
+    def has_target(self):
+        if self.person_id is None and self.capacity_slot_key is None:
+            raise ValueError('A person or capacity slot is required')
+        if self.effective_end <= self.effective_start:
+            raise ValueError('The effective interval must end after it starts')
+        return self
+
+
 class ShiftAction(Schema):
     workspace_id: ID
     shift_ids: list[ID] = Field(min_length=1, max_length=500)
@@ -9123,6 +9322,7 @@ class SeriesDefinition(Schema):
     usual_assignees_fixed: bool = Field(default=True, json_schema_extra={"bulk": True})
     # Retired by D38/DL-009: kept readable for stored series, no longer bulk-editable; sessions stay open.
     close_when_all_usual_unavailable: bool = Field(default=False)
+    capacity_slot_absence_closure: bool = Field(default=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -9471,6 +9671,8 @@ class ScheduleSession(InstantInterval):
     closed: bool = False
     series_state_frozen: bool = False
     usual_assignee_unavailability: list[dict[str, Any]] = Field(default_factory=list)
+    # Only on a session with closed capacity slots: its state and places, never the written reason.
+    capacity_absence: dict[str, Any] | None = None
     double_booking_conflicts: list[SeriesOverlapConflict] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport] = Field(default_factory=list)
     own_approved_leave_ids: list[ID] = Field(default_factory=list)
@@ -13057,6 +13259,7 @@ CATALOGUE_SCHEMAS = {
     "programme_calendar_entries": ProgrammeCalendarInput,
     "cohorts": CohortInput, "rotations": RotationInput, "recurring_series": SeriesInput,
     "rotation_templates": RotationTemplateInput,
+    "rotation_type_service_grants": RotationTypeServiceGrantInput,
 }
 
 
@@ -14165,6 +14368,8 @@ BULK_REVERSE_KINDS = {
     'catalogue.create': 'catalogue.undo_create', 'catalogue.undo_create': 'catalogue.create',
     'catalogue.update': 'catalogue.update',
     'catalogue.bulk_update': 'catalogue.update', 'tag.members': 'tag.members',
+    'closure.create': 'closure.remove', 'closure.update': 'closure.update', 'closure.remove': 'closure.create',
+    'planning_group.update': 'planning_group.rollback', 'planning_group.rollback': 'planning_group.update',
     'membership.create': 'membership.undo_create', 'membership.bulk_create': 'result',
     'membership.end': 'membership.update_dates', 'membership.update_dates': 'membership.update_dates',
     'membership.undo_create': 'membership.create',
@@ -14367,6 +14572,7 @@ _BULK_CATALOGUE_LABELS = {
     'programme_calendar_entries': 'Academic calendar entries', 'recurring_series': 'Recurring sessions',
     'department_content': 'Department information', 'event_types': 'Event types', 'events': 'Events',
     'rotation_templates': 'Rotation templates',
+    'rotation_type_service_grants': 'Rotation service grants',
 }
 BULK_COLLECTIONS = {key: _bulk_collection(_BULK_CATALOGUE_LABELS[key], cls, catalogue=key,
     actions={'edit': 'catalogue.update', **({'tag': 'tag.members'} if key in TAG_KINDS else {}),
@@ -14392,8 +14598,10 @@ BULK_COLLECTIONS['services']['children'] = ('eligibilities', 'sessions', 'recurr
 BULK_COLLECTIONS['programmes']['children'] = ('programme_memberships', 'cohorts', 'programme_calendar_entries', 'mentorships')
 BULK_COLLECTIONS['cohorts']['children'] = ('rotations',)
 BULK_COLLECTIONS['programme_calendar_entries']['children'] = ('scheduling_facts',)
-BULK_COLLECTIONS['tags']['children'] = ('people', 'services', 'locations', 'assignment_types', 'programmes', 'policy_lines')
-for _key in ('people', 'services', 'locations', 'assignment_types', 'programmes'):
+BULK_COLLECTIONS['tags']['children'] = ('people', 'services', 'locations', 'assignment_types', 'programmes',
+    'policies', 'events', 'department_content', 'policy_lines')
+BULK_COLLECTIONS['locations']['children'] = (*BULK_COLLECTIONS['locations']['children'], 'closures')
+for _key in ('people', 'services', 'locations', 'assignment_types', 'programmes', 'events', 'department_content'):
     BULK_COLLECTIONS[_key]['parent_of']['tags'] = 'tag_id'
 for key, parents in {
     'programme_memberships': {'people': 'person_id', 'programmes': 'programme_id'},
@@ -14425,36 +14633,46 @@ BULK_COLLECTIONS.update({
     'requests': _bulk_collection('Requests', actions={'decide': 'request.decide'}, parent_of={'people': 'person_id'},
         related_columns=_PERSON_BULK_COLUMNS),
     'availability_patterns': _bulk_collection('Weekly availability', AvailabilityPatternInput,
-        actions={'propose': 'availability_pattern.propose', 'decide': 'availability_pattern.decide', 'end': 'availability_pattern.end'},
+        actions={'propose': 'availability_pattern.propose', 'decide': 'availability_pattern.decide', 'end': 'availability_pattern.end',
+                 'restore': 'availability_pattern.restore'},
         parent_of={'people': 'person_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'wishes': _bulk_collection('Preferences', StaffWishInput, actions={'update': 'wish.update', 'withdraw': 'wish.withdraw'},
         parent_of={'people': 'person_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'scheduling_facts': _bulk_collection('Scheduling facts', SchedulingFactInput, governed=True,
-        actions={f'{family}_{action}': f'{prefix}.{action}'
+        actions={**{f'{family}_{action}': f'{prefix}.{action}'
                  for family, prefix in (('workload', 'person.workload'), ('overtime', 'person.overtime'), ('protection', 'calendar.protection'))
-                 for action in ('propose', 'activate', 'retire')},
+                 for action in ('propose', 'activate', 'retire', 'decline')},
+                 'workload_restore': 'person.workload.restore_proposal',
+                 'overtime_restore': 'person.overtime.restore_proposal',
+                 'protection_restore': 'calendar.protection.restore_proposal'},
         parent_of={'people': 'person_id', 'programme_calendar_entries': 'calendar_entry_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'policies': _bulk_collection('Rules', RuleProposalInput, governed=True,
         actions={'propose': 'rule.propose', 'activate': 'policy.activate', 'decline': 'policy.decline',
-                 'retire': 'policy.retire'}, children=('policy_lines',)),
+                 'retire': 'policy.retire', 'restore': 'policy.restore', 'tag': 'tag.members'}, children=('policy_lines',)),
     'policy_lines': _bulk_collection('Rule lines', RuleLine, governed=True, actions={'propose': 'rule.propose'},
         parent_of={'people': 'person_id', 'services': 'service_id', 'policies': 'policy_id', 'tags': 'tag_id'},
         related_columns={**_PERSON_BULK_COLUMNS, **_SERVICE_BULK_COLUMNS}),
     'exceptions': _bulk_collection('Person exceptions', ExceptionInput, governed=True,
-        actions={'propose': 'exception.create', 'approve': 'exception.approve', 'end': 'exception.end'},
+        actions={'propose': 'exception.create', 'approve': 'exception.approve', 'end': 'exception.end', 'undo': 'exception.undo'},
         parent_of={'people': 'person_id', 'policies': 'policy_id'}, related_columns=_PERSON_BULK_COLUMNS),
     'sessions': _bulk_collection('Planner sessions', ShiftInput,
         actions={'update': 'shift.update', 'action': 'shift.action', 'copy': 'shift.copy'},
         parent_of={'services': 'service_id', 'people': 'person_id'}, related_columns={**_PERSON_BULK_COLUMNS, **_SERVICE_BULK_COLUMNS}),
-    'roles': _bulk_collection('Account roles', RoleInput, actions={'grant': 'role.grant', 'revoke': 'role.revoke'},
+    'roles': _bulk_collection('Account roles', RoleInput, actions={'grant': 'role.grant', 'revoke': 'role.revoke', 'restore': 'role.restore'},
         parent_of={'identities': 'identity_id'}),
     'identities': _bulk_collection('Accounts', actions={'disable': 'identity.disable', 'enable': 'identity.enable'},
         parent_of={'people': 'person_id'}, children=('roles',)),
     'issues': _bulk_collection('Issues', actions={'resolve': 'issues.resolve'}),
+    'closures': _bulk_collection('Location closures', ClosureInput,
+        actions={'edit': 'closure.update', 'remove': 'closure.remove'}, parent_of={'locations': 'location_id'}),
+    'planning_groups': _bulk_collection('Planning groups', PlanningGroupInput,
+        actions={'edit': 'planning_group.update', 'rollback': 'planning_group.rollback'}),
     **{key: _bulk_collection(label) for key, label in (
         ('swaps', 'Swaps'), ('feedback', 'Feedback'), ('inbox', 'Inbox'), ('outbox', 'Outbox'),
         ('imports', 'Imports'), ('history', 'History'))},
 })
+for _key in ('policies',):
+    BULK_COLLECTIONS[_key]['parent_of']['tags'] = 'tag_id'
 # Workflow states remain workflow states even when their records also have dates.
 for _key, _field, _label in (('grants', 'capability_id', 'Skill'), ('memberships', 'category_id', 'Rank')):
     BULK_COLLECTIONS[_key]['columns'][_field] = {'label': _label, 'read_only': True}
@@ -14464,7 +14682,7 @@ _BULK_WORKFLOW_STATUSES = {
     'policy_lines': (('proposed', 'active', 'retired'), ('active', 'proposed')),
     'scheduling_facts': (('proposed', 'active', 'retired', 'declined'), ('active', 'proposed')),
     'exceptions': (('proposed', 'approved', 'ended', 'withdrawn'), ('approved', 'proposed')),
-    'requests': (('submitted', 'approved', 'rejected', 'withdrawn'), ('submitted', 'approved')),
+    'requests': (('submitted', 'approved', 'rejected', 'withdrawn', 'unresolved', 'retired'), ('submitted', 'approved', 'unresolved')),
     'availability_patterns': (('proposed', 'active', 'declined', 'ended'), ('active', 'proposed')),
     'wishes': (('open', 'withdrawn'), ('open',)),
     'swaps': (('offered', 'counteroffered', 'accepted', 'reviewing', 'published', 'withdrawn', 'rejected'),
@@ -14487,7 +14705,7 @@ _BULK_ACTION_LABELS = {'edit': 'Change details', 'tag': 'Change tags', 'rank': '
     'record_leave': 'Record leave', 'record': 'Record leave', 'rule_number': 'Set a rule number',
     'anonymise': 'Remove personal details', 'update_dates': 'Change dates', 'extend': 'Extend permission',
     'end': 'End', 'revoke': 'Revoke skill', 'update': 'Change details', 'retract': 'Retract', 'remove': 'Remove',
-    'decide': 'Review', 'propose': 'Propose a change', 'withdraw': 'Withdraw', 'activate': 'Approve',
+    'decide': 'Review', 'propose': 'Propose a change', 'withdraw': 'Withdraw', 'restore': 'Restore', 'rollback': 'Roll back', 'activate': 'Approve',
     'retire': 'Retire', 'decline': 'Decline', 'approve': 'Approve', 'action': 'Change sessions',
     'copy': 'Copy sessions', 'disable': 'Disable account', 'enable': 'Enable account', 'resolve': 'Resolve issues'}
 _BULK_ACTION_SCHEMAS = {
@@ -14501,6 +14719,8 @@ _BULK_ACTION_SCHEMAS = {
     'availability_pattern.decide': PatternDecision, 'wish.update': StaffWishInput,
     'exception.create': ExceptionInput, 'shift.update': ShiftEdit, 'shift.action': ShiftAction,
     'shift.copy': ShiftCopy, 'role.grant': RoleInput, 'issues.resolve': IssueBatch,
+    'closure.update': ClosureInput, 'planning_group.update': PlanningGroupInput,
+    'planning_group.rollback': PlanningRollback,
     **{f'{prefix}.{action}': (SchedulingFactInput if action == 'propose' else FactDecisionInput)
        for prefix in ('person.workload', 'person.overtime', 'calendar.protection')
        for action in ('propose', 'activate')},
@@ -14536,6 +14756,7 @@ def _bulk_action_fields(key, name, action):
         exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys'})
     if kind == 'availability.record':
         exclude.add('leave_type')  # legacy free text; new forms choose the existing leave-type reference
+        exclude.update(ProvenanceProjection.model_fields)  # where a record came from is the writer's to state, not a form choice
     if kind == 'request.decide':
         exclude.add('balance_confirmation')
     return _bulk_fields(cls, inputs=True, exclude=exclude)
@@ -15138,6 +15359,9 @@ RULE_KINDS = (
     ('shift_succession', 'Shift order', 'Prefer forward rotation, avoid quick changes, rest after a run of evenings.', 'No morning within 2 days of an evening'),
     ('together_apart', 'Together or apart', 'Prefer named people on the same days, or on different days.', 'Keep two new residents apart'),
     ('duty_alternation', 'Duty alternation', 'Prefer people to take turns at matching duties, by whole day or by session.', 'Two consultants alternate clinic days'),
+    ('weekday_rotation', 'Weekday rotation', 'Prefer a different weekday for matching duties in consecutive weeks.', 'Not the same evening two weeks running'),
+    ('slot_fairness', 'Slot fairness', 'Prefer to share one recurring half-day or time slot evenly.', 'Take turns at the short afternoon session'),
+    ('day_pairing_limit', 'Same-day pairs', 'Limit how often one person works two chosen duties on the same day.', 'At most 1 whole-day pair in 2 weeks'),
 )
 RULE_HELP = {
     'handover_overlap': 'One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.',
@@ -15168,6 +15392,9 @@ RULE_HELP = {
     'shift_succession': 'A preference about which duty follows which: forward rotation, a gap after some duties, or rest after a run of evenings or nights.',
     'together_apart': 'A preference that named people work on the same days, or on different days. Only planners see it.',
     'duty_alternation': 'A preference that matching people take turns, by whole day or by session, within the tolerance you set. Auto-schedule follows it when it can; it never blocks a rota.',
+    'weekday_rotation': 'A preference that a person’s matching duties do not fall on the same weekday two weeks in a row.',
+    'slot_fairness': 'A preference that the people of a line take its slot in turn: not two weeks in a row, and about equally often.',
+    'day_pairing_limit': 'Counts the days on which a person works both chosen duties, over every run of the chosen number of weeks.',
 }
 RULE_NUMBER_FIELD = {
     kind: (PER_PERSON_FIELD[kind], label) for kind, label in {
@@ -15176,7 +15403,7 @@ RULE_NUMBER_FIELD = {
         'max_consecutive_duty_days': 'Days in a row', 'rest_after_duty_run': 'Rest hours',
         'allocation_preference': 'Priority', 'min_rest': 'Rest hours', 'minimum_cover': 'Minimum people',
         'maximum_participants': 'Maximum people', 'supervision_limit': 'Trainees', 'spread_evenly': 'Maximum gap',
-        'supervision_continuity': 'Minimum pairings',
+        'supervision_continuity': 'Minimum pairings', 'day_pairing_limit': 'Same-day pairs',
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
@@ -15184,13 +15411,14 @@ RULE_TOPICS = (
                                            'supervision_limit', 'spread_evenly', 'supervision_continuity', 'absence_closure', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
-                                    'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
+                                    'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer',
+                                    'day_pairing_limit'),
      'icon': 'clock', 'hint': 'Ceilings that keep workload safe.', 'hue': 'indigo'},
     {'name': 'Targets & commitments', 'kinds': ('block_quota', 'balance_goal'),
      'icon': 'chart', 'hint': 'What people should reach over a period.', 'hue': 'amber'},
     {'name': 'Restrictions & protected time', 'kinds': ('restriction',),
      'icon': 'lock', 'hint': 'Times people are kept off duty.', 'hue': 'sky'},
-    {'name': 'Preferences & fairness', 'kinds': ('allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation'),
+    {'name': 'Preferences & fairness', 'kinds': ('allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'weekday_rotation', 'slot_fairness'),
      'icon': 'layers', 'hint': 'Advice for auto-schedule; never blocks a rota.', 'hue': 'violet'},
 )
 # An issue popover (the shared issue marker, D78) lists at most this many issues, then "Show all M in Fix list".
@@ -15753,7 +15981,7 @@ class RequestScheduleImpact(ReadProjection):
     duties: list[RequestImpactDuty]
 
 
-RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired']
+RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired', 'unresolved']
 REQUEST_LIST_STAGES = get_args(RequestListStage)
 
 
@@ -15772,7 +16000,7 @@ class RequestWithImpact(RequestListItem):
     schedule_impact: RequestScheduleImpact | None = None
 
 
-class PersonRequestItem(RequestWithImpact):
+class PersonRequestItem(RequestWithImpact, ProvenanceProjection):
     source: Literal['request']
     type: Literal['leave', 'other']
     status: str
@@ -15803,8 +16031,9 @@ class PersonRequestItem(RequestWithImpact):
     note: str | None = None
 
 
-class RecordedAvailabilityItem(RequestWithImpact):
+class RecordedAvailabilityItem(RequestWithImpact, ProvenanceProjection):
     source: Literal['availability']
+    status: AvailabilityProvenanceStatus = 'approved'
     type: Literal['leave', 'weekly']
     kind: str
     start: str

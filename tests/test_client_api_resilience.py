@@ -24,3 +24,28 @@ def test_api_error_exposes_explicit_ux_mapping(client_modules):
     done = subprocess.run(['node', '--input-type=module', '-e', script], check=False, capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == ['billing', 'permission', 'authentication', 'maintenance', 'network', 'billing', 'permission']
+
+
+def test_quiet_reads_do_not_emit_global_api_status_events(client_modules):
+    url = json.dumps((client_modules / 'api.js').as_uri())
+    script = f"""
+const events = [];
+globalThis.window = Object.assign(new EventTarget(), {{setTimeout, clearTimeout}});
+globalThis.document = {{cookie: ''}};
+globalThis.location = {{hash: '#schedule'}};
+window.addEventListener('api-status', e => events.push(e.detail));
+const m = await import({url});
+globalThis.fetch = async (path) => {{
+  if (path.includes('net-fail')) throw new TypeError('network down');
+  return new Response(JSON.stringify({{error: {{code: 'FORBIDDEN', message: 'Denied'}}}}), {{status: 403, headers: {{'Content-Type': 'application/json'}}}});
+}};
+await m.get('/api/people/p1/card?partial=true&net-fail=1', {{quiet: true}}).catch(() => {{}});
+await m.get('/api/people/p1/card?partial=true&http-fail=1', {{quiet: true}}).catch(() => {{}});
+const afterQuiet = events.length;
+await m.get('/api/people/p2/card?partial=true&net-fail=1').catch(() => {{}});
+await m.get('/api/people/p2/card?partial=true&http-fail=1').catch(() => {{}});
+console.log(JSON.stringify({{afterQuiet, emitted: events.map(e => [e.status, e.ux])}}));
+"""
+    done = subprocess.run(['node', '--input-type=module', '-e', script], check=False, capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {'afterQuiet': 0, 'emitted': [[0, 'network'], [403, 'permission']]}

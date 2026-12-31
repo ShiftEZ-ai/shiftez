@@ -3,10 +3,13 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, DutySeriesDefinition, ParticipantInput, SeriesDefinition
+from packages.domain.capacity_absence import has_capacity_evidence, project_recorded_closures
 from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_clock, local_stamp, local_midnight,
                                   merge_intervals, overlaps, timezone_of, week_start_of)
 
 SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailability')
+# Present only on sessions with capacity-slot evidence, so every other session keeps its issued and stored bytes.
+CAPACITY_STATE_FIELD = 'capacity_absence'
 
 
 def series_edit_defaults(definition):
@@ -124,17 +127,45 @@ def usual_assignee_unavailability(data, shift):
 def series_state(data, shift):
     definition = series_definition(shift)
     usual = usual_assignee_ids(shift)
-    if not usual or not (definition.get('usual_assignees_fixed') or definition.get('close_when_all_usual_unavailable')):
-        return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': []}
-    absent = usual_assignee_unavailability(data, shift)
+    usual_enabled = bool(usual and (definition.get('usual_assignees_fixed')
+                                    or definition.get('close_when_all_usual_unavailable')))
+    absent = usual_assignee_unavailability(data, shift) if usual_enabled else []
     # shortcut: `close_when_all_usual_unavailable` remains in versioned definitions for
     # compatibility, but an absence never removes a required place. Closing is an
     # explicit coordinator action (`shift.action`/`publication.change`), so this
     # derived state is informational only and must stay open.
-    return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': absent}
+    state = {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': absent}
+    if has_capacity_evidence(shift):
+        # An earlier derived `closed` is never evidence; only recorded closures and absences are.
+        # Someone away for part of the duty still works the rest of it, so their place stays open.
+        projection = project_recorded_closures({**shift, 'closed': False},
+                                               {row['person_id'] for row in absent if row['fully_unavailable']})
+        if projection['closed_session']:
+            state.update(closed=True, closure_reason='all_capacity_slots_unavailable')
+        state[CAPACITY_STATE_FIELD] = projection
+    return state
 
 
-def _overlap_lookup(rows):
+def with_state(shift, state):
+    """The session with its derived state, dropping a capacity projection its evidence no longer supports."""
+    stale = CAPACITY_STATE_FIELD in shift and CAPACITY_STATE_FIELD not in state
+    if not stale and all(shift.get(field) == value for field, value in state.items()):
+        return shift
+    row = {**shift, **state}
+    if stale:
+        del row[CAPACITY_STATE_FIELD]
+    return row
+
+
+def issued_state(row):
+    """The derived state a publication keeps for one session."""
+    state = {key: row.get(key) for key in SERIES_STATE_FIELDS}
+    if (projection := row.get(CAPACITY_STATE_FIELD)) is not None:
+        state[CAPACITY_STATE_FIELD] = projection
+    return state
+
+
+def overlap_lookup(rows):
     rows = sorted(rows, key=lambda row: row[0])
     starts, latest_ends = [], []
     for lo, hi, _ in rows:
@@ -143,6 +174,24 @@ def _overlap_lookup(rows):
 
     def lookup(a, b):
         return [row for row in rows[bisect_right(latest_ends, a):bisect_left(starts, b)] if a < row[1]]
+
+    return lookup
+
+
+def assigned_overlaps(shifts):
+    """Index participant intervals on demand, keeping the draft's order for explanations."""
+    by_person = defaultdict(list)
+    for shift in shifts:
+        for participant in shift.get('participants', ()):
+            by_person[participant['person_id']].append((shift, participant))
+    indexes = {}
+
+    def lookup(pid, shift):
+        duties = by_person.get(pid, ())
+        if pid not in indexes:
+            indexes[pid] = overlap_lookup((aware(p['start']), aware(p['end']), i) for i, (_, p) in enumerate(duties))
+        rows = indexes[pid](aware(shift['start']), aware(shift['end']))
+        return (duties[i] for i in sorted(i for _, _, i in rows) if duties[i][0]['id'] != shift['id'])
 
     return lookup
 
@@ -157,7 +206,7 @@ def _proposal_absences(data, people, start, end):
             lo, hi = (aware(detail['interval'][key]) for key in ('start', 'end'))
             for pid in named_people(detail['line']):
                 events[pid].add((lo, hi, ('TRAINING', 'event', fact.get('event_occurrence_id'))))
-    return {pid: _overlap_lookup((a, b or end, reason)
+    return {pid: overlap_lookup((a, b or end, reason)
             for a, b, reason in [*_recorded_absence_records(data, pid), *events[pid]]
             if a < end and start < (b or end)) for pid in people}
 
@@ -395,7 +444,7 @@ def _cover_index(data, policies, start, end):
         hi = local_midnight(date.fromisoformat(policy['ends_on']), zone) if policy.get('ends_on') else end
         for key in keys:
             groups[department, key].append((lo, hi, (policy, scope)))
-    groups = {key: _overlap_lookup(rows) for key, rows in groups.items()}
+    groups = {key: overlap_lookup(rows) for key, rows in groups.items()}
     live_locations = (data.get('_current_safety_scope_inputs') or {}).get('locations')
 
     def rules_for(shift, a, b):
@@ -525,7 +574,7 @@ def closure_proposal(data, start, end):
     cover = [p for p in context['policies'] if p['definition']['rule']['kind'] == 'minimum_cover'
              and p['definition']['severity'] == 'mandatory']
     rules = _cover_index(context, cover, start, finish)
-    lookup = _overlap_lookup((aware(row['start']), aware(row['end']), row) for row in context['shifts'] if not inactive(row))
+    lookup = overlap_lookup((aware(row['start']), aware(row['end']), row) for row in context['shifts'] if not inactive(row))
     inputs, bounds = coverage_boundary_inputs(context), {}
     presence = TrialPresence({row['id']: row for row in context['shifts']})
 
@@ -613,6 +662,7 @@ def with_series_state(data, *, cache=False):
         definition = series_definition(shift)
         return not shift.get('series_state_frozen') and (definition.get('usual_assignees_fixed')
                 or definition.get('close_when_all_usual_unavailable')
+                or has_capacity_evidence(shift) or CAPACITY_STATE_FIELD in shift
                 or shift.get('usual_assignee_unavailability') or shift.get('closure_reason') == 'usual_assignees_unavailable')
     previous = data.get('_series_state_cache')
     reuse = cache or previous is not None
@@ -635,13 +685,16 @@ def with_series_state(data, *, cache=False):
             continue
         definition = series_definition(shift)
         key = (shift['start'], shift['end'], shift.get('cancelled', False), tuple(definition.get('default_person_ids', ())),
-               bool(definition.get('usual_assignees_fixed')), bool(definition.get('close_when_all_usual_unavailable')))
+               bool(definition.get('usual_assignees_fixed')), bool(definition.get('close_when_all_usual_unavailable')),
+               # What the capacity projection reads of this one session, its people included.
+               repr([shift.get(name) for name in ('capacity_slots', 'capacity_slot_closures', 'required_capacity')]
+                    + [row['person_id'] for row in shift['participants']]) if has_capacity_evidence(shift) else None)
         state = states.get(key)
         if state is None:
             if key not in additions:
                 additions[key] = series_state(context, shift)
             state = additions[key]
-        shifts.append({**shift, **state} if any(shift.get(field) != state[field] for field in SERIES_STATE_FIELDS) else shift)
+        shifts.append(with_state(shift, state))
     result = {**data, 'shifts': shifts}
     if not reuse:
         return result
@@ -708,13 +761,16 @@ def occurrence_participants(definition, occurrence, snapshot, bookings):
     usual, skipped = series_participants(definition, occurrence), []
     busy = set()
     if usual:
-        from .overlap import evaluate_overlaps
-        candidate = {'id': 'pending-series-occurrence', **occurrence}
-        commitments = {p.person_id: [(candidate, None, a, b),
-            *(({'id': sid}, None, lo, hi) for sid, lo, hi in bookings.get(p.person_id, []))]
-            for p in usual}
-        busy = {row['person_id'] for row in evaluate_overlaps(snapshot, focus_ids={candidate['id']},
-                include_unavailability=False, commitments=commitments)}
+        # ``bookings`` already contains every active assignment in the snapshot and
+        # the occurrences materialised earlier in this batch.  Rebuilding the full
+        # overlap sweep for each occurrence made expansion quadratic in the number
+        # of sessions.  A candidate only needs to know whether its usual person has
+        # one intersecting booking, so use the indexed per-person intervals directly.
+        busy = {
+            participant.person_id
+            for participant in usual
+            if any(lo < b and a < hi for _, lo, hi in bookings.get(participant.person_id, ()))
+        }
     for participant in usual:
         pid = participant.person_id
         if rotation_blocks(snapshot, pid, a, b):
@@ -739,18 +795,23 @@ class SeriesResourceUnknown(ValueError):
 
 
 def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
-    """Filter resolved dates before materialisation. Partial openings remain for validation."""
+    """Filter resolved dates before materialisation and apply explicit opening overrides."""
     from .date_sets import prepare_date_sets
-    from .resources import date_set_closes, resource_intervals
+    from .resources import date_set_closes, explicit_override_intervals, resource_intervals
     from .time import configured_duration_matches, within_duty_duration_limit
     from .validation import ancestor_ids, maximum_duration_minutes
 
     owners = [snapshot['services'][sid] for sid in definition.service_ids]
     owners += [snapshot['locations'][lid] for lid in ancestor_ids(snapshot, location_id)]
+    department_calendar_id = (snapshot.get('department') or {}).get('operating_calendar_id')
+    if department_calendar_id:
+        owners.append({'calendar_id': department_calendar_id})
     calendar_ids = {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
     opening_calendars = snapshot.get('operating_calendars', {})
     calendars = [opening_calendars[cid] for cid in calendar_ids
-                 if cid in opening_calendars and opening_calendars[cid]['definition'].get('date_set_rules')]
+                 if cid in opening_calendars and (
+                     opening_calendars[cid]['definition'].get('date_set_rules')
+                     or opening_calendars[cid]['definition'].get('overrides'))]
     type_definition = snapshot['types'][assignment_type_id]['definition']
 
     def closed(occurrence):
@@ -771,6 +832,15 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     usable = []
     for occurrence in occurrences:
         if closed(occurrence):
+            continue
+        for calendar in calendars:
+            intervals = explicit_override_intervals(calendar, occurrence['start'], occurrence['end'])
+            if intervals is None:
+                continue
+            if not any(a <= occurrence['start'] and occurrence['end'] <= b for a, b in intervals):
+                occurrence = None
+                break
+        if occurrence is None:
             continue
         a, b = occurrence['start'], occurrence['end']
         day = occurrence['occurrence_on']

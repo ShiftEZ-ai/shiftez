@@ -135,6 +135,14 @@ def period_sources(department_id, first, last, whole=None):
         'memberships': (m.Membership, (m.Membership.department_id == department_id) & wanted(m.Membership)),
         'eligibilities': (m.Eligibility, (m.Eligibility.department_id == department_id) & wanted(m.Eligibility)),
         'grants': (m.CapabilityGrant, (m.CapabilityGrant.department_id == department_id) & wanted(m.CapabilityGrant)),
+        # Rotation-scoped service authorisations are department configuration,
+        # rather than dated person rows.  They are still required by
+        # ``qualified`` when a catalogue line names a service, so period reads
+        # must carry the complete family into the evaluator.
+        'rotation_type_service_grants': (
+            m.RotationTypeServiceGrant,
+            m.RotationTypeServiceGrant.department_id == department_id,
+        ),
         'rotations': (m.Rotation, rotation_where),
         'programme_memberships': (m.ProgrammeMembership, (m.ProgrammeMembership.department_id == department_id) & wanted(m.ProgrammeMembership)),
         '_rotation_attachments': (m.RotationAttachment, m.RotationAttachment.rotation_id.in_(rotation_ids)),
@@ -167,7 +175,9 @@ def period_records(db, department_id, first, last, whole=None):
     """The dated records that touch these days. `whole`: the person whose records are all read, whatever their dates."""
     acquired = records_many(db, period_sources(department_id, first, last, whole))
     attach_rotation_mentors(acquired['rotations'], acquired['_rotation_attachments'], acquired['_rotation_mentorships'])
-    return {name: acquired[name] for name in ('memberships', 'eligibilities', 'grants', 'rotations', 'programme_memberships')}
+    return {name: acquired[name] for name in (
+        'memberships', 'eligibilities', 'grants', 'rotation_type_service_grants',
+        'rotations', 'programme_memberships')}
 
 
 def imported_aliases(db, actor, person_ids=None):

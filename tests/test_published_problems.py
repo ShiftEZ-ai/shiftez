@@ -72,6 +72,12 @@ ROWS = {
                       'SCOPED_COVERAGE_GAP', [[(0, 1)]], [[]]),
     'maximum_participants': ({'kind': 'maximum_participants', 'maximum': 1}, FOUR_DAYS[:1], [(0, 0), (0, 1)],
                              'SCOPED_PARTICIPANT_LIMIT', [[(0, 0), (0, 1), (1, 2)]], [[(0, 0), (0, 1), (0, 2)], [(0, 0), (0, 2)]]),
+    'day_pairing_limit': ({'kind': 'day_pairing_limit', 'maximum': 0, 'window_weeks': 2,
+                           'first_where': {'conditions': [{'field': 'assignment_type_ids', 'values': [uid(DAY)]}]},
+                           'second_where': {'conditions': [{'field': 'assignment_type_ids', 'values': [uid(NIGHT)]}]}},
+                           [[0, DAY], [0, NIGHT], [7, DAY], [7, NIGHT]], [(0, 0), (1, 0)],
+                           'DAY_PAIRING_LIMIT', [[(0, 0), (1, 0), (2, 1)], [(0, 0), (1, 0), (3, 1)]],
+                           [[(2, 0), (3, 0)], [(0, 1), (1, 1)]]),
 }
 # Problems that hang on a person or a session, without a rule somebody wrote.
 FACTS = {
@@ -110,7 +116,8 @@ def test_only_what_the_change_causes_or_makes_worse_is_new(kind):
 # These never make a mandatory finding of their own, or only with a definition the rows above cannot hold.
 ELSEWHERE = {'balance_goal', 'block_quota', 'supervision_limit', 'team_lead_requirement', 'handover_overlap', 'travel_buffer'}
 ADVISORY = {'spread_evenly', 'supervision_continuity', 'absence_closure', 'allocation_preference', 'allocation_overtime', 'run_length',
-            'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'staffing_combinations'}
+            'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation', 'staffing_combinations',
+            'weekday_rotation', 'slot_fairness'}
 
 
 def test_every_kind_of_rule_has_its_place_in_the_table():

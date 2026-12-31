@@ -961,6 +961,28 @@ html:has(>body>dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .bp-preview{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2-5);border-radius:var(--r-sm);background:var(--subtle);border:1px solid var(--line)}
 .bp-preview-meta{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;font-size:var(--text-xs)}
 .bp-issues{margin:0;padding-left:var(--space-4);font-size:var(--text-xs);color:var(--err-text)}
+/* Organisation governance & compliance floors */
+.org-governance{max-width:920px;margin-top:var(--space-5);min-width:0}
+.gov-kpis{margin:var(--space-3) 0}.gov-row{overflow-wrap:anywhere;min-width:0}
+.gov-definition{overflow:auto;max-height:320px;white-space:pre-wrap;margin:0}
+.org-floors-mount:empty{display:none}
+.org-floors-group{margin:0 0 var(--space-3);border:1px solid var(--line-2);border-radius:var(--radius-lg);background:var(--subtle);color:var(--ink)}
+.org-floors-summary-head{display:flex;align-items:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-3)}
+.org-floors-summary-head:focus-visible{outline-offset:-2px}
+.org-floors-lock{display:grid;place-items:center;color:var(--accent-text);flex:none}
+.org-floors-title{font-weight:650;letter-spacing:-.01em}
+.org-floor-count,.org-floor-badge,.org-floor-date{font-size:var(--text-xs)}.org-floor-count{font-variant-numeric:tabular-nums}.org-floor-date{justify-self:start}
+.org-floors-summary-head>.icon-button{margin-inline-start:var(--space-0-5)}
+.org-floors-content{padding:0 var(--space-3) var(--space-3)}
+.org-floors-manage{display:flex;justify-content:flex-end;min-height:28px;margin-block:calc(-1 * var(--space-1)) var(--space-1)}
+.org-floors-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:var(--space-2);margin:0;padding:0;list-style:none}
+.org-floor-row{display:grid;gap:var(--space-1);padding:var(--space-2-5);border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surface)}
+.org-floor-row-head{display:flex;align-items:flex-start;gap:var(--space-2);justify-content:space-between;min-width:0}
+.org-floor-row-head strong{min-width:0;overflow-wrap:anywhere;font-size:var(--text-sm)}
+.org-floor-row-badges,.wr-layer-badges{display:flex;flex-wrap:wrap;gap:var(--space-1)}.org-floor-row-badges{justify-content:flex-end;flex:none}.wr-layer-badges{align-items:center}
+.org-floor-summary{margin:0;color:var(--ink-2);line-height:1.45}
+.wr-trace-head .org-floor-layer,.wr-applies-layer,.wr-layer-badges{margin-inline-start:auto}
+@media(max-width:600px){.org-floors-summary-head,.org-floors-content{padding-inline:var(--space-2)}.org-floor-row-head{display:grid;gap:var(--space-1)}.org-floor-row-badges{justify-content:flex-start}}
 }
 
 @layer screens {
@@ -6691,7 +6713,7 @@ button.tl-ag-item{cursor:pointer}
 /* The export's own table (export_render.ts): the same in the preview, print, PNG and the HTML file. Words wrap or widen
    their column and are never cut; a bar covers its hours in a week, and its days in a longer range. */
 .xl-mast{display:flex;flex-direction:row;flex-wrap:wrap;align-items:flex-end;gap:var(--space-1) var(--space-6);padding-bottom:var(--space-2);margin-bottom:var(--space-3);border-bottom:2px solid var(--ink)}
-.xl-mast-main{display:flex;flex-direction:column;flex:1 1 auto;min-width:0}
+.xl-mast-main{display:flex;flex-direction:column;flex:1 1 45%;min-width:0}
 .xl-mast .export-title{margin:0;font-size:var(--text-4xl);line-height:1.15;font-weight:700;letter-spacing:-.02em}
 .xl-mast-when{font-size:var(--text-lg);line-height:1.35;font-weight:500;color:var(--ink-2)}
 .xl-mast-side{display:flex;flex-direction:column;align-items:flex-end;max-width:50%;font-size:var(--text-xs);line-height:1.45;color:var(--ink-2);text-align:right}
@@ -7091,6 +7113,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-stale{display:flex;align-items:center;gap:var(--space-2)}
 .bulk-progress{display:grid;gap:var(--space-1-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .bulk-progress-bar{height:4px;border-radius:var(--radius-2xs);background:linear-gradient(90deg,var(--accent-soft) 0 30%,var(--accent) 30% 60%,var(--accent-soft) 60%) 0 0/200% 100%;animation:bulk-progress 1.2s linear infinite}
+.bulk-determinate progress{display:block;width:100%;height:8px;accent-color:var(--accent)}
 @keyframes bulk-progress{to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.bulk-progress-bar{animation:none;background:var(--accent)}}
 .ba{font-family:var(--mono);font-size:var(--text-xs)}

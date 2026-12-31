@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, pick_view, reconnect, sign_in  # noqa: F401
 from .test_browser_fe_c4 import DESKTOP, my_duties
 from .test_browser_new_schedule_layouts import show_new
+from .test_browser_overflow import ALLOW, GUARD_SETTLED, Guard, wait_for_checks
 from .test_browser_published_refresh import FAILURES, settle
 
 pytestmark = pytest.mark.browser
@@ -112,3 +113,49 @@ def test_no_day_of_the_year_is_green_once_a_rule_changed_since_the_check(browser
         expect(fine).to_have_count(0)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('direction', ['ltr', 'rtl'])
+@pytest.mark.parametrize('width', [1024, 1440])
+def test_day_and_coverage_focus_rings_are_never_cut_in_ltr_or_rtl(browser, live_server, h, direction, width):
+    """#5007: Day (.wl-hours / .wl-week>.wl-dh / .wl-hours-scroll) and Coverage (.wl-cover .wl-dh) keep every focus ring
+    inside its clipping box at 1024 and 1440 px in both LTR and RTL."""
+    w = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900}, todays_look=False)
+    try:
+        for view in ('day', 'coverage'):
+            show_new(page, f"schedule/{view}/2026-10-04?edit={w['id']}")
+            wait_for_checks(page)
+            page.evaluate('dir => { document.documentElement.dir = dir; }', direction)
+            page.mouse.move(160, 1)
+            page.keyboard.press('Shift')
+            found = page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': True})
+            cut = [f for f in found if f['kind'] == 'focus-ring']
+            assert not cut, (view, direction, width, cut)
+    finally:
+        context.close()
+
+
+def test_narrowing_any_new_schedule_view_to_phone_switches_to_earlier_schedule_without_cut_rings(browser, live_server, h):
+    """#5007: phones stay on the earlier Schedule; narrowing any desktop new Schedule view (including People, Coverage,
+    List and Year, not only Week/Month/Day) past 720 px redraws to the earlier Schedule instead of stranding .wb-bar at
+    320/390 px with clipped toolbar focus rings, and widening returns to the new Schedule."""
+    w = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, todays_look=False)
+    guard = Guard(page, 'coordinator')
+    try:
+        for view in ('day', 'people', 'coverage', 'list', 'year'):
+            show_new(page, f"schedule/{view}/2026-10-04?edit={w['id']}")
+            wait_for_checks(page)
+            expect(page.locator('#schedule-view.wb-schedule')).to_have_count(1)
+            page.set_viewport_size({'width': 320, 'height': 900})
+            page.evaluate('() => new Promise(r => requestAnimationFrame(r))')
+            expect(page.locator('#main.page[data-loaded-view=schedule]')).to_have_count(1, timeout=20000)
+            wait_for_checks(page)
+            expect(page.locator('#schedule-view.wb-schedule')).to_have_count(0)
+            expect(page.locator('.planner-toolbar.wb-bar')).to_have_count(0)
+            guard.check(f'schedule/{view}')
+            expect(page.locator('#schedule-view.wb-schedule')).to_have_count(1)
+    finally:
+        context.close()
+    assert not guard.lines(), '\n'.join(guard.lines())

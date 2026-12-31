@@ -84,7 +84,8 @@ from .rule_serialization import stored_definition
 # 125: weekly duty strength is anchored at the duty start (#5097).
 # 127: reserved engine tuple for PR #5372 after syncing origin/main.
 # 128: compile day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
-COMPILER_VERSION = 'cp-sat-128'
+# 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
+COMPILER_VERSION = 'cp-sat-129'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

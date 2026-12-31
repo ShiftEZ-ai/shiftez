@@ -123,6 +123,9 @@ def digest(engine, organisation_id, department_ids):
             columns = table.columns
             if "department_id" in columns:
                 where = columns.department_id.in_(department_ids)
+                if columns.department_id.nullable and "organisation_id" in columns:
+                    # Include organisation defaults as well as department overrides.
+                    where |= columns.department_id.is_(None) & (columns.organisation_id == organisation_id)
             elif "organisation_id" in columns:
                 where = columns.organisation_id == organisation_id
             elif name == "organisations":

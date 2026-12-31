@@ -71,7 +71,7 @@ from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from . import organisation_faults
-from .failure_logging import database_was_away, failure_code, job_exception_fields
+from .failure_logging import database_was_away, failure_code, job_exception_fields, preparation_input_fields
 from .orderly_stop import HandedOver, OrderlyStop
 
 log = logging.getLogger("rota.worker")
@@ -3609,11 +3609,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         progress = dict(progress_mapping(claim.get('progress')) or {
             "stage": progress_stage(claim.get('progress')) or "checking", "elapsed_seconds": 0})
         deferred_generation = claim['kind'] == 'generation' and claim['input'].get('_deferred_generation')
+        prep_phase = 'deferred_preparation' if deferred_generation else 'generation_preparation'
         try:
             if prepare_deferred_generation(engine, claim, settings, cancelled=stopped.is_set) and not deferred_generation:
                 deferred_generation = True
                 progress = dict(claim['progress'])
             if claim['kind'] == 'generation':
+                prep_phase = 'currency_inputs'
                 currency = copy.deepcopy(generation_currency_inputs(claim['input']))
                 claim[JOB_GENERATION_CURRENCY] = currency, digest(currency)
         except Exception as exc:
@@ -3622,8 +3624,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
                     error_detail = problem_payload(exc, cap=PROBLEM_DETAIL_LIMIT)
-            log.warning("generation_preparation_failed", extra={"job_id": claim["id"],
-                "error_code": error, **job_exception_fields(exc)})
+            log.warning("generation_preparation_failed", extra={
+                "job_id": claim["id"],
+                "phase": prep_phase,
+                **preparation_input_fields(claim),
+                "error_code": error,
+                **job_exception_fields(exc),
+            })
         preparation_elapsed = max(0, time.monotonic() - started)
         if deferred_generation and error:
             progress = {**progress, 'elapsed_seconds': preparation_elapsed,

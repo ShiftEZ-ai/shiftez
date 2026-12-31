@@ -816,6 +816,17 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     if include_trace or context or workspace_id:
         for copy in [*data['policies'], *plain]:
             matched(copy)
+
+    def rota_adjusted(copy, policy):
+        return bool(copy.get('rota_adjusted') or workspace and any(row.get('policy_id') == policy['id'] for row in workspace.rule_adjustments))
+
+    def rule_source_surface(copy, policy):
+        if policy.get('org_floor'):
+            return 'org_floor'
+        if rota_adjusted(copy, policy):
+            return 'rota_adjustment'
+        return 'catalogue'
+
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]
@@ -828,6 +839,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "scope": line_scope(c), "own_line": line, "overridden_by": [], "overrides": [],
+                               "source_surface": rule_source_surface(c, policy),
                                **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)") + beside(c, mine)})
             if unknown(mine):
@@ -857,6 +869,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
         why += beside(base, mine) if hit is not None else ''
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
+                       "source_surface": rule_source_surface(base, policy),
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, **(lifted(base) if hit is not None else {}), "why": why})
     response = {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
@@ -880,13 +893,14 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                     status, rejected = 'unknown_context', 'applicability is unresolved with the supplied context'
                 elif answer is not True:
                     status, rejected = 'not_matching_context', 'does not match person, date, or supplied context'
-                elif copy.get('rota_adjusted') or workspace and any(row.get('policy_id') == policy['id'] for row in workspace.rule_adjustments):
+                elif rota_adjusted(copy, policy):
                     status, rejected = 'adjusted_by_rota', None
                 elif exception:
                     status, rejected = 'lifted_by_exception', None
                 elif copy.get('inherited_from_publication_id'):
                     status, rejected = 'inherited', None
-                elif line_id in winner_ids:
+                elif line_id in winner_ids or (line_id is None and any(
+                        row['policy_id'] == policy['id'] and row.get('applies') for row in result)):
                     status, rejected = ('both_apply' if len(matching) > 1 else 'winning'), None
                 else:
                     status, rejected = 'outranked', 'a more specific matching line applies'

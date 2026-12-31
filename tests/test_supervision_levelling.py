@@ -286,3 +286,222 @@ def test_rotas_can_override_spread_settings_per_line_without_changing_supervisio
     with pytest.raises(ValueError):
         PolicyDefinition.model_validate({'rule': {'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 2},
             'listed_only': True, 'per_person': [{'settings': {'mode': 'levelled'}}]})
+
+
+@pytest.mark.parametrize('mode', ['mandatory_spread', 'advisory_spread', 'tiebreak_only'])
+def test_three_supervisors_and_two_trainees_level_to_one_one_zero_and_never_two_zero_zero(h, mode):
+    from collections import Counter
+    from copy import deepcopy
+    from packages.domain.cp_sat import generate as cp_sat_generate
+    from packages.domain.validation import evaluate
+    from tests.scheduler_departments import apply
+    from tests.test_supervision_distribution_and_outputs import _multi_session_supervision_data, _uid
+
+    # Pure helper + validator check: 3 supervisors / 2 trainees -> 1/1/0, and 2/0/0 is flagged as imbalance.
+    helper = levelled_pairing(['t1', 't2'], ['s1', 's2', 's3'])
+    assert helper['reason'] is None
+    assert sorted(helper['counts'].values()) == [0, 1, 1]
+    assert levelled_finding(['t1', 't2'], ['s1', 's2', 's3'], helper['assignment']) is None
+    piled = levelled_finding(['t1', 't2'], ['s1', 's2', 's3'], {'t1': 's1', 't2': 's1'})
+    assert piled is not None and piled['reason'] == 'imbalance' and sorted(piled['actual'].values()) == [0, 0, 2]
+
+    # End-to-end CP-SAT regression: 3 fixed supervisors, 2 trainees, cap=2 (so 2/0/0 would be capacity-feasible).
+    data, supervisors, trainees, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=3, n_trainees=2, sessions=1, trainees_per_supervisor=2,
+    )
+    if mode == 'mandatory_spread':
+        data['policies'] = [{
+            'id': _uid('mandatory-spread-3s-2t'), 'name': 'Mandatory session spread', 'revision': 1,
+            'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+            'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': {
+                'severity': 'mandatory',
+                'scope': {'conditions': {'conditions': [{'field': 'category_ids', 'values': [trn_cat]}]}},
+                'rule': {'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'session',
+                         'mode': 'levelled', 'maximum_gap': 1},
+            },
+        }]
+        data['generation_options'] = {'mode': 'fill_gaps', 'shortlist_width': 0, 'supervision_spread_tiebreak': False}
+    elif mode == 'advisory_spread':
+        data['policies'] = [
+            {
+                'id': _uid('advisory-spread-3s-2t'), 'name': 'Advisory session spread', 'revision': 1,
+                'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+                'starts_on': '2020-01-01', 'ends_on': None,
+                'definition': {
+                    'severity': 'advisory', 'strength': 'high',
+                    'scope': {'conditions': {'conditions': [{'field': 'category_ids', 'values': [trn_cat]}]}},
+                    'rule': {'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'session',
+                             'mode': 'levelled', 'maximum_gap': 1},
+                },
+            },
+            {
+                'id': _uid('opposing-pref-3s-2t'), 'name': 'Opposing preference for first supervisor', 'revision': 1,
+                'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+                'starts_on': '2020-01-01', 'ends_on': None,
+                'definition': {
+                    'severity': 'advisory', 'strength': 'low',
+                    'scope': {'conditions': {'conditions': [{'field': 'category_ids', 'values': [trn_cat]}]}},
+                    'rule': {'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [supervisors[0]]},
+                },
+            },
+        ]
+        data['generation_options'] = {'mode': 'fill_gaps', 'shortlist_width': 0, 'supervision_spread_tiebreak': False}
+    else:
+        # Explicit pairing model without spread_evenly rule: default tie-breaker still levels to 1/1/0.
+        data['policies'] = [{
+            'id': _uid('allowed-ranks-3s-2t'), 'name': 'Allowed trainee rank', 'revision': 1,
+            'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+            'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': {
+                'severity': 'mandatory', 'scope': {},
+                'rule': {'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [trn_cat]},
+            },
+        }]
+        data['generation_options'] = {'mode': 'fill_gaps', 'shortlist_width': 0, 'supervision_spread_tiebreak': True}
+
+    frozen = deepcopy(data)
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert data == frozen
+    assert result['status'] == 'candidate_feasible', result
+    draft = apply(data, result)
+    check = evaluate(draft)
+    assert check['valid']
+    assert not any(f['code'] == 'SUPERVISION_LEVEL' for f in check['findings'])
+    loads = Counter(p['supervisor_person_id'] for p in draft['shifts'][0]['participants'] if p['person_id'] in trainees)
+    assert sorted(loads.get(s, 0) for s in supervisors) == [0, 1, 1]
+
+
+def test_missing_and_absent_supervisor_triggers_levelling_and_gap_handling(h):
+    from collections import Counter
+    from copy import deepcopy
+    from packages.domain.cp_sat import generate as cp_sat_generate
+    from packages.domain.validation import evaluate
+    from tests.scheduler_departments import apply
+    from tests.test_supervision_distribution_and_outputs import _multi_session_supervision_data, _uid
+
+    # Pure helper triggers: missing supervisors and unpaired trainees.
+    assert levelled_pairing(['t1', 't2'], [])['reason'] == 'no_eligible_supervisor'
+    unpaired = levelled_finding(['t1', 't2'], ['s1', 's2'], {'t1': 's1'}, mandatory=True)
+    assert unpaired is not None and unpaired['reason'] == 'unpaired' and unpaired['missing'] == 1
+
+    # Case 1: 1 of 3 supervisors is absent (on approved leave); the 2 present supervisors level to 1/1.
+    data, supervisors, trainees, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=3, n_trainees=2, sessions=1, trainees_per_supervisor=2, fixed_supervisors=False,
+    )
+    absent = supervisors[0]
+    present = supervisors[1:]
+    shift = data['shifts'][0]
+    shift['participants'] = [p for p in shift['participants'] if p['person_id'] != absent]
+    for p in shift['participants']:
+        p['fixed'] = True
+    shift['type_snapshot']['definition']['requirements'][0].update(minimum=4, maximum=4)
+    data['availability'] = [{
+        'id': _uid('absent-sup-leave'), 'person_id': absent, 'kind': 'approved_leave',
+        'start': shift['start'], 'end': shift['end'],
+    }]
+    data['policies'] = [{
+        'id': _uid('spread-absent-sup'), 'name': 'Mandatory session spread', 'revision': 1,
+        'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': {
+            'severity': 'mandatory',
+            'scope': {'conditions': {'conditions': [{'field': 'category_ids', 'values': [trn_cat]}]}},
+            'rule': {'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'session',
+                     'mode': 'levelled', 'maximum_gap': 1},
+        },
+    }]
+    frozen = deepcopy(data)
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert data == frozen
+    assert result['status'] == 'candidate_feasible', result
+    draft = apply(data, result)
+    check = evaluate(draft)
+    assert check['valid']
+    scheduled_ids = {p['person_id'] for p in draft['shifts'][0]['participants']}
+    assert absent not in scheduled_ids
+    loads = Counter(p['supervisor_person_id'] for p in draft['shifts'][0]['participants'] if p['person_id'] in trainees)
+    assert loads == dict.fromkeys(present, 1)
+
+    # Case 2: all supervisors absent/unqualified -> validator reports SUPERVISION_GAP, CP-SAT is infeasible.
+    no_sup = deepcopy(data)
+    no_sup['shifts'][0]['participants'] = [
+        {'id': _uid('unsupervised-trn', tid), 'person_id': tid, 'start': shift['start'], 'end': shift['end'],
+         'participation': 'trainee', 'overtime': False, 'fixed': True}
+        for tid in trainees
+    ]
+    no_sup['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=2, maximum=2)
+    no_sup['availability'] = [
+        {'id': _uid('leave-all', sid), 'person_id': sid, 'kind': 'approved_leave',
+         'start': shift['start'], 'end': shift['end']}
+        for sid in supervisors
+    ]
+    assert 'SUPERVISION_GAP' in {f['code'] for f in evaluate(no_sup)['findings']}
+    infeasible = cp_sat_generate(no_sup, 15, workers=1, deterministic=True, feasibility_only=True)
+    assert (infeasible['status'], infeasible['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+
+
+def test_named_and_locked_supervision_work_preserved_while_levelling_remaining(h):
+    from collections import Counter
+    from copy import deepcopy
+    from packages.domain.cp_sat import generate as cp_sat_generate
+    from packages.domain.validation import evaluate
+    from tests.scheduler_departments import apply
+    from tests.test_supervision_distribution_and_outputs import _multi_session_supervision_data, _uid
+
+    # 2 sessions: session 0 is locked with a named 2/0/0 pairing (must stay untouched);
+    # session 1 is editable with 1 fixed named pairing on supervisors[0] and 1 open trainee slot
+    # that must level to 1/1/0 (never piling onto supervisors[0]).
+    data, supervisors, trainees, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=3, n_trainees=2, sessions=2, trainees_per_supervisor=2, fixed_supervisors=True,
+    )
+    locked_shift, editable_shift = data['shifts']
+    locked_shift['locked'] = True
+    for tid in trainees:
+        locked_shift['participants'].append({
+            'id': _uid('locked-trn', tid), 'person_id': tid, 'start': locked_shift['start'], 'end': locked_shift['end'],
+            'participation': 'trainee', 'supervisor_person_id': supervisors[0], 'overtime': False, 'fixed': True,
+        })
+    editable_shift['participants'].append({
+        'id': _uid('fixed-named-trn', trainees[0]), 'person_id': trainees[0],
+        'start': editable_shift['start'], 'end': editable_shift['end'],
+        'participation': 'trainee', 'supervisor_person_id': supervisors[0], 'overtime': False, 'fixed': True,
+    })
+    data['policies'] = [{
+        'id': _uid('advisory-spread-locked'), 'name': 'Advisory session spread', 'revision': 1,
+        'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': {
+            'severity': 'advisory', 'strength': 'high',
+            'scope': {'conditions': {'conditions': [{'field': 'category_ids', 'values': [trn_cat]}]}},
+            'rule': {'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'session',
+                     'mode': 'levelled', 'maximum_gap': 1},
+        },
+    }]
+    data['generation_options'] = {'mode': 'fill_gaps', 'shortlist_width': 0}
+
+    frozen = deepcopy(data)
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert data == frozen
+    assert result['status'] == 'candidate_feasible', result
+    assert not any(r['shift_id'] == locked_shift['id'] for r in result['removals'])
+    assert not any(a['shift_id'] == locked_shift['id'] for a in result['additions'])
+
+    draft = apply(data, result)
+    # Locked session keeps its exact named pairings untouched.
+    draft_locked = next(s for s in draft['shifts'] if s['id'] == locked_shift['id'])
+    assert draft_locked['participants'] == locked_shift['participants']
+    # Editable session keeps the fixed named pairing on supervisors[0] and levels the second trainee to 1/1/0.
+    draft_editable = next(s for s in draft['shifts'] if s['id'] == editable_shift['id'])
+    by_trainee = {p['person_id']: p['supervisor_person_id']
+                  for p in draft_editable['participants'] if p['person_id'] in trainees}
+    assert by_trainee[trainees[0]] == supervisors[0]
+    assert by_trainee[trainees[1]] in set(supervisors[1:])
+    editable_loads = Counter(by_trainee.values())
+    assert sorted(editable_loads.get(s, 0) for s in supervisors) == [0, 1, 1]
+
+    # Validator still reports advisory SUPERVISION_LEVEL on the locked 2/0/0 session, not on the levelled editable one.
+    level_findings = [f for f in evaluate(draft)['findings'] if f['code'] == 'SUPERVISION_LEVEL']
+    assert [f['shift_id'] for f in level_findings] == [locked_shift['id']]
+    assert level_findings[0]['severity'] == 'warning'
+

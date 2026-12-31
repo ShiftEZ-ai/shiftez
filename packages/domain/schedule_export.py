@@ -13,10 +13,12 @@ from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, Schedu
 from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .reports import clean_unit_number, csv_text
-from .schedule_facts import shift_session_units, shift_state
+from .schedule_facts import shift_state
+from .session_units import participant_session_units, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
 from .time import aware
 from .validation import finding_observations
+from .capacity_absence import projection_for_shift
 
 
 CSV_MEDIA = "text/csv"
@@ -388,8 +390,12 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
             snapshot is not None and counts_in_workload_targets(snapshot, shift, policies=policies)
         )
         participants = shift["participants"] if keep_participants else []
+        capacity_projection = projection_for_shift(shift)
+        projected_status = (capacity_projection or {}).get("state")
         status = {"cancelled": "Cancelled", "closed": "Closed", "scheduled": "Scheduled",
                   "unassigned": "Unassigned"}[shift_state(shift)]
+        if capacity_projection and capacity_projection["closed_session"]:
+            status = "closed_session"
         absent, double_booked = absent_people(shift), double_booked_people(shift)
         coverage = _coverage_value(shift, validation, include_coverage=include_coverage, person_id=person_id,
                                    absent=absent, double_booked=double_booked)
@@ -408,14 +414,21 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
             if person_id is not None and person_id != pid:
                 continue
             name = people.get(pid, "Former staff")
+            slot_state = next((row["state"] for row in (capacity_projection or {}).get("slots", ())
+                               if row.get("person_id") == pid), None)
             state = (status if is_inactive
                      else ABSENT_WORD.capitalize() if pid in absent
                      else SESSION_STATE_LABELS["double_booked"] if pid in double_booked
                      else status)
+            if capacity_projection and capacity_projection["closed_session"]:
+                state = "closed_session"
+            elif slot_state in {"closed_person_capacity", "unavailable_staff", "unfilled_capacity"}:
+                state = slot_state
             sup_id = participant.get("supervisor_person_id")
             supervisor_name = people.get(sup_id, "") if sup_id else ""
             if supervisor_name and sup_id in absent and person_id is None:
                 supervisor_name += ABSENT_MARK
+            units = clean_unit_number(participant_session_units(shift, participant))
             reservation = (name, shown_role(participant), stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):

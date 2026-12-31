@@ -23,6 +23,9 @@
       "mandatory_cover_gate",
       "seed_robustness"
     ],
+    "kind.absence_closure.mandatory_cover_block_scope": [
+      "mandatory_cover_gate"
+    ],
     "kind.absence_closure.exclude_from_workload_targets": [
       "workload_target_exclusion"
     ]
@@ -59,7 +62,7 @@
     {"key": "cover_policy_active", "role": "approver", "kind": "policy.activate", "target": "$cover_policy", "revision": "$cover_policy.revision",
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "closure_policy", "role": "coordinator", "kind": "policy.create",
-     "payload": {"name": "A-ABSENCE-CLOSURE-01 absence closure", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "absence_closure", "allow_closure": true, "auto_close": true, "exclude_from_workload_targets": true, "block_when_mandatory_cover_affected": true}, "scope": {"service_id": "$service"}, "severity": "advisory", "workspace_id": "$workspace"}}},
+     "payload": {"name": "A-ABSENCE-CLOSURE-01 absence closure", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "absence_closure", "allow_closure": true, "auto_close": true, "exclude_from_workload_targets": true, "block_when_mandatory_cover_affected": true, "mandatory_cover_block_scope": "all_mandatory"}, "scope": {"service_id": "$service"}, "severity": "advisory", "workspace_id": "$workspace"}}},
     {"key": "closure_policy_active", "role": "approver", "kind": "policy.activate", "target": "$closure_policy", "revision": "$closure_policy.revision",
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "leave", "role": "coordinator", "kind": "availability.record",
@@ -77,6 +80,7 @@
       "present_day": "2027-01-06",
       "absent_person": "p0"
     },
+    "mandatory_cover_scope": "all_mandatory",
     "allow_and_auto_closure": {
       "source_kind": "availability",
       "absent_person": "p0"

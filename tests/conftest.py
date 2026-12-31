@@ -245,6 +245,9 @@ class Harness:
         summary = reply.get("validation") or (workspace or {}).get("validation")
         if response.status_code == 200 and isinstance(workspace, dict) and workspace.get("id") and isinstance(summary, dict) and "findings" not in summary:
             read = self.client("coordinator").get("/api/workspaces/" + workspace["id"])
+            # Keep the synthetic hydration GET invisible so callers still observe a cold workspace read after a command.
+            from apps.api.serialization import invalidate_workspace_json_cache
+            invalidate_workspace_json_cache(self.app.state.engine, workspace_id=workspace["id"])
             stored = (read.json()["workspace"].get("validation") if read.status_code == 200 else None) or {}
             if stored.get('scope') == 'command_changes':
                 # A detail-only current score is not part of the retained partial command check.
@@ -969,6 +972,9 @@ def _clear_postgres_process_caches():
             if identity not in cleared and callable(clear):
                 clear()
                 cleared.add(identity)
+    serialization = sys.modules.get('apps.api.serialization')
+    if serialization is not None and hasattr(serialization, 'clear_workspace_json_cache'):
+        serialization.clear_workspace_json_cache()
 
 
 def _postgres_table_names(db):
@@ -1251,3 +1257,16 @@ def dropped_explanations():
 def isolated_runner_identity(monkeypatch):
     for key in RUNNER_IDENTITY_ENV:
         monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def isolate_email_delivery_accepted():
+    """Process-local accepted email markers must not leak across tests after simulated rollbacks or crashes."""
+    def _clear():
+        module = sys.modules.get("apps.worker.email_delivery")
+        if module is not None:
+            module._ACCEPTED.clear()
+
+    _clear()
+    yield
+    _clear()

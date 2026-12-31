@@ -27,21 +27,31 @@ NOTES = {
 
 def _offer_limits(db, actor, rows):
     """The limits an overtime offer in force names by id: consolidating one would leave the offer without it."""
-    offers = [row['definition'] for row in rows if row['status'] == 'active']
-    settings = [d['rule'] for d in offers if d['rule']['kind'] == 'allocation_overtime']
-    settings += [line.get('settings') or {} for d in offers if d['rule']['kind'] == 'allocation_overtime' for line in d.get('per_person') or []]
-    lines = [line for d in offers if d['rule']['kind'] == 'catalogue' for line in d['rule'].get('lines') or []]
-    lines += [data.get('line') or {} for data in db.scalars(select(m.SchedulingFact.data).where(
+    offers = [row['definition'] for row in rows if row['status'] == 'active' and isinstance(row.get('definition'), dict)]
+    settings = [d['rule'] for d in offers if isinstance(d.get('rule'), dict) and d['rule'].get('kind') == 'allocation_overtime']
+    settings += [line.get('settings') for d in offers
+                 if isinstance(d.get('rule'), dict) and d['rule'].get('kind') == 'allocation_overtime'
+                 for line in (d.get('per_person') if isinstance(d.get('per_person'), list) else ())
+                 if isinstance(line, dict) and isinstance(line.get('settings'), dict)]
+    lines = [line for d in offers
+             if isinstance(d.get('rule'), dict) and d['rule'].get('kind') == 'catalogue'
+             for line in (d['rule'].get('lines') if isinstance(d['rule'].get('lines'), list) else ())
+             if isinstance(line, dict)]
+    lines += [data.get('line') for data in db.scalars(select(m.SchedulingFact.data).where(
         m.SchedulingFact.department_id == actor.department_id, m.SchedulingFact.status == 'active',
-        m.SchedulingFact.kind == 'overtime_offer'))]
-    settings += [(line.get('settings') or {}).get('allocation_overtime') or {} for line in lines]
-    return {ident for value in settings for ident in value.get('required_policy_ids') or []}
+        m.SchedulingFact.kind == 'overtime_offer')) if isinstance(data, dict) and isinstance(data.get('line'), dict)]
+    settings += [line['settings'].get('allocation_overtime') for line in lines
+                 if isinstance(line.get('settings'), dict)
+                 and isinstance(line['settings'].get('allocation_overtime'), dict)]
+    return {ident for value in settings
+            if isinstance(value.get('required_policy_ids'), list)
+            for ident in value['required_policy_ids']}
 
 
-def _conversion_reason(db, actor, older):
+def _conversion_reason(db, actor, older, *, native=False):
     """The step rule.propose names; its preview is for rule managers and needs every rule of the department to read."""
     try:
-        return older_form_refusal(db, actor, older)
+        return older_form_refusal(db, actor, older, allow_move=not native)
     except (Problem, AttributeError, KeyError, TypeError, ValueError):
         return s.RULE_MIGRATION_REASONS['catalogue_conversion']
 
@@ -96,7 +106,7 @@ class Family:
         if self.version == 2 and self.current is None and self.sources:
             state = catalogue_state(db, actor.department_id, [row for row in [*rows, *damaged] if row['status'] == 'active'])
             if state.version == 1 and not (state.native and catalogue_id in NATIVE_LINE_ENTRIES):
-                self.needs_conversion = _conversion_reason(db, actor, state.older)
+                self.needs_conversion = _conversion_reason(db, actor, state.older, native=bool(state.native))
 
     def _within_current(self, applied):
         """A new version keeps its rule's dates: a source it would not cover from today on would stop applying."""

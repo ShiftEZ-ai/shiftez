@@ -10,7 +10,7 @@ import json
 from zoneinfo import ZoneInfo
 
 from .assignment_override import has_override_reason
-from .time import aware, overlaps
+from .time import aware, overlaps, week_start_of
 
 # The maxima that count a minimum's own unit: the block quota metrics, and the workload ceiling where one exists.
 _QUOTA_METRICS = {'lead_turns': ('lead_turns', 'duties')}
@@ -101,7 +101,7 @@ class OpposingMaximum:
                 continue
             from .validation import workload_windows
             yield [(ceiling, lo, hi, cap[field]) for lo, hi in sorted(
-                workload_windows(a, b, cap, self.zone.key, self.data['organisation']['week_start']))]
+                workload_windows(a, b, cap, self.zone.key, week_start_of(self.data)))]
 
     def _quotas(self, pid, metric, catalogue):
         """The quota report decides whom a maximum covers and what it amounts to, as everywhere else."""
@@ -138,6 +138,7 @@ class OpposingMaximum:
             for policy in applicable_policies(self.data) if catalogue is None else catalogue:
                 definition = policy['definition']
                 if (definition['severity'] == 'mandatory' and definition['rule']['comparison'] == 'maximum'
+                        and not definition['rule'].get('adjust_mode')  # its number depends on the rota: no proof
                         and definition['rule']['metric'] in metrics):
                     named = named_people(definition['scope'])
                     for person in (None,) if named is None else named:
@@ -222,7 +223,8 @@ class OpposingMaximum:
             return None  # It can stay in its booked form or be placed anew.
         form = booked[1] if booked else shift
         start, end = aware(form['start']), aware(form['end'])
-        if (workload_windows(start, end, rule, self.zone.key, self.data['organisation']['week_start']) != {(lo, hi)}
+        week_start = week_start_of(self.data)
+        if (workload_windows(start, end, rule, self.zone.key, week_start) != {(lo, hi)}
                 or not policy_applies(self.data, maximum, pid, shift, start, end)
                 or not workload_matches(self.data, maximum, pid, shift, start, end)):
             return None

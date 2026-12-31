@@ -1,7 +1,7 @@
 /** Configuration's settings sections: each draws its rows (settings_rows.ts) from the one list of settings
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
-import {membersCode} from './page_code.js';
+import {membersCode,organisationGovernance} from './page_code.js';
 import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace,type Undone} from './api.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
@@ -127,18 +127,22 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
     ]};
   },
   async changes(_,v){
-    const {limits,failed}=await bulkLimits(),direct=numberControl(defOf('changes','bulk_direct_max'),limits?.bulk_direct_max??'',{min:BULK_SETTING_FIELDS.bulk_direct_max.minimum,max:BULK_SETTING_FIELDS.bulk_direct_max.maximum,disabled:!limits,required:!!limits});
+    const {limits,failed}=await bulkLimits(),direct=numberControl(defOf('changes','bulk_direct_max'),limits?.bulk_direct_max??'',{min:BULK_SETTING_FIELDS.bulk_direct_max.minimum,max:BULK_SETTING_FIELDS.bulk_direct_max.maximum,disabled:!limits,required:!!limits}),maxItems=numberControl(defOf('changes','bulk_max_items'),limits?.bulk_max_items??'',{min:BULK_SETTING_FIELDS.bulk_max_items.minimum,max:BULK_SETTING_FIELDS.bulk_max_items.maximum,disabled:!limits,required:!!limits});
     const keys=Object.keys(BULK_SETTING_FIELDS) as (keyof typeof BULK_SETTING_FIELDS)[];
     return {limits,
       // Unread limits are shown read only and never sent with a save.
       notices:limits?[]:[note(`${couldntLoad('the bulk limits')} ${failed} They keep their saved values; reload to change them.`,'warning')],
       entries:[
         ['policy_retire_approvals_required',numberControl(defOf('changes','policy_retire_approvals_required'),v.policy_retire_approvals_required,{min:1,max:MAX_APPROVALS_REQUIRED})],
-        ['older_problems_stop',switchControl(defOf('changes','older_problems_stop'),v.older_problems_stop)],
+        ['older_problems_stop',switchControl(defOf('changes','older_problems_stop'),v.older_problems_stop,{labels:['Yes','No']})],
+        ['absence_can_publish_uncovered',switchControl(defOf('changes','absence_can_publish_uncovered'),v.absence_can_publish_uncovered,{labels:['Yes','No']})],
         ...keys.map((k):SettingEntry=>{const f=BULK_SETTING_FIELDS[k];
-          return [k,k==='bulk_direct_max'?direct:numberControl(defOf('changes',k),limits?.[k]??'',{min:f.minimum,max:f.maximum,disabled:!limits,required:!!limits}),limits?{}:{fallback:undefined}];})],
-      // Most applied directly can never be more than most items per change (the schema's rule, said on the field).
-      check:now=>(direct.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_direct_max)>Number(now.bulk_max_items)?`At most ${BULK_SETTING_FIELDS.bulk_max_items.label.toLowerCase()} (${now.bulk_max_items}).`:'')};
+          return [k,k==='bulk_direct_max'?direct:k==='bulk_max_items'?maxItems:numberControl(defOf('changes',k),limits?.[k]??'',{min:f.minimum,max:f.maximum,disabled:!limits,required:!!limits}),limits?{}:{fallback:undefined}];})],
+      // The resolved-row guard belongs to Most items per change, so the browser reports it beside that input.
+      check:now=>{
+        (direct.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_direct_max)>Number(now.bulk_max_items)?`At most the items per change limit (${now.bulk_max_items}).`:'');
+        (maxItems.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_max_items)>Number(now.bulk_resolve_max)?`At most the resolved rows limit (${now.bulk_resolve_max}).`:'');
+      }};
   },
   reminders(_,v){
     const d=(k:string)=>defOf('reminders',k);
@@ -194,6 +198,8 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['week_start',selectControl(d('week_start'),saved.week_start,weekdayOptions(),{disabled}),{locked}],
     ['share_people_between_departments',switchControl(d('share_people_between_departments'),saved.share_people_between_departments,{disabled}),{locked}]];
   const lists=panels&&reads&&panels.organisationPanels(host.me(),reads);
+  const governanceView=may?await organisationGovernance(host.me().identity_id,()=>void host.reload()):null;
+  if(!current())return;
   const details=own.map(([k])=>k),rest:SettingEntry[]=read?[
     ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
     ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],
@@ -201,7 +207,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['clear_leaver_absence_notes',switchControl(d('clear_leaver_absence_notes'),saved.clear_leaver_absence_notes)]]:[];
   draw(target,host,{kind:'organisation',what:'organisation settings',title:'Save organisation settings',confirm:'Save settings',done:'Organisation settings saved.',
     says:'Applies to every department. Drafts are checked again after a change to the name, timezone or week. Published rotas keep their dates and timezone.',saved,entries:[...own,...rest],
-    below:lists?[lists.root]:[],undone:lists?.undone,
+    below:[...(lists?[lists.root]:[]),...(governanceView?[governanceView]:[])],undone:lists?.undone,
     command:'organisation.settings',base,
     // Only what changed: another setting keeps following its default.
     send:(now,reason)=>{

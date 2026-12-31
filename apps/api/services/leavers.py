@@ -2,7 +2,7 @@
 
 Scrubs what identifies or describes the person: the Directory fields (name, title, work email, phones, staff number, section,
 short code, tags, colour), their stored contact values of every type in every department with any personal visibility
-choice, copied email delivery addresses, private reasons and notes on their leave, requests, patterns
+choice, copied email delivery addresses, private reasons, source references and notes on their leave, requests, patterns
 and wishes, the notes and document references on their absence reports (unless the organisation setting
 clear_leaver_absence_notes is off), their calendar feeds, and their sign-in (display name, e-mail, username freed, sign-in
 service entry removed, sessions and agent grants ended). Rows of stored imports that were applied to the person are
@@ -12,7 +12,8 @@ Kept on purpose: the dates and kinds of their leave and absences, the person rec
 still point at it, now as "Former staff member <id>"), the emptied contact rows (change history and saved Undo steps
 name them by id and revision), and immutable evidence by design: publications, captured draft baselines, the audit log,
 command receipts and definition history, including earlier contact values, keep what they recorded, except accidentally
-retained private leave reasons are removed from availability history. An import row without a recorded person stays as
+retained private leave reasons are removed from availability history. The private reason and the source reference of a leave
+are never written to them (serialization.TYPED_LEAVE_TEXT). An import row without a recorded person stays as
 uploaded. Unapplied staged payloads involving the person are cleared. The change is audited; old values are not copied
 anywhere. Later writes cannot fill the contact values again (contacts.refuse_refill).
 """
@@ -166,8 +167,8 @@ def anonymise(db, actor, command, settings):
     availability_ids = set()
     shared = shared_decision_narratives(db, erased_subject=person.id)
     clear_texts = effective(db, actor.organisation_id).clear_leaver_absence_notes
-    for model, fields in ((m.Availability, {"private_reason": ""}),
-                          (m.RequestRecord, {"private_reason": "", "private_undo_note": None}),
+    for model, fields in ((m.Availability, {"private_reason": "", "source_ref": None}),
+                          (m.RequestRecord, {"private_reason": "", "private_undo_note": None, "source_ref": None}),
                           (m.AvailabilityPattern, {"note": ""}), (m.StaffWish, {"note": ""})):
         rows = _person_rows(db, model, person.id)
         if model is m.RequestRecord and shared:

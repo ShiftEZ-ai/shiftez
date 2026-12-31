@@ -115,6 +115,67 @@ def test_both_schedulers_place_what_the_check_allows(schedule, form):
         assert errors(world(kept, duty='night'), policy) == set()
 
 
+def weekly_duty_findings(data, policy):
+    return [finding for finding in evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings']
+            if finding['code'] == 'MAX_DUTIES']
+
+
+@pytest.mark.parametrize('duty', ['night', 'day'])
+@pytest.mark.parametrize('schedule', [cp_sat, greedy])
+def test_duties_a_week_strength_follows_the_duty_start(schedule, duty):
+    """A Friday night is counted in the old Saturday-starting week, including its strength."""
+    lines = [(1, 7, MUST, None, 5), (1, 7, ADVICE, 5, None), (3, 1, BLANK, None, None)]
+    policy = rule('a limit a week', lines)
+    data = world([4, 7, 9], placed=True, duty=duty)
+    data['organisation']['week_start'] = 5
+    findings = weekly_duty_findings(data, policy)
+    assert [finding['severity'] for finding in findings] == ['warning']
+    assert findings[0]['detail']['actual'] == 2
+
+    empty = world([4, 7, 9], placed=False, duty=duty)
+    empty['organisation']['week_start'] = 5
+    result = schedule({**empty, 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)
+    assert len(result['additions']) == 3, result['status']
+
+
+@pytest.mark.parametrize('duty', ['night', 'day'])
+@pytest.mark.parametrize('schedule', [cp_sat, greedy])
+def test_duties_a_week_mandatory_strength_still_binds_new_week(schedule, duty):
+    """A mandatory line beginning Saturday applies to duties that start after that boundary."""
+    lines = [(1, 7, ADVICE, None, 5), (1, 7, MUST, 5, None), (3, 1, BLANK, None, None)]
+    policy = rule('a limit a week', lines)
+    data = world([4, 7, 9], placed=True, duty=duty)
+    data['organisation']['week_start'] = 5
+    findings = weekly_duty_findings(data, policy)
+    assert [(finding['severity'], finding['detail']['actual']) for finding in findings] == [('error', 2)]
+
+    empty = world([4, 7, 9], placed=False, duty=duty)
+    empty['organisation']['week_start'] = 5
+    result = schedule({**empty, 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)
+    assert len(result['additions']) == 2, result['status']
+
+
+@pytest.mark.parametrize('schedule', [cp_sat, greedy])
+def test_rolling_max_duties_counts_non_focal_selected_duties(schedule):
+    """A focused duty still activates a rolling window containing other selected duties."""
+    policy = rule('a limit a week', [(1, 2, MUST, None, None)])
+    for line in policy['definition']['rule']['lines']:
+        line['settings'] = {'max_duties': {'window': 'rolling', 'window_days': 7}}
+    placed = world([1, 5, 7], placed=True)
+    placed['focus_ids'] = [placed['shifts'][1]['id']]
+    findings = weekly_duty_findings(placed, policy)
+    assert findings and all(finding['severity'] == 'error' for finding in findings)
+    assert all(finding['detail']['actual'] == 3 and finding['detail']['maximum'] == 2
+               for finding in findings)
+
+    empty = world([1, 5, 7], placed=False)
+    result = schedule({**empty, 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)
+    assert len(result['additions']) == 2, result['status']
+    chosen = {row['shift_id'] for row in result['additions']}
+    chosen_days = [day for day, shift in zip((1, 5, 7), empty['shifts'], strict=True) if shift['id'] in chosen]
+    assert not weekly_duty_findings(world(chosen_days, placed=True), policy)
+
+
 def test_only_a_night_over_the_weeks_end_under_a_changing_strength_is_divided():
     data = world([5, 6], duty='night')
     entries = [(s, p, aware(p['start']), aware(p['end'])) for s in data['shifts'] for p in s['participants']]

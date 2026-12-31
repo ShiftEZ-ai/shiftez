@@ -14,6 +14,7 @@ pytestmark = pytest.mark.invariant
 
 def test_repository_ownership():
     check.check_repository()
+    assert tenancy.CACHES["session:_staffing_stamp_meta"] == tenancy.scoped("workspaces")
 
 
 def test_undeclared_model():

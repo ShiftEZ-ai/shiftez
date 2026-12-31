@@ -192,6 +192,8 @@ TABLES = {
     "organisation_settings": Table(DIRECT, "values"),
     "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
+    "organisation_signups": Table(platform("Short-lived public signup state"),),
+    "organisation_signup_audits": Table(platform("Public signup audit with keyed email digests"), "detail"),
     "outbox": Table(DEPARTMENT, "payload"),
     "payment_provider_settings": Table(platform("The company that takes card payments, with its encrypted key")),
     "people": Table(DIRECT, "rota_aliases tags"),

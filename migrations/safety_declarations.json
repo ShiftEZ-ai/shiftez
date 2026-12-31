@@ -901,5 +901,10 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0202_organisation_signups": {
+    "class": "additive",
+    "sha256": "96efc1cc3afe49abdfdb5b3f7846acefd91def4d7d8ccada73711cb2b86340c8",
+    "review": "Creates empty platform-owned signup and audit tables with one pending signup per normalized email. No existing rows or tables change."
   }
 }

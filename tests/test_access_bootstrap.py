@@ -76,3 +76,23 @@ def test_operator_cannot_revoke_the_last_auditor_but_can_revoke_non_last(h):
     assert revoked['record']['revoked'] is True
     with transaction(h.app.state.engine) as db:
         assert db.get(m.RoleBinding, replacement['id']).revoked is False
+
+
+@pytest.mark.parametrize("kind,actor,model", [
+    ("role.revoke", "operator", m.RoleBinding), ("identity.disable", "admin", m.Identity),
+])
+def test_bulk_cannot_remove_both_auditors(h, kind, actor, model):
+    holders = [h.seed["identities"]["auditor"], identity(h, "second-auditor", ["auditor"])]
+    with transaction(h.app.state.engine) as db:
+        rows = [db.get(m.Identity, holder) if model is m.Identity else db.scalar(select(m.RoleBinding).where(
+            m.RoleBinding.identity_id == holder, m.RoleBinding.role == "auditor")) for holder in holders]
+    reason = {"reason": "Synthetic Auditor handover"}
+    items = [{"target_id": row.id, "expected_revision": row.revision, "payload": reason} for row in rows]
+    result = h.command(actor, "bulk.apply", {"item_kind": kind, "items": items, **reason}, status=409)
+    assert result["error"]["code"] == "LAST_AUDITOR"
+    assert result["error"]["details"]["failed_index"] == 1
+    with transaction(h.app.state.engine) as db:
+        for row in rows:
+            saved = db.get(model, row.id)
+            assert saved.revision == row.revision
+            assert not (saved.disabled if model is m.Identity else saved.revoked)

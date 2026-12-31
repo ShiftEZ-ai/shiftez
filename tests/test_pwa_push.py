@@ -317,7 +317,7 @@ def test_policy_versions_conflicts_undo_immutability_and_email_projection(ready)
         db.execute(update(m.NotificationPolicyVersion).values(reason='rewrite'))
 
 
-@pytest.mark.parametrize('status', [201, 404, 410, 429, 500, 403, 413])
+@pytest.mark.parametrize('status', [201, 404, 410, 429, 500, 401, 403, 413])
 def test_outbox_acceptance_expiry_retries_and_pause(ready, status):
     h = ready
     sub, _, _ = subscribe(h)

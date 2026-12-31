@@ -56,9 +56,9 @@ Placement target
   one organisation; the code path is the same.
 
 Locks, counters and caches
-- The ordinary write lock remains installation-wide. Publication uses one deterministic PostgreSQL advisory key
-  per organisation, so departments in one organisation serialize publication while different organisations can
-  publish concurrently. The publication key never includes a department or workspace.
+- Ordinary writers take the installation lock exclusively. Publishers take that lock in shared mode first,
+  then take an exclusive PostgreSQL advisory lock for their organisation. This keeps publication inputs stable
+  while allowing different organisations to publish concurrently.
 - Revision counters, caches and read projections are keyed by organisation and department, so one organisation's
   writes never invalidate or serve another organisation's reads.
 

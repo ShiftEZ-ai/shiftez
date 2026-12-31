@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { configureApi } from '../../core/api/client';
-import { listRecords, refusalFields } from './api';
+import { listRecords, refusalFields, saveRecord } from './api';
 import {
   CONFIG_KINDS,
   descriptorForPath,
@@ -69,6 +69,25 @@ describe('Lane 2 descriptor-driven configuration', () => {
         },
       }),
     ).toEqual({ form: 'Stale revision', fields: { name: 'Name changed' } });
+  });
+
+  it('omits empty optional fields when creating a generated catalogue record', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    await saveRecord('locations', {
+      name: 'Synthetic room',
+      starts_on: '2026-01-01',
+      location_type_id: 'type-1',
+      parent_id: '',
+      ends_on: '',
+    });
+    const init = vi.mocked(globalThis.fetch).mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body)).payload.value).toEqual({
+      name: 'Synthetic room',
+      starts_on: '2026-01-01',
+      location_type_id: 'type-1',
+    });
   });
 });
 

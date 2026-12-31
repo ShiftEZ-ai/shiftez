@@ -23,7 +23,7 @@ def test_lane2_uses_shared_api_and_component_primitives():
         source = (FEATURE / name).read_text()
         assert 'DataTable' in source or 'RecordForm' in source
         assert "from './api'" in source
-        assert 'fetch(' not in source
+        assert "fetch(" not in source.replace("refetch(", "")
     assert 'disabledWhy' in (FEATURE / 'configuration.tsx').read_text()
     assert '<Bdi>' in (FEATURE / 'access.tsx').read_text()
 

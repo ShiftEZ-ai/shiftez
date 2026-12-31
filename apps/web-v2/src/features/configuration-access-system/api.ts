@@ -93,6 +93,11 @@ export async function saveRecord(
   id?: string,
   expectedRevision?: number,
 ) {
+  const createValues = id
+    ? values
+    : Object.fromEntries(
+        Object.entries(values).filter(([, value]) => value !== ''),
+      );
   return sendCommand<
     {
       kind: string;
@@ -111,7 +116,7 @@ export async function saveRecord(
         : {}),
       payload: {
         catalogue: kind,
-        value: values,
+        value: createValues,
         reason: id
           ? 'Update configuration record'
           : 'Create configuration record',

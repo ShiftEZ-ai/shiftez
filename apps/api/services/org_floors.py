@@ -4,7 +4,7 @@ from datetime import date
 from sqlalchemy import select
 
 from apps.api import models as m
-from apps.api.auth import require_catalogue_read, require_role
+from apps.api.auth import _local_today, require_catalogue_read, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -53,10 +53,28 @@ def active_rows(db, organisation_id, *, as_of: date | None = None):
 
 
 def list_floors(db, actor):
-    require_catalogue_read(actor, 'policies')
-    return {'floors': [record(row) for row in db.scalars(select(m.OrganisationComplianceFloor).where(
-        m.OrganisationComplianceFloor.organisation_id == actor.organisation_id).order_by(
-            m.OrganisationComplianceFloor.created_at, m.OrganisationComplianceFloor.id))]}
+    # Organisation settings editors need the complete lifecycle for their management screen. Department rules readers
+    # get only floors that bind today, so proposed, retired, future and ended records never leak into the department UI.
+    from .access import can_edit_organisation_settings
+    can_manage = can_edit_organisation_settings(db, actor)
+    if can_manage:
+        floors = [record(row) for row in db.scalars(select(m.OrganisationComplianceFloor).where(
+            m.OrganisationComplianceFloor.organisation_id == actor.organisation_id).order_by(
+                m.OrganisationComplianceFloor.created_at, m.OrganisationComplianceFloor.id))]
+    else:
+        require_catalogue_read(actor, 'policies')
+        as_of = _local_today(db, actor.department_id)
+        if as_of is None:
+            organisation = db.get(m.Organisation, actor.organisation_id)
+            as_of = m.now().date()
+            if organisation is not None and organisation.timezone:
+                try:
+                    from zoneinfo import ZoneInfo
+                    as_of = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+                except (KeyError, ValueError):
+                    pass
+        floors = active_rows(db, actor.organisation_id, as_of=as_of)
+    return {'floors': floors, 'can_manage': can_manage}
 
 
 def propose(db, actor, value):

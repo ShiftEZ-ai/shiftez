@@ -533,7 +533,7 @@ def test_prepare_uuid5_parity_diagnostic_domains_and_p1_guards(h):
         with pytest.raises(quotas.InvalidQuotaPresence):
             quotas._quota_credit(snap, quota_policy, shift, bad, a, b, a, b)
 
-    # 4. PrepareCandidateEvidence stores immutable tuple exclusions in evidence_cache.
+    # 4. PrepareCandidateEvidence stores immutable frozen reason tuples in cache.
     snap_cache = deepcopy(snap)
     snap_cache['_candidate_evidence_cache'] = {}
     snap_cache['_candidate_evidence_policy_source'] = snap_cache['policies']
@@ -542,9 +542,14 @@ def test_prepare_uuid5_parity_diagnostic_domains_and_p1_guards(h):
     eval_shift = reader.shift_reader(shift, shift['type_snapshot']['definition'], a, b)
     row = eval_shift(snap_cache, pid, (False, set(), []))
     row['exclusions'].append({'code': 'MUTATED_AFTER_RETURN'})
-    cached_row = next(iter(snap_cache['_candidate_evidence_cache'].values()))[1]
-    assert isinstance(cached_row['exclusions'], tuple)
-    assert all(item['code'] != 'MUTATED_AFTER_RETURN' for item in cached_row['exclusions'])
+    bucket = next(iter(snap_cache['_candidate_evidence_cache'].values()))
+    assert bucket[0] is snap_cache['policies']
+    frozen = next(iter(bucket[1].values()))
+    assert isinstance(frozen, tuple)
+    assert all(
+        item['code'] != 'MUTATED_AFTER_RETURN'
+        for item in ce.candidate_evidence(snap_cache, pid, shift)['exclusions']
+    )
 
     # 5. session_reach aligns dept_by_type with type_department's non-blank string guard.
     blank_snap = deepcopy(snap)

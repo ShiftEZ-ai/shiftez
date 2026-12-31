@@ -107,7 +107,7 @@ export interface ExportHost{
   layouts?:{people:boolean;coverage:boolean};
   /** The interactive page: the parts this reader is offered, and what is read for it with its own permission (who is away,
    *  rotations, targets) once such a part is on. */
-  page?:{scope:string;offers:readonly PageChoice[];read(on:ReadonlySet<PagePart>,src:ExportSource):Promise<Pick<PageSource,'away'|'rotations'|'targets'|'note'>>};
+  page?:{scope:string;offers:readonly PageChoice[];read(on:ReadonlySet<PagePart>,src:ExportSource):Promise<Pick<PageSource,'away'|'rotations'|'targets'|'ranks'|'note'>>};
   /** Server-side schedule export (an .xlsx workbook and grouped CSV via POST /api/schedule/export). */
   serverExport?:ServerExportContext;
   /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the

@@ -14,10 +14,10 @@ from .test_client_toast_save import FAKE_DOM
 CLIENT_DAY = '2026-11-20'
 RULES = ['/api/policies/capabilities', '/api/catalogues?active_only=true&include=services&include=locations&include=assignment_types',
          '/api/rules/catalogue?version=2&include_hidden=true', '/api/table-views?table=rule-tree',
-         '/api/rules/catalogue/conversions?include_history=true']
+         '/api/rules/catalogue/conversions?include_history=true', '/api/organisation/compliance-floors']
 
 
-def reload(client_modules, server_day, ahead=True):
+def reload(client_modules, server_day, ahead=True, floors_status=200):
     """The waves of one Rules list reload: {wave: [paths sent in it]}; without `ahead`, of opening it from another page."""
     modules = {name: (client_modules / f'{name}.js').as_uri() for name in ('api', 'dom', 'rule_catalogue')}
     script = FAKE_DOM + SELECTORS + CLONE + r"""
@@ -29,6 +29,7 @@ for(const k of ['placeholder'])Object.defineProperty(N.prototype,k,{get(){return
 // The department's today on this client is fixed (UTC zone); the server's catalogue answers DAY.
 const FIXED=Date.UTC(2026,10,20,12),RealDate=Date;globalThis.Date=class extends RealDate{constructor(...a){super(...(a.length?a:[FIXED]));}static now(){return FIXED;}};
 const DAY='""" + server_day + r"""';
+const FLOORS_STATUS=""" + str(floors_status) + r""";
 // Every request waits for the burst it belongs to; answer() answers all that are waiting: one wave.
 let wave=1,waiting=[];const sent=[];
 const reply=p=>p.startsWith('/api/me')?{identity_id:'i1',roles:['coordinator'],catalogue_version:2,
@@ -41,7 +42,9 @@ const reply=p=>p.startsWith('/api/me')?{identity_id:'i1',roles:['coordinator'],c
   :p.startsWith('/api/catalogues')?{people:[{id:'p1'}],_versions:{people:'1'}}
   :p.startsWith('/api/directory')?{people:[]}:{};
 globalThis.fetch=async(path)=>{const p=String(path);sent.push({p,wave});await new Promise(r=>waiting.push(r));
-  return new Response(JSON.stringify(reply(p)),{status:200,headers:{'Content-Type':'application/json'}});};
+  const status=p==='/api/organisation/compliance-floors'?FLOORS_STATUS:200;
+  const body=status>=400?{error:{code:'FORBIDDEN',message:'Not allowed'}}:reply(p);
+  return new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});};
 const settle=()=>new Promise(r=>setTimeout(r,20));
 const answer=async()=>{await settle();const now=waiting;waiting=[];wave++;now.forEach(r=>r());await settle();};
 const api=await import(""" + json.dumps(modules['api']) + r"""),dom=await import(""" + json.dumps(modules['dom']) + r""");
@@ -101,6 +104,16 @@ def test_a_catalogue_answering_another_day_still_draws_that_days_questions(clien
     assert sent_in(waves, '/api/rules-explained?group_by=question&at=2026-11-21') == [4], waves
     for path in RULES:
         assert sent_in(waves, path) == [2], (path, waves)
+
+
+def test_refused_organisation_floors_read_does_not_block_or_retry_in_a_later_wave(client_modules):
+    """A 403 on organisation compliance floors stays quiet and never triggers a second waterfall read."""
+    ahead_waves = reload(client_modules, CLIENT_DAY, ahead=True, floors_status=403)
+    assert sent_in(ahead_waves, '/api/organisation/compliance-floors') == [2], ahead_waves
+    assert sorted(ahead_waves) == [1, 2, 3], ahead_waves
+    nav_waves = reload(client_modules, CLIENT_DAY, ahead=False, floors_status=403)
+    assert sent_in(nav_waves, '/api/organisation/compliance-floors') == [4], nav_waves
+    assert sorted(nav_waves) == [1, 2, 3, 4], nav_waves
 
 
 def test_boot_starts_the_rules_reads_before_it_waits_for_the_lists(client_modules):

@@ -91,24 +91,27 @@ def test_next_says_what_the_duties_share_once(client_modules):
 
 @pytest.mark.parametrize('periods,said', [
     # The limit's own week, never the rota's 160 hours set against a weekly maximum.
-    ([WEEK(limit(40, 48)), ROTA(limit(40, 48))], '40/ 48 hthis week'),
+    ([WEEK(limit(40, 48)), ROTA(limit(40, 48))], '40/ 48 hthis week0 unitsthis rota'),
     ([WEEK(limit(52, 48))], '52/ 48 hOver the limit by +4this week'),
     # No limit: the number and its period, no bar and no invented maximum.
-    ([ROTA()], '160hthis rota'),
-    ([ROTA(units=1)], '160hthis rota1sessionthis rota'), ([ROTA(units=1.5)], '160hthis rota1.5sessionsthis rota')],
+    ([ROTA()], '160hthis rota0 unitsthis rota'),
+    ([ROTA(units=1)], '160hthis rota1 unitthis rota'), ([ROTA(units=1.5)], '160hthis rota1.5 unitsthis rota')],
     ids=['within', 'over', 'no limit', 'one session', 'one and a half'])
 def test_hours_say_their_limit_and_period(client_modules, periods, said):
     assert dict(drawn(client_modules, card(workload={'periods': periods}), LISTS))['Hours'] == said
 
 
-@pytest.mark.parametrize('days,said', [((0, 7), '4/ 5 sessions'), ((2, None), '4/ 5 sessions'), ((None, 2), '4/ 2 sessions')],
-                         ids=['for all of the period', 'from its third day', 'until its second day'])
+@pytest.mark.parametrize('days,said', [
+    ((0, 7), '4 units / 5 unitsthis rota'),
+    ((2, None), '4 units / 5 unitsthis rota'),
+    ((None, 2), '4 units / 2 unitsthis rota'),
+], ids=['for all of the period', 'from its third day', 'until its second day'])
 def test_sessions_stand_against_the_persons_own_dated_number(client_modules, days, said):
     """Two for everyone, five for this person on dates of their own. Two numbers inside one period: the one of the last work counts all of it."""
     report = project_report(rows_of([own_rule('session_units', 'week', 2, 5, [days])]), P)
     rows = [{**row, 'person_id': 'p1'} for row in report['rows']]
     counted = {**period('this_rota', on(0), on(7), 32, units=4), 'quotas': rows}
-    assert dict(drawn(client_modules, card(workload={'periods': [counted]}), LISTS))['Hours'] == f'32hthis rota{said}this rota'
+    assert dict(drawn(client_modules, card(workload={'periods': [counted]}), LISTS))['Hours'] == f'32hthis rota{said}'
 
 
 def test_the_card_draws_a_colleague_and_oneself_as_before(client_modules):

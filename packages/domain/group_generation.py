@@ -32,7 +32,7 @@ def completion_receipt(snapshot):
         'input_fingerprint': snapshot['fingerprint'], 'witness_hash': None}}
 
 
-def generate(snapshot, solve, *, control=None):
+def generate(snapshot, solve, *, control=None, save_validated=None):
     joint = deepcopy(snapshot)
     joint.pop('lookahead', None)
     joint['_group_witness_population'] = joint.pop('planning_population')
@@ -91,7 +91,13 @@ def generate(snapshot, solve, *, control=None):
     if len(additions) != own_decisions:
         completion.update(status='INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN', witness_hash=None)
         return without_proposal('needs_more_time')
-    proposed = {**result, 'additions': additions, 'removals': removals}
+    # Only carry run facts across the projection. Evidence, scores and explanations
+    # from the joint roster may describe placements outside this group's authority.
+    proposed = {key: result[key] for key in ('algorithm_version', 'solver_version', 'input_fingerprint',
+        'weighted_status', 'effective_options', 'solver_workers', 'first_solution_seconds', 'stop_reason',
+        'score_completed', 'diagnostic_continued', 'conflict') if key in result}
+    proposed.update(additions=additions, removals=removals, diagnostic_proposal=diagnostic,
+                    solver_status=solver_status(result))
     actual = overlay(snapshot, proposed, list(range(len(additions))), list(range(len(removals))))
     actual['_check_budget'] = check
     checked = evaluate(actual, allocation_round_source=snapshot)
@@ -103,7 +109,10 @@ def generate(snapshot, solve, *, control=None):
                     'candidate_with_gaps')
     check()
     if control is not None:
-        control.validated_result = {**proposed, **meta, 'summary': {}, 'score_completed': False}
+        control.validated_result = {**proposed, **meta, 'summary': {}, 'score_completed': False,
+                                    'score': None, 'summary_partial': True}
+        if save_validated is not None:
+            save_validated(control.validated_result)
         control.phase('summary')
         control.stage('summarizing')
     summary = summarise(actual, checked, [], set(selected_session_ids(snapshot)))
@@ -123,6 +132,5 @@ def generate(snapshot, solve, *, control=None):
     proposed.update(generation_fix_lists({**snapshot, '_check_budget': check}, proposed,
         stopped=lambda: bool(control and (control.search_control() or {}).get('stop'))))
     final = {**proposed, **meta}
-    final['solver_status'] = solver_status(final)
     final['score'] = score_value(final)
     return {**final, 'generation_outcome': generation_outcome(final)}

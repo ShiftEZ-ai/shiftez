@@ -532,7 +532,13 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                     control.validated_result = None
                     control.full_model_witness = False
                     control.flush_checkpoint_solution = None
-            result = group_generate(snapshot, solve_joint, control=control)
+
+            def save_projection(candidate):
+                if checkpoint is not None and not deterministic:
+                    checkpoint({'before_summary': True, 'result': _run_receipt(
+                        snapshot, candidate, control, options, time_budget_seconds)})
+
+            result = group_generate(snapshot, solve_joint, control=control, save_validated=save_projection)
         else:
             result, final_checkpoint = _generate(
                 snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,

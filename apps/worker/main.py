@@ -61,7 +61,7 @@ from apps.api.services.generation_scope import require_generation_sessions_in_sc
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
 from packages.domain.generation import generate
-from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
+from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, coupled_witness, generation_outcome, unvalidated_checkpoint
 from packages.domain.input_manifest import digest
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
@@ -3796,6 +3796,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             # A live proposal has passed all checks. Commit it with the matching
             # restart hint before spending time on optional presentation.
             validated = state.get('before_summary', False)
+            if claim['input'].get('lookahead') == 'coupled':
+                # Only the checked projection can leave a joint solve. There is no
+                # group-only model or hint to resume alongside this candidate.
+                candidate = state.get('result')
+                if not (validated and candidate and coupled_witness(candidate, claim['input_fingerprint'])
+                        and store_candidate(with_generation_continuation(claim['input'], candidate))):
+                    stopped.set()
+                return
             if validated:
                 state = {**state, 'result': store_evidence(state['result'], before_summary=True)}
             if ((state.get('result') or {}).get('score_completed')

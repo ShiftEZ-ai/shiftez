@@ -559,6 +559,30 @@ _V2_ENTRIES['duty_alternation'].update(
                   'lead_only': 'On: alternate who is named team lead. Off: alternate who is assigned to the clinic or duty.',
                   'priority_groups': 'Optional rank or tag tiers; only the highest tier with an eligible available person competes.'},
     setting_option_labels={'alternation_unit': {'day': 'Whole day (AM + PM together)', 'session': 'Each session'}})
+_V2_ENTRIES['weekday_rotation'] = _entry(
+    'weekday_rotation', 'preferences', 'Weekday rotation',
+    'Prefer a different weekday for matching duties in consecutive weeks.', None,
+    {'apply': [_slot('weekday_rotation', advisory=True)]}, ADVISORY)
+_V2_ENTRIES['weekday_rotation'].update(default_line=_line('apply', level='medium'))
+_V2_ENTRIES['slot_fairness'] = _entry(
+    'slot_fairness', 'preferences', 'Slot fairness',
+    'Each line is one slot: its clinics, weekdays and hours. Its people take the slot in turn and about equally often.', None,
+    {'apply': [_slot('slot_fairness', advisory=True)]}, ADVISORY)
+_V2_ENTRIES['slot_fairness'].update(
+    default_line=_line('apply', level='medium'),
+    setting_labels={'avoid_consecutive_weeks': 'Avoid the same person two weeks in a row',
+                    'tolerance_units': 'Extra turns allowed'},
+    setting_help={'tolerance_units': 'How many turns someone may be ahead of the person with the fewest.'})
+_V2_ENTRIES['day_pairing_limit'] = _entry(
+    'day_pairing_limit', 'pattern', 'Same-day pairs',
+    'Limit how many days a person works both chosen duties, over every run of weeks.', 'days',
+    {'max': [_slot('day_pairing_limit', 'maximum')]})
+_V2_ENTRIES['day_pairing_limit'].update(
+    default_line=_line('max', 1),
+    setting_labels={'window_weeks': 'Weeks in a row', 'first_where': 'First duty', 'first_start_time': 'First duty starts from',
+                    'first_end_time': 'First duty starts before', 'second_where': 'Second duty',
+                    'second_start_time': 'Second duty starts from', 'second_end_time': 'Second duty starts before'},
+    setting_help={'window_weeks': 'Every run of this many calendar weeks is checked, also across rotas.'})
 _V2_ENTRIES['handover_overlap'] = _entry(
     'handover_overlap', 'staffing', 'Handover overlap',
     'Match both scheduled starts at the same place and clinic. The incoming start sets the date and time. Two different people matching Who must overlap continuously.',
@@ -595,7 +619,11 @@ _V2_ENTRIES['supervision_continuity'].update(
     default_settings={'supervision_continuity': _MODELS['supervision_continuity'](kind='supervision_continuity').model_dump(
         exclude={'kind', 'minimum_pairings'})},
     setting_labels={'period_days': 'Window length (days)', 'same_supervisor': 'Same supervisor across rotation',
-                    'chain_rotations': 'Chain contiguous rotations', 'supervisor_conditions': 'Eligible supervisors'})
+                    'chain_rotations': 'Chain contiguous rotations', 'supervisor_conditions': 'Eligible supervisors',
+                    'fallback_period_days': 'Fallback window (days)', 'fallback_minimum_pairings': 'Pairings in the fallback window',
+                    'primary_miss_percent': 'Cost of a missed usual window (%)'},
+    setting_help={'fallback_period_days': 'Preferences only. Two or more usual windows: missing this one too costs the full strength.',
+                  'primary_miss_percent': 'Share of the strength lost while the fallback window is still met. Blank: 50.'})
 _V2_ENTRIES['absence_closure'] = _entry(
     'absence_closure', 'staffing', 'Absence closure policy',
     'Control whether recurring sessions may close, auto-close, and count toward workload targets when all usual assignees are unavailable.',
@@ -608,13 +636,18 @@ _V2_ENTRIES['absence_closure'].update(
         'auto_close': 'Automatically close eligible draft sessions',
         'exclude_from_workload_targets': 'Exclude closed sessions from workload targets',
         'block_when_mandatory_cover_affected': 'Block auto-closure when mandatory cover is affected',
+        'mandatory_cover_block_scope': 'Mandatory cover scope for auto-closure',
     },
     setting_help={
         'allow_closure': 'When turned off, matching sessions cannot be closed via absence closure actions.',
         'auto_close': 'Opt-in: automatically close matching unlocked draft sessions during draft reconciliation and pre-generation preparation.',
         'exclude_from_workload_targets': 'When enabled (default), closed sessions are excluded from workload targets and fairness denominators. Turn off to keep closed sessions counted.',
         'block_when_mandatory_cover_affected': 'Prevent automatic closure when mandatory cover, staffing, skill, supervision, or team-lead obligations apply.',
-    })
+        'mandatory_cover_block_scope': 'External obligations ignore the session being closed. All mandatory keeps the legacy gate for every mandatory line.',
+    },
+    setting_option_labels={'mandatory_cover_block_scope': {
+        'external_only': 'External obligations only', 'all_mandatory': 'All mandatory obligations',
+    }})
 _V2_ENTRIES['workload_limit'] = _entry(
     'workload_limit', 'workload', 'Workload limit', 'Counts over time, or no duties at the selected times and places.',
     None, _with(_quota(), max=[_slot('max_duties', 'maximum'), _slot('max_hours', 'hours')],
@@ -625,14 +658,20 @@ _V2_ENTRIES['workload_limit'].update(
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
     modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
     setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods',
-                    'rounding': 'Round a share', 'exclude_fixed_schedule': 'Exclude fixed-schedule staff'},
+                    'rounding': 'Round a share', 'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
+                    'adjust_mode': 'When other duties fall in the period', 'adjust_by': 'Change the number by',
+                    'adjust_when': 'Duties that change it', 'adjust_weekdays': 'Only when they start on',
+                    'adjust_start_time': 'Only when they start from', 'adjust_end_time': 'Only when they start before'},
     setting_help={
         'workload_mode': 'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
         'proration_bounds': 'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
         'rounding': 'How a scaled whole count is rounded once.',
         'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this generic quota while keeping their own explicit quotas audited.',
+        'adjust_mode': 'One matching duty of the person in the same counting period is enough.',
+        'adjust_by': 'For example -1 for one duty fewer. The number never goes below zero.',
     },
     setting_option_labels={
+        'adjust_mode': {'offset': 'Change the number', 'zero': 'Set the number to zero', 'skip': 'Do not apply the number'},
         'workload_mode': {'exact': 'Exact regular workload'},
         'proration_bounds': {'none': 'Neither bound (keep whole)', 'minimum': 'Minimum only',
                              'maximum': 'Maximum only', 'both': 'Both minimum and maximum'},
@@ -644,6 +683,12 @@ _V2_ENTRIES['duty_spacing'] = _entry(
            'apply': [_slot('forbidden_transition'), _slot('shift_succession', advisory=True, mode='avoid')]})
 _V2_ENTRIES['duty_spacing'].update(default_line=_line('min', 11),
     modes=['elapsed_rest', 'next_day_combination', 'avoid_within_days'])
+_V2_ENTRIES['duty_spacing']['setting_labels'] = {
+    'from_where': 'After duty in', 'to_where': 'Block duty in',
+}
+_V2_ENTRIES['duty_spacing']['setting_help'] = {
+    'to_where': 'Leave blank for any service.',
+}
 
 # These labels are the shared questions used by the Rules page, the explainer and future "why" views.
 # Keep them here with the catalogue; a frontend must never copy this list.
@@ -666,7 +711,8 @@ _V2_QUESTION_GROUPS = {
     'consecutive_duty_days': 'workload_person', 'rest_after_duty_run': 'workload_person',
     'travel_between_places': 'workload_person', 'together_apart': 'workload_person',
     'companion_cover': 'staffing', 'allocation_order': 'preferences',
-    'duty_alternation': 'preferences',
+    'duty_alternation': 'preferences', 'weekday_rotation': 'preferences', 'slot_fairness': 'preferences',
+    'day_pairing_limit': 'workload_person',
     'preferences': 'preferences', 'fair_share': 'preferences',
 }
 assert set(_V2_QUESTION_GROUPS) == set(_V2_ENTRIES)
@@ -695,7 +741,7 @@ _V2_ENTRIES['preferences']['question_group_aliases'] = {
 }
 for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in_a_row',
             'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run', 'rest_after_series',
-            'travel_between_places', 'together_apart'):
+            'travel_between_places', 'together_apart', 'day_pairing_limit'):
     _V2_ENTRIES[_id]['question_group_by_scope'] = {
         'person': QUESTION_GROUPS['workload_person'],
         'group': QUESTION_GROUPS['workload_group'],
@@ -704,7 +750,8 @@ RULE_CATALOGUE_V2 = tuple(_V2_ENTRIES[id] for id in (
     'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'supervision_continuity', 'absence_closure', 'workload_limit', 'days_in_a_row', 'days_off_together',
     'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run',
     'rest_after_series',
-    'travel_between_places', 'together_apart', 'duty_alternation', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
+    'travel_between_places', 'together_apart', 'duty_alternation', 'weekday_rotation', 'slot_fairness',
+    'day_pairing_limit', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
 V2_CATALOGUE_BY_ID = {e['id']: e for e in RULE_CATALOGUE_V2}
 CATALOGUE_REGISTRIES = {1: CATALOGUE_BY_ID, 2: V2_CATALOGUE_BY_ID}
 
@@ -742,6 +789,9 @@ _FIX_SENTENCES = {
     'travel_between_places': '{people_subject} {need} more time to travel between duties.',
     'together_apart': '{people_subject} {need} different working partners.',
     'duty_alternation': '{people_subject} {need} a fairer alternating rotation.',
+    'weekday_rotation': '{people_subject} {need} a different weekday from week to week.',
+    'slot_fairness': '{people_subject} {need} a fairer share of the same slot.',
+    'day_pairing_limit': '{people_subject} {need} fewer days with both duties.',
     'protected_time': '{people_subject} {have} duties during protected time.',
     'keep_off': '{people_subject} {have} duties at a time they should be off.',
     'allocation_order': 'Some sessions could be filled in a better order.',

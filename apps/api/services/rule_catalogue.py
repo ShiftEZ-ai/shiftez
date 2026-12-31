@@ -2329,13 +2329,31 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
     require(policy_id is None or selected is not None, 'NOT_FOUND', 'Rule not found', 404)
     require(line_id is None or selected is not None and any(line['id'] == line_id for line in selected['definition']['rule'].get('lines') or []),
             'NOT_FOUND', 'Rule line not found', 404)
+    # A deep link to a future line is an inspection of that line's first active
+    # day. Re-read the catalogue and people snapshot at that effective day so
+    # the entry reach, embedded check, and detail reach all use one day.
+    if selected is not None and line_id is not None:
+        selected_line = next(line for line in selected['definition']['rule'].get('lines') or [] if line['id'] == line_id)
+        line_starts_on = selected_line.get('starts_on')
+        effective_day = max(day, date.fromisoformat(str(line_starts_on))) if line_starts_on else day
+        if effective_day != day:
+            day = effective_day
+            people = people_data(db, actor, day)
+            found = _catalogue_uncached(db, actor, version, True, day, catalogue_id=catalogue_id, people=people)
+            [entry], data, policies, strength_changes_by_policy = found['entries'], found['inputs'], found['in_force'], found['strength_changes']
+            _, a, b = people
+            in_force_ids = {policy['id'] for policy in policies}
+            choices = [policy for policy in (entry['rule'], entry['proposed']) if policy is not None]
+            if policy_id in {row['id'] for row in entry['also_in_force']}:
+                choices += [policy for policy in policies if policy['id'] == policy_id]
+            selected = next((policy for policy in choices if policy_id is None or policy['id'] == policy_id), None)
     found = None
     if selected is not None and selected['definition']['rule']['kind'] == 'catalogue' and actor.permits('coordinator', 'approver'):
         rule = selected['definition']['rule']
         lines = [{k: v for k, v in line.items() if k != 'mandatory_reasons'} for line in rule.get('lines') or []]
         found = _check(db, actor, entry, {**rule, 'lines': lines,
             'balance_between_people': selected['definition'].get('balance_between_people', True)}, people=people,
-            policy_ends_on=selected.get('ends_on'), stored=True)
+            policy_ends_on=selected.get('ends_on'), stored=True, check_day=day)
         if selected is entry['rule']:
             found['applied_strengths'] = entry['applied_strengths']
             found['strength_changes'] = strength_changes_by_policy.get(selected['id'], {})
@@ -2619,7 +2637,8 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
     reach_line_id = (body.get('reach_line_id')
                      if want_reach and isinstance(body.get('reach_line_id'), str) and body.get('reach_line_id') else None)
     result = _check(db, actor, entry, body, reach_preview=want_reach, reach_refusals=not want_reach,
-                    strength_context=context, reach_line_id=reach_line_id)
+                    strength_context=context, reach_line_id=reach_line_id,
+                    check_day=context.day if context is not None else None)
     if context is not None and context.reply in ('compact', 'incremental') and 'reach_details' in result:
         result['reach_details'] = _compact_reach(result['reach_details'])
     if preview is not None:
@@ -2930,29 +2949,27 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b, *, active_ro
 
 
 def _check_window(rule, today):
-    """[first, last) dates covering all lines of `rule`, matching POST /check."""
+    """[first, last) covering the dated lines and a representative day for each open end."""
     from packages.domain.rule_lines import when
-    spans = [when(rule, line) for line in rule.get('lines') or ()]
-    bounds = [bound for span in spans for bound in span if bound]
-    firsts = [start for start, _ in spans if start]
-    lasts = [end for _, end in spans if end]
-    today_str = today.isoformat()
-    first = min(bounds) if bounds else today_str
-    last = max(lasts) if lasts else (date.fromisoformat(str(first)) + timedelta(days=1)).isoformat()
-    if first >= last and bounds:
-        first, last = min(bounds), max(bounds)
-    if any(start is None and (end is None or str(end) > today_str) for start, end in spans) and str(first) > today_str:
-        first = today_str
-    if any(end is not None and str(end) == str(first) and (start is None or str(start) < str(first)) for start, end in spans):
-        first = (date.fromisoformat(str(first)) - timedelta(days=1)).isoformat()
-    if firsts and str(max(firsts)) >= str(last):
-        last = (date.fromisoformat(str(max(firsts))) + timedelta(days=1)).isoformat()
-    if str(last) <= str(first):
-        if firsts:
-            last = (date.fromisoformat(str(first)) + timedelta(days=1)).isoformat()
+    from packages.domain.time import parse_date
+    day = timedelta(days=1)
+    windows = []
+    for line in rule.get('lines') or ():
+        start, end = when(rule, line)
+        first = parse_date(str(start)) if start else today
+        if end is None:
+            # Sample ongoing lines on the queried day and future lines on their first day.
+            first = max(first, today)
+            last = first + day
         else:
-            first = (date.fromisoformat(str(last)) - timedelta(days=1)).isoformat()
-    return date.fromisoformat(str(first)), date.fromisoformat(str(last))
+            last = parse_date(str(end))
+            if not start:
+                first = min(today, last - day)
+        if first < last:  # A quota block can fall entirely outside the line's dates.
+            windows.append((first, last))
+    if not windows:
+        return today, today + day
+    return min(first for first, _ in windows), max(last for _, last in windows)
 
 
 def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, would, a, b, today,
@@ -2960,13 +2977,32 @@ def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, wo
                       ends_on=None, previous_ids=None, strengths=None, active_rows=None):
     """All check warnings for a catalogue rule: shared between POST /check and saved-rule catalogue reads."""
     from packages.domain.rule_conflicts import cannot_be_met
-    from packages.domain.rule_lines import contradictions, ending_facts, weaker_lines
+    from packages.domain.rule_lines import _quota_block, contradictions, ending_facts, weaker_lines
     from packages.domain.rule_no_effect import covered_words, without_effect
+    from packages.domain.quotas import session_unit_bound_warning
     catalogue_id = entry['id']
     rule = row['definition']['rule']
     lines = untagged_rule['lines']
     warnings = []
     warnings.extend(_pool_shortfall_warnings(entry, rule, lines, would, data=data, a=a, b=b))
+    for n, line in enumerate(lines):
+        block = _quota_block(rule, line)
+        numbers = line.get('numbers') or {}
+        minimum = (numbers.get('min') or {}).get('value')
+        maximum = (numbers.get('max') or {}).get('value')
+        detail = session_unit_bound_warning(data, block, minimum, maximum)
+        if detail is not None:
+            quantum = detail['quantum']
+            warnings.append({
+                'kind': 'unsatisfiable_quota_bound',
+                'line': n,
+                'line_id': line['id'],
+                'minimum': minimum,
+                'maximum': maximum,
+                'quantum': quantum,
+                'message': (f"Line {n + 1} requires between {minimum:g} and {maximum:g} session units, "
+                            f"but configured duty types advance in increments of {quantum:g}; choose a realizable bound."),
+            })
     if catalogue_id == 'companion_cover':
         warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
     if catalogue_id == 'allocation_order':
@@ -3081,6 +3117,13 @@ def _saved_rule_warnings(db, actor, entry, raw_policy, tagged_policy, visible_li
 def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
                              data=None, a=None, b=None):
     from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
+    from packages.domain.conditions import with_tags
+
+    # Period projections can carry the tag table while their person rows still
+    # lack the materialized membership facts used by staffing-pool selectors.
+    # ``with_tags`` mutates its input, so isolate this warning-only view from
+    # the shared catalogue snapshot before materializing it.
+    pool_data = with_tags(copy.deepcopy(data)) if data is not None else None
     found = []
     for n, line in enumerate(lines):
         if active_only is not None and not active_only(line):
@@ -3093,14 +3136,14 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
             continue
         # Union over the line's effective dates is a cheap, conservative upper bound.
         pool_people = set(would.get(line['id'], ()))
-        if data is not None and a is not None and b is not None:
+        if pool_data is not None and a is not None and b is not None:
             from packages.domain.leadership import catalogue_staffing_pool
             from packages.domain.rule_lines import scope_of
             from packages.domain.time import dated_span
-            zone = data['organisation']['timezone']
+            zone = pool_data['organisation']['timezone']
             lo, hi = dated_span(line, a, b, zone)
             pool_people = catalogue_staffing_pool(
-                data, pool_people, scope_of(line), lo, hi, rule=rule, line=line)
+                pool_data, pool_people, scope_of(line), lo, hi, rule=rule, line=line)
         pool = len(pool_people)
         required = 2 if slot['kind'] == 'handover_overlap' else minimum['value']
         if required > pool:
@@ -3111,7 +3154,7 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
 
 
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_refusals=False, policy_ends_on=None,
-           stored=False, strength_context=None, reach_line_id=None, relations_only=False):
+           stored=False, strength_context=None, reach_line_id=None, relations_only=False, check_day=None):
     """`relations_only`: just how each line relates to the broader ones, for a reader of nothing else (`review`)."""
     from pydantic import ValidationError
     from packages.domain.rule_lines import counting_attention, inherited, ends_after_block_year, outranking_by_number, shadowed_lines, tier, winning_today
@@ -3119,7 +3162,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     from . import independence
     catalogue_id = entry["id"]
     from packages.domain.rule_lines import default_line_strengths, line_relations, uncounted_elsewhere
-    today = independence.today(db, actor.department_id)
+    # A detail/check request may explicitly inspect a future catalogue day. Keep
+    # the check's effective day aligned with the catalogue and reach projections,
+    # instead of silently evaluating the line against the server's calendar day.
+    today = check_day or independence.today(db, actor.department_id)
     strength_day = (strength_context.day or today) if strength_context is not None else None
     # Only new omitted levels acquire defaults; sparse historical lines keep their stored meaning.
     current = catalogue_version(db, actor, catalogue_id, 'active')

@@ -36,6 +36,7 @@ _KIND_LABELS = {
     'max_duties': ('duties', 'maximum'), 'max_hours': ('hours', 'maximum'),
     'max_consecutive_days': ('days in a row', 'maximum'),
     'max_consecutive_weekends': ('weekends in a row', 'maximum'),
+    'day_pairing_limit': ('days with both duties', 'maximum'),
     'min_rest': ('hours of rest between duties', 'minimum'),
     'travel_buffer': ('minutes between duties', 'minimum'),
     'minimum_cover': ('people', 'minimum'), 'maximum_participants': ('people', 'maximum'),
@@ -752,6 +753,8 @@ def _text(copy, who, where, when, number, *, audience='', condition='', level='m
             phrase = 'must have no duties'
     elif kind in {'forbidden_transition', 'shift_succession'}:
         phrase = number if kind == 'forbidden_transition' else f'must follow {number}'
+        if copy['definition']['rule'].get('from_where') or copy['definition']['rule'].get('to_where'):
+            phrase = f'after the configured from-scope, block the configured to-scope ({phrase})'
     elif kind == 'minimum_cover':
         phrase = ' '.join(part for part in (number, audience, 'per session') if part)
         subject = f'{who} across all clinics and duties' if where == 'All clinics and duties' else where

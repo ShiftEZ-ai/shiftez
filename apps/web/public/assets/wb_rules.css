@@ -205,6 +205,7 @@
 .wr-sheet thead tr:first-child>th:first-child{background:var(--subtle)}
 .wr-sheet .wr-first{border-inline-start:1px solid var(--line-2)}
 .wr-cell{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);width:100%;min-width:42px;min-height:34px;padding:0 var(--space-1);border:0;background:transparent;color:var(--ink-2);font:inherit;cursor:pointer;border-radius:var(--radius-xs)}
+.wr-cell-number{white-space:nowrap;min-width:0}
 .wr-cell.is-idle{color:var(--muted);font-weight:400}
 .wr-cell.is-proposed{outline:1px dashed var(--control-line);outline-offset:-2px;color:var(--muted)}
 .wr-choice{justify-content:flex-start;gap:var(--space-1-5);width:100%;max-width:240px;text-align:start}
@@ -281,6 +282,9 @@
 .shell.has-dock-panel .wr-side,.shell.has-dock-panel .wr-split.is-side{display:none}
 /* The approver's panel is open: the waiting change is decided there, and its card rests. */
 .shell.has-dock-decide .wr .rc-waiting-head>.button{display:none}
+.shell.has-dock-decide .wr .rc-waiting:not(.has-safety-warning)>.rc-waiting-part{display:none}
+.shell.has-dock-decide .wr .rc-waiting.has-safety-warning>.rc-waiting-part:not(.rc-prop-check){display:none}
+.shell.has-dock-decide .wr .rc-waiting.has-safety-warning.is-whole>.rc-prop-check{display:block}
 .shell.has-dock-decide .wr .rc-waiting.is-whole{padding-block:var(--space-1-5);background:transparent;border-color:var(--line-2);color:var(--ink-2)}
 .shell.has-dock-decide .wr .rc-waiting.is-whole>.rc-waiting-part{display:none}
 .shell.has-dock-decide .wr .rc-waiting-beside{display:inline}
@@ -288,6 +292,8 @@
 .shell.has-dock-panel .wr-cols:has(>.wr-nav[hidden]){grid-template-columns:minmax(0,1fr)}
 .shell.has-dock-panel .wr-week{grid-template-columns:minmax(0,1fr)}
 .shell.has-dock-panel .wr-week-side{display:none}
+.wr-sheet-key{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0}
+.wr-sheet-key-item{display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap}
 /* No room for both beside the panel: the rule stays, and the list returns when the panel closes. */
 @container wr (max-width:700px){
 .shell.has-dock-panel .wr-cols:not(:has(>.wr-nav[hidden])){grid-template-columns:minmax(0,1fr)}

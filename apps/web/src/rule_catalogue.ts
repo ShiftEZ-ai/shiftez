@@ -29,6 +29,7 @@ import {ruleConditionFields,safetyRule,catalogueEntryOf,setsSafety} from './form
 export {setsSafety};
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
+import {organisationFloors,type FloorResponse} from './org_floors_view.js';
 import {numbersEl,levelBadge,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,CALENDAR_DAY,NIGHT_ON_BOTH,isVaries,type NumberPart} from './rule_view.js';
 import {withUnitParts,partsText,levelWords,UNRESOLVED} from './rule_numbers.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
@@ -78,6 +79,8 @@ export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;line
   fingerprint:string;acknowledged:{by:string;by_id:string;at:string;note:string}|null};
 type RulesSourceOption={workspace_id:string|null;label:string;captured_at:string|null;changed:number|null};
 export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:string;attention:Issue[];catalogue_version?:number;
+  /** Active rules whose v2 catalogue entry is absent from this v1 projection, with canonical rule reach. */
+  not_on_catalogue?:{id:string;reach:number}[];
   source_options?:RulesSourceOption[];source?:CapturedRulesSource;captured_other_rules?:Row[];
   /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts;
   /** Stored lines whose date does not do what it says (rule_notices.ts). */rule_notices?:RuleNotice[]};
@@ -534,6 +537,8 @@ const forgetCapturedCatalogue=(ctx:Context,version:number|undefined,workspace:st
  *  Options.ahead), so every request is still sent once. The questions are asked for the department's today, the day the
  *  catalogue answers with; if it answers another day (midnight), the page asks for that day as before. Same conditions
  *  as the page's own reads. */
+let aheadFloors:Promise<FloorResponse>|null=null;
+onSessionReset(()=>{aheadFloors=null;});
 export function readRulesAhead(ctx:Context):Promise<Catalogue>{
   const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>undefined);return p;};  // each is awaited (and its failure handled) where the page uses it
   void quiet(capabilities(background));
@@ -541,6 +546,7 @@ export function readRulesAhead(ctx:Context):Promise<Catalogue>{
   void quiet(departmentRules(departmentToday(),background));
   void quiet(ruleTreeViews());
   if(readsSimplify(ctx))void quiet(conversions(true,background));
+  aheadFloors=quiet(organisationFloors(background));
   return quiet(readRuleCatalogue(ctx,{read:background}));
 }
 export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options){
@@ -584,9 +590,13 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
   // The list's other reads start beside the catalogue, not after it (as readRulesAhead does at boot): the questions are
   // asked for today, the day the catalogue answers with; an answer for another day asks again below, as before.
+  const takenAheadFloors=o.ahead?aheadFloors:null;
+  aheadFloors=null;
   let early:{day:string;rules:ReturnType<typeof departmentRules>}|null=null;
+  let earlyFloors:Promise<FloorResponse>|null=o.ahead&&!o.parts[0]&&!o.source?.workspace?takenAheadFloors:null;
   if(!o.parts[0]&&!o.ahead&&!o.source?.workspace){
     const day=departmentToday(),rules=departmentRules(day);rules.catch(()=>undefined);early={day,rules};
+    earlyFloors=organisationFloors();earlyFloors.catch(()=>undefined);
     ruleTreeViews().catch(()=>undefined);if(readsSimplify(ctx))conversions().catch(()=>undefined);  // each failure is told where it is used
   }
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
@@ -656,12 +666,14 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     }
     let failed:unknown=null;
     const begun=early;early=null;  // the first draw's only: Retry and another source ask for themselves
+    const begunFloors=earlyFloors;earlyFloors=null;
     const byQuestion=await (begun&&!current.source&&begun.day===current.day?begun.rules:departmentRules(current.day,get,current.source)).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
     if(serial!==drawSerial)return;
     const selected=data.source_options?.find(option=>option.workspace_id===workspace);
     target.replaceChildren();
     rulesDatabase(ctx,target,current,o,canEdit&&!workspace,redraw,byQuestion,sourceControl,
-      selected&&sourceLabel({...selected,captured_at:current.source?.captured_at??selected.captured_at}));
+      selected&&sourceLabel({...selected,captured_at:current.source?.captured_at??selected.captured_at}),
+      current.source?undefined:begunFloors??undefined);
     o.frame?.();
     // A refusal (403) is the role's, not a fault: the list by family is the whole answer, with nothing to retry (B128).
     if(!failed||refused(failed))return;
@@ -1903,7 +1915,13 @@ export function keepSame(box:HTMLElement,kids:(Node|string)[]){
 /** One row per overlapping draft: its name and the outcome as a toned badge, or "Waiting to check · 0:14" / "Checking · 0:14" (elapsed, no ETA). */
 export function effectRows(rows:Effect[],none='No rota being planned overlaps its dates'):HTMLElement[]{
   if(!rows.length)return [el('li',{class:'muted'},none)];
-  return rows.map(x=>{const w=effectWords(x);
+  // Several draft rotas can be waiting for their first check at once. Keep that shared
+  // state to one concise row, while retaining individual rows for completed or blocked checks.
+  const unchecked=rows.filter(x=>x.status==='not_checked'&&!x.activation_blocker);
+  const compacted:Effect[]=unchecked.length>1
+    ?[...rows.filter(x=>!unchecked.includes(x)),{...unchecked[0],name:`${plural(unchecked.length,'draft')} not checked`,workspace_id:unchecked.map(x=>x.workspace_id).join(',')}]
+    :rows;
+  return compacted.map(x=>{const w=effectWords(x);
     // A check that has not started (a job in the queue, or one this panel has just asked for: started_at is the asking)
     // says it waits, timed from then; only a running one reads Checking.
     const since=x.started_at||x.created_at;
@@ -1929,7 +1947,7 @@ export function effectRows(rows:Effect[],none='No rota being planned overlaps it
       details.addEventListener('toggle',()=>{if(details.open)void load();});
       problems=details;
     }
-    return el('li',{},el('div',{class:'rc-effect-what'},el('span',{class:'rc-effect-name',title:x.name},x.name),
+    return el('li',{class:unchecked.length>1&&x.name.endsWith(' not checked')?'rc-effect-summary':''},el('div',{class:'rc-effect-what'},el('span',{class:'rc-effect-name',title:x.name},x.name),
       more?el('small',{class:'muted rc-effect-summary'},more):'',problems),end);});
 }
 const andList=(xs:string[])=>xs.length<2?xs.join(''):xs.slice(0,-1).join(', ')+' and '+xs[xs.length-1];
@@ -2456,6 +2474,9 @@ const NOT_SETTINGS=new Set(['starts_on','ends_on','maximum_amount','target_amoun
 /** `forLine`: a quota line's own counting dates (settings.block_quota.starts_on / ends_on, apart from its Valid dates)
  *  are its settings too; a Workload line's are its Counts (countFields), so only entries without measures show them. */
 const LINE_COUNTING=['starts_on','ends_on'];
+/** Settings that are a list of weekdays, and those that are a time of day. */
+const WEEKDAY_LISTS=new Set(['proration_weekdays','adjust_weekdays']);
+const CLOCK_SETTINGS=new Set(['from_start','to_start','adjust_start_time','adjust_end_time','first_start_time','first_end_time','second_start_time','second_end_time']);
 const settingFields=(kind:string,e:RuleCatalogueEntry,forLine=false)=>kind===STAFFING_COMBINATION_KIND?[]:(e.line_settings[kind]||[]).filter(f=>(!NOT_SETTINGS.has(f)||(forLine&&kind==='block_quota'||kind==='balance_goal')&&LINE_COUNTING.includes(f))&&!(e.measures&&COUNTED.includes(f)));
 /** A line sets its own value for something Settings shows (a Workload line's counting fields are its measure and period). */
 /** What a line's settings say, one phrase each: its own, and with `whole` the rule's too (a line whose meaning is all in
@@ -2501,7 +2522,7 @@ const appliesMarked=(kind:string,props:Record<string,Row>):Record<string,Applies
 /** Engine kinds as plain section headings: shown only when a rule's Settings has more than one. */
 const KIND_WORDS:Record<string,string>={block_quota:'Counts over dates or months',max_duties:'Duties per day, week or run of days',max_hours:'Hours per day, week or run of days',
   restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',supervision_continuity:'Supervision continuity',absence_closure:'Absence closure policy',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
-  shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',duty_alternation:'Duty alternation',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
+  shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',duty_alternation:'Duty alternation',weekday_rotation:'Weekday rotation',slot_fairness:'Slot fairness',day_pairing_limit:'Same-day pairs',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
 /** A setting that is a condition tree (or an ordered list of them): edited with the shared condition builder. */
 const isTree=(p:Record<string,any>)=>[p,...(p.anyOf||[])].some((x:Record<string,any>)=>String(x.$ref||'').endsWith('/Conditions'));
 const isTreeList=(p:Record<string,any>)=>p.type==='array'&&String(p.items?.$ref||'').endsWith('/Conditions');
@@ -2581,7 +2602,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       const type=p.type??p.anyOf?.find((x:Row)=>x.type&&x.type!=='null')?.type;
       const arraySchema=p.type==='array'?p:p.anyOf?.find((x:Row)=>x.type==='array');
       const nullable=(p.anyOf||[]).some((x:Row)=>x.type==='null');
-      const isWeekdayList=f==='proration_weekdays'&&arraySchema?.items?.type==='integer';
+      const isWeekdayList=WEEKDAY_LISTS.has(f)&&arraySchema?.items?.type==='integer';
       const label=settingWords(kind,f,e)+(need.includes(f)?' (needed)':''),enumOf=p.enum||p.anyOf?.find((x:Row)=>x.enum)?.enum,help=e.setting_help?.[f]||SETTING_HELP[f];
       const value=f==='supervisor_conditions'&&now.supervisor_ids!==undefined?supervisorConditions(now):now[f];
       const list=listFor(f),choices=list?(ctx.catalogues[list]||[]).map(r=>({value:r.id,label:list==='people'?fullNameOf(r):labelOf(r as Row)})):[];
@@ -2629,7 +2650,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?lastIncludedDate(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
-      if(kind==='handover_overlap'&&(f==='from_start'||f==='to_start')){
+      if(CLOCK_SETTINGS.has(f)){
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??value??'Not set'))];
         const clock=field(label,'time',value??'');
         read.push(()=>[kind,f,clock.input.value||cleared]);return withHelp(clock.wrap);}
@@ -2853,11 +2874,12 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     mine?(selfApproves?' · Your self-approval permission lets you activate it with a reason; it is recorded as self-approved.':' · Another person approves it.'):'');
   // While the approver's panel is open beside it the card rests (wb_rules.css): its buttons are the panel's, and all of it is
   // one line when the panel says everything the card does. A warning, a setting or a fourth line is said here alone.
+  const safetyWarning=!!c?.warnings?.some(w=>!!w.safety)||!!c?.issues?.some(w=>!!w.safety);
   const whole=changes.length<=PANEL_LINES&&!settings&&!said.length;
   // Everything below the head has one class of its own, so the style that hides it never asks the browser about the whole page.
   const parts=[summary,table,settings||'',proposalReplaces(e,names),checked,who];
   for(const part of parts)if(part instanceof Element)part.classList.add('rc-waiting-part');
-  return el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':''),'aria-label':'Proposed change, waiting for approval'},
+  return el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':'')+(safetyWarning?' has-safety-warning':''),'aria-label':'Proposed change, waiting for approval'},
     el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'rc-waiting-beside muted'},'open beside'),el('span',{class:'grow'}),...actions),
     ...parts);
 }
@@ -3217,25 +3239,38 @@ export type CountingEnd={counting_end:string;validity_end:string|null};
 export type CountingWindow={starts_on?:string|null;ends_on?:string|null;anchor_on?:string|null;repeat?:boolean};
 export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={}):HTMLElement|null{
   if(!e.measures?.length||!e.periods?.length)return null;
-  const was=w.period||{} as Partial<WorkloadPeriod>,saved=w.measure;
+  // Workload v2 stores the canonical metric and counting window in
+  // settings.block_quota. Flattened measure/period fields remain readable for
+  // older rows and generated display payloads, but must not be the only source.
+  const quota={...rule.block_quota,...w.settings?.block_quota};
+  const configuredPeriod=():WorkloadPeriod|undefined=>{
+    if(!Object.keys(quota).some(k=>['window_alignment','window_days','window_anchor_on','repeat','starts_on','ends_on'].includes(k)))return w.period||undefined;
+    // workload_fields represents rolling alignment without a day count as one whole block.
+    const alignment=quota.window_alignment??'rolling';
+    const kind=alignment==='rolling'&&quota.window_days==null?'block':alignment;
+    return {kind,...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
+      ...(quota.repeat!=null?{repeat:quota.repeat}:{}),...(quota.starts_on?{starts_on:quota.starts_on}:{}),...(quota.ends_on?{ends_on:quota.ends_on}:{}),
+      ...(quota.prorate_partial_windows?{prorate_partial_windows:true}: {})} as WorkloadPeriod;
+  };
+  const was=configuredPeriod()||{} as Partial<WorkloadPeriod>,saved=(quota.metric||w.measure) as RuleLine['measure'];
   // A line that starts counting weekends takes the department's; it goes again with another measure.
-  let counted=w.measure,taken=false;
+  let counted=saved,taken=false;
   const takeWeekend=(now:RuleLine['measure'])=>{
     if(now===counted)return;counted=now;
-    const quota=w.settings?.block_quota,weekend=now==='weekends'?startingWeekend(saved,quota,rule.block_quota):null;
-    if(weekend){w.settings={...w.settings,block_quota:{...quota,...weekend}};taken=true;}
+    const lineQuota=w.settings?.block_quota,weekend=now==='weekends'?startingWeekend(saved,lineQuota,rule.block_quota):null;
+    if(weekend){w.settings={...w.settings,block_quota:{...lineQuota,...weekend}};taken=true;}
     else if(taken&&now!=='weekends'){taken=false;
-      const {weekend_start:_start,weekend_days:_days,...left}=quota||{},{block_quota:_quota,...others}=w.settings||{};
+      const {weekend_start:_start,weekend_days:_days,...left}=lineQuota||{},{block_quota:_quota,...others}=w.settings||{};
       w.settings=Object.keys(left).length?{...others,block_quota:left}:others;}};
-  const measure=select('Measure',e.measures.map(v=>({value:v,label:words(v)})),w.measure||'',true);
+  const measure=select('Measure',e.measures.map(v=>({value:v,label:words(v)})),saved||'',true);
   // "Any 24 hours" is a rolling period of one day, offered only while the line has nothing but a maximum: beside a minimum
   // or a target the same period counts from midnight to midnight.
   const alone=()=>['duties','scheduled_hours'].includes(measure.input.value)&&!['min','target','apply'].some(k=>k in (w.numbers||{}))&&!w.settings?.block_quota;
   const period=select('Period',e.periods.flatMap(v=>v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
-    w.period?.kind==='rolling'&&w.period.days===1&&alone()?ANY_24:w.period?.kind||'',true);
-  const days=field('Period days','number',w.period?.days??'',{min:1,max:366,step:1});
+    was.kind==='rolling'&&was.days===1&&alone()?ANY_24:was.kind||'',true);
+  const days=field('Period days','number',was.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
-  const {block,anchor,repeat}=countingWindowEditor({starts_on:w.period?.starts_on,ends_on:w.period?.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
+  const {block,anchor,repeat}=countingWindowEditor({starts_on:was.starts_on,ends_on:was.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
   if(!editable)datesAsWords(block.node);
   const warn=el('div',{class:'warn-text rc-count-end',role:'status'});
   warn.hidden=true;
@@ -3528,6 +3563,13 @@ export const unlistedRules=(ctx:Context,data:Catalogue):Row[]=>{
   if(data.catalogue_version===2||data.source)return [];
   const shown=new Set(data.entries.flatMap(e=>[e.rule,...e.also_in_force||[],...(e.proposed?.definition.rule.catalogue_version||1)===(e.catalogue_version||1)?[e.proposed]:[]].map(r=>r?.id)));
   return (ctx.catalogues.policies||[]).filter(p=>(p.status==='active'||p.status==='proposed')&&p.definition?.rule?.catalogue_version===2&&!p.definition.workspace_id&&!shown.has(p.id));};
+/** Build the inline v2 entry used by the v1 Rules list, retaining the server's
+ * canonical reach summary for rules that have no v1 catalogue row. */
+export const unlistedEntry=(data:Catalogue,policy:Row):Entry|null=>{
+  const entry=catalogueEntryOf(policy.definition.rule);if(!entry)return null;
+  const reach=data.not_on_catalogue?.find(x=>x.id===policy.id)?.reach;
+  return {...entry,rule:policy,proposed:null,reach:{},people:reach??0,overlaps:0} as Entry;
+};
 export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||labelOf(p);
 /** The rules that count but have no row here, in short: "3 more rules in force: …" (each opens its page), and those
  *  waiting (each opens its detail, where it is reviewed); '' when there is none. */

@@ -330,7 +330,14 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   }
   const shifts=orderedSessions(byId);
   const old=held.workspace.validation||{};
-  const findings=replaceScoped(old.findings,d.findings,true),coverage=replaceScoped(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
+  // A check may finish between two edits while its result is still unread here. Keep every session named by
+  // that earlier pending check marked until the newest check is read. Its scoped findings are already authoritative
+  // for the first edit, so an overlapping finding in the later delta must not resurrect one that edit cleared.
+  const previousStaleIds=new Set((checkBehind&&Array.isArray(old.stale_shift_ids)?old.stale_shift_ids:[]).map(String));
+  const incomingFindings=checkBehind&&d.findings?.items
+    ?{...d.findings,items:d.findings.items.filter(f=>!observations(f).some(o=>relatedSessions(o).some(id=>previousStaleIds.has(id))))}
+    :d.findings;
+  const findings=replaceScoped(old.findings,incomingFindings,true),coverage=replaceScoped(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   const quotaReport=patchQuotaReport(old.quota_report,d.quota_report);
   // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings, coverage and quota rows, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
@@ -338,7 +345,10 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const summary=(w.validation||reply!.validation||{}) as Row;
   // A save checked at once leaves nothing of the earlier score: the reply's own, or none until the rota is read again.
   const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,counted_shift_ids:_counted,quota_report:_oldQuota,score:earlier,...base}=old;
-  const validation={...base,...(summary.scope==='command_changes'&&earlier!==undefined?{score:earlier}:{}),...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
+  const staleShiftIds=checkBehind
+    ?[...new Set([...previousStaleIds,...(Array.isArray(summary.stale_shift_ids)?summary.stale_shift_ids.map(String):[])])]
+    :Array.isArray(summary.stale_shift_ids)?summary.stale_shift_ids:undefined;
+  const validation={...base,...(summary.scope==='command_changes'&&earlier!==undefined?{score:earlier}:{}),...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(staleShiftIds?.length?{stale_shift_ids:staleShiftIds}:{}),...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
   const current=summary.scope==='command_changes'?false
     :typeof w.validation_current==='boolean'?w.validation_current

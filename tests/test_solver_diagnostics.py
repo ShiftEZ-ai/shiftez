@@ -1,6 +1,9 @@
+import time
+
 import pytest
 from ortools.sat.python import cp_model
-from packages.domain.solver_control import SolverControl, Cancelled
+
+from packages.domain.solver_control import Cancelled, SolverControl
 from packages.domain.solver_diagnostics import explain_conflict
 
 
@@ -52,3 +55,18 @@ def test_background_conflict_is_not_presented_as_a_named_explanation():
     assert str(model.proto) == before
     with pytest.raises(Cancelled):
         explain_conflict(model, {'fingerprint': 'frozen'}, SolverControl(cancelled=lambda: True), 1)
+
+
+def test_explanation_hard_deadline_returns_structured_partial_diagnostics():
+    model = cp_model.CpModel()
+    model.add(sum([]) >= 1).with_name('policy:weekly')
+    data = {'fingerprint': 'frozen', 'policies': [{'id': 'weekly', 'name': 'Weekly minimum'}]}
+    result = explain_conflict(model, data, SolverControl(), 1,
+                             hard_deadline=time.monotonic() - 0.001)
+
+    assert result['strict_status'] == 'INFEASIBLE'
+    assert result['explanation_status'] == 'UNKNOWN'
+    assert result['proven'] is False
+    assert result['timing']['stop_reason'] == 'deadline'
+    assert result['timing']['budget_reached'] is True
+    assert result['message'] and 'wall-clock allowance' in result['message']

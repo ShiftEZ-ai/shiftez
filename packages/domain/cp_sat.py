@@ -22,10 +22,11 @@ from zoneinfo import ZoneInfo
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
 
+from .assignment_override import booking_stays_allowed
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope, role_on_duty,
+from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
@@ -47,7 +48,7 @@ from .fairness import goal_applies, ranked_turns
 from packages.contracts.schemas import safety_rule
 
 from .solver_rules import COMPILER_VERSION, compatibility_issues, PLANNING_LIMITS, session_span_days
-from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpired
+from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpired, generation_ceiling
 from .solver_progress import precheck_issues
 from .solver_provenance import policy_name
 from .generation_scope import pooled_anchor, population_allows, protects_existing, scope_receipt, selected_session_ids
@@ -470,7 +471,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
              deterministic=False, _on_model=None, _on_objectives=None,
              resume_state=None, checkpoint=None, search_control=None, close_search=None,
              _diagnostic_continuation=False, _candidate_evidence=None, _control=None, _recovering_checkpoint=False,
-             _prepared_cache=None, release_memory=None):
+             _prepared_cache=None, release_memory=None, _hard_deadline=None):
     """`deterministic`: the budget is CP-SAT deterministic time (work units, about seconds on a reference machine) instead
     of wall-clock seconds, and the plateau stop is off, so a run gives the same schedule whatever else the machine is
     doing. For reproducible checks (tests, benchmarks); department runs keep the wall clock people wait on.
@@ -498,6 +499,15 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError('Search budget is outside the supported range or workers are outside 1-8')
     if diagnostic_proposal and feasibility_only:
         raise ValueError("A diagnostic proposal cannot certify feasibility")
+    # Work-unit benchmarks retain their deterministic budgets. A nested
+    # generation shares its caller's elapsed phase times and outer deadline.
+    if not deterministic and not control.phase_remaining:
+        control.limit_phases()
+    if _hard_deadline is not None:
+        control.hard_deadline = (_hard_deadline if control.hard_deadline is None
+                                 else min(control.hard_deadline, _hard_deadline))
+    elif not deterministic and control.hard_deadline is None:
+        control.hard_deadline = control.started + generation_ceiling(options)
     if _on_model is not None and not feasibility_only:
         raise ValueError('Model capture requires feasibility-only compilation')
     if _on_objectives is not None and feasibility_only:
@@ -505,6 +515,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     from .generation_outcome import GENERATION_RUN_ERROR_RESULTS
     coupled = snapshot.get('planning_group_id') and snapshot.get('lookahead') == 'coupled' and not feasibility_only
     stop_message = result = final_checkpoint = None
+    preserved_partial_conflict = False
     try:
         if coupled:
             from .group_generation import generate as group_generate, witness_progress
@@ -522,7 +533,13 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                     control.validated_result = None
                     control.full_model_witness = False
                     control.flush_checkpoint_solution = None
-            result = group_generate(snapshot, solve_joint, control=control)
+
+            def save_projection(candidate):
+                if checkpoint is not None and not deterministic:
+                    checkpoint({'before_summary': True, 'result': _run_receipt(
+                        snapshot, candidate, control, options, time_budget_seconds)})
+
+            result = group_generate(snapshot, solve_joint, control=control, save_validated=save_projection)
         else:
             result, final_checkpoint = _generate(
                 snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
@@ -540,21 +557,29 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             if result.get('minimum_repair'):
                 control.validated_result = result
         if result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result and not coupled:
-            control.phase('summary')
-            control.stage('summarizing')
-            from .solver_summary import summarise
-            current = canonical_order(copy.deepcopy(snapshot))
-            current['_check_budget'] = control.check
-            current['generation_options'] = options.model_dump(mode='json')
-            selected = set(selected_session_ids(snapshot))
-            editable = {s['id'] for s in current['shifts'] if s['id'] in selected and not s['locked']
-                        and not snapshot['workspace'].get('base_publication_id')}
-            result['summary'] = summarise(current, evaluate(current, _skip_rounds=True), result.get('candidate_evidence', []), editable,
-                                           diagnostics=result.get('diagnostics', []))
-        if not (result['status'] in GENERATION_RUN_ERROR_RESULTS
+            conflict = result.get('conflict')
+            conflict_timed_out = (isinstance(conflict, dict)
+                                  and (conflict.get('timing') or {}).get('stop_reason') == 'deadline')
+            outer_deadline_reached = (control.hard_deadline is not None
+                                      and time.monotonic() >= control.hard_deadline)
+            preserved_partial_conflict = conflict_timed_out and outer_deadline_reached
+            if not preserved_partial_conflict:
+                control.phase('summary')
+                control.stage('summarizing')
+                from .solver_summary import summarise
+                current = canonical_order(copy.deepcopy(snapshot))
+                current['_check_budget'] = control.check
+                current['generation_options'] = options.model_dump(mode='json')
+                selected = set(selected_session_ids(snapshot))
+                editable = {s['id'] for s in current['shifts'] if s['id'] in selected and not s['locked']
+                            and not snapshot['workspace'].get('base_publication_id')}
+                result['summary'] = summarise(current, evaluate(current, _skip_rounds=True), result.get('candidate_evidence', []), editable,
+                                               diagnostics=result.get('diagnostics', []))
+        if not (preserved_partial_conflict
+                or result['status'] in GENERATION_RUN_ERROR_RESULTS
                 or coupled and result['status'] == 'requirements_conflict'):
             control.check()
-        elif control.cancelled():
+        elif control.cancelled() and not preserved_partial_conflict:
             raise Cancelled()
     except ScorePrecisionError as error:
         result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
@@ -574,8 +599,8 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         if coupled:
             from .group_generation import completion_receipt
             result.update(completion_receipt(snapshot))
+        validated = control.validated_result
         if isinstance(exc, StopGraceExpired):
-            validated = control.validated_result
             if completed is not None:
                 result = completed
             elif validated is not None:
@@ -585,21 +610,30 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                     result['solver_status'] = 'FEASIBLE'
                 if control.flush_checkpoint_solution is not None:
                     control.flush_checkpoint_solution()
+                stop_message = 'Stopped; canonical validation not completed. The incumbent remains available to resume.'
             if validated is not None and not result.get('score_completed'):
                 stop_message = 'Stopped; final score not completed.'
-                control.progress({**control.context, 'stage': 'ready', 'best_score': None,
-                                  'shared_validation_passed': result['validation']['valid'],
-                                  'elapsed_seconds': time.monotonic() - control.started,
-                                  'search_elapsed_seconds': control.search_spent,
-                                  'search_waited_seconds': control.search_waited(),
-                                  'phase_timings': control.timings()})
-            elif completed is None and validated is None:
-                stop_message = 'Stopped; canonical validation not completed. The incumbent remains available to resume.'
+        elif validated is not None and (isinstance(exc, TimeLimit) or control.summarizing()):
+            # The worker can still finish only while it owns the running attempt.
+            # Explicit job cancellation and stale-input checks remain authoritative.
+            result = validated
+            stop_message = 'Summary incomplete. The checked schedule is available for review.'
+        elif (completed or {}).get('status') == 'requirements_conflict' and isinstance(exc, TimeLimit):
+            result = {**completed, 'summary_partial': True}
+        if validated is not None and stop_message and not result.get('score_completed'):
+            result = {**result, 'summary_partial': True}
+            control.progress({**control.context, 'stage': 'ready', 'best_score': None,
+                              'shared_validation_passed': result['validation']['valid'],
+                              'elapsed_seconds': time.monotonic() - control.started,
+                              'search_elapsed_seconds': control.search_spent,
+                              'search_waited_seconds': control.search_waited(),
+                              'phase_timings': control.timings()})
+    result.pop('_deterministic_search_seconds', None)
     result.setdefault('score_completed', False)
-    from .generation_outcome import SCORE_OPTIMISATION_UNFINISHED, generation_outcome, score_value, solver_status
+    from .generation_outcome import SCORE_OPTIMISATION_UNFINISHED, score_value, solver_status
     if not feasibility_only and result['status'] == 'candidate_feasible' and not result['score_completed']:
         if not result.get('optimality_proven'):
-            stop_message = SCORE_OPTIMISATION_UNFINISHED
+            stop_message = stop_message or SCORE_OPTIMISATION_UNFINISHED
         if (saved := (result.get('summary') or {}).get('score_saved')) is not None:
             saved['score_completed'] = False
     if stop_message and stop_message not in (result.get('message') or ''):
@@ -625,6 +659,14 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                                    'data' if issue_classes == {'data'} else 'configuration')
     elif status_kind in {'unsupported_rules', 'requirements_conflict'}:
         result['failure_class'] = 'code' if (result.get('conflict') or {}).get('implementation_error') else 'configuration'
+    result = _run_receipt(snapshot, result, control, options, time_budget_seconds)
+    if final_checkpoint is not None and result['status'] in {'candidate_feasible', 'candidate_with_gaps'}:
+        checkpoint({**final_checkpoint, 'search_elapsed_seconds': control.search_spent, 'result': result})
+    return result
+
+
+def _run_receipt(snapshot, result, control, options, time_budget_seconds):
+    from .generation_outcome import generation_outcome
     outcome = generation_outcome(result)
     final_stop_reason = 'optimal' if result.get('optimality_proven') else control.stop_reason
     if result.get('status') == 'requirements_conflict':
@@ -645,7 +687,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     search_seconds = result.get('search_elapsed_seconds', control.search_spent)
     if not isinstance(search_seconds, (int, float)) or search_seconds < 0:
         search_seconds = 0
-    result = {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
+    return {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
                 'reason': search_stop_reason, 'search_seconds': search_seconds, 'detail': search_stop_detail},
             'generation_outcome': outcome, **scope_receipt(snapshot), 'phase_timings': control.timings(),
             'score_completion_seconds': control.completion_spent,
@@ -655,15 +697,12 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             **({'search_waited_seconds': control.search_waited()} if control.search_began is not None else {}),
             'time_limit_seconds': control.search_budget if control.search_budget is not None else time_budget_seconds,
             'elapsed_seconds': time.monotonic() - control.started}
-    if final_checkpoint is not None and result['status'] in {'candidate_feasible', 'candidate_with_gaps'}:
-        checkpoint({**final_checkpoint, 'search_elapsed_seconds': control.search_spent, 'result': result})
-    return result
 
 
 def validation_reserve(data, measured_seconds):
     """Three final-check passes, scaled from measured input validation to the projected assignment count.
 
-    Final validation, score-context validation and summaries share this allowance; expiry still fails closed.
+    Used to reserve room for validation during operator stop, independent of the phase ceilings.
     """
     shifts = data['shifts']
     existing = sum(len(s['participants']) for s in shifts)
@@ -1510,6 +1549,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     model = cp_model.CpModel()
     model._check_budget = control.check
     choices, participants, evidence, overtime_choices = {}, {}, [], {}
+    stays_choices = {}
     kept_participants = defaultdict(list)
     reusable_evidence = {(row['shift_id'], row['person_id']): row for row in _candidate_evidence or []}
     result['candidate_evidence_reused'] = 0
@@ -1652,6 +1692,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         control.stage('preparing', prepared_sessions=done, total_sessions=len(shifts))
         sid = shift['id']
         original = {p['person_id']: p for p in shift['participants']}
+        from .capacity_absence import projection_for_shift
+        capacity_projection = projection_for_shift(shift)
+        # A closed place takes nobody new. Someone already on the duty stays a commitment that rest and overlap must
+        # see, as the final check does.
+        closed_capacity_people = {
+            str(row['person_id']) for row in (capacity_projection or {}).get('slots', ())
+            if row.get('closed') and row.get('person_id')
+        }
         a, b = shift_times[sid]
         shift_dept = shift_depts[sid]
         shift_svcs = shift_services[sid]
@@ -1693,6 +1741,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         extra_cover = definition.get('extra_cover', False)
         for pid in candidate_people:
             control.check()
+            if pid not in original and str(pid) in closed_capacity_people:
+                continue
             if generating and ((has_population_filter and not allowed_population(shift, pid))
                     or pid not in fixed_people and (sid not in editable
                         or (has_series_filter and not allowed_series(pid)))):
@@ -1758,17 +1808,45 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                          if has_supervision and role_index is not None else None)
         for pid in candidate_people if is_editable_shift else original:
             control.check()
+            if pid not in original and str(pid) in closed_capacity_people:
+                continue
             if ((has_population_filter and pid not in original and not allowed_population(shift, pid))
                     or (has_series_filter and not allowed_series(pid))):
                 continue
             fixed = pid in fixed_people
+            orig_p = original.get(pid)
+            can_place_anew = True
+            can_stay = False
+            qualified_modes = None
             if is_editable_shift and not fixed:
                 if has_population_filter and not allowed_population(shift, pid):
                     continue
                 if _for_reconciliation and pid not in reports:
                     continue
                 report = reports[pid]
-                if not report['eligible_and_available']:
+                # Candidate evidence is evaluated against a regular duty shape. A
+                # normal duty may also be assigned through its overtime literal,
+                # so retain a candidate when either canonical mode authorizes it.
+                qualified_modes = {
+                    is_overtime: qualified(data, pid, {**shift, 'overtime': is_overtime},
+                                          effective_definition, a, b)
+                    for is_overtime in (False, True)
+                }
+                non_eligibility_exclusions = [
+                    reason for reason in report['exclusions']
+                    if reason.get('code') != 'ELIGIBILITY_MISSING'
+                ]
+                if (not report['eligible_and_available']
+                        and any(qualified_modes.values())
+                        and not non_eligibility_exclusions):
+                    report = {**report, 'eligible_and_available': True,
+                              'exclusions': non_eligibility_exclusions}
+                can_place_anew = bool(report['eligible_and_available']) and any(qualified_modes.values())
+                orig_ot = bool(orig_p.get('overtime')) if orig_p is not None else False
+                stay_exclusions = non_eligibility_exclusions if qualified_modes[orig_ot] else report['exclusions']
+                can_stay = (orig_p is not None and qualified_modes[orig_ot]
+                            and booking_stays_allowed(data, shift, orig_p, stay_exclusions))
+                if not can_place_anew and not can_stay:
                     continue
                 if not has_supervision:
                     role = 'staff'
@@ -1777,18 +1855,30 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         pid, sid, shift_dept, shift_svcs, effective_definition, a, b, sup_key=shift_sup_key)
                 else:
                     role = participation_for(data, pid, shift, a, b)
+                if can_stay and (orig_p.get('participation') != role
+                                 or not has_supervision and orig_p.get('supervisor_person_id') is not None):
+                    can_stay = False
+                    if not can_place_anew:
+                        continue
                 part_id = str(uuid.uuid5(uuid.NAMESPACE_URL, shift_prefix + pid))
-                orig_p = original.get(pid)
                 participant = {'id': part_id,
                     'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-                    'participation': role, 'overtime': extra_cover, 'revision': 1,
-                    'team_lead': bool(orig_p.get('team_lead')) if orig_p else False}
+                    'participation': role, 'overtime': extra_cover if can_place_anew else bool(orig_p.get('overtime')),
+                    'revision': 1, 'team_lead': bool(orig_p.get('team_lead')) if orig_p else False}
                 if orig_p and orig_p.get('segments'):
                     # Rebalance may move people; it does not edit an existing person's booked breaks.
                     participant.update({k: orig_p[k] for k in ('start', 'end', 'segments')})
+                elif can_stay:
+                    participant.update(start=orig_p['start'], end=orig_p['end'])
                 if _round_check and not (trainee_intervals(data, shift, participant)
                                          and matching_groups(data, round_rules, shift, pid)):
                     continue
+                was_lead = bool(participant.get('team_lead'))
+                may_lead, can_promote = lead_options(data, shift, participant, lead, is_editable_shift)
+                if can_stay and lead and was_lead and not may_lead:
+                    can_stay = False
+                    if not can_place_anew:
+                        continue
                 x = model.new_bool_var(f'{sid}:{pid}')
                 score_math.domains[x.index] = (0, 1)
                 decisions.add((sid, pid))
@@ -1799,10 +1889,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             else:
                 participant, x = {**original[pid]}, model.new_constant(1)
                 score_math.domains[x.index] = (1, 1)
+                was_lead = bool(participant.get('team_lead'))
+                may_lead, can_promote = lead_options(data, shift, participant, lead, is_editable_shift)
 
             # Set lead eligibility before copying the participant into the workload rows.
-            was_lead = bool(participant.get('team_lead'))
-            may_lead, can_promote = lead_options(data, shift, participant, lead, is_editable_shift)
             if fixed and not can_promote:
                 lead_terms[sid, pid] = int(was_lead)  # Kept as booked.
             elif not lead:
@@ -1819,14 +1909,106 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if fixed:
                 kept_participants[sid].append(participant)
             editable_candidate = is_editable_shift and not fixed
-            editable_offer = editable_candidate and (wildcard_overtime or pid in overtime_audience)
+            editable_offer = editable_candidate and can_place_anew and (wildcard_overtime or pid in overtime_audience)
             ordinary_role = editable_offer and allocation_overtime_allowed(
                 data, shift, pid, participant={**participant, 'team_lead': False})
             needs_lead = (editable_offer and not ordinary_role and (may_lead or was_lead)
                           and allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': True}))
             part_start = a if participant['start'] == shift['start'] else aware(participant['start'])
             part_end = b if participant['end'] == shift['end'] else aware(participant['end'])
-            if editable_candidate and extra_cover:
+            if editable_candidate and can_stay:
+                orig_ot = bool(orig_p.get('overtime'))
+                stay_participant = {
+                    **participant, 'overtime': orig_ot, 'override_reason': orig_p['override_reason'],
+                    '_stays_as_booked': True,
+                    **({'supervisor_person_id': orig_p['supervisor_person_id']}
+                       if orig_p.get('supervisor_person_id') is not None else {}),
+                }
+                may_change_attrs = (sid, pid) in lead_vars or has_supervision
+                if not can_place_anew:
+                    stays = x
+                    if orig_ot:
+                        overtime_choices[sid, pid] = x
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                elif extra_cover:
+                    stays = model.new_bool_var('stays_as_booked')
+                    changed = model.new_bool_var('changed_booking')
+                    model.add(stays + changed == x)
+                    model.add_hint(stays, 1)
+                    if not ordinary_role:
+                        model.add(changed <= (lead_terms[sid, pid] if needs_lead else 0))
+                    overtime_choices[sid, pid] = x if orig_ot else changed
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                    by_person[pid].append((shift, {**participant, 'overtime': True}, part_start, part_end, changed))
+                elif ordinary_role or needs_lead:
+                    stays = model.new_bool_var('stays_as_booked')
+                    model.add_hint(stays, 1)
+                    if not orig_ot:
+                        overtime = model.new_bool_var('overtime')
+                        if may_change_attrs:
+                            regular = model.new_bool_var('regular')
+                            model.add(stays + regular + overtime == x)
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                            by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, regular))
+                        else:
+                            model.add(stays + overtime == x)
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                        if needs_lead:
+                            model.add(overtime <= lead_terms[sid, pid])
+                        overtime_choices[sid, pid] = overtime
+                        if qualified_modes[True]:
+                            by_person[pid].append((shift, {**participant, 'overtime': True}, part_start, part_end, overtime))
+                        else:
+                            model.add(overtime == 0)
+                    else:
+                        regular = model.new_bool_var('regular')
+                        if may_change_attrs:
+                            overtime_changed = model.new_bool_var('overtime_changed')
+                            overtime = model.new_bool_var('overtime')
+                            model.add(overtime == stays + overtime_changed)
+                            model.add(regular + overtime == x)
+                            if needs_lead:
+                                model.add(overtime_changed <= lead_terms[sid, pid])
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                            if qualified_modes[False]:
+                                by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, regular))
+                            else:
+                                model.add(regular == 0)
+                            by_person[pid].append((shift, {**participant, 'overtime': True}, part_start, part_end, overtime_changed))
+                        else:
+                            model.add(regular + stays == x)
+                            overtime = stays
+                            by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                            if qualified_modes[False]:
+                                by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, regular))
+                            else:
+                                model.add(regular == 0)
+                        overtime_choices[sid, pid] = overtime
+                elif orig_ot:
+                    stays = model.new_bool_var('stays_as_booked')
+                    changed = model.new_bool_var('changed_booking')
+                    model.add(stays + changed == x)
+                    model.add_hint(stays, 1)
+                    overtime_choices[sid, pid] = stays
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                    if qualified_modes[False]:
+                        by_person[pid].append((shift, {**participant, 'overtime': False}, part_start, part_end, changed))
+                    else:
+                        model.add(changed == 0)
+                elif may_change_attrs:
+                    stays = model.new_bool_var('stays_as_booked')
+                    changed = model.new_bool_var('changed_booking')
+                    model.add(stays + changed == x)
+                    model.add_hint(stays, 1)
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                    by_person[pid].append((shift, participant, part_start, part_end, changed))
+                else:
+                    stays = x
+                    by_person[pid].append((shift, stay_participant, part_start, part_end, stays))
+                stays_choices[sid, pid] = (stays, orig_p)
+                if (sid, pid) in lead_vars:
+                    model.add(stays <= lead_vars[sid, pid] if was_lead else stays + lead_vars[sid, pid] <= 1)
+            elif editable_candidate and extra_cover:
                 if not ordinary_role:
                     model.add(x <= (lead_terms[sid, pid] if needs_lead else 0))
                 overtime_choices[sid, pid] = x
@@ -1838,8 +2020,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     model.add(overtime <= lead_terms[sid, pid])
                 overtime_choices[sid, pid] = overtime
                 for is_overtime, choice in ((False, regular), (True, overtime)):
-                    by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, a, b, choice))
+                    if qualified_modes[is_overtime]:
+                        by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, part_start, part_end, choice))
+                    else:
+                        model.add(choice == 0)
             else:
+                if not fixed and not qualified_modes[bool(participant.get('overtime'))]:
+                    model.add(x == 0)
                 by_person[pid].append((shift, participant, part_start, part_end, x))
             by_shift[sid].append(pid)
 
@@ -1889,6 +2076,27 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # (policy, person) -> the duties the rule names. One of them can stand in the rota before or after: a pair counts
     # when the rule names either duty and either duty is in focus (validation.pair_scope).
     focal_of = {}
+
+    def directional_identity(policy, pid, row):
+        """Return the two directional-side matches used by validation for a duty row."""
+        rule = policy['definition']['rule']
+        if row[0].get('id', '').startswith('external:'):
+            return False, False
+        shift, _, start, end = row[:4]
+        base = {**policy, 'definition': {**policy['definition'],
+                                         'scope': {key: value for key, value in policy['definition'].get('scope', {}).items()
+                                                   if key not in {'service_id', 'service_ids', 'location_id',
+                                                                  'assignment_type_id', 'conditions'}}}}
+        from_where = rule.get('from_where')
+        to_where = rule.get('to_where')
+        source = policy if from_where is None else base
+        from_match = policy_applies(data, source, pid, shift, start, end)
+        if from_where is not None:
+            from_match = from_match and session_matches(data, {'conditions': from_where}, shift)
+        to_match = True if to_where is None else (
+            policy_applies(data, base, pid, shift, start, end)
+            and session_matches(data, {'conditions': to_where}, shift))
+        return from_match, to_match
     for policy in pair_policies:
         control.check()
         rule, named = policy['definition']['rule'], named_people(policy['definition']['scope'])
@@ -1911,9 +2119,30 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             named_duties = {(s['id'], a, b): row for row in entries for s, _, a, b, _ in (row,)
                             if s['id'] in focus or (lo < b and a < hi if rule['kind'] == 'min_rest' else
                                                     first <= a.astimezone(local_tz).date() <= last)}
-            names = pair_scope(data, policy, pid)
-            focal_of[id(policy), pid] = {key[0] for key, row in sorted(named_duties.items(), key=lambda item: item[0])
-                                         if names(row)}
+            if 'from_where' in rule or 'to_where' in rule:
+                relevant = [row for row in entries if row[0]['id'] in focus or
+                            (lo < row[3] and row[2] < hi if rule['kind'] == 'min_rest' else
+                             first <= row[2].astimezone(local_tz).date() <= last)]
+                focal = set()
+                for left_index, left in enumerate(relevant):
+                    for right in relevant[left_index + 1:]:
+                        if pair_matches(data, policy, pid, left, right):
+                            focal.update((left[0]['id'], right[0]['id']))
+                # External commitments are checked after focal selection below. Include a focused duty when it
+                # matches the directional side adjacent to an external commitment, even though the commitment is
+                # not an institutional duty and therefore cannot participate in the sweep above.
+                external_rows = [({'id': 'external:' + r['id']}, {}, aware(r['start']), aware(r['end']), model.new_constant(1))
+                                 for r in person_rows(data, 'availability', pid) if r['person_id'] == pid
+                                 and r['kind'] == 'external_commitment']
+                if external_rows:
+                    # Keep focused duties available for the external-commitment pass. That pass applies the
+                    # directional pair predicate and type/day checks before adding a constraint.
+                    focal.update(row[0]['id'] for row in relevant if row[0]['id'] in focus)
+                focal_of[id(policy), pid] = focal
+            else:
+                names = pair_scope(data, policy, pid)
+                focal_of[id(policy), pid] = {key[0] for key, row in sorted(named_duties.items(), key=lambda item: item[0])
+                                             if names(row)}
     # Per person, the pair rules run over "runs": focus duties at identical times that every pair rule treats alike
     # (type, overtime form, which rules apply) merge into one row whose choice is their sum. Rows at identical times
     # exclude each other, so a pair constraint over two runs is exactly the constraints over all their row pairs, and
@@ -1921,26 +2150,21 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     timeline = {}
     for pid, entries in sorted(by_person.items()):
         control.check()
-        flags = [focal_of[id(p), pid] for p in pair_policies if focal_of.get((id(p), pid))]
+        flags = [p for p in pair_policies if focal_of.get((id(p), pid))]
         if not flags:
             continue
         ordered = entries + [({'id': 'external:' + r['id']}, {}, aware(r['start']), aware(r['end']), model.new_constant(1))
             for r in person_rows(data, 'availability', pid) if r['person_id'] == pid and r['kind'] == 'external_commitment']
         ordered.sort(key=lambda row: (row[2], row[3]))
-        if len(flags) == 1:
-            f0 = flags[0]
-            timeline[pid] = runs(ordered, lambda row: (row[2], row[3], row[0]['assignment_type_id'], row[1]['overtime'],
-                                                      (row[0]['id'] in f0,))
-                                 if row[0]['id'] in focus and row[2] < row[3] else None)
-        elif len(flags) == 2:
-            f0, f1 = flags
-            timeline[pid] = runs(ordered, lambda row: (row[2], row[3], row[0]['assignment_type_id'], row[1]['overtime'],
-                                                      (row[0]['id'] in f0, row[0]['id'] in f1))
-                                 if row[0]['id'] in focus and row[2] < row[3] else None)
-        else:
-            timeline[pid] = runs(ordered, lambda row: (row[2], row[3], row[0]['assignment_type_id'], row[1]['overtime'],
-                                                      tuple(row[0]['id'] in f for f in flags))
-                                 if row[0]['id'] in focus and row[2] < row[3] else None)
+        def run_key(row, pid=pid, flags=flags, focal_of=focal_of):
+            identities = tuple(directional_identity(policy, pid, row) if
+                               ('from_where' in policy['definition']['rule'] or 'to_where' in policy['definition']['rule'])
+                               else (row[0]['id'] in focal_of[id(policy), pid],)
+                               for policy in flags)
+            return (row[2], row[3], row[0].get('assignment_type_id'), row[1].get('overtime', False), identities)
+        def run_filter(row, run_key=run_key, focus=focus):
+            return run_key(row) if row[0]['id'] in focus and row[2] < row[3] else None
+        timeline[pid] = runs(ordered, run_filter)
     for policy in policies_by_severity:
         control.check()
         rule = policy['definition']['rule']
@@ -1966,7 +2190,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 continue
             rows = timeline[pid]
             if rule['kind'] == 'forbidden_transition':
-                for i, j in forbidden_transition_pairs(rule, rows, local_tz, focus, lambda row: row[0]['id'] in focal):
+                def row_in_focal(row, focal=focal):
+                    return row[0]['id'] in focal
+                def matches_pair(previous, current, data=data, policy=policy, pid=pid):
+                    return pair_matches(data, policy, pid, previous, current)
+                for i, j in forbidden_transition_pairs(
+                        rule, rows, local_tz, focus, row_in_focal, matches_pair):
                     s, _, a, b, x = rows[i]
                     t, _, c, d, y = rows[j]
                     if (has_exceptions and exception_for(data, policy, pid, a, d)
@@ -1989,11 +2218,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if r['person_id'] != pid or r['kind'] != 'external_commitment':
                         continue
                     day = aware(r['start']).astimezone(local_tz).date()
-                    for s, _, a, b, x in rows:
+                    external_row = ({'id': 'external:' + r['id']}, {}, aware(r['start']), aware(r['end']), model.new_constant(1))
+                    for s, participant, a, b, x in rows:
                         target_day = a.astimezone(local_tz).date()
-                        if s['id'] in focal and s['id'] in focus and (
-                            s['assignment_type_id'] in rule['to_type_ids'] and (target_day - day).days == 1
-                            or s['assignment_type_id'] in rule['from_type_ids'] and (day - target_day).days == 1):
+                        is_to = (s.get('assignment_type_id') in rule['to_type_ids'] and (target_day - day).days == 1
+                                 and pair_matches(data, policy, pid, external_row, (s, participant, a, b)))
+                        is_from = (s.get('assignment_type_id') in rule['from_type_ids'] and (day - target_day).days == 1
+                                   and pair_matches(data, policy, pid, (s, participant, a, b), external_row))
+                        if s['id'] in focal and s['id'] in focus and (is_to or is_from):
                             if mandatory:
                                 model.add(x == 0).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[s['id']], start=a, end=b))
                             else:
@@ -2002,15 +2234,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             rest_reach = timedelta(hours=rule['hours'])
             check_exc = has_exceptions and not safety_rule(policy['definition']) and bool(policy['definition'].get('exception_allowed'))
 
-            def exclusive(u, v):
+            def exclusive(u, v, rows=rows, focus=focus):
                 """Rows u < v are never both chosen: overlapping work, or the two forms of one duty."""
                 (s, _, _, b, _), (t, _, c, _, _) = rows[u], rows[v]
                 return s['id'] == t['id'] or c < b and (s['id'] in focus or t['id'] in focus)
 
-            def rested(u, v):
+            directional = 'from_where' in rule or 'to_where' in rule
+
+            def rested(u, v, rows=rows, directional=directional, policy=policy, pid=pid,
+                      focal=focal, rest_reach=rest_reach, check_exc=check_exc, data=data, focus=focus):
                 """The rule keeps rows u < v apart: too close, one of them in its scope, one in focus, no exception."""
                 (s, _, _, b, _), (t, _, c, _, _) = rows[u], rows[v]
-                return (c - b < rest_reach and (s['id'] in focal or t['id'] in focal)
+                applies = pair_matches(data, policy, pid, rows[u], rows[v]) if directional else (s['id'] in focal or t['id'] in focal)
+                return (c - b < rest_reach and applies
                         and (s['id'] in focus or t['id'] in focus)
                         and (not check_exc or not exception_for(data, policy, pid, min(b, c), max(b, c))))
             window_end = -1  # the rows up to here are in the last window added
@@ -2034,8 +2270,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue  # in the last window, or exclusive already, or not the rule's concern
                     if blockers is None:
                         blockers = workload_gap_blockers(rows, i)
-                    gap_choices = [choice for k, choice in blockers if k < j and answers_for_rest(
-                        rows[k], rows[i], rows[j], lambda row: row[0]['id'] in focal)]
+                    def row_named(row, focal=focal):
+                        return row[0]['id'] in focal
+                    gap_choices = [choice for k, choice in blockers if k < j and (
+                        pair_matches(data, policy, pid, rows[i], rows[k])
+                        and pair_matches(data, policy, pid, rows[k], rows[j])
+                        if directional else answers_for_rest(rows[k], rows[i], rows[j], row_named))]
                     expression = x + rows[j][4] - (cp_model.LinearExpr.sum(gap_choices) if gap_choices else 0)
                     if mandatory:
                         bound = 1 + allowance(1) if 'MIN_REST' in breaches else 1
@@ -2391,7 +2631,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     # Availability is interval-specific. A promotable attendee on leave for
                     # one sub-interval stays eligible for other intervals of the same shift.
-                    if not leadership.available_lead(data, duty, participants[sid, pid],
+                    lead_participant = (stays_choices[sid, pid][1]
+                                        if (sid, pid) in stays_choices and stays_choices[sid, pid][1].get('team_lead')
+                                        else participants[sid, pid])
+                    if not leadership.available_lead(data, duty, lead_participant,
                                                      group['start'], group['end'],
                                                      overlap_pairs=data['_kept_double_booked']):
                         continue
@@ -2508,8 +2751,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             reaches(p, shift, start, end) and any(policy_applies(data, p, pid, shift, a, b)
                                                   for pid in by_shift[sid] for a, b in intervals)
             for p in spread_or_continuity_policies)
-        if spread_present or attachments_on(shift) or any((assignment_fixed(shift, p) or protects_existing(data, shift, p)) and (
-                _fast_role_on_duty(shift, p) == 'trainee' or p.get('supervisor_person_id')) for p in shift['participants']):
+        if spread_present or attachments_on(shift) or any(
+                (assignment_fixed(shift, p) or protects_existing(data, shift, p) or (sid, p['person_id']) in stays_choices)
+                and (_fast_role_on_duty(shift, p) == 'trainee' or p.get('supervisor_person_id'))
+                for p in shift['participants']):
             return None
         limits_here = [policy for policy in supervision_limits if reaches(policy, shift, start, end)]
         limit_universal = [
@@ -2764,12 +3009,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             for p in policies))
         read = pair_readers(unranked_pair_policies)
         # A fixed trainee keeps the recorded link, so the order may not replace that supervisor either.
-        needs_pairing = read or ranked_lines and supervision and (pair_readers(ranked_pair_policies) or any(
+        has_stay_pair = any((sid, p['person_id']) in stays_choices and p.get('supervisor_person_id')
+                            for p in shift['participants'])
+        needs_pairing = read or has_stay_pair or ranked_lines and supervision and (pair_readers(ranked_pair_policies) or any(
             p.get('supervisor_person_id') and (assignment_fixed(shift, p) or protects_existing(data, shift, p))
             for p in shift['participants']))
         pairing = supervision and sid in editable and needs_pairing and not companion_pairing and counted_pairing(
             shift, supervision, duty_intervals, sensitive=pairing_sensitive)
-        if (ranked_lines and not _for_reconciliation and sid in editable and needs_pairing and not companion_pairing):
+        if (ranked_lines and not _for_reconciliation and sid in editable and needs_pairing and not companion_pairing
+                and not has_stay_pair and not any(
+                    (sid, p['person_id']) in stays_choices and _fast_role_on_duty(shift, p) == 'trainee'
+                    for p in shift['participants'])):
             # Without the ranked lines this duty's links are named after the search (counted) or not at all. It is
             # compiled that way, and `start_order` adds the links the order reads once the places are settled.
             counted = read and counted_pairing(shift, supervision, duty_intervals, sensitive=named_without_order)
@@ -2831,6 +3081,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 constraint = total_links(model, links.values(), choices[sid, pid], required)
                 if required:
                     strict_constraints.add(constraint.with_name('duty:' + sid).index)
+        for pid in by_shift[sid]:
+            if (sid, pid) not in stays_choices:
+                continue
+            stays_var, orig_p = stays_choices[sid, pid]
+            orig_sup = orig_p.get('supervisor_person_id')
+            links = pairs_by_trainee.get((sid, pid), {})
+            if orig_sup is not None:
+                if orig_sup in links:
+                    model.add(stays_var <= links[orig_sup])
+                else:
+                    model.add(stays_var == 0)
+            elif links:
+                model.add(stays_var + cp_model.LinearExpr.sum(list(links.values())) <= 1)
         # Clinic, place, type and session lines are the same for every part of the duty: ask about them once.
         dept_groups = staffing_selector_groups.get(shift_depts[sid], ()) if shift_depts[sid] is not None else ()
         if dept_groups:
@@ -3443,6 +3706,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         add_supervision_continuity_constraints(
             model, data, shifts, choices, participants, pairings, focus, editable, penalise,
             strict_constraints, diagnostic_domains, variable_minima, feasibility_only, control.check,
+            lambda percent, policy, pid: combination_losses[rule_copy_key(policy), pid].append(
+                SCORE_SCALE // 100 * percent),
         )
 
     control.check()
@@ -3453,6 +3718,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_generation_editable'] = editable
     add_workload_limits(model, data, by_person, pairings, penalise,
                         **({'allowance': allowance} if allowance is not None and ('MAX_DUTIES' in breaches or 'MAX_HOURS' in breaches) else {}))
+    from .day_pairing import add_day_pairing_limits
+    add_day_pairing_limits(model, data, by_person, penalise)
     # Sessions where a mandatory rule may need an extra place keep no staffing cap.
     # A handover may need a qualified person beyond the requested staffing on either side.
     place_demand = set(handover_sessions)
@@ -4316,6 +4583,18 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         _discard_model(prepared)
         control.release_memory()
 
+    def save_validated(candidate):
+        # Only a live job has a wall-clock summary budget. A joint witness
+        # is never handed out as the requesting group's proposal.
+        if checkpoint is None or deterministic or feasibility_only:
+            return
+        from .generation_outcome import solver_status
+        partial = {**candidate, 'solver_status': solver_status(candidate),
+                   'score_completed': False, 'score': None, 'summary_partial': True}
+        partial.pop('_deterministic_search_seconds', None)
+        checkpoint({**state, 'search_elapsed_seconds': control.search_spent, 'before_summary': True,
+                    'result': _run_receipt(snapshot, partial, control, options, time_budget_seconds)})
+
     if checkpoint is not None:
         control.checkpoint_solution = keep_hint
         control.flush_checkpoint_solution = flush_incumbent
@@ -4325,7 +4604,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                          checkpoint_fixations=checkpoint_fixations,
                          hint_verified=state.get('provisional') is False,
                          confirmed_hint=(confirmed or {}).get('hint'),
-                         saved_staffing=saved_staffing, discard_model=discard_model,
+                         saved_staffing=saved_staffing, discard_model=discard_model, save_validated=save_validated,
                          record_strict_attempts=(options.on_conflict == 'report' and not feasibility_only
                                                  and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
     finally:
@@ -4360,12 +4639,12 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         if checkpoint is not None:
             checkpoint(state)
         result = _search(snapshot, diagnostic_budget, workers, control, options, feasibility_only,
-                         True, deterministic, hint=[], has_solution=False, discard_model=discard_model, **prepared)
+                         True, deterministic, hint=[], has_solution=False, discard_model=discard_model,
+                         save_validated=save_validated, **prepared)
     if checkpoint is not None and (control.stopped or result['status'] in {'translation_error', 'model_invalid'}):
         flush_incumbent()
     # These callbacks hold the prepared rota, which holds the control: let go of it now, not at the next collection.
     control.checkpoint_solution = control.flush_checkpoint_solution = None
-    result.pop('_deterministic_search_seconds', None)
     return result, state if checkpoint is not None else None
 
 
@@ -4398,7 +4677,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
             ranked_eligible=(), record_strict_attempts=False, score_program=None,
-            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None):
+            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None,
+            save_validated=None):
     from .cp_sat_score import SCORE_SCALE
     from .ranked_turns import KEPT_LINKS, VOLUME_PREFIX, order_reserve, start_order, unnamed_links
     from .score import publication_baseline, saved_rota_score, selected_audience
@@ -5268,7 +5548,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         strict_model = model.clone()
         for constraint in list(strict_model.proto.constraints)[strict_constraint_count:]:
             constraint.copy_from(type(constraint)())
-        explanation = explain_conflict(strict_model, data, control, options.diagnostic_seconds)
+        explanation = explain_conflict(strict_model, data, control, options.diagnostic_seconds,
+                                       hard_deadline=control.hard_deadline)
         control.phase('validation')
         result.update(conflict=explanation, diagnostics=[*shortages, explanation], diagnostics_complete=False)
         result['phase_timings']['diagnostic_seconds'] = explanation['elapsed_seconds']
@@ -5463,10 +5744,13 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             repair_place_counts(data, focus_shifts, place_rules, options, editable),
             repair_place_counts(before, {sid: s for s in before['shifts'] if (sid := s['id']) in focus_shifts},
                                 place_rules, options, editable))
-    control.validated_result = {**result,
-        **({'warnings': result['warnings'].copy()} if 'warnings' in result else {}),
-        'status': 'candidate_with_gaps' if diagnostic_proposal or not validation_ok else 'candidate_feasible',
-        'first_solution_seconds': control.first_solution_seconds}
+    proposal = {'status': 'candidate_feasible' if validation_ok else 'candidate_with_gaps',
+                'first_solution_seconds': control.first_solution_seconds}
+    if diagnostic_proposal or (locked_staffing and not validation_ok):
+        proposal.update(status='candidate_with_gaps', optimality_proven=False,
+                        message=(DIAGNOSTIC_PROPOSAL_MESSAGE if diagnostic_proposal else
+                                 'Locked sessions still have open places. The editable sessions have been scheduled; no locked assignments were changed.'))
+    control.validated_result = {**result, **proposal, **({'warnings': result['warnings'].copy()} if 'warnings' in result else {})}
     if not feasibility_only:
         from .solver_diagnostics import explain_unmet_requirements
         result['allocation_diagnostics'] = explain_unmet_requirements(data, validation, tiers)
@@ -5480,6 +5764,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             baseline=score_baseline, allocation_round_source=launch)['components']
         control.validated_result['objective_components'] = result['objective_components']
         result['compiled_component_values'] = compiled_component_values
+        control.validated_result['compiled_component_values'] = compiled_component_values
 
     control.check()
     from .wish_reasons import declined_wishes
@@ -5489,11 +5774,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if not any(f['severity'] == 'error' and f['code'] not in _PERMITTED_DIAGNOSTIC_DEFICITS and not kept_finding(f)
                and citation_finding_key(f) not in locked_supervision_keys
                for f in validation_observations):
+        if save_validated is not None:
+            save_validated(control.validated_result)
         control.phase('summary')
         control.stage('summarizing')
         from .solver_summary import summarise
         from .work_limits import rota_work_limits
         result['summary'] = summarise(data, validation, evidence, editable, diagnostics=result.get('diagnostics', []))
+        control.check()
         result['summary'].update(replacement_summary(data, result['removals']), work_limits=rota_work_limits(data))
         result['summary']['score_before'] = before_score
         if selected_audience(before_data) and not (result['additions'] or result['removals']):
@@ -5520,16 +5808,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['summary']['message'] = result['message']
     ready_score = {} if compiled_score_complete else {'best_score': None}
     ready_validation = {'shared_validation_passed': validation_ok}
-    result = {**result, 'status': 'candidate_feasible' if validation_ok else 'candidate_with_gaps',
-              'first_solution_seconds': control.first_solution_seconds,
-              'elapsed_seconds': time.monotonic() - control.started}
-    if diagnostic_proposal or (locked_staffing and not validation_ok):
-        result.update(status='candidate_with_gaps', optimality_proven=False,
-                      message=(DIAGNOSTIC_PROPOSAL_MESSAGE if diagnostic_proposal else
-                               'Locked sessions still have open places. The editable sessions have been scheduled; no locked assignments were changed.'))
-    else:
+    result = {**result, **proposal, 'elapsed_seconds': time.monotonic() - control.started}
+    if not diagnostic_proposal and not (locked_staffing and not validation_ok):
         ready_validation['selected_scope_validation_passed'] = not any(
             f['severity'] == 'error' and in_scope(f) for f in validation_observations)
+    control.check()
     control.validated_result = result
     if result.get('score_completed') and control.has_progress:
         from .score import progress_score

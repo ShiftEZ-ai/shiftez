@@ -32,11 +32,41 @@ tests:
         values: '0+15x20'
       - series: 'up{job="shiftez-worker"}'
         values: '1+0x20'
+      - series: 'worker_delivery_backlog{job="shiftez-worker",channel="email",state="failed"}'
+        values: '1+0x15 0+0x4'
+      - series: 'worker_delivery_backlog{job="shiftez-worker",channel="push",state="failed"}'
+        values: '0+0x20'
+      - series: 'worker_delivery_backlog{job="shiftez-worker",channel="email",state="retry"}'
+        values: '2+0x20'
+      - series: 'worker_delivery_backlog{job="shiftez-worker",channel="push",state="retry"}'
+        values: '3+0x15 2+0x4'
+      - series: 'worker_delivery_backlog{job="shiftez-worker",channel="push",state="retry",instance="live"}'
+        values: '3+0x15 2+0x4'
+      - series: 'worker_heartbeat_age_seconds{job="shiftez-worker",instance="live"}'
+        values: '10+0x20'
+      - series: 'worker_heartbeat_age_seconds{job="shiftez-worker"}'
+        values: '181+0x15 180+0x4'
       - series: 'worker_queue_age_seconds{job="shiftez-worker",queue="jobs"}'
         values: '301+0x20'
       - series: 'worker_retry_events_total{job="shiftez-worker",kind="example"}'
         values: '0+1x20'
     alert_rule_test:
+      - eval_time: 15m
+        alertname: ShiftEZDeliveryRetries
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#delivery-backlog'}
+      - eval_time: 16m
+        alertname: ShiftEZDeliveryRetries
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ShiftEZDeliveryFailures
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#delivery-backlog'}
+      - eval_time: 16m
+        alertname: ShiftEZDeliveryFailures
+        exp_alerts: []
       - eval_time: 15m
         alertname: ShiftEZServiceUnavailable
         exp_alerts:
@@ -66,6 +96,14 @@ tests:
           - exp_labels: {service: shiftez, severity: ticket}
             exp_annotations: {runbook: 'infra/service/runbook.md#pool'}
       - eval_time: 15m
+        alertname: ShiftEZWorkerHeartbeatStale
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#worker'}
+      - eval_time: 16m
+        alertname: ShiftEZWorkerHeartbeatStale
+        exp_alerts: []
+      - eval_time: 15m
         alertname: ShiftEZQueueLag
         exp_alerts:
           - exp_labels: {service: shiftez, severity: page}
@@ -87,6 +125,12 @@ tests:
         values: '0+0x12'
       - series: 'up{job="shiftez-worker"}'
         values: '1+0x12'
+      - series: 'worker_queue_age_seconds{job="shiftez-worker",queue="jobs"}'
+        values: '0+0x12'
+      - series: 'worker_heartbeat_age_seconds{job="shiftez-worker"}'
+        values: '1+0x12'
+      - series: 'worker_delivery_backlog{job="shiftez-worker",channel="email",state="failed"}'
+        values: '0+0x12'
     alert_rule_test:
       - eval_time: 10m
         alertname: ShiftEZApiUnavailable

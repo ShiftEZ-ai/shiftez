@@ -6,7 +6,7 @@ Enable one rule file at a time in Prometheus `rule_files`. Scope each set of job
 | --- | --- |
 | `readiness.rules.yml` | Configure two Prometheus blackbox exporter HTTP probes, one target each. Use job `shiftez-ready` for `/health/ready` and `shiftez-service` for `/health/service`. Require HTTP 200 over verified TLS and disable redirects. |
 | `api.rules.yml` | Requires #5783 with authenticated internal `/metrics` for each API process under job `shiftez-api`, a sized database pool and classic histogram buckets. Keep the scrape credential separate from the monitor token. |
-| `worker.rules.yml` | Leave disabled until each worker exports its own queue age and retry metrics to job `shiftez-worker`. The API registry cannot see another process's counters. Verify the jobs gauge updates even while idle and test a controlled retry before enabling. |
+| `worker.rules.yml` | Requires #5783 with worker metrics including all four `worker_delivery_backlog` series. Leave disabled on versions without them. Enable `ROTA_WORKER_METRICS_PORT` for each long-running job worker and scrape its authenticated loopback `/metrics` from the same network namespace under job `shiftez-worker`. Verify the heartbeat and shared backlog gauges update while idle and test a controlled retry before enabling. |
 
 Use a 30s scrape and evaluation interval. Keep raw series private. Rules aggregate before alerting and never attach organisation, route or instance labels. External Prometheus labels and Alertmanager annotations must also be free of customer data and secrets.
 
@@ -45,8 +45,14 @@ At 90% of configured base pool size for five minutes, inspect checkout delay, sl
 
 ## Worker
 
+Match the heartbeat threshold to the deployment's worker freshness limit (default 180 seconds). If any worker exceeds it for two minutes, check that worker's last successful database write and lease renewals. A worker without a first heartbeat reports +Inf. The service probe can stay green while another worker remains healthy.
+
 For queued work older than five minutes sustained for five minutes, check heartbeat, leases, disabled job kinds and capacity. For at least five retry increments in ten minutes sustained for two minutes, inspect failure codes, dependency availability and retry backoff. Confirm the oldest queued age falls and retries cease. Do not replay jobs without checking idempotency.
+
+## Delivery backlog
+
+A nonempty failed email or push backlog for five minutes triggers a page. Five or more deliveries waiting to retry across both channels for ten minutes trigger a ticket. Each worker observes the same backlog. Use the maximum per channel across workers before adding channels. Confirm that all four channel and state combinations report zero when empty, then check for recovery after resolving the failure.
 
 ## Provider coverage
 
-On main, inspect department-scoped Operations outbox failed/retry counts, oldest due age and failed jobs. Check provider status and recover delivery before considering any replay. Incoming webhook rejections do not measure outbound delivery failures. Provider failure counters and terminal dead-letter metrics still need an exporter. #5789's proposed dead-letter records alone do not expose Prometheus series. No rule claims coverage for those signals.
+On main, inspect department-scoped Operations outbox failed/retry counts, oldest due age and failed jobs. Check provider status and recover delivery before considering any replay. Backlog gauges measure current outbox state. Neither those gauges nor incoming webhook rejections identify provider-specific causes. Provider failure counters and terminal dead-letter metrics still need an exporter. #5789's proposed dead-letter records alone do not expose Prometheus series. No rule claims coverage for those signals.

@@ -20,7 +20,8 @@ SERVICE_ALERTS = frozenset({
     "ShiftEZReadinessUnknown", "ShiftEZApiUnavailable", "ShiftEZServiceUnavailable",
     "ShiftEZApiTelemetryMissing", "ShiftEZApiErrors", "ShiftEZApiSlow",
     "ShiftEZPoolSaturated", "ShiftEZTrafficSkew", "ShiftEZWorkerTelemetryMissing",
-    "ShiftEZQueueLag", "ShiftEZWorkerRetries",
+    "ShiftEZDeliveryFailures", "ShiftEZDeliveryRetries",
+    "ShiftEZWorkerHeartbeatStale", "ShiftEZQueueLag", "ShiftEZWorkerRetries",
 })
 
 

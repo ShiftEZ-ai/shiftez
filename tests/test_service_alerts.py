@@ -43,7 +43,7 @@ def test_rule_catalogue_routes_to_bounded_sources_and_runbooks():
         assert rule['labels']['service'] == 'shiftez'
         assert rule['labels']['severity'] in ('page', 'ticket')
         path, section = rule['annotations']['runbook'].split('#')
-        assert '## ' + section in Path(path).read_text().lower().splitlines()
+        assert '## ' + section.replace('-', ' ') in Path(path).read_text().lower().splitlines()
         body = notification(labels={'alertname': rule['alert'], **rule['labels']})
         _, source, state, _ = monitors.parse_payload(json.dumps(body))
         assert (source, state) == ('slo:' + rule['alert'], 'down')

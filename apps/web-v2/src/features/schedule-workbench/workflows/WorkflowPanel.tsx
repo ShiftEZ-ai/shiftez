@@ -41,7 +41,7 @@ export function FreshnessBadge({
   return (
     <button
       type="button"
-      className="rounded-control"
+      className="min-h-11 rounded-control px-2"
       aria-label={label}
       onClick={startRecheck}
     >

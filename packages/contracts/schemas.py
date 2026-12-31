@@ -141,7 +141,7 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
         'operating_calendars', 'resource_pools', 'categories', 'capabilities', 'location_types',
         'locations', 'services', 'people', 'tags', 'assignment_types', 'programmes', 'rotation_types',
         'cohorts', 'rotations', 'recurring_series', 'programme_memberships', 'mentorships',
-        'programme_calendar_entries', 'rotation_templates', 'memberships', 'eligibilities', 'grants',
+        'programme_calendar_entries', 'rotation_templates', 'rotation_type_service_grants', 'memberships', 'eligibilities', 'grants',
         'closures', 'tag_members',
     )},
     **{kind: {'permission': 'rules.read'} for kind in ('policies', 'policy_lines', 'exceptions')},
@@ -1434,6 +1434,14 @@ class RotationTypeInput(NamedInput):
     short_name: str = Field(default="", max_length=40, json_schema_extra={"bulk": True})
     leave_policy: Literal['not_allowed', 'needs_approval', 'allowed'] = Field(
         default='not_allowed', json_schema_extra={"bulk": True})
+
+
+class RotationTypeServiceGrantInput(Schema):
+    rotation_type_id: ID
+    programme_id: ID | None = None
+    service_id: ID
+    duty_type_ids: list[ID] = Field(default_factory=list, max_length=64)
+    duty_mode: Literal['any', 'regular', 'overtime'] = 'any'
 
 
 class LeaveTypeInput(Schema):
@@ -13059,6 +13067,7 @@ CATALOGUE_SCHEMAS = {
     "programme_calendar_entries": ProgrammeCalendarInput,
     "cohorts": CohortInput, "rotations": RotationInput, "recurring_series": SeriesInput,
     "rotation_templates": RotationTemplateInput,
+    "rotation_type_service_grants": RotationTypeServiceGrantInput,
 }
 
 
@@ -14369,6 +14378,7 @@ _BULK_CATALOGUE_LABELS = {
     'programme_calendar_entries': 'Academic calendar entries', 'recurring_series': 'Recurring sessions',
     'department_content': 'Department information', 'event_types': 'Event types', 'events': 'Events',
     'rotation_templates': 'Rotation templates',
+    'rotation_type_service_grants': 'Rotation service grants',
 }
 BULK_COLLECTIONS = {key: _bulk_collection(_BULK_CATALOGUE_LABELS[key], cls, catalogue=key,
     actions={'edit': 'catalogue.update', **({'tag': 'tag.members'} if key in TAG_KINDS else {}),

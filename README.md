@@ -82,7 +82,8 @@ connection. The default format is Prometheus text 0.0.4. Request `application/op
 Scrape each long-running job worker separately. Set its token and `ROTA_WORKER_METRICS_PORT` (default 0, disabled)
 and collect `/metrics` on loopback from the same network namespace. The API and workers keep separate counters
 that reset on restart. Queue depth and oldest queued age cover the same shared backlog on every worker, so use
-the maximum across workers. Heartbeat age is per worker and reports `+Inf` until its first recorded heartbeat.
+the maximum across workers. The same applies to `worker_delivery_backlog`, which counts failed and retrying
+email and push deliveries by channel and state. Heartbeat age is per worker and reports `+Inf` until its first recorded heartbeat.
 Only trusted operators should have scrape access because metrics can include organisation IDs.
 
 ## Synthetic Departments

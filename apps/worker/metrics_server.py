@@ -9,6 +9,9 @@ from apps.api import metrics, models as m
 from apps.api.db import transaction
 from packages.domain.time import aware
 
+_CHANNELS = ("email", "push")
+_STATES = ("failed", "retry")
+
 
 def refresh_worker_gauges(engine, worker_id):
     # Count the whole durable backlog, including jobs waiting on a predecessor. Do this
@@ -17,6 +20,14 @@ def refresh_worker_gauges(engine, worker_id):
         depth, oldest = db.execute(select(func.count(), func.min(m.Job.created_at))
                                    .where(m.Job.status == "queued")).one()
         last_seen = db.scalar(select(m.WorkerHeartbeat.last_seen_at).where(m.WorkerHeartbeat.worker_id == worker_id))
+        deliveries = {(channel, state): count for channel, state, count in db.execute(
+            select(m.Outbox.kind, m.Outbox.state, func.count())
+            .where(m.Outbox.kind.in_(_CHANNELS), m.Outbox.state.in_(_STATES))
+            .group_by(m.Outbox.kind, m.Outbox.state))}
+    for channel in _CHANNELS:
+        for state in _STATES:
+            metrics.REGISTRY.set("worker_delivery_backlog", deliveries.get((channel, state), 0),
+                                 {"channel": channel, "state": state})
     now = m.now()
     metrics.record_worker_queue(depth, (now - aware(oldest)).total_seconds() if oldest else None)
     age = max(0, (now - aware(last_seen)).total_seconds()) if last_seen else float("inf")

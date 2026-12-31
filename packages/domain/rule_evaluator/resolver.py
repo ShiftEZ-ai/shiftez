@@ -146,6 +146,9 @@ def _dated_ids(data: Mapping[str, Any], person_id: str, name: str, key: str, day
 
 
 def _person_values(data: Mapping[str, Any], pid: str, field: str, day: date | None) -> set[str]:
+    field = _person_field(field)
+    if field in {"active", "is_active"}:
+        return {str(_people(data).get(pid, {}).get("active", True)).lower()}
     if field == "person_ids":
         return {pid}
     if field == "roles":
@@ -194,6 +197,15 @@ _PERSON_FIELDS = frozenset({
     "programme_id", "programme_ids", "rotation_type_id", "rotation_type_ids", "cohort_id", "cohort_ids",
     "eligible_service_id", "eligible_service_ids", "tag", "tag_id", "tag_ids", "tags", "active", "is_active",
 })
+_PERSON_FIELD_ALIASES = {
+    "person_id": "person_ids", "category_id": "category_ids", "capability_id": "capability_ids",
+    "programme_id": "programme_ids", "rotation_type_id": "rotation_type_ids", "cohort_id": "cohort_ids",
+    "eligible_service_id": "eligible_service_ids", "tag": "tags", "tag_id": "tags", "tag_ids": "tags",
+}
+
+
+def _person_field(field: str) -> str:
+    return _PERSON_FIELD_ALIASES.get(field, field)
 
 
 def _condition_match(data: Mapping[str, Any], pid: str, node: Any, day: date | None) -> bool:
@@ -215,17 +227,13 @@ def _condition_match(data: Mapping[str, Any], pid: str, node: Any, day: date | N
         value = node.get("value")
         values = value.get("value") if isinstance(value, Mapping) and value.get("kind") == "absolute" else value
     wanted = {str(value) for value in _values(values) if value is not None}
-    canonical_field = {
-        "person_id": "person_ids", "category_id": "category_ids", "capability_id": "capability_ids",
-        "programme_id": "programme_ids", "rotation_type_id": "rotation_type_ids", "cohort_id": "cohort_ids",
-        "eligible_service_id": "eligible_service_ids", "tag": "tags", "tag_id": "tags", "tag_ids": "tags",
-    }.get(field, field)
-    actual = _person_values(data, pid, canonical_field, day)
+    canonical_field = _person_field(field)
+    actual = _person_values(data, pid, field, day)
     if canonical_field == "tags":
         tag_ids, _ = _tags(data)
         wanted = _normalise_tags(tag_ids, wanted) if tag_ids else {value.casefold() for value in wanted}
-    elif field in {"active", "is_active"}:
-        actual = {str(_people(data).get(pid, {}).get("active", True)).lower()}
+    elif canonical_field in {"active", "is_active"}:
+        wanted = {value.casefold() for value in wanted}
     op = node.get("op", "any")
     if op == "empty":
         return not actual

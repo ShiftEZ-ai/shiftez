@@ -11,6 +11,7 @@ from packages.domain.rule_evaluator import (
     evaluate_schedule_rules,
     evaluate_staffing_pool,
 )
+from packages.domain.rule_evaluator.resolver import _PERSON_FIELDS, _condition_match, _person_values
 def _snapshot():
     people_period = {
         "organisation": {"timezone": "UTC"},
@@ -128,3 +129,24 @@ def test_composite_service_eligibility_matches_each_scoped_service_only_on_activ
     outside = RuleEvaluationSnapshot.from_inputs(people, {}, rule, (date(2027, 1, 3), date(2027, 1, 4)))
     assert evaluate_staffing_pool(active, rule).eligible_person_ids == frozenset({"p1"})
     assert evaluate_staffing_pool(outside, rule).eligible_person_ids == frozenset()
+
+
+def test_active_and_is_active_conditions_match_boolean_person_state():
+    data = _snapshot().domain_data()
+    data["people"]["p2"]["active"] = False
+    day = date(2027, 1, 1)
+
+    assert _condition_match(data, "p1", {"field": "active", "value": True}, day)
+    assert not _condition_match(data, "p2", {"field": "active", "value": True}, day)
+    assert _condition_match(data, "p2", {"field": "is_active", "value": False}, day)
+    assert not _condition_match(data, "p1", {"field": "is_active", "value": False}, day)
+
+
+def test_every_person_condition_field_is_supported_and_unknown_fields_fail_closed():
+    data = _snapshot().domain_data()
+
+    for field in _PERSON_FIELDS:
+        assert _person_values(data, "p1", field, date(2027, 1, 1)) is not None, field
+
+    with pytest.raises(ValueError, match="Unsupported person condition field"):
+        _person_values(data, "p1", "future_person_dimension", date(2027, 1, 1))

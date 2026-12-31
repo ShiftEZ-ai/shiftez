@@ -1,6 +1,6 @@
 """Bounded schema contract: reject unknown fields and unsupported semantics."""
 from copy import deepcopy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, UTC
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 import logging
@@ -303,7 +303,7 @@ RequestKind = Literal['leave', 'clinic_change', 'meeting', 'administrative', 'ov
 REQUEST_KINDS: tuple[str, ...] = get_args(RequestKind)
 REQUEST_STAGE_LABELS = {'waiting': 'Waiting for approval', 'reply': 'Waiting for colleague',
     'accepted': 'Accepted by colleague', 'open': 'Open', 'approved': 'Approved', 'declined': 'Declined',
-    'withdrawn': 'Withdrawn', 'expired': 'Expired'}
+    'withdrawn': 'Withdrawn', 'expired': 'Expired', 'unresolved': 'Unresolved'}
 EventAttendance = Literal['optional', 'expected', 'must_acknowledge']
 # Sortable Requests facts: shared by API query validation and the generated collection controls.
 RequestSortField = Literal["type", "person", "when", "proposed_at", "decided"]
@@ -1301,7 +1301,23 @@ class PersonRotations(Schema):
     rotations: list[RotationRecord]
 
 
-class AvailabilityListItem(Schema):
+AvailabilityProvenanceStatus = Literal['approved', 'unresolved', 'retired']
+
+
+class ProvenanceProjection(Schema):
+    """Where a request or a recorded absence came from and its state now. The defaults read rows stored before 0195."""
+    source_kind: str = 'manual'
+    source_ref: str | None = None
+    import_batch_id: ID | None = None
+    import_row_no: int | None = None
+    category: str = 'leave'
+    effective_from: str | None = None
+    effective_until: str | None = None
+    unresolved: bool = False
+    effective_status: str = 'approved'
+
+
+class AvailabilityListItem(ProvenanceProjection):
     id: ID
     revision: int
     created_at: str
@@ -1318,6 +1334,7 @@ class AvailabilityListItem(Schema):
     request_id: ID | None
     retracted: bool
     leave_type_name: str
+    status: AvailabilityProvenanceStatus = 'approved'
 
 
 class AvailabilityList(Schema):
@@ -6077,7 +6094,7 @@ class ExceptionInput(Schema):
 
 def _utc_instant(value):
     try:
-        return value.astimezone(timezone.utc)
+        return value.astimezone(UTC)
     except OverflowError:
         raise ValueError("Dated instants must be representable in UTC") from None
 
@@ -6135,6 +6152,14 @@ class AvailabilityInput(InstantInterval):
     leave_type: str = Field(default='', max_length=80)
     leave_type_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     private_reason: str = Field(min_length=3, max_length=1000)
+    source_kind: Literal['manual', 'import', 'roster_feed', 'api', 'unresolved_source'] = 'manual'
+    source_ref: str | None = Field(default=None, max_length=500)
+    import_batch_id: ID | None = None
+    import_row_no: int | None = Field(default=None, ge=0)
+    category: Literal['request', 'leave', 'break', 'absence', 'availability'] = 'leave'
+    effective_from: datetime | None = None
+    effective_until: datetime | None = None
+    unresolved: bool = False
 
 
 class LeaveImportLine(InstantInterval):
@@ -6182,6 +6207,14 @@ class LeaveInput(InstantInterval):
     leave_type_id: ID | None = None
     private_reason: str = Field(min_length=3, max_length=1000)
     kind: Literal['leave', 'clinic_change', 'meeting', 'administrative'] = 'leave'
+    source_kind: Literal['manual', 'import', 'roster_feed', 'api', 'unresolved_source'] = 'manual'
+    source_ref: str | None = Field(default=None, max_length=500)
+    import_batch_id: ID | None = None
+    import_row_no: int | None = Field(default=None, ge=0)
+    category: Literal['request', 'leave', 'break', 'absence', 'availability'] = 'request'
+    effective_from: datetime | None = None
+    effective_until: datetime | None = None
+    unresolved: bool = False
 
 
 class RequestEditUndo(Schema):
@@ -14598,7 +14631,7 @@ _BULK_WORKFLOW_STATUSES = {
     'policy_lines': (('proposed', 'active', 'retired'), ('active', 'proposed')),
     'scheduling_facts': (('proposed', 'active', 'retired', 'declined'), ('active', 'proposed')),
     'exceptions': (('proposed', 'approved', 'ended', 'withdrawn'), ('approved', 'proposed')),
-    'requests': (('submitted', 'approved', 'rejected', 'withdrawn'), ('submitted', 'approved')),
+    'requests': (('submitted', 'approved', 'rejected', 'withdrawn', 'unresolved', 'retired'), ('submitted', 'approved', 'unresolved')),
     'availability_patterns': (('proposed', 'active', 'declined', 'ended'), ('active', 'proposed')),
     'wishes': (('open', 'withdrawn'), ('open',)),
     'swaps': (('offered', 'counteroffered', 'accepted', 'reviewing', 'published', 'withdrawn', 'rejected'),
@@ -14672,6 +14705,7 @@ def _bulk_action_fields(key, name, action):
         exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys'})
     if kind == 'availability.record':
         exclude.add('leave_type')  # legacy free text; new forms choose the existing leave-type reference
+        exclude.update(ProvenanceProjection.model_fields)  # where a record came from is the writer's to state, not a form choice
     if kind == 'request.decide':
         exclude.add('balance_confirmation')
     return _bulk_fields(cls, inputs=True, exclude=exclude)
@@ -15896,7 +15930,7 @@ class RequestScheduleImpact(ReadProjection):
     duties: list[RequestImpactDuty]
 
 
-RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired']
+RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired', 'unresolved']
 REQUEST_LIST_STAGES = get_args(RequestListStage)
 
 
@@ -15915,7 +15949,7 @@ class RequestWithImpact(RequestListItem):
     schedule_impact: RequestScheduleImpact | None = None
 
 
-class PersonRequestItem(RequestWithImpact):
+class PersonRequestItem(RequestWithImpact, ProvenanceProjection):
     source: Literal['request']
     type: Literal['leave', 'other']
     status: str
@@ -15946,8 +15980,9 @@ class PersonRequestItem(RequestWithImpact):
     note: str | None = None
 
 
-class RecordedAvailabilityItem(RequestWithImpact):
+class RecordedAvailabilityItem(RequestWithImpact, ProvenanceProjection):
     source: Literal['availability']
+    status: AvailabilityProvenanceStatus = 'approved'
     type: Literal['leave', 'weekly']
     kind: str
     start: str

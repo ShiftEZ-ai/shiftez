@@ -372,6 +372,11 @@ def _record_plan(cls, exclude):
     return plan
 
 
+# Words typed about a person's leave or request. They live only on the record's own row, where removing a leaver's details
+# clears them, never in stores that cannot be rewritten: command receipts, definition history and saved rota inputs.
+TYPED_LEAVE_TEXT = ('private_reason', 'source_ref')
+
+
 def record(row, exclude=(), *, replaced=()):
     """`replaced` fields keep their place as None, unread and unconverted; the caller sets each before use."""
     table, specs = _record_plan(type(row), exclude if type(exclude) is tuple else tuple(exclude))

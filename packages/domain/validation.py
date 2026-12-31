@@ -10,7 +10,7 @@ from functools import lru_cache
 from itertools import chain
 import json
 import pickle
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, UTC
 from zoneinfo import ZoneInfo
 from .participation import presence_intervals
 from . import leadership
@@ -41,6 +41,7 @@ from .supervision_levelling import (levelled_finding, round_robin_finding, sessi
                                     session_spread_policies, spread_gap, spread_policy_key, spread_tie_key)  # noqa: E501
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
+from .request_leave_provenance import effective_status
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
 # 48: invalidate stored checks for actionable, grouped session overlap findings.
@@ -432,8 +433,8 @@ def _authority_intervals(a: datetime, b: datetime, zone: str) -> tuple[tuple[dat
 
 def authority_intervals(data, a, b):
     """Local-day intervals: dated ranks and clinical authority change at local midnight."""
-    a = a if type(a) is datetime and a.tzinfo is timezone.utc else aware(a)
-    b = b if type(b) is datetime and b.tzinfo is timezone.utc else aware(b)
+    a = a if type(a) is datetime and a.tzinfo is UTC else aware(a)
+    b = b if type(b) is datetime and b.tzinfo is UTC else aware(b)
     return list(_authority_intervals(a, b, data['organisation']['timezone']))
 
 
@@ -2374,7 +2375,7 @@ def _scope_intervals(data, scope, person_id, a, b):
     zone = data['organisation']['timezone']
     # Resolver trials share only clock preparation, never membership intersections or rule answers.
     key = ('clocks', zone, tuple(rule['weekdays']), rule['start_time'], rule['end_time'],
-           a.astimezone(timezone.utc), b.astimezone(timezone.utc))
+           a.astimezone(UTC), b.astimezone(UTC))
     windows = cache.get(key) if cache is not None else None
     if windows is None:
         windows = restricted_intervals(data, {'definition': {'rule': rule}}, a, b)
@@ -2471,6 +2472,11 @@ def unavailability_overlaps(data, pid, a, b):
     if avail is not None and pid not in avail:
         return
     for row in person_rows(data, 'availability', pid):
+        # Effective retirement is date-driven. Unresolved rows deliberately remain
+        # here so they fail closed as unavailable until an operator resolves them.
+        from .request_leave_provenance import effective_status
+        if effective_status(row, a) == 'retired' or row.get('retracted'):
+            continue
         start, end = aware(row['start']), aware(row['end'])
         if overlaps(a, b, start, end):
             yield row, max(a, start), min(b, end)
@@ -2515,11 +2521,17 @@ def rotation_leave_findings(data, *, people=None):
         for pid in people:
             for row in person_rows(data, 'availability', pid):
                 if not row.get('retracted') and row.get('kind') in ROTATION_LEAVE_KINDS:
+                    from .request_leave_provenance import effective_status
+                    if effective_status(row) == 'retired':
+                        continue
                     away[pid].append(row)
         rotations = [row for pid in people for row in person_rows(data, 'rotations', pid)]
     else:
         for row in data.get('rotation_leave_availability', data.get('availability', [])):
             if row.get('retracted') or row.get('kind') not in ROTATION_LEAVE_KINDS:
+                continue
+            from .request_leave_provenance import effective_status
+            if effective_status(row) == 'retired':
                 continue
             if people is not None and row['person_id'] not in people:
                 continue
@@ -2595,7 +2607,7 @@ def restricted_intervals(data, policy, start, end, person_id=None):
     if cache is not None:
         key = ('restriction', zone, tuple(rule['weekdays']), rule['start_time'], rule['end_time'],
                policy.get('starts_on'), policy.get('ends_on'),
-               start.astimezone(timezone.utc), end.astimezone(timezone.utc))
+               start.astimezone(UTC), end.astimezone(UTC))
         if key in cache:
             return list(cache[key])
     tz = zone_info(zone)
@@ -3637,8 +3649,11 @@ def attendance_blockers(data, shift, definition, person_id, a, b):
         yield 'NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b
     if rotation_blocks(data, person_id, a, b):
         yield 'EXTERNAL_ROTATION', 'An away rotation makes this person unavailable to the department', a, b
-    for _, lo, hi in unavailability_overlaps(data, person_id, a, b):
-        yield 'UNAVAILABLE', 'Known unavailability overlaps the scheduled participation; no private reason is disclosed', lo, hi
+    for row, lo, hi in unavailability_overlaps(data, person_id, a, b):
+        message = ('Unresolved unavailability overlaps the scheduled participation; resolve its source before assigning'
+                   if effective_status(row, a) == 'unresolved'
+                   else 'Known unavailability overlaps the scheduled participation; no private reason is disclosed')
+        yield 'UNAVAILABLE', message, lo, hi
 
 
 def duty_requirements(definition, start, end, a, b):

@@ -18,7 +18,7 @@ from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
-from apps.api.serialization import json_value, record
+from apps.api.serialization import TYPED_LEAVE_TEXT, json_value, record
 from apps.api.snapshots import shift_record, snapshot_hash
 from packages.domain.time import LocalTimeUnresolved, aware, local_stamp, repeated_ends, same_clock, zone_info
 from packages.domain.participation import on_another_day
@@ -41,7 +41,7 @@ MODELS = {
     "planning_group": m.PlanningGroupVersion,
     "job": m.Job,
 }
-PRIVATE = {"private_reason", "password_hash", "token", "token_ciphertext"}
+PRIVATE = {*TYPED_LEAVE_TEXT, "password_hash", "token", "token_ciphertext"}
 INDEPENDENCE_CODES = {"SELF_APPROVAL", "SELF_ATTESTATION", "INDEPENDENCE"}
 NO_REASON = {"membership.create", "eligibility.create", "grant.create", "availability.record",
              "availability_pattern.propose", "wish.create", "wish.update", "shift.create", "shift.update"}
@@ -2555,7 +2555,7 @@ def _redact_anonymised_rows(db, rows):
             ident, person = part.get("id"), part.get("person_id")
             clean = anonymised.get(ident, {}) if isinstance(ident, str) else {}
             owned = bool(clean) or isinstance(person, str) and person in anonymised
-            return {key: "" if owned and key in {"note", "private_reason"} else scrub(clean.get(key, value))
+            return {key: "" if owned and key in {"note", *TYPED_LEAVE_TEXT} else scrub(clean.get(key, value))
                     for key, value in part.items()}
         return [scrub(value) for value in part] if isinstance(part, list) else part
 

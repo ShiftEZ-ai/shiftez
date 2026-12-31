@@ -504,4 +504,3 @@ def test_named_and_locked_supervision_work_preserved_while_levelling_remaining(h
     level_findings = [f for f in evaluate(draft)['findings'] if f['code'] == 'SUPERVISION_LEVEL']
     assert [f['shift_id'] for f in level_findings] == [locked_shift['id']]
     assert level_findings[0]['severity'] == 'warning'
-

@@ -1,5 +1,5 @@
 """One settings history: who may read which section, nothing from elsewhere, no secret, and no value it was not told."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -894,7 +894,7 @@ def test_audited_history_matches_full_sort_across_ties_actions_targets_and_pages
     h = on_each
     grant_branding_editor(h)
     monkeypatch.setattr(settings_history, 'BATCH', 3)
-    start = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    start = datetime(2026, 1, 5, 9, tzinfo=UTC)
     tie_at = start + timedelta(minutes=10)
     with transaction(h.app.state.engine, write=True) as db:
         sibling = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic sibling')
@@ -977,7 +977,7 @@ def test_audited_history_reads_bounded_index_batches_at_scale(h):
     from sqlalchemy import event
     grant_branding_editor(h)
     engine = h.app.state.engine
-    start = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    start = datetime(2026, 1, 5, 9, tzinfo=UTC)
     with transaction(engine, write=True) as db:
         siblings = [m.Department(organisation_id=h.seed['organisation_id'], name=f'Synthetic sibling {n}') for n in range(3)]
         db.add_all(siblings)

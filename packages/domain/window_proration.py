@@ -1,0 +1,300 @@
+"""Pure accounting-window quota proration and open-window policy evaluation.
+
+This module deliberately has no persistence or planning-draft dependencies.  A
+draft is only used by :func:`evaluate_open_window_quota` to identify an open
+tail.  Human availability events are the only input that can change a quota's
+proration factor.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
+from functools import reduce
+from math import gcd, lcm
+from collections.abc import Sequence
+from typing import Literal
+
+
+OpenWindowMinMode = Literal["open_window_carryover", "eager_proportional_pacing"]
+_EVENT_KINDS = {"approved_leave", "rotation_bounds", "employment_bounds", "fte_change"}
+
+
+def _as_decimal(value: Decimal | int | float | Fraction) -> Decimal:
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, Fraction):
+        return Decimal(value.numerator) / Decimal(value.denominator)
+    return Decimal(str(value))
+
+
+def _as_fraction(value: Decimal | int | float | Fraction) -> Fraction:
+    if isinstance(value, Fraction):
+        return value
+    return Fraction(str(value))
+
+
+def _day(value: date | datetime) -> date:
+    return value.date() if isinstance(value, datetime) else value
+
+
+@dataclass(frozen=True, slots=True)
+class WindowRange:
+    """A half-open calendar range, ``[starts_on, ends_on)``."""
+
+    starts_on: date
+    ends_on: date
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.starts_on, date) or not isinstance(self.ends_on, date):
+            raise TypeError("window boundaries must be dates")
+        if self.starts_on >= self.ends_on:
+            raise ValueError("window starts_on must be before ends_on")
+
+    @property
+    def days(self) -> tuple[date, ...]:
+        return tuple(self.starts_on + timedelta(days=offset) for offset in range((self.ends_on - self.starts_on).days))
+
+
+@dataclass(frozen=True, slots=True)
+class HumanAvailabilityEvent:
+    """A real human availability segment affecting an accounting window."""
+
+    kind: Literal["approved_leave", "rotation_bounds", "employment_bounds", "fte_change"]
+    starts_on: date
+    ends_on: date
+    fte_ratio: Decimal = Decimal("1")
+    source_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in _EVENT_KINDS:
+            raise ValueError(f"unsupported human availability event kind: {self.kind!r}")
+        if not isinstance(self.starts_on, date) or not isinstance(self.ends_on, date):
+            raise TypeError("event boundaries must be dates")
+        if self.starts_on >= self.ends_on:
+            raise ValueError("event starts_on must be before ends_on")
+        ratio = _as_decimal(self.fte_ratio)
+        if ratio < 0 or ratio > 1:
+            raise ValueError("fte_ratio must be between 0 and 1")
+        object.__setattr__(self, "fte_ratio", ratio)
+
+
+@dataclass(frozen=True, slots=True)
+class ProrationSource:
+    """A stable, synthetic description of an event that changed the factor."""
+
+    kind: str
+    source_id: str | None
+    starts_on: date
+    ends_on: date
+
+    def __getitem__(self, key: str):
+        return getattr(self, key)
+
+
+@dataclass(frozen=True, slots=True)
+class ProratedQuotaBounds:
+    prorated_min: Decimal | None
+    prorated_max: Decimal | None
+    effective_ratio: Decimal
+    quantum: Fraction
+    proration_applied: bool
+    proration_sources: tuple[ProrationSource, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaDiagnostic:
+    code: str
+    blocking: bool
+    message: str
+    shortfall: Decimal | None = None
+    remaining_tail_capacity: Decimal | None = None
+
+    def __getitem__(self, key: str):
+        return getattr(self, key)
+
+
+@dataclass(frozen=True, slots=True)
+class OpenWindowQuotaEvaluation:
+    status: str
+    has_unplanned_tail: bool
+    carryover_remaining: Decimal
+    diagnostics: tuple[QuotaDiagnostic, ...] = ()
+    pacing_min: Decimal | None = None
+
+    @property
+    def violations(self) -> tuple[QuotaDiagnostic, ...]:
+        return tuple(item for item in self.diagnostics if item.blocking)
+
+    @property
+    def violation_codes(self) -> tuple[str, ...]:
+        return tuple(item.code for item in self.violations)
+
+
+def compute_duty_unit_gcd(unit_increments: Sequence[Decimal | int | Fraction]) -> Fraction:
+    """Return the exact positive GCD of configured duty session increments."""
+    if not unit_increments:
+        raise ValueError("at least one duty-unit increment is required")
+    values = [_as_fraction(value) for value in unit_increments]
+    if any(value <= 0 for value in values):
+        raise ValueError("duty-unit increments must be positive")
+    denominator = lcm(*(value.denominator for value in values))
+    numerators = [value.numerator * (denominator // value.denominator) for value in values]
+    return Fraction(reduce(gcd, numerators), denominator)
+
+
+def quantize_to_gcd(
+    value: Decimal | int | Fraction,
+    quantum: Decimal | int | Fraction,
+    rounding: Literal["down", "up", "nearest", "half_up"] = "nearest",
+) -> Decimal:
+    """Round a bound to an exactly realizable multiple of ``quantum``."""
+    step = _as_fraction(quantum)
+    if step <= 0:
+        raise ValueError("quantum must be positive")
+    raw = _as_fraction(value)
+    if raw < 0:
+        raise ValueError("value cannot be negative")
+    if rounding not in {"down", "up", "nearest", "half_up"}:
+        raise ValueError(f"unsupported quantization rounding: {rounding!r}")
+    units = raw / step
+    if rounding == "down":
+        index = units.numerator // units.denominator
+    elif rounding == "up":
+        index = -((-units.numerator) // units.denominator)
+    else:
+        index = (units.numerator * 2 + units.denominator) // (2 * units.denominator)
+    return _as_decimal(step * index)
+
+
+def _working_day_dates(accounting_window: WindowRange, working_days: int | Sequence[date | datetime]) -> tuple[date, ...]:
+    if isinstance(working_days, bool):
+        raise TypeError("working_days must be a count or sequence of dates")
+    if isinstance(working_days, int):
+        if working_days < 0:
+            raise ValueError("working_days cannot be negative")
+        days = tuple(day for day in accounting_window.days if day.weekday() < 5)
+        if working_days > len(days):
+            raise ValueError("working_days exceeds weekdays in accounting_window")
+        return days[:working_days]
+    days = tuple(_day(day) for day in working_days)
+    if any(day < accounting_window.starts_on or day >= accounting_window.ends_on for day in days):
+        raise ValueError("working day lies outside accounting_window")
+    if len(set(days)) != len(days):
+        raise ValueError("working_days contains duplicates")
+    return tuple(sorted(days))
+
+
+def _event_overlaps(event: HumanAvailabilityEvent, days: set[date]) -> bool:
+    return any(event.starts_on <= day < event.ends_on for day in days)
+
+
+def prorate_accounting_window(
+    accounting_window: WindowRange,
+    working_days: int | Sequence[date | datetime],
+    human_events: Sequence[HumanAvailabilityEvent],
+    base_min: Decimal | int | Fraction | None,
+    base_max: Decimal | int | Fraction | None,
+    duty_unit_increments: Sequence[Decimal | int | Fraction],
+) -> ProratedQuotaBounds:
+    """Apply only real human availability events across the full accounting window."""
+    days = _working_day_dates(accounting_window, working_days)
+    if not days:
+        raise ValueError("accounting_window must contain at least one working day")
+    events = tuple(human_events)
+    if any(not isinstance(event, HumanAvailabilityEvent) for event in events):
+        raise TypeError("human_events must contain HumanAvailabilityEvent values")
+    if base_min is not None and _as_decimal(base_min) < 0:
+        raise ValueError("base_min cannot be negative")
+    if base_max is not None and _as_decimal(base_max) < 0:
+        raise ValueError("base_max cannot be negative")
+    if base_min is not None and base_max is not None and _as_decimal(base_min) > _as_decimal(base_max):
+        raise ValueError("base_min cannot exceed base_max")
+    quantum = compute_duty_unit_gcd(duty_unit_increments)
+    day_set = set(days)
+    bounds = tuple(event for event in events if event.kind in {"rotation_bounds", "employment_bounds"} and _event_overlaps(event, day_set))
+    factors: list[Decimal] = []
+    for current in days:
+        if any(not (event.starts_on <= current < event.ends_on) for event in bounds):
+            factors.append(Decimal(0))
+            continue
+        if any(event.kind == "approved_leave" and event.starts_on <= current < event.ends_on for event in events):
+            factors.append(Decimal(0))
+            continue
+        factor = Decimal(1)
+        for event in events:
+            if event.kind == "fte_change" and event.starts_on <= current < event.ends_on:
+                factor *= event.fte_ratio
+        factors.append(factor)
+    effective_ratio = sum(factors, Decimal(0)) / Decimal(len(days))
+    changed_events = tuple(
+        ProrationSource(event.kind, event.source_id, event.starts_on, event.ends_on)
+        for event in events
+        if _event_overlaps(event, day_set)
+        and any(
+            (event.kind in {"approved_leave", "rotation_bounds", "employment_bounds"} and event.starts_on <= day < event.ends_on)
+            or (event.kind == "fte_change" and event.starts_on <= day < event.ends_on and event.fte_ratio != 1)
+            for day in days
+        )
+    )
+    applied = effective_ratio != 1
+    if not applied:
+        changed_events = ()
+    scaled_min = _as_decimal(base_min) * effective_ratio if base_min is not None else None
+    scaled_max = _as_decimal(base_max) * effective_ratio if base_max is not None else None
+    return ProratedQuotaBounds(
+        quantize_to_gcd(scaled_min, quantum, "up") if scaled_min is not None else None,
+        quantize_to_gcd(scaled_max, quantum, "down") if scaled_max is not None else None,
+        effective_ratio,
+        quantum,
+        applied,
+        changed_events,
+    )
+
+
+def evaluate_open_window_quota(
+    accounting_window: WindowRange,
+    planning_window: WindowRange,
+    prorated_bounds: ProratedQuotaBounds,
+    earned_so_far: Decimal | int | Fraction,
+    max_achievable_in_unplanned_tail: Decimal | int | Fraction,
+    planned_working_days: int,
+    full_window_working_days: int,
+    open_window_min_mode: OpenWindowMinMode = "open_window_carryover",
+) -> OpenWindowQuotaEvaluation:
+    """Evaluate a quota prefix and any unplanned tail without draft proration."""
+    if open_window_min_mode not in {"open_window_carryover", "eager_proportional_pacing"}:
+        raise ValueError(f"unsupported open_window_min_mode: {open_window_min_mode!r}")
+    if planned_working_days < 0 or full_window_working_days <= 0 or planned_working_days > full_window_working_days:
+        raise ValueError("working-day counts must satisfy 0 <= planned <= full")
+    earned = _as_decimal(earned_so_far)
+    capacity = _as_decimal(max_achievable_in_unplanned_tail)
+    if earned < 0 or capacity < 0:
+        raise ValueError("earned and tail capacity cannot be negative")
+    has_tail = planning_window.ends_on < accounting_window.ends_on
+    minimum = prorated_bounds.prorated_min
+    maximum = prorated_bounds.prorated_max
+    if maximum is not None and earned > maximum:
+        diagnostic = QuotaDiagnostic("MAX_EXCEEDED", True, "earned quota exceeds the hard maximum", earned - maximum, capacity)
+        return OpenWindowQuotaEvaluation("max_exceeded", has_tail, Decimal(0), (diagnostic,))
+    if minimum is None:
+        return OpenWindowQuotaEvaluation("ok", has_tail, Decimal(0))
+    if has_tail:
+        reachable = earned + capacity >= minimum
+        if not reachable:
+            shortfall = minimum - earned - capacity
+            diagnostic = QuotaDiagnostic("UNREACHABLE_MIN_HEADROOM", True, "remaining tail capacity cannot reach the minimum", shortfall, capacity)
+            return OpenWindowQuotaEvaluation("unreachable_min_headroom", True, max(Decimal(0), minimum - earned), (diagnostic,))
+        if open_window_min_mode == "open_window_carryover":
+            return OpenWindowQuotaEvaluation("ok_carryover", True, max(Decimal(0), minimum - earned))
+        pacing_min = quantize_to_gcd(minimum * Decimal(planned_working_days) / Decimal(full_window_working_days), prorated_bounds.quantum, "up")
+        if earned < pacing_min:
+            diagnostic = QuotaDiagnostic("PREFIX_PACING_NOT_MET", True, "earned quota is below the proportional prefix target", pacing_min - earned, capacity)
+            return OpenWindowQuotaEvaluation("pacing_not_met", True, max(Decimal(0), minimum - earned), (diagnostic,), pacing_min)
+        return OpenWindowQuotaEvaluation("ok_pacing", True, max(Decimal(0), minimum - earned), (), pacing_min)
+    if earned < minimum:
+        diagnostic = QuotaDiagnostic("MIN_NOT_MET", True, "earned quota is below the closed-window minimum", minimum - earned, Decimal(0))
+        return OpenWindowQuotaEvaluation("min_not_met", False, minimum - earned, (diagnostic,))
+    return OpenWindowQuotaEvaluation("ok", False, Decimal(0))

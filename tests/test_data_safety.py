@@ -1553,10 +1553,10 @@ def test_definition_history_scope_migration_preserves_rows_and_guards(session_li
             seed = historical_seed(db)
             department = seed['department_id']
             actor = seed['identities']['admin']
-            other = m.Department(organisation_id=seed['organisation_id'], name='Synthetic second department')
-            db.add(other)
-            db.flush()
-            other_id = other.id
+            # Seed the historical schema without requesting newer ORM defaults in RETURNING.
+            other_id = m.uid()
+            db.execute(m.Department.__table__.insert(), dict(
+                id=other_id, organisation_id=seed['organisation_id'], name='Synthetic second department'))
             fixture_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
             common = dict(department_id=department, actor_id=actor, reason='Synthetic retained evidence',
                           snapshot={'name': 'Synthetic example'}, created_at=fixture_time, batch_id=m.uid())

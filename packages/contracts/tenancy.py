@@ -212,6 +212,7 @@ TABLES = {
     "publication_people": Table(via("publication_id", "publications")),
     "publication_rules": Table(DEPARTMENT, "rules"),
     "publications": Table(DEPARTMENT, "snapshot validation"),
+    "published_assignments": Table(DIRECT),
     "push_attempts": Table(via("delivery_id", "push_deliveries")),
     "push_deliveries": Table(DEPARTMENT),
     "push_enrollments": Table(DEPARTMENT),
@@ -280,7 +281,7 @@ TABLES = {
     "workspace_read_projections": Table(WORKSPACE, "value"),
     "workspaces": Table(DEPARTMENT,
         "validation review_snapshot target_overrides rule_adjustments input_entries accepted_issues "
-        "archive_state return_note"),
+        "archive_state return_note context_deps"),
 }
 
 

@@ -901,5 +901,10 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0198_period_lanes": {
+    "class": "destructive",
+    "review": "Adds defaulted or nullable fields, backfills only new fields, and creates an empty tenant projection. Existing dates, references and publications are retained. New exclusions require btree_gist and restrict future writes. Recover by forward repair or restore a verified backup with its compatible image.",
+    "sha256": "9aa21b882dba4c5d7fcc5a5bed5840b15ca2e62dc20ad0cdcd5cbb89d25587be"
   }
 }

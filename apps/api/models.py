@@ -10,9 +10,10 @@ from packages.contracts.schemas import (valid_timezone, COVER_ALERT_LEAD_TIMES, 
                                         MAX_APPROVALS_REQUIRED, MAX_WISH_POINTS, ROLE_NAMES, SWAP_KINDS, TAG_KINDS, WISH_KINDS,
                                         AGENT_GRANT_LIMITS, SESSION_IDLE_MINUTES_MIN, SESSION_MAX_HOURS_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT)
+from packages.domain.period_continuity import LANES, PUBLISH_ORDER_POLICIES
 from packages.domain.time import DEFAULT_TIME_ZONE, now as clock_now
 from collections.abc import Mapping
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime, timezone
 import json
 import uuid
 from typing import get_args
@@ -350,6 +351,9 @@ class Department(Record, Base):
     __tablename__ = "departments"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
     name: Mapped[str] = mapped_column(String(160))
+    publish_order_policy: Mapped[str] = mapped_column(
+        Enum(*sorted(PUBLISH_ORDER_POLICIES), native_enum=False, create_constraint=True,
+             name="ck_departments_publish_order_policy", length=24), server_default="strict_chronological")
     catalogue_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     generation_defaults: Mapped[dict] = mapped_column(JSON, default=dict)
     wish_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
@@ -1476,6 +1480,16 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     content_revision: Mapped[int] = mapped_column(Integer, default=1)
     created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     last_edited_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    lane: Mapped[str] = mapped_column(
+        Enum(*sorted(LANES), native_enum=False, create_constraint=True, name="ck_workspaces_lane", length=16),
+        server_default="primary")
+    context_deps: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    context_stale: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    context_stale_reason: Mapped[str | None] = mapped_column(Text)
+    baseline_fingerprint: Mapped[str | None] = mapped_column(Text)
+    solver_contract_version: Mapped[str | None] = mapped_column(Text)
+    # Maintained by the database from Publication.effective_until for the period exclusion.
+    published_until: Mapped[date | None] = mapped_column(Date)
     context_draft_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id"), index=True)
     base_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id", use_alter=True))
     validation: Mapped[dict | None] = mapped_column(JSON)
@@ -1508,6 +1522,22 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
                      CheckConstraint("ends_on > starts_on"),
                      CheckConstraint("origin IN ('planner','auto','import')", name="ck_workspaces_origin"),
                      CheckConstraint("status IN ('draft','submitted','approved','published','superseded')"))
+
+
+@event.listens_for(Workspace, "before_insert")
+def legacy_draft_lane(mapper, connection, workspace):
+    # Existing planner drafts (including private copies), swaps and amendments are
+    # alternatives until issued. An explicit lane always wins, including primary.
+    if workspace.lane is None and workspace.status in (None, "draft") and (
+        "initial_visibility" in inspect(workspace).info or workspace.base_publication_id or workspace.replaces_publication_id
+    ):
+        workspace.lane = "what_if"
+
+
+@event.listens_for(Workspace, "before_update")
+def issued_period_lane(mapper, connection, workspace):
+    if workspace.status == "published" and inspect(workspace).attrs.status.history.has_changes():
+        workspace.lane = "primary"
 
 
 class WorkspaceForkBase(Record, DepartmentRecord, Base):
@@ -1875,6 +1905,40 @@ class Publication(Record, DepartmentRecord, Base):
     __table_args__ = (UniqueConstraint("department_id", "sequence"),
                      Index("ix_publication_current_period", "department_id", "current", "starts_on", "ends_on"),
                      Index("uq_publications_department_id_id", "department_id", "id", unique=True))
+
+
+class PublishedAssignment(Base):
+    """Person-time projected from an issued snapshot, independent of editable assignments."""
+    __tablename__ = "published_assignments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    department_id: Mapped[str] = mapped_column(String(36))
+    publication_id: Mapped[str] = mapped_column(String(36))
+    workspace_id: Mapped[str | None] = mapped_column(String(36))
+    assignment_id: Mapped[str] = mapped_column(String(36))
+    person_id: Mapped[str] = mapped_column(String(36))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    blocks_person_time: Mapped[bool] = mapped_column(Boolean(create_constraint=True), server_default=true())
+    status: Mapped[str] = mapped_column(String(16), server_default="published")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["department_id", "publication_id"], ["publications.department_id", "publications.id"]),
+        ForeignKeyConstraint(["department_id", "workspace_id"], ["workspaces.department_id", "workspaces.id"]),
+        ForeignKeyConstraint(["organisation_id", "person_id"], ["people.organisation_id", "people.id"]),
+        CheckConstraint("status IN ('published','superseded')", name="ck_published_assignments_status"),
+        CheckConstraint("ends_at > starts_at", name="ck_published_assignments_interval"),
+        Index("ix_published_assignments_publication", "department_id", "publication_id"),
+        Index("ix_published_assignments_person", "organisation_id", "person_id", "starts_at"),
+    )
+
+    @validates("starts_at", "ends_at")
+    def _utc(self, key, value):
+        # SQLite discards offsets when binding a DateTime.
+        if value.utcoffset() is None:
+            raise ValueError(f"{key} requires a timezone")
+        return value.astimezone(UTC)
 
 
 class Availability(InsertionOrdered, Record, Base):

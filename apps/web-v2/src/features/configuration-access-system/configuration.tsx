@@ -26,6 +26,27 @@ import {
   type Row,
 } from './api';
 
+const READ_ONLY_RECORD_FIELDS = new Set([
+  'id',
+  'revision',
+  'created_at',
+  'department_id',
+  'code',
+]);
+
+function editableRecordValues(
+  kind: string,
+  selected: Row,
+  values: Record<string, string>,
+): Row {
+  const merged = { ...selected, ...values };
+  const omitted = new Set(READ_ONLY_RECORD_FIELDS);
+  if (kind === 'locations') omitted.add('description');
+  return Object.fromEntries(
+    Object.entries(merged).filter(([key]) => !omitted.has(key)),
+  );
+}
+
 function fieldToSchema(field: ConfigField, initial: Row = {}): FieldSchema {
   const value = initial[field.name];
   return {
@@ -282,7 +303,14 @@ export function CollectionCatalogue({
     setCreating(false);
   };
   const save = async (values: Record<string, string>) => {
-    await saveRecord(descriptor.kind, values, selected?.id);
+    await saveRecord(
+      descriptor.kind,
+      selected
+        ? editableRecordValues(descriptor.kind, selected, values)
+        : values,
+      selected?.id,
+      selected?.revision,
+    );
     await queryClient.invalidateQueries({ queryKey });
     close();
     pushToast(`${descriptor.singular} saved`);

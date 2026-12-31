@@ -10,6 +10,8 @@ export type ApiClientOptions = { baseUrl?: string; sessionId?: string; onScopeRe
 let activeController = new AbortController()
 let sessionGeneration = 0
 let options: ApiClientOptions = {}
+let latestSessionId: string | undefined
+export function getLatestSessionId() { return latestSessionId }
 export function configureApi(next: ApiClientOptions) { options = { ...options, ...next } }
 export function getSessionGeneration() { return sessionGeneration }
 export function clearSession() { options = { ...options, sessionId: undefined }; sessionGeneration++; activeController.abort(); activeController = new AbortController(); queryClient.clear(); try { sessionStorage.removeItem('shiftez:panel-stack') } catch {} options.onScopeReset?.() }
@@ -23,6 +25,8 @@ export async function request<T>(path: string, init: RequestInit = {}) {
   if (options.sessionId) headers.set('X-Session-Id', options.sessionId)
   const token = csrf(); if (token) headers.set('X-CSRF-Token', token)
   const response = await fetch(`${options.baseUrl ?? ''}${path}`, { ...init, headers, signal: init.signal ?? activeController.signal, credentials: 'same-origin' })
+  const responseSessionId = response.headers.get('X-Session-Id')
+  if (responseSessionId) latestSessionId = responseSessionId
   const body = await decode(response)
   if (!response.ok) throw new ApiError(response.status, refusal(response.status, body), response)
   return body as T

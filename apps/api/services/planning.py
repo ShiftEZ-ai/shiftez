@@ -6,7 +6,7 @@ from operator import itemgetter
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
-from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
+from sqlalchemy import DateTime, and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
@@ -432,7 +432,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
                current_mandatory=False, current_openings=False, current_place_capacity=False, edit_sources=None,
-               _skip_rounds=False, trial=None, known_own_shifts=None):
+               _skip_rounds=False, trial=None, known_own_shifts=None, defer_full_validation=False):
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions.
 
     With a preview ``trial``, a draft's check is left to compute after the trial has rolled back: this returns None."""
@@ -444,6 +444,19 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         current_mandatory=current_mandatory, current_openings=current_openings,
         current_place_capacity=current_place_capacity, edit_sources=edit_sources,
         _known_own_shifts=known_own_shifts)
+    if defer_full_validation:
+        # Large structural writes are persisted synchronously and checked by the
+        # durable validation worker. Keep the previous evidence visibly stale and
+        # let the normal changed()/defer_complete_check path enqueue the job.
+        focus = set(data.get('focus_ids') or ())
+        people = set(data.get('people') or ())
+        result = {'findings': [], 'coverage': [], 'scope': 'command_changes',
+                  '_command_scope': {'shifts': focus, 'people': people}}
+        if data_out is not None:
+            data_out.append(data)
+        if own is not None:
+            own.extend(row for row in data.get('shifts', ()) if row['id'] in focus)
+        return result
     defaults = data['department'].get('generation_defaults')
     from .rota_summary import current_check
     if (reuse and not current_openings and not data.get('_current_place_capacity')
@@ -654,7 +667,9 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         result = retain_issued_checks(db, workspace, data, result)
         result["scope"] = "published_changes"
         if away := only_absences(db, workspace, data):
-            result = with_absences_alone(result, away)
+            own_shifts = [row for row in data['shifts'] if row.get('workspace_id') == workspace.id]
+            named_supervisors = {(p['person_id'], sh['id']) for sh in own_shifts for p in sh['participants'] if p.get('supervisor_person_id')}
+            result = with_absences_alone(result, away, named_supervisors=named_supervisors, policies=data.get('policies'))
         result = with_older_problems_setting(workspace, result)
         result["base_publication_id"] = workspace.base_publication_id
         base_until = db.get(m.Publication, workspace.base_publication_id).effective_until
@@ -916,7 +931,7 @@ def count_findings(result):
     result['valid'] = not result['error_count']
 
 
-def defer_complete_check(db, actor, workspace, previous, result, data, change):
+def defer_complete_check(db, actor, workspace, previous, result, data, change, *, deferred_full=False):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
     from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, counted_sessions
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
@@ -928,7 +943,7 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
     fresh_keys = {issue_key(f) for f in result['findings']}
     findings = [f for f in previous.get('findings', []) if not checked_scope or (
         f.get('shift_id') not in scope['shifts'] and f.get('person_id') not in scope['people'] and issue_key(f) not in fresh_keys)]
-    pending_reply = db.info.get('_assignment_reply')
+    pending_reply = deferred_full or db.info.get('_assignment_reply')
     admitted_coverage = result['coverage']
     refreshed = {row['shift_id'] for row in admitted_coverage}
     coverage = [row for row in previous.get('coverage', [])
@@ -989,7 +1004,11 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
             from packages.domain.draft_assignment_rules import retain_assignment_edit
             stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
         result.update(pending, counted_shift_ids=counted)
-        count_findings(result)
+        if deferred_full:
+            # There was no admission verdict for this batch. Only the worker can report it as valid.
+            stored['valid'] = result['valid'] = False
+        else:
+            count_findings(result)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
                                     'summary': {**summary, 'checking': True, 'stale': True} if summary else None}
@@ -1094,7 +1113,8 @@ def observation_neutral_edit(db, workspace, before):
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
-            edit_sources=None, session_count=None, known_own_shifts=None, projected_shifts_out=None):
+            edit_sources=None, session_count=None, known_own_shifts=None, projected_shifts_out=None,
+            defer_full_validation=False):
     """Every draft edit: one ChangeSet (one Undo) and an admission check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -1201,6 +1221,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                             _overlap_before=None if db.info.get('_planner_preview') else before,
                             _overlap_output=overlap_result, trial=trial,
                             creation_before=before if staffed_creation else None,
+                            defer_full_validation=defer_full_validation,
                             final_compute=(db.info.get('_planning_preparation') or {}).get('kind')
                                 in {'shift.action', 'shift.copy', 'series.expand', 'shift.update',
                                     'workspace.context', 'workspace.undo', 'workspace.redo',
@@ -1208,6 +1229,11 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         if overlap_result:
             db.info['_command_overlap_flags'] = overlap_result['flags']
         change = _record_change()
+        if defer_full_validation:
+            result = defer_complete_check(db, actor, workspace, previous, result, captured[0], change,
+                                         deferred_full=True)
+            pending_reply = True
+            validation_job_id = db.info.pop('_edit_validation_job_id', None)
     else:
         require_batch_written(db)
         result, data = prepared
@@ -2457,7 +2483,7 @@ def flush_shift_batch(db, batch):
     db.flush()
     shifts, links = batch.pop('shifts', []), batch.pop('links', [])
     for cls, rows in ((m.Shift, shifts), *((cls, [row for row in links if isinstance(row, cls)])
-                                           for cls in (m.ShiftService, m.Assignment))):
+                                           for cls in (m.ShiftService, m.Assignment, m.CapacitySlotAbsenceClosure))):
         if rows:
             db.execute(insert(cls), [insert_values(row) for row in rows])
     db.flush()
@@ -2643,6 +2669,38 @@ def selected_series(db, actor, ids):
     return [scoped(db, m.RecurringSeries, sid, actor) for sid in ids]
 
 
+def copied_closures(db, workspace, old, shift_id, reasons):
+    """The closures in force on session `old`, for its copy on the same day in another draft. A place closed there is
+    closed here too; the original keeps its own rows and their history. `reasons`: `snapshots.closure_reasons`."""
+    organisation_id = db.get(m.Department, workspace.department_id).organisation_id if old.get('capacity_slot_closures') else None
+    return [m.CapacitySlotAbsenceClosure(
+        id=command_id(db), created_at=command_time(db), updated_at=command_time(db), organisation_id=organisation_id, department_id=workspace.department_id,
+        workspace_id=workspace.id, shift_id=shift_id,
+        effective_start=aware(row['effective_start']), effective_end=aware(row['effective_end']),
+        reason=reasons[row['id']],
+        **{key: row[key] for key in ('service_id', 'person_id', 'capacity_slot_key', 'closure_scope',
+                                     'source_leave_id', 'status')})
+        for row in old.get('capacity_slot_closures') or ()]
+
+
+def without_people(old):
+    """Session `old` for a copy without its people. One person's closed place is left out with that person; a closure of
+    the whole session stays."""
+    kept = [row for row in old.get('capacity_slot_closures') or () if row['closure_scope'] == 'whole_session']
+    return {**{key: value for key, value in old.items() if key != 'capacity_slot_closures'}, 'participants': [],
+            **({'capacity_slot_closures': kept} if kept else {})}
+
+
+def deleted_closures(workspace, rows, reasons):
+    """The closures that went with the deleted sessions `rows`, as Undo recorded them: the same evidence under its own
+    ids, in this rota. `reasons`: what the recorded pre-state keeps beside its sessions."""
+    columns = [column for column in m.CapacitySlotAbsenceClosure.__table__.c if column.key != 'reason']
+    return [{**{column.key: aware(row[column.key]) if isinstance(column.type, DateTime) else row[column.key] for column in columns},
+             'reason': reasons[row['id']],
+             'workspace_id': workspace.id, 'department_id': workspace.department_id, 'shift_id': old['id']}
+            for old in rows for row in old.get('capacity_slot_closures') or ()]
+
+
 def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_series=False, session_map=None, leave_out=None,
                        saved_rows=None):
     """`leave_out`: told of each session that does not belong to this rota, which then stays out; else it refuses the copy.
@@ -2653,6 +2711,9 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_
         (m.Person, {pid for old in source['shifts'] for p in old['participants']
                     for pid in (p['person_id'], p.get('supervisor_person_id')) if pid}),
         (m.Service, {sid for old in source['shifts'] for sid in old['service_ids']})), saved_people=True)
+    # Undo puts back its own rows (`put_back`), and a copy to another day leaves that day's absence behind.
+    copies_closures = not preserve_ids and not detach_series
+    reasons = snapshots.closure_reasons(db, source['shifts']) if copies_closures else {}
     for old in source["shifts"]:
         lineage = old.get('lineage_id')
         if not preserve_ids:
@@ -2702,6 +2763,8 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_
                                   fixed=p.get('fixed', bool(old.get('series_id'))),
                                   supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
                                   segments=shifted_segments(p, timedelta(0))))
+        if copies_closures:
+            batch['links'] += copied_closures(db, workspace, old, row.id, reasons)
     saved = flush_shift_batch(db, batch)
     if saved_rows is not None:
         saved_rows += snapshots.saved_shift_records(*saved)
@@ -2806,8 +2869,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         if same_period_fork:
             copied = copy.deepcopy(fork_base_content)
             if not value.copy_people:
-                for row in copied['shifts']:
-                    row['participants'] = []
+                copied['shifts'] = [without_people(row) for row in copied['shifts']]
             copy_snapshot_into(db, actor, workspace, copied, session_map=fork_session_map, saved_rows=saved_rows)
             workspace.rule_adjustments = copy.deepcopy(source.rule_adjustments or [])
             workspace.target_overrides = copy.deepcopy(source.target_overrides or [])
@@ -2816,6 +2878,8 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         zone = db.get(m.Organisation, actor.organisation_id).timezone
         local_zone, days = ZoneInfo(zone), (value.starts_on - source.starts_on).days
         source_shifts = [] if same_period_fork else fork_base_content['shifts']
+        if not value.copy_people:
+            source_shifts = [without_people(row) for row in source_shifts]
         prime_shift_batch(db, actor, batch, (
             (m.AssignmentType, {r['assignment_type_id'] for r in source_shifts}),
             (m.Location, {r['location_id'] for r in source_shifts}),
@@ -2823,6 +2887,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             (m.Person, {pid for r in source_shifts for p in r['participants']
                         for pid in (p['person_id'], p.get('supervisor_person_id')) if pid} if value.copy_people else set())),
             saved_people=True)
+        closure_reasons = {} if days else snapshots.closure_reasons(db, source_shifts)
         for old in source_shifts:
             if old['cancelled']:
                 setup['closed'] = setup.get('closed', 0) + 1
@@ -2832,7 +2897,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                 setup['skipped'] += 1
                 continue
             try:
-                row = copied_session(old if value.copy_people else {**old, 'participants': []}, days,
+                row = copied_session(old, days,
                                      batch['inputs'][m.AssignmentType, old['assignment_type_id']].definition, zone)
                 participants = [s.ParticipantInput(person_id=p['person_id'], start=p['start'], end=p['end'],
                     fixed=p.get('fixed', bool(old.get('series_id'))),
@@ -2846,6 +2911,8 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             except (Problem, ValueError) as refusal:
                 left_out.append(copy_left_out(old, refusal, zone))
                 continue
+            if not days:
+                batch.setdefault('links', []).extend(copied_closures(db, workspace, old, made.id, closure_reasons))
             setup['created'] += 1
             repeated += session_repeats(made.id, workspace.id, row, zone)
     saved_rows += snapshots.saved_shift_records(*flush_shift_batch(db, batch))
@@ -2932,6 +2999,10 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     require_added(setup['created'], left_out)
     saved_rows += snapshots.saved_shift_records(*flush_shift_batch(db, batch))
     require(setup['created'] <= MAX_SHIFTS, 'WORKSPACE_LIMIT', f'A rota supports at most {MAX_SHIFTS} sessions')
+    # Keep ordinary template creation's complete reply. The production-scale
+    # path with hundreds of selected series uses the durable worker check.
+    defer_validation = (not trial and not workspace.base_publication_id
+                        and len(value.series_ids) > 100 and setup['created'] > 200)
     if workspace.urgency == "urgent":
         reviews.resolve_route(db, workspace)
     # Only this draft's sessions changed; catalogues and external context remain under the same write lock.
@@ -2941,6 +3012,12 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         if preparation is None or preparation['replay']:
             _queue_edit_validation(db, actor, workspace, data, action='workspace.create')
         result = None
+    elif defer_validation:
+        result = None
+        workspace.validation = {'display_pending': True, 'scope': 'command_changes', 'valid': False,
+                                'findings': [], 'coverage': []}
+        if preparation is None or preparation['replay']:
+            _queue_edit_validation(db, actor, workspace, action='workspace.create')
     else:
         result = revalidate(db, workspace, final_compute=not value.generate_assignments,
                             acquired_data=domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_rows(),
@@ -3980,10 +4057,11 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
         return []
     rows = {
         row.id: row
+        for chunk in snapshots._shift_id_chunks(db, [c['shift_id'] for c in candidates], fixed_variables=32)
         for row in db.scalars(
             select(m.Shift).where(
                 m.Shift.workspace_id == workspace.id,
-                m.Shift.id.in_([c['shift_id'] for c in candidates]),
+                m.Shift.id.in_(chunk),
             )
         )
     }
@@ -4143,12 +4221,15 @@ def replace_participants(db, actor, workspace, before, replacements, supervisors
 def never_allowed_text(data, findings, people):
     """What no reason can allow, by the rule's name where a rule says it."""
     from .staffing import BLOCKER_TEXT
+    from packages.domain.validation import not_eligible_message
     names = {key: policy['name'] for policy in data['policies'] if policy.get('name')
              for key in (policy.get('id'), policy.get('_source_policy_id')) if key}
     first = next((f for f in findings if f.get('severity') == 'error'), findings[0])
     # The fill panel's short words where it has them; its words for a limit speak of a limit of 0 only.
     short = {**BLOCKER_TEXT, 'NOT_ELIGIBLE': 'Not eligible for this duty.'}.get(first['code'])
-    message = first.get('message') if first['code'] in ZERO_LIMIT_FINDING_CODES else short or first.get('message')
+    specific_not_eligible = not_eligible_message(first.get('detail')) if first['code'] == 'NOT_ELIGIBLE' else None
+    message = (first.get('message') if first['code'] in ZERO_LIMIT_FINDING_CODES
+               else specific_not_eligible or short or first.get('message'))
     said, name = str(message or '').rstrip('.'), names.get(first.get('rule_id'))
     return ' '.join(filter(None, [
         said and said != name and said + '.',
@@ -4159,9 +4240,17 @@ def never_allowed_text(data, findings, people):
 def refusal_details(findings):
     """The planner needs the clash, never the whole score, coverage or diagnostic graph."""
     from .staffing import reason_rows
-    return {'findings': [{key: row[key] for key in (
-        'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
-        'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
+    def project(row):
+        projected = {key: row[key] for key in (
+            'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
+            'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
+        if row.get('code') == 'LEAD_GAP':
+            detail = row.get('detail') or {}
+            projected.update({key: detail[key] for key in (
+                'lead_rejection_dimensions', 'lead_tier_summary',
+                'lead_candidate_count', 'lead_rejected_candidate_count') if key in detail})
+        return projected
+    return {'findings': [project(row)
         for row in reason_rows((row for row in findings if row.get('severity') == 'error'), cause_codes=False)]}
 
 
@@ -4447,6 +4536,15 @@ def put_back(db, actor, workspace, snapshot, current):
     before_shifts = {r['id']: r for r in snapshot['shifts']}
     same = {r['id'] for r in current['shifts'] if before_shifts.get(r['id']) == r}
     changed_ids = [r['id'] for r in current['shifts'] if r['id'] not in same]
+    # Closure evidence is no part of an edit: a session written again under its own id keeps it, and a deleted session
+    # comes back with what it had.
+    present = {r['id'] for r in current['shifts']}
+    closure = m.CapacitySlotAbsenceClosure
+    closures = deleted_closures(workspace, [r for i, r in before_shifts.items() if i not in present],
+                                snapshot.get(snapshots.CLOSURE_REASONS_KEY) or {})
+    for chunk in chunks([ident for ident in changed_ids if ident in before_shifts]):
+        closures += [dict(row) for row in db.execute(
+            select(*closure.__table__.c).where(closure.shift_id.in_(chunk))).mappings()]
     for chunk in chunks(changed_ids):
         input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
         db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(chunk)))
@@ -4476,6 +4574,9 @@ def put_back(db, actor, workspace, snapshot, current):
     workspace.context_draft_id = context_id
     restored = record(workspace)
     copy_snapshot_into(db, actor, workspace, {'shifts': [r for i, r in before_shifts.items() if i not in same]}, preserve_ids=True)
+    if closures:
+        db.flush()
+        db.execute(insert(closure), closures)
     entries_after = [row for row in workspace.input_entries or () if row['action'] in VALUE_ACTIONS]
     return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
         current['workspace'][key] != restored[key]
@@ -4767,14 +4868,22 @@ def expand_series(db, actor, command):
             created_ids.append(row.id)
             count += 1
     require_added(count, left_out)
-    flush_shift_batch(db, batch)
+    saved = flush_shift_batch(db, batch)
     require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
     auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=created_ids)
                    if _department_has_absence_closure_policy(db, actor.department_id) else [])
-    # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
+    # Previews and initial expansions need complete findings. Amendments have their own validation scope.
+    defer_validation = (not db.info.get('_planner_preview') and not workspace.base_publication_id
+                        and bool(before['shifts']) and len(before['shifts']) + count > 200)
+    # Build the canonical snapshot inside changed(), after it advances both revisions. The batch already
+    # holds the inserted sessions and links unless automatic closures subsequently modified them.
+    own = None
+    if defer_validation and not auto_closed:
+        own = sorted(before['shifts'] + snapshots.saved_shift_records(*saved), key=itemgetter('start', 'id'))
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
                      external_snapshot=template_data, edit_sources=edit_sources,
-                     session_count=len(before['shifts']) + count)
+                     session_count=len(before['shifts']) + count,
+                     known_own_shifts=own, defer_full_validation=defer_validation)
     result["created_count"] = count
     result['left_out'] = left_out
     result['template_skipped'] = skipped_people
@@ -4976,7 +5085,14 @@ def read_stamp_holds(db, workspace, stamp):
 
 def _publication_approval(db, workspace, data):
     """Check the recorded approval after the final publication validation."""
-    require(reviews.inputs_match(workspace, data), 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE, 409)
+    from apps.api.version import release_evidence
+
+    def approval_require(condition, code, message):
+        require(condition, code, message, 409, {
+            'stage': 'publication_approval', 'reason_code': code, 'release': release_evidence(),
+        })
+
+    approval_require(reviews.inputs_match(workspace, data), 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE)
     if workspace.review_snapshot:
         reviews.require_complete(db, workspace)
         return
@@ -4985,11 +5101,11 @@ def _publication_approval(db, workspace, data):
         m.Approval.content_revision == workspace.content_revision,
         m.Approval.fingerprint == workspace.submitted_fingerprint,
     ).order_by(m.Approval.created_at.desc(), m.Approval.seq.desc()))
-    require(approval is not None, 'STALE_APPROVAL', reviews.STALE_APPROVAL_MESSAGE, 409)
+    approval_require(approval is not None, 'STALE_APPROVAL', reviews.STALE_APPROVAL_MESSAGE)
     approver_identity = db.get(m.Identity, approval.approved_by)
-    require(not approver_identity.disabled and 'approver' in current_roles(
+    approval_require(approver_identity is not None and not approver_identity.disabled and 'approver' in current_roles(
         db, approval.approved_by, workspace.department_id),
-        'APPROVER_REVOKED', 'The approving authority is no longer active; obtain a new review', 409)
+        'APPROVER_REVOKED', 'The approving authority is no longer active; obtain a new review')
 
 
 def require_verified_rounds(data, result):
@@ -5019,7 +5135,8 @@ def _lock_review_check_inputs(db, actor, data):
 
 
 def assignment_check_pending(workspace):
-    return not workspace.base_publication_id and bool((workspace.validation or {}).get('display_pending'))
+    # Deferred edits retain this marker through worker failure. Legacy evidence can be rechecked synchronously.
+    return bool((workspace.validation or {}).get('display_pending'))
 
 
 def require_assignment_check_settled(workspace):
@@ -5092,11 +5209,15 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     review_organisation = None
     if action == 'approve' and 'rejected_review_item_ids' in value.model_fields_set:
         current_items = acknowledged_gaps.review_items(workspace)
+        if any(item['kind'] == 'absence_open_point' for item in current_items):
+            require(False, 'REVIEW_DECISIONS_REQUIRED',
+                    'Confirm or reject each open point from this absence explicitly with its evidence hash', 409)
         rejected = set(value.rejected_review_item_ids)
         require(rejected <= {item['id'] for item in current_items}, 'REVIEW_ITEM_CHANGED',
                 'Select current review items once each', 409)
         value = value.model_copy(update={'decisions': [s.RotaItemDecision(
-            item_id=item['id'], kind='gap' if item['kind'] == 'acknowledged_gap' else 'adjustment',
+            item_id=item['id'],
+            kind='gap' if item['kind'] == 'acknowledged_gap' else 'adjustment',
             accept=item['id'] not in rejected, reason=value.recorded_reason if item['id'] in rejected else None)
             for item in current_items]})
     from .workspace_access import access_record
@@ -5170,9 +5291,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if receipt is not None:
             check['wish_receipt'] = receipt
         workspace.validation = check
-        # The setting that holds now, as the change is sent, decides on Approve and Publish too; the rules are always today's.
-        from .published_changes import older_problems_stop
-        sent_with = ({'older_problems_stop': older_problems_stop(workspace)} if check.get('scope') == 'published_changes' else {})
+        # The settings that hold now, as the change is sent, decide on Approve and Publish too; the rules are always today's.
+        from .published_changes import published_change_settings_for
+        sent_with = (published_change_settings_for(workspace, db) if check.get('scope') == 'published_changes' else {})
         workspace.review_snapshot = {**reviews.resolve_route(db, workspace), **sent_with}
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
@@ -5187,8 +5308,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.validation = {**workspace.validation, 'fingerprint': workspace.submitted_fingerprint,
                                 'input_manifest': _check_manifest(data['input_manifest'])}
     elif action == "approve":
-        require(workspace.status == "submitted", "WORKFLOW_STATE", "Only a submitted candidate can be approved", 409)
         require_assignment_check_settled(workspace)
+        require(workspace.status == "submitted", "WORKFLOW_STATE", "Only a submitted candidate can be approved", 409)
         if all(item.accept for item in value.decisions):  # else it goes back to its coordinator
             require_readable_safety_rules(db, workspace, captured=validation is None)
         if validation is None:
@@ -5233,8 +5354,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
     elif action == "publish":
-        require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
         require_assignment_check_settled(workspace)
+        require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
         require_readable_safety_rules(db, workspace, check=lambda: review_gate_check(db, workspace, current_openings=True))
         from .notification_audience import is_test_identity, non_test_assignee_count
         settings = db.get_bind().get_execution_options().get("rota_write_settings")
@@ -5254,7 +5375,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         require_verified_rounds(acquired, checked)
         fp = acquired['fingerprint']
         from apps.api.serialization import without_round_evidence
-        result = {key: value for key, value in without_round_evidence(checked).items() if key not in INTERNAL_CHECK_KEYS}
+        result = without_round_evidence(checked)
         # Revalidate before reading the review receipt.  A stale approval must
         # still run the current evaluator so publication can never bypass a
         # newly introduced mandatory finding.
@@ -5278,8 +5399,11 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             from .published_changes import out_of_date
             approval_error.message = out_of_date(db, workspace, workspace.validation, checked) or approval_error.message
             raise approval_error
+        from . import approved_rules
         from .approved_rules import compare, recorded, used_rules
-        rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
+        comparison = compare(db, workspace, checked=used_rules(acquired['policies']))
+        rule_changes = recorded(comparison)
+        rule_evidence = approved_rules.evidence(db, workspace, comparison)
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
         from .carried_changes import waiting
@@ -5381,6 +5505,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 'review_items': acknowledged_gaps.review_items(workspace),
                 'review_item_decisions': result.get('review_item_decisions', []),
                 'rule_changes': rule_changes,
+                'rule_evidence': rule_evidence,
                 "message": "Publication committed. Notifications are queued, not acknowledged."}
     workspace.revision += 1
     if workspace.status != 'draft':

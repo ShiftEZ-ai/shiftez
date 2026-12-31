@@ -6,7 +6,14 @@ import {notify,toLocal} from './dom.js';
 import type {Context} from './forms.js';
 import {fillOptions} from './candidates.js';
 import type {Row} from './types.js';
-import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,type AbsenceReportInput,type DutyHandover,type PublicationChangeReach} from './generated.js';
+import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,ABSENCE_OPEN_POINT_KINDS,type AbsenceReportInput,type DutyHandover,type PublicationChangeReach} from './generated.js';
+
+export type AbsenceOpenPointKind=typeof ABSENCE_OPEN_POINT_KINDS[number];
+/** One mandatory open point that a standalone absence leaves open, ordered supervision -> team_lead -> skill -> place (#4952). */
+export interface AbsenceOpenPoint{id:string;point_kind:AbsenceOpenPointKind;label:string;code:string;sentence:string;
+  shift_id?:string|null;shift_ids?:string[];person_id?:string|null;person_name?:string|null;
+  start?:string|null;end?:string|null;rule_id?:string|null;rule_name?:string|null;
+  duty_label?:string|null;evidence_hash:string;finding_key:string;}
 
 export type ChangeKind='replace'|'swap'|'absence'|'cancel'|'move'|'add'|'supervise';
 export type ChangeStatus='draft'|'submitted'|'approved'|'published'|'withdrawn';
@@ -29,6 +36,8 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
     supervisor_open?:boolean}[];
   /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
   must_fix?:Row[];
+  /** Open points left by an absence-only change, ordered supervision -> team_lead -> skill -> place (#4952). */
+  absence_open_points?:AbsenceOpenPoint[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */
   urgency?:Urgency|null;submitted_at?:string|null;
   /** SW-06 (maintenance): a sent change an approver returned — who, when and why. Still `submitted` until the coordinator takes
@@ -44,12 +53,16 @@ export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
 export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute;
   /** Every problem that stops the list from being sent, at its published session: also one of somebody no change touches. */
-  stopping?:Row[]}
+  stopping?:Row[];
+  /** Open points left by an absence-only change, ordered supervision -> team_lead -> skill -> place (#4952). */
+  absence_open_points?:AbsenceOpenPoint[];
+  /** Whether an absence alone can be sent before somebody covers it (department Setting 2, #4952). */
+  absence_can_publish_uncovered?:boolean}
 export interface ChangeCommand{kind:ChangeKind;shift_id:string;assignment_id?:string;person_id?:string;target_shift_id?:string;
   target_assignment_id?:string;supervisor_person_id?:string|null;supervisors?:Record<string,string>;absence_reason?:string;reason:string;handover?:DutyHandover}
 /** A change's reply: the hidden workspace (its revision binds the next change), the scoped check (summary) and the
  *  findings it added. */
-export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute;stopping?:Row[]}
+export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute;stopping?:Row[];absence_open_points?:AbsenceOpenPoint[];absence_can_publish_uncovered?:boolean}
 
 /** What a refused swap or move asks (SUPERVISOR_CHOICE_REQUIRED): each trainee who comes, and who may supervise them. */
 export type SupervisorQuestion={shift_id:string;person_id:string;supervisor_person_ids:string[]};

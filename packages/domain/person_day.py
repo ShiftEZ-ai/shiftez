@@ -56,7 +56,7 @@ def _possible_sessions(data, scope, person_id, department_id, a, b, kind=None, c
     def distinct(rows, field, more, held=lambda rid: {rid}):
         found = {}
         for rid, row in sorted(data.get(rows, {}).items()):
-            if row.get('department_id') == department_id:
+            if department_id is None or row.get('department_id') == department_id:
                 found.setdefault((tuple(bool(held(rid) & names) for names in named[field]), more(rid, row)), rid)
         return list(found.values())
 
@@ -250,7 +250,7 @@ def holds_on_day(data, copy, person_id, a, b):
             return False
         result = any(scope_applies(data, scope, person_id, shift, *windows[0]) and (
                          not commitment or any(session_contributes(data, periods, person_id, shift, *window) for window in windows))
-                     for shift in _sessions_to_try(data, scope, person_id, copy['department_id'], a, b, None, commitment))
+                     for shift in _sessions_to_try(data, scope, person_id, copy.get('department_id'), a, b, None, commitment))
         if exact_key is not None:
             cache[exact_key] = (result, False)
         return result
@@ -332,7 +332,7 @@ def night_duty(data, copy, person_id, duties):
         if not _in_period(copy['definition']['rule'], start, end, zone) or commitment and not within_dates(copy, start, end, zone):
             continue
         sessions = [duty] if 'service_ids' in duty else _sessions_to_try(
-            data, copy['definition']['scope'], person_id, copy['department_id'], start, end,
+            data, copy['definition']['scope'], person_id, copy.get('department_id'), start, end,
             duty['assignment_type_id'], commitment)
         try:
             days = tuple(at.astimezone(zone_info(zone)).date() for at in (start, end - timedelta(microseconds=1)))

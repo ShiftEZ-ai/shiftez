@@ -284,3 +284,107 @@ def test_no_custom_dots_or_unaccounted_popover_menu_bypasses_shared_menu():
     assert "adoptPopover('schedule-tools'" not in app_src
     assert "data-rota-tools" in app_src
     assert "data-schedule-tools" in app_src
+
+
+def test_held_press_defers_kept_menu_and_column_menu_refresh_until_release(client_modules):
+    """Issues #5098/#5587: while a pointer is held on an open kept menu or column menu item, redraws and
+    refreshMenu() defer replacing the menu DOM; clicking flushes and runs the latest item (even when its hint text
+    changed), while canceling updates the menu once the press ends."""
+    dom_url = (client_modules / 'dom.js').as_uri()
+    tm_url = (client_modules / 'table_menu.js').as_uri()
+    script = FAKE_DOM + SELECTORS + DESCENDANTS + f"""
+// Wire real document capture listeners so wirePresses() tracks pointerdown/pointerup/pointercancel/click in Node.
+const docTarget=new EventTarget();
+document.addEventListener=(t,f,o)=>docTarget.addEventListener(t,f,o);
+document.removeEventListener=(t,f,o)=>docTarget.removeEventListener(t,f,o);
+document.elementFromPoint=()=>null;
+globalThis.getComputedStyle=()=>({{overflowX:'visible',getPropertyValue:()=>''}});
+globalThis.Element=N;globalThis.HTMLButtonElement=N;globalThis.HTMLInputElement=N;
+N.prototype.getBoundingClientRect=function(){{return {{left:0,top:0,right:100,bottom:30,width:100,height:30}};}};
+const fireDoc=(type,target,extra={{}})=>{{
+  const ev=Object.assign(new Event(type),{{pointerId:1,pointerType:'mouse',button:0,clientX:10,clientY:10,detail:1,...extra}});
+  Object.defineProperty(ev,'target',{{value:target}});
+  docTarget.dispatchEvent(ev);
+}};
+
+const dom=await import({json.dumps(dom_url)});
+const tm=await import({json.dumps(tm_url)});
+const out={{}};
+
+// 1. Kept menu: opener redraw + refreshMenu while held -> held node stays connected; release click runs latest item
+//    even though its hint text changed from "1 change" to "4 changes".
+const bar=document.createElement('div');bar.className='planner-bar';body.append(bar);
+const state={{rev:1,changes:1}},ran=[];
+const entries=close=>[
+  dom.menuItem('Rules in this rota','rules',()=>{{close();ran.push('rules v'+state.rev);}},{{}},state.changes+' change'+(state.changes===1?'':'s')),
+  dom.menuItem('Print or export…','printer',()=>{{close();ran.push('print v'+state.rev);}}),
+];
+const drawBar=()=>{{
+  const b=dom.opens(dom.iconButton('Rota tools','dots',()=>dom.menu(b,'Rota tools',entries,{{placement:'below-end',keep:'.planner-bar button[data-rota-tools="r1"]'}}),{{'data-rota-tools':'r1'}}),'menu');
+  dom.menuSource(b,(_a,close)=>entries(close));
+  bar.replaceChildren(b);return b;
+}};
+let b=drawBar();b.click();
+const menu=()=>body.querySelector('[role=menu]'),items=()=>[...(menu()?.querySelectorAll('[role^=menuitem]')||[])];
+const held=items()[0];
+fireDoc('pointerdown',held);
+state.rev=2;state.changes=3;b=drawBar();dom.closeOrphanPopover();
+state.rev=3;state.changes=4;dom.refreshMenu(bar);
+out.heldDuringRefresh={{connected:held.isConnected,pressing:dom.pressing(menu()),labelsWhileHeld:items().map(x=>x.textContent)}};
+fireDoc('pointerup',held);held.click();await frames();
+out.afterReleaseClick={{ran:[...ran],closed:!menu(),expanded:b.getAttribute('aria-expanded')}};
+
+// 2. Canceling a held press (pointercancel) flushes the deferred menu refresh in place without acting.
+ran.length=0;b.click();const held2=items()[1];
+fireDoc('pointerdown',held2);
+state.rev=4;state.changes=9;b=drawBar();dom.closeOrphanPopover();
+const connectedBeforeCancel=held2.isConnected;
+fireDoc('pointercancel',held2);await frames();
+out.afterCancel={{connectedBeforeCancel,ran:[...ran],open:!!menu(),labelsAfterCancel:items().map(x=>x.textContent)}};
+dom.closePopover();
+
+// 3. Column menu (table_menu.ts): held press defers refill on header redraw and executes fresh item on release.
+const host=document.createElement('div');host.setAttribute('data-table','t1');body.append(host);
+let colVer=1,colWrap=false;const colRan=[];
+const drawCol=()=>{{
+  const thead=document.createElement('thead'),tr=document.createElement('tr'),th=document.createElement('th');
+  th.setAttribute('data-col','who');
+  th.append(tm.columnHeader({{label:'Who',wrap:{{on:colWrap,set:on=>colRan.push('wrap '+on+' v'+colVer)}},keep:'[data-table="t1"] thead th[data-col="who"] > .dt-sort'}}));
+  tr.append(th);thead.append(tr);host.replaceChildren(thead);
+}};
+drawCol();host.querySelector('.dt-sort').click();
+const colPop=()=>body.querySelector('.dt-col-pop'),wrapItem=()=>[...(colPop()?.querySelectorAll('[role=menuitemcheckbox]')||[])].find(x=>x.textContent==='Wrap this column');
+const heldCol=wrapItem();
+fireDoc('pointerdown',heldCol);
+colVer=2;colWrap=true;drawCol();dom.closeOrphanPopover();
+const colConnected=heldCol.isConnected;
+fireDoc('pointerup',heldCol);heldCol.click();await frames();
+out.colMenu={{connectedDuringRedraw:colConnected,ran:[...colRan],closed:!colPop()}};
+
+// 4. wirePresses tracks .dt-open rows and .dt-edit cells, excluding embedded text inputs inside .dt-editor.
+const tr=document.createElement('tr');tr.className='dt-open';
+const tdPlain=document.createElement('td'),tdEdit=document.createElement('td');tdEdit.className='dt-edit';
+const editor=document.createElement('div');editor.className='dt-editor';
+const textInput=document.createElement('input');textInput.setAttribute('type','text');editor.append(textInput);tdEdit.append(editor);
+tr.append(tdPlain,tdEdit);body.append(tr);
+fireDoc('pointerdown',tdPlain);const rowPressed=dom.pressing(tr);fireDoc('pointercancel',tdPlain);
+fireDoc('pointerdown',tdEdit);const cellPressed=dom.pressing(tr);fireDoc('pointercancel',tdEdit);
+fireDoc('pointerdown',textInput);const inputPressed=dom.pressing(tr);fireDoc('pointercancel',textInput);
+out.tablePresses={{rowPressed,cellPressed,inputPressed}};
+
+console.log(JSON.stringify(out));process.exit(0);
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got['heldDuringRefresh'] == {
+        'connected': True, 'pressing': True,
+        'labelsWhileHeld': ['Rules in this rota1 change', 'Print or export…'],
+    }
+    assert got['afterReleaseClick'] == {'ran': ['rules v3'], 'closed': True, 'expanded': 'false'}
+    assert got['afterCancel'] == {
+        'connectedBeforeCancel': True, 'ran': [], 'open': True,
+        'labelsAfterCancel': ['Rules in this rota9 changes', 'Print or export…'],
+    }
+    assert got['colMenu'] == {'connectedDuringRedraw': True, 'ran': ['wrap false v2'], 'closed': True}
+    assert got['tablePresses'] == {'rowPressed': True, 'cellPressed': True, 'inputPressed': False}

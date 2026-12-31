@@ -261,3 +261,69 @@ def test_tags_on_lines_read_as_their_members_and_a_tagged_who_is_a_group():
     assert copies[vip['id']]['definition']['scope']['service_ids'] == [clinic_tag, VIP]
     assert internal(copies[group['id']]) == [{'field': OUTRANKED, 'op': 'none', 'values': [mine['id']]}]  # the tag is a group
     assert internal(copies[everyone['id']]) == [{'field': OUTRANKED, 'op': 'none', 'values': [group['id'], mine['id']]}]
+
+
+def test_damaged_fair_share_settings_types_are_skipped_when_inactive_and_reported_when_active():
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+    from packages.domain.conditions import with_tags
+    from packages.domain.rule_map import rule_number
+
+    shapes = [
+        {'settings': 'x', 'lines': []},
+        {'settings': {'balance_goal': 'x'}, 'lines': []},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': 'x'}]},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': {'balance_goal': 'x'}}]},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': ['x']}]},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': {'balance_goal': 5}}]},
+        {'lines': [{'id': 'l1', 'numbers': 'x', 'settings': {'balance_goal': {'metric': 'duties'}}}]},
+        {'lines': [{'id': 'l1', 'numbers': {'target': 'x'}, 'settings': {'balance_goal': {'metric': 'duties'}}}]},
+        {'lines': None},
+        {'lines': 'x'},
+        {'lines': [None]},
+    ]
+    tags = {str(uuid.uuid4()): {'name': 'Synthetic tag', 'members': {'people': [A]}}}
+
+    for extra in shapes:
+        base_rule = {'kind': 'catalogue', 'id': 'fair_share', 'catalogue_version': 2, 'on': True,
+                     'settings': {}, 'lines': [], **extra}
+        for state in ({'status': 'retired'}, {'active': False}):
+            inactive = {'id': str(uuid.uuid4()), 'name': 'Fair share', 'kind': 'catalogue',
+                        'status': 'active', 'active': True, 'department_id': 'd', 'revision': 1,
+                        'definition': {'rule': deepcopy(base_rule)}, **state}
+            assert rule_lines.unreadable_history(inactive) is True
+            for ctx in (None, {'fairness_default_window': {'period': 'rota'}}, {'scoring_version': 'legacy'}):
+                rq = {}
+                assert active_rules([deepcopy(inactive)], context=ctx, read_quality=rq) == []
+                assert rq.get('_fair_share_goal_findings', []) == []
+            tagged = with_tags({'tags': tags, 'people': {A: {}}, 'policies': [deepcopy(inactive)]})
+            assert tagged['policies'] == []
+
+        active = {'id': str(uuid.uuid4()), 'name': 'Fair share', 'kind': 'catalogue',
+                  'status': 'active', 'active': True, 'department_id': 'd', 'revision': 1,
+                  'definition': {'rule': deepcopy(base_rule)}}
+        assert rule_lines.unreadable_history(active) is False
+        original = deepcopy(active)
+        for ctx in (None, {'fairness_default_window': {'period': 'rota'}}, {'scoring_version': 'legacy'}):
+            rq = {}
+            assert active_rules([active], context=ctx, read_quality=rq) == []
+            findings = rq.get('_fair_share_goal_findings', [])
+            assert len(findings) == 1
+            assert findings[0]['code'] == 'FAIR_SHARE_GOAL_INVALID'
+            assert findings[0]['rule_id'] == active['id']
+        tagged = with_tags({'tags': tags, 'people': {A: {}}, 'policies': [deepcopy(active)]})
+        rq = {}
+        assert active_rules(tagged['policies'], read_quality=rq) == []
+        assert [f['code'] for f in rq.get('_fair_share_goal_findings', [])] == ['FAIR_SHARE_GOAL_INVALID']
+        assert active == original
+
+    with pytest.raises(ValidationError):
+        rule_lines.fair_share_goal_settings({'kind': 'catalogue', 'id': 'fair_share', 'settings': 'x'})
+    with pytest.raises(ValidationError):
+        rule_lines.fair_share_goal_settings({'kind': 'catalogue', 'id': 'fair_share'}, {'id': 'l1', 'settings': 'x'})
+    with pytest.raises(ValidationError):
+        rule_lines.fair_share_goal_settings({'kind': 'catalogue', 'id': 'fair_share'},
+                                            {'id': 'l1', 'settings': {'balance_goal': 'x'}})
+    assert rule_number({'kind': 'catalogue', 'id': 'duties_per_week',
+                        'lines': [{'id': 'l1', 'numbers': {'max': {'value': 3}}, 'settings': 'x'}]}) is None

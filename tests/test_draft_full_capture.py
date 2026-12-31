@@ -23,8 +23,10 @@ BOTH = pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=
 # The approved live input contract (issue 195, Q7) and the live safety overlay. Each live family says why.
 LIVE_BY_NATURE = {
     "people": "person facts", "memberships": "rank memberships", "eligibilities": "clinic eligibility",
-    "grants": "skill grants", "programme_memberships": "programme memberships", "mentorships": "mentorships",
-    "rotations": "rotations", "closures": "operational closures", "scheduling_facts": "scheduling facts",
+    "grants": "skill grants", "rotation_type_service_grants": "rotation-scoped service grants",
+    "programme_memberships": "programme memberships", "mentorships": "mentorships",
+    "rotations": "rotations", "closures": "operational closures",
+    "capacity_slot_absence_closures": "one rota's closed capacity slots, read with its own sessions", "scheduling_facts": "scheduling facts",
     "type_lead_ownership": "lead ownership", "programme_calendar_entries": "protected-time facts source",
     "workspaces": "other rotas", "planning_group_versions": "other rotas' planning groups",
     "organisation": "organisation identity", "department_ids": "organisation identity",
@@ -46,7 +48,7 @@ EXPECTED_V2_CONFIGURED = {
 EXPECTED_V2_STORED = {
     **EXPECTED_V2_CONFIGURED, "organisation": dict, "department_ids": list, "people": dict,
     **dict.fromkeys(("closures", "eligibilities", "grants", "memberships", "mentorships", "programme_memberships",
-                     "rotations", "scheduling_facts", "type_lead_ownership"), list),
+                     "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Issue 195 gave catalogue conversions a payload key of their own after the format was fixed.
 EXPECTED_V2_LATER = {"catalogue_conversions": list}

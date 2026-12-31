@@ -85,11 +85,13 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
 def compact(db, actor, workspace, *, current=None, review_progress=None, etag_meta=None):
     from apps.api.snapshots import _baseline_hint
     from apps.api.workspace_baselines import attach as attach_baseline, baseline_rows, latest as latest_baseline
-    from .published_changes import older_problems_stop
+    from .published_changes import published_change_settings_for
     from .rota_summary import current_check_from_stored, live_amendment, summary_check
     if live_amendment(workspace):
         current, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current)
-        check = check_projection(workspace, validation, stops=older_problems_stop(workspace))
+        pc_settings = published_change_settings_for(workspace, db)
+        check = check_projection(workspace, validation, stops=pc_settings['older_problems_stop'],
+                                 absence_uncovered=pc_settings['absence_can_publish_uncovered'])
     else:
         check = stored_checks(db, [workspace])[workspace.id]
     if review_progress is None:
@@ -228,9 +230,13 @@ def _sessions(db, workspace, shifts, lo, hi):
 
 def _labelled(db, actor, workspace, rows, query, timezone):
     """Sessions as this reader sees them, and the wishes of the days asked for."""
+    from packages.contracts.schemas import PERMISSIONS
     from .people import duty_ranks
     from .series_conflicts import session_actions
     from .wishes import planner_effects, snapshot_wishes
+    if workspace.status in ('published', 'superseded') and not actor.permits(*PERMISSIONS['publications.read_team']):
+        from .leadership import qualified_lead_marks
+        rows = qualified_lead_marks(db, actor.department_id, rows, workspace_id=workspace.id)
     items = duty_ranks(db, actor.department_id, rows, timezone, issued=workspace.status in ('published', 'superseded'))
     items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
     rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)

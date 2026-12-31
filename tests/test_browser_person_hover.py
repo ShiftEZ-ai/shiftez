@@ -352,3 +352,54 @@ def test_a_heading_that_is_a_person_shows_who_they_are(browser, live_server, h):
         assert not faults, '\n\n'.join(f'{place}: {fault}' for place, fault in faults.items())
     finally:
         context.close()
+
+
+def test_rapid_hover_across_adjacent_rows_and_failed_card_read_keeps_target_who_card(browser, live_server, h):
+    """Crossing from an adjacent row's rule-summary tooltip (open or pending) onto a target person's name always replaces
+    it with the target person's who-card, and a failed quiet /card read must not flash the global status strip or shift
+    rows out from under the pointer (#5911)."""
+    from .test_browser_schedule import show
+    from .test_browser_schedule_clarity import LONG_PERSON, VIEW, rota
+    draft, (short, long) = rota(h)
+    adjacent = h.seed['people'][2]
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/people/2026-10-03?edit={draft['id']}")
+        def row(pid):
+            return page.locator(f'{VIEW} .pg-row[data-row-person="{pid}"] .pg-name')
+        short_name = row(short).locator('strong')
+        target_name = row(long).locator('strong')
+        adjacent_code = row(adjacent).locator('small')
+        expect(target_name).to_be_visible()
+        expect(adjacent_code).to_be_visible()
+
+        # 1. Open the adjacent row's rule-summary .hovercard (not .who-card), then move directly onto the target name.
+        adjacent_code.hover()
+        expect(page.locator('.hovercard:not(.who-card)')).to_have_count(1)
+        expect(page.locator('.hovercard')).to_contain_text('Staff 03(test)')
+        target_name.hover()
+        expect(page.locator('.hovercard')).to_have_count(1)
+        expect(page.locator('.hovercard.who-card .who-name')).to_have_text(LONG_PERSON)
+
+        # 2. Rapidly hover the adjacent row's .pg-name (leaving its 400ms timer pending) and immediately cross back onto
+        #    the target person's name: the pending adjacent card must cancel and the target's who-card must show.
+        page.mouse.move(page.viewport_size['width'] - 1, 1)
+        expect(page.locator('.hovercard')).to_have_count(0)
+        adjacent_code.hover()
+        target_name.hover()
+        expect(page.locator('.hovercard')).to_have_count(1)
+        expect(page.locator('.hovercard.who-card .who-name')).to_have_text(LONG_PERSON)
+
+        # 3. A failed passive /card read must stay quiet (no global status strip layout shift) and keep the target card.
+        page.mouse.move(page.viewport_size['width'] - 1, 1)
+        expect(page.locator('.hovercard')).to_have_count(0)
+        top_before = short_name.evaluate('n => Math.round(n.getBoundingClientRect().top)')
+        page.route('**/api/people/*/card?**', lambda route: route.abort('failed'))
+        with page.expect_event('requestfailed', lambda r: '/card?' in r.url):
+            short_name.hover()
+            expect(page.locator('.hovercard.who-card .who-name')).to_have_text('Li Wu')
+        expect(page.locator('.global-status-strip')).to_be_hidden()
+        assert short_name.evaluate('n => Math.round(n.getBoundingClientRect().top)') == top_before
+        reads_whole(page, short_name, 'Li Wu')
+    finally:
+        context.close()

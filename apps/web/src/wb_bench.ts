@@ -2,7 +2,7 @@
  *  why, and everyone's duties. Its answers are the server's (fill-options); it changes nothing by itself but the place
  *  chosen, and saves through the same checked edit as the session panel. */
 import {indexQuotas,quotaOver,totalText,alsoPast} from './planner_totals.js';
-import {alive,button,el,formatDay,helpButton,keepFocus,labelOf,notify,panelSearch,plural,reportError,type Legend} from './dom.js';
+import {alive,bidi,button,el,formatDay,helpButton,isolate,keepFocus,labelOf,notify,panelSearch,plural,reportError,type Legend} from './dom.js';
 import type {Context} from './forms.js';
 import {elapsed,observeSize} from './loading.js';
 import {onSessionReset,serverChecking} from './api.js';
@@ -31,7 +31,7 @@ type Load={duties:number;hours:number};
 
 // Kept while the page is open: the place chosen, whether the panel is folded, and its height (share of the space).
 /** The last save made here: said, with the rota's new totals, until something else is chosen. */
-let done:{workspace:string;shift:string;person:string;said:string;issues:number|null;revision:number}|null=null;
+let done:{workspace:string;shift:string;person:string;who:string;replaced?:string;duty?:string;issues:number|null;revision:number}|null=null;
 let place:Place|null=null,cover:{workspace:string;person:string}|null=null;
 const media=(q:string)=>typeof matchMedia==='function'&&matchMedia(q).matches,touch=()=>media('(pointer:coarse)');
 /** Too narrow for the session panel beside the grid (a tablet): it stands under the grid and lists the people itself. */
@@ -134,7 +134,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   /** One person's row on the grid's days. `put`: what stands in the chosen session's day. */
   function row(pid:string,name:string,o:{sub:string|HTMLElement;stopped?:boolean;at?:Row;put?:HTMLElement|null;act?:HTMLElement;adds?:(day:string)=>HTMLElement[]}):HTMLElement{
     const work=load(pid),person=people.get(pid),head=el('div',{class:'wg-ph'+(o.stopped?' stopped':''),role:'rowheader'},
-      el('span',{class:'wg-pn'},describePerson(el('strong',{class:'truncate',tabindex:-1},name),pid,name),typeof o.sub==='string'?el('small',{class:'truncate'},o.sub):o.sub),
+      el('span',{class:'wg-pn'},describePerson(el('strong',{class:'truncate',tabindex:-1},bidi(name)),pid,name),typeof o.sub==='string'?el('small',{class:'truncate'},o.sub?bidi(o.sub):''):o.sub),
       o.act||loadNode(pid,work));
     const line=el('div',{class:'wg-pr'+(options.follow&&pid===followed?' followed':''),role:'row','data-bench-person':pid},head),by=new Map<string,Row[]>();
     for(const d of mine(pid)){const day=h.dayOf(d.s);if(shown.has(day)){const l=by.get(day);if(l)l.push(d.s);else by.set(day,[d.s]);}}
@@ -143,13 +143,13 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
         const clash=here&&!!o.at&&s.id!==o.at.id&&Date.parse(s.start)<Date.parse(o.at.end)&&Date.parse(s.end)>Date.parse(o.at.start);
         const words=`${s.type_snapshot.name}, ${sessionName(s)}, ${formatDay(day,'UTC')} ${h.time(s)}`;
         return el('button',{type:'button',class:`wg-duty duty-${dutyColour(s)}${clash?' clash':''}`,'data-bench-shift':s.id,'data-person':pid,'aria-label':`${name}: ${words}${clash?', at the same time':''}`,'data-tip':words+(clash?' · at the same time':'')},
-          wbIcon(hourIcon(h.hour(s)),12),el('span',{class:'truncate'},sessionName(s)));}),here&&o.put?o.put:null,...(o.adds?.(day)||[]));
+          wbIcon(hourIcon(h.hour(s)),12),el('span',{class:'truncate'},bidi(sessionName(s))));}),here&&o.put?o.put:null,...(o.adds?.(day)||[]));
       if(person){if(layers.leave)leave.leave(cell,pid,day);if(layers.wishes)leave.wish(cell,pid,day);}
       line.append(cell);
     }
     return line;
   }
-  const heading=(text:string,n:number,help='')=>el('div',{class:'wg-pg',role:'row'},el('strong',{role:'rowheader'},text,' ',el('small',{},String(n)),help?helpButton('How this list is worked out',help):null));
+  const heading=(text:string,n:number,help='')=>el('div',{class:'wg-pg',role:'row'},el('strong',{role:'rowheader'},bidi(text),' ',el('small',{},String(n)),help?helpButton('How this list is worked out',help):null));
   const grid=el('div',{class:'wg-pbody',role:'grid','aria-label':'People on the same days'}),scroller=el('div',{class:'wg-pscroll'},leave.status,grid);
 
   let more:(()=>void)|null=null,/** Draws the next part of a list whatever the scroll; null: all of it is drawn. */whole:(()=>void)|null=null;
@@ -209,13 +209,13 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   if(cover&&cover.workspace!==w.id)cover=null;
   if(cover){
     const who=people.get(cover.person),name=fullNameOf(who!);
-    title.append(iconTile('users'),describePerson(el('strong',{class:'wg-name truncate',tabindex:-1},`Cover for ${name}`),cover.person,name));
+    title.append(iconTile('users'),describePerson(el('strong',{class:'wg-name truncate',tabindex:-1},'Cover for ',bidi(name)),cover.person,name));
     bar.append(button('Everyone',clearPlace,'secondary small'));
     const person=cover.person;if(!folded)fillBody=()=>planned(person,name);
   }else if(chosen&&place){
     const open=openPlaces(coverOf(live()).get(chosen.id)),who=leaving?people.get(leaving.person_id):undefined,what=`${sessionName(chosen)}, ${formatDay(h.dayOf(chosen),'UTC')} ${h.time(chosen)}`;
-    const name=el('button',{type:'button',class:'wg-name','aria-label':`${what}. Open the session`},iconTile(hourIcon(h.hour(chosen))),el('strong',{class:'truncate'},what));
-    name.addEventListener('click',()=>h.session(chosen));title.append(name,el('span',{class:'wg-say'},[who?absentFrom(chosen,String(live().workspace.status),found(chosen.id)).has(who.id)?`${fullNameOf(who)} is away`:`Instead of ${fullNameOf(who)}`:open?`${open} open ${open===1?'place':'places'}`:place.more?'Every place is filled, this is one more':'Every place is filled',needs(chosen,leaving)?`${needs(chosen,leaving)} needed`:''].filter(Boolean).join(' · ')));
+    const name=el('button',{type:'button',class:'wg-name','aria-label':`${what}. Open the session`},iconTile(hourIcon(h.hour(chosen))),el('strong',{class:'truncate'},bidi(sessionName(chosen)),`, ${formatDay(h.dayOf(chosen),'UTC')} ${h.time(chosen)}`));
+    name.addEventListener('click',()=>h.session(chosen));title.append(name,el('span',{class:'wg-say'},[who?absentFrom(chosen,String(live().workspace.status),found(chosen.id)).has(who.id)?`${isolate(fullNameOf(who))} is away`:`Instead of ${isolate(fullNameOf(who))}`:open?`${open} open ${open===1?'place':'places'}`:place.more?'Every place is filled, this is one more':'Every place is filled',needs(chosen,leaving)?`${needs(chosen,leaving)} needed`:''].filter(Boolean).join(' · ')));
     const more=leaving?away().get(leaving.person_id)||0:0;
     if(who&&more>1)bar.append(coverButton(who.id,fullNameOf(who),more));
     bar.append(button('Everyone',clearPlace,'secondary small'));
@@ -235,7 +235,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     const s=sessionNow(done.shift);if(!s||!s.participants.some(p=>p.person_id===done!.person)){done=null;return null;}
     const now=live().workspace,v=now.validation,read=Number(now.revision)>=done.revision&&!serverChecking(v),checked=read&&hooks.fresh,c=coverOf(live()).get(s.id);
     const count=checked?v?.error_count:read?undefined:done.issues,full=checked&&!!c&&!c.open&&!place&&!cover;
-    return el('div',{class:'wg-done',role:'status'},wbIcon('check'),el('span',{class:'truncate'},done.said+(full?' Every place is filled.':'')+(count===undefined?'':count===null?' Checking the rest of the rota…':rotaWords(count))),
+    return el('div',{class:'wg-done',role:'status'},wbIcon('check'),el('span',{class:'truncate'},bidi(done.who),done.replaced?' replaces ':' added to ',bidi(done.replaced||done.duty||''),'.',full?' Every place is filled.':'',count===undefined?'':count===null?' Checking the rest of the rota…':rotaWords(count)),
       full&&!isClosed(s)&&!s.locked?button('Add another person anyway',()=>another(s.id),'ghost small'):null);}
 
   /** The plan for everything someone away still holds: each person who would take a duty, on the grid's days. */
@@ -243,8 +243,8 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     grid.replaceChildren(waiting('Finding cover for every duty…'));
     const session=(shift:string)=>rota.find(s=>s.id===shift),when=(s:Row)=>`${sessionName(s)}, ${formatDay(h.dayOf(s),'UTC')} ${h.time(s)}`;
     const draw=(plan:CoverPlan)=>{
-      if(!plan.rows.length){grid.replaceChildren(el('div',{class:'wg-wait'},`${name} has no duty left to cover.`));return;}
-      const choice=(s:Row,r:CoverRow,words:string)=>{const b=el('button',{type:'button',class:'wg-put'+(leftToChoose(r).length||r.status==='warn'?' warn':''),'aria-label':`${words}: ${when(s)}. Choose someone else`,'data-tip':`${when(s)} · choose someone else`},wbIcon(hourIcon(h.hour(s)),12),el('span',{class:'truncate'},words));
+      if(!plan.rows.length){grid.replaceChildren(el('div',{class:'wg-wait'},`${isolate(name)} has no duty left to cover.`));return;}
+      const choice=(s:Row,r:CoverRow,words:string)=>{const b=el('button',{type:'button',class:'wg-put'+(leftToChoose(r).length||r.status==='warn'?' warn':''),'aria-label':`${words}: ${when(s)}. Choose someone else`,'data-tip':`${when(s)} · choose someone else`},wbIcon(hourIcon(h.hour(s)),12),el('span',{class:'truncate'},bidi(words)));
         b.addEventListener('click',()=>fillPlace(s,r.assignment_id!));return b;};
       const takes=new Map<string,Row[]>(),names=new Map<string,string>(),left:HTMLElement[]=[],hidden=new Map<string,number>();
       for(const r of plan.rows){const s=session(r.shift_id);
@@ -287,7 +287,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
         busy=`${w.id}:${shift.id}`;grid.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
         void ask.assign(c,result).then(saved=>{
           // The next open place of the same session, or everyone again: never a place that is filled now.
-          if(saved)done={workspace:w.id,shift:shift.id,person:c.person_id,said:leaving?`${name} replaces ${fullNameOf(people.get(leaving.person_id))}.`:`${name} added to ${shift.type_snapshot.name}.`,issues:saved.issues,revision:saved.revision};
+          if(saved)done={workspace:w.id,shift:shift.id,person:c.person_id,who:name,replaced:leaving?fullNameOf(people.get(leaving.person_id)):undefined,duty:leaving?undefined:shift.type_snapshot.name,issues:saved.issues,revision:saved.revision};
           if(saved&&place?.shift===shift.id&&(place.replace||place.more||c.fills===true&&openPlaces(coverOf(h.data).get(shift.id))<=1)){place=null;find='';}
           // Drawn again at once, so the same place is never offered twice; a list still on the page asks afresh.
           busy='';grid.removeAttribute('aria-busy');redraw();kept();}).catch(e=>{busy='';reportError(e);});});

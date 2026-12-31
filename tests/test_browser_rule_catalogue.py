@@ -32,7 +32,11 @@ def rules_action(page, name):
 
 def rule_action(page, name):
     """A rule's secondary actions use the shared menu in the top bar."""
-    page.locator('.topbar').get_by_role('button', name='More actions for this rule', exact=True).click()
+    topbar = page.locator('.topbar').get_by_role('button', name='More actions for this rule', exact=True)
+    if topbar.count():
+        topbar.click()
+    else:
+        page.get_by_role('button', name=re.compile(r'^More for ')).click()
     page.get_by_role('menuitem', name=name, exact=True).click()
 
 

@@ -8,7 +8,8 @@ from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
 from .conditions import both_readings, numbers_beside, reported_rule_id
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
-                     quota_loss_terms, quota_window_amount)
+                     quota_loss_terms, quota_window_amount, adjusted_amount, adjustment_selector, adjusts_quota)
+from .session_units import participant_session_units_exact
 from .fairness import quota_target_key
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware, overlaps
@@ -34,10 +35,33 @@ def blocking_unresolved(findings, selected_intervals):
             or any(overlaps(aware(f['start']), aware(f['end']), lo, hi) for lo, hi in selected_intervals)]
 
 
+def _loss_against(model, scoring, wanted, comparison, terms, scale, maximum, holds):
+    """The share of `wanted` a person misses, exactly as the report scores the row (`holds`: only while this limit does)."""
+    # Cancel exact units before fixed-point scoring, keeping the original hard quota bounds untouched.
+    denominator = max(int(wanted * scale), scale)
+    divisor = math.gcd(denominator, int(wanted * scale), *(int(weight * scale) for weight, _ in terms))
+    quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
+    desired, bound = int(wanted * scale) // divisor, max(maximum, int(wanted * scale)) // divisor
+    deviation = model.new_int_var(0, bound, 'quota_score_deviation')
+    if holds is not None:
+        counted = model.new_int_var(0, bound, 'quota_counted')
+        model.add(counted == quantity).only_enforce_if(holds)
+        model.add(counted == 0).only_enforce_if(holds.Not())
+        quantity = counted
+    differences = quota_loss_terms(comparison, quantity - desired)
+    if len(differences) == 2:
+        model.add_abs_equality(deviation, differences[1])
+    else:
+        model.add_max_equality(deviation, [0, *differences])
+    denominator //= divisor
+    return scoring.ratio(scoring.minimum([deviation, denominator], denominator), denominator)
+
+
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
                strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None,
                structural_shortfalls=None, candidates=None):
     from .cp_sat import kept, kept_last, last_worked
+    from .cp_sat_score import SCORE_SCALE, ScoreModel
     # Targets, rotation proration, overrides, subjects and context checks stay in
     # the reporting evaluator, including the canonical planning-population audience.
     # Empty work reveals targets without trial schedules.
@@ -83,7 +107,6 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
     capacity, proofs = None, []
     if score_items is not None:
         from packages.contracts.schemas import StrengthMultipliers
-        from .cp_sat_score import ScoreModel
         scoring = ScoreModel(model)
         strengths = data.get('_allocation_strengths') or StrengthMultipliers().model_dump()
     check = data.get('_check_budget', lambda: None)
@@ -97,7 +120,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     closed_const = model.new_constant(1)
                 closed_by_person[participant['person_id']].append(
                     (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
-    readings, limits, answers = {}, [], {}
+    readings, limits, answers, beside_loss = {}, [], {}, None
     for row in report['rows']:
         if row.get('amount') is not None and (policy := row.pop('_evaluation_policy', None)) is not None:
             # One for everybody a limit takes: what is worked out for it is kept by it.
@@ -110,14 +133,14 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         pid = row['person_id']
         scored = score_items is not None and (row['severity'] == 'advisory' or row['comparison'] == 'target')
-        if '_beside' in policy and not scored and not numbers_beside(data, policy, pid):
+        if '_beside' in policy and not numbers_beside(data, policy, pid):
             continue  # no other number can hold for this person: the limit for all of the work says it already
         if scored:
             score_strength = row.get('strength', policy['definition'].get('strength', 'medium'))
             score_weight = strengths[score_strength]
         a, b = period_bounds(policy, data['organisation']['timezone'])
         if exception_for(data, policy, pid, a, b):
-            if scored:
+            if scored and '_beside' not in policy:
                 score_items.append((score_weight, 0, 1))
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
@@ -137,7 +160,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         check_shortfall = (structural_shortfalls is not None and data.get('_minimum_repair_people') is None
                            and '_round_breaches' not in data and row['comparison'] == 'minimum'
                            and row['severity'] == 'mandatory'
-                           and row['amount'] > 0
+                           and row['amount'] > 0 and not rule.get('adjust_mode')  # another duty could lower it: no proof
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
         # Its own duties and those of the others, where this maximum and another replace or follow each other, and when they
         # end. `decides`: those of its own by which it holds: not the ones a looser number for a clinic would speak for alone.
@@ -146,9 +169,29 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         potential_hours = Fraction(0)
         potential_weekends = 0
         target = quota_window_amount(policy, row['amount'])
+        # `adjusted`: 1 once the person has a duty that changes this number, then `changed` holds (None: no number).
+        adjusted, changed = 0, target
+        selector = adjustment_selector(data, rule) if 'override_amount' not in row.get('target_calculation', {}) else None
+        if selector is not None:
+            matching = [x for shift, participant, _, _, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ()))
+                        if data['types'][shift['assignment_type_id']]['department_id'] == data['workspace']['department_id']
+                        and adjusts_quota(selector, shift, participant, a, b)]
+            if matching:
+                amount = adjusted_amount(rule, row['amount'])
+                changed = None if amount is None else Fraction(str(amount))
+                if any(x == 1 if isinstance(x, int) else x.domain.min() == 1 for x in matching):
+                    if changed is None:  # fixed work already takes the number away
+                        if scored:
+                            score_items.append((score_weight, 0, 1))
+                            if score_strengths is not None:
+                                score_strengths.append(score_strength)
+                        continue
+                    target = changed
+                else:
+                    adjusted = ScoreModel(model).any(matching)
         excused = (limit_excuse(data, policy, QUOTA_DEVIATION_CODES['above_maximum'], data.get('_kept_overlap_pairs', ()))
                    if row['comparison'] == 'maximum' else None)
-        needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
+        needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and max(target, changed or 0) > 0
         for n, (shift, participant, _, _, x) in enumerate((*by_person.get(pid, ()), *closed_by_person.get(pid, ()))):
             check()
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
@@ -207,11 +250,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if metric in {'duties', 'lead_turns'}:
                 weight = Fraction(int(contribution['duty']))
             elif metric == 'session_units':
-                weight = Fraction(str(definition.get('session_units', 1))) * int(contribution['duty'])
-                if definition.get('session_unit_basis', 'fixed') == 'proportional':
-                    presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
-                    span = (aware(shift['end']) - aware(shift['start'])) // timedelta(microseconds=1)
-                    weight = Fraction(str(definition.get('session_units', 1))) * Fraction(presence, span)
+                weight = sum((participant_session_units_exact(shift, participant, start=lo, end=hi)
+                              for lo, hi in contribution['spans']), Fraction(0))
             else:
                 presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))
@@ -263,7 +303,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 if target_group:
                     priority_terms.append((weight, present, [(key, x) for x, key in covering]))
         if own is not None and not decides:
-            if scored:
+            if scored and '_beside' not in policy:
                 score_items.append((score_weight, 0, 1))
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
@@ -291,10 +331,10 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 model.add_max_equality(whole, last)
                 model.add_min_equality(alone, [holds, whole.Not()])
                 holds = alone
-        scale = math.lcm(target.denominator, *(weight.denominator for weight, _ in terms))
+        scale = math.lcm(target.denominator, (changed or Fraction(0)).denominator, *(weight.denominator for weight, _ in terms))
         maximum = sum(int(weight * scale) for weight, _ in terms)
         # Explicit numerical bounds, never silently round unsupported precision.
-        if scale > 1_000_000_000 or max(maximum, int(target * scale)) > 2**60:
+        if scale > 1_000_000_000 or max(maximum, int(target * scale), int((changed or 0) * scale)) > 2**60:
             issues.append({'code': 'QUOTA_PRECISION_UNSUPPORTED', 'rule_id': reported_rule_id(policy),
                 'field': 'definition.rule.amount', 'message': 'Use simpler quota units or credit precision.'})
             continue
@@ -304,10 +344,15 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             context_actual += sum(
                 ((hi - lo) // timedelta(microseconds=1)) * scale // 3_600_000_000
                 for lo, hi in context_hours)
-        if row['comparison'] == 'target' and score_items is None:
+        if row['comparison'] == 'target' and score_items is None and isinstance(adjusted, int):
             targets[quota_target_key(row)].append((row, policy, actual, scale, maximum, int(target * scale)))
         tolerance = Fraction(1, 1_000_000_000)
         lower, upper = math.ceil((target - tolerance) * scale), math.floor((target + tolerance) * scale)
+        # How far each bound moves when a duty changes the number; a number that no longer applies binds nothing.
+        lower_step = upper_step = 0
+        if not isinstance(adjusted, int):
+            lower_step = (math.ceil((changed - tolerance) * scale) if changed is not None else 0) - lower
+            upper_step = (math.floor((changed + tolerance) * scale) if changed is not None else max(maximum, upper)) - upper
         if check_shortfall and not issues:
             potential = sum(potential_by_session.values(), potential_hours + potential_weekends)
             dates = []
@@ -331,8 +376,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     'required': float(target), 'available_upper_bound': float(potential),
                     'proven': True, 'proof_kind': 'necessary_condition'})
         if target_group and row['comparison'] in {'minimum', 'target'}:
-            target_group([(int(weight * scale), x, sources) for weight, x, sources in priority_terms], lower,
-                         stage='mandatory_quota' if row['severity'] == 'mandatory' and row['comparison'] == 'minimum' else 'desired')
+            quantities = [(int(weight * scale), x, sources) for weight, x, sources in priority_terms]
+            stage = 'mandatory_quota' if row['severity'] == 'mandatory' and row['comparison'] == 'minimum' else 'desired'
+            target_group(quantities, lower, 1 - adjusted, stage=stage)
+            if not isinstance(adjusted, int):
+                target_group(quantities, lower + lower_step, adjusted, stage=stage)
         diagnostic_minimum = row['severity'] == 'mandatory' and row['comparison'] == 'minimum' and diagnostic_domains is not None
         hard = row['severity'] == 'mandatory' and row['comparison'] != 'target' and not (
             (diagnostic_proposal or diagnostic_minimum) and row['comparison'] == 'minimum')
@@ -345,7 +393,13 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if stands:  # `keep_no_worse` cannot tell that this number holds as long as no later work is another's
                 bound = max(bound, sum(int(weight * scale) for weight in kept_terms))
             name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
-            constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(name)
+            if row['comparison'] == 'minimum':
+                constraint = model.add(actual >= lower + lower_step * adjusted).with_name(name)
+            else:
+                # Work that stays has room under the number it met, also where a new duty raises it by less than that work
+                # is over. A new duty that lowers the number gets none.
+                moved = upper + upper_step if upper_step < 0 else max(bound, upper + upper_step)
+                constraint = model.add(actual <= bound + (moved - bound) * adjusted).with_name(name)
             if holds is not None:
                 constraint.only_enforce_if(holds)
             if row['comparison'] == 'maximum' and (own is None or stands) and len(kept_weekends) * scale > upper:
@@ -354,53 +408,50 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 for covered in kept_weekends:
                     for x in {id(x): x for _, x in covered
                               if hasattr(x, 'domain') and x.domain.min() < x.domain.max()}.values():
-                        model.add(x == 0).with_name(name)
+                        model.add(x <= (adjusted if len(kept_weekends) * scale <= upper + upper_step else 0)).with_name(name)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
                 strict_minima.add(constraint.index)
         elif not scored:
-            deviation_bound = max(0, lower) if diagnostic_minimum else max(maximum, int(target * scale)) + 1
+            # The larger of the usual number and the one another duty brings: a shortfall can be all of it.
+            high_lower, high_target = max(lower, lower + lower_step), max(target, changed or 0)
+            deviation_bound = max(0, high_lower) if diagnostic_minimum else max(maximum, int(high_target * scale)) + 1
             deviation = model.new_int_var(0, deviation_bound, 'quota_preference')
             if diagnostic_minimum:
                 diagnostic_domains[deviation.index] = deviation_bound
             if row['comparison'] in {'minimum', 'target'}:
-                constraint = model.add(actual + deviation >= lower).with_name(
+                constraint = model.add(actual + deviation >= lower + lower_step * adjusted).with_name(
                     policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
                 if diagnostic_minimum and strict_minima is not None and any(
                         overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
                     strict_minima.add(constraint.index)
             if row['comparison'] in {'maximum', 'target'}:
-                limit = model.add(actual - deviation <= upper)
+                limit = model.add(actual - deviation <= upper + upper_step * adjusted)
                 if holds is not None:
                     limit.only_enforce_if(holds)
             units = {'unit': scale} if diagnostic_minimum else {}
             penalise(deviation, policy, max(int(target * scale), scale), deviation_bound, **units)
         if scored:
-            # Cancel exact units before fixed-point scoring, keeping the original hard quota bounds untouched.
-            denominator = max(int(target * scale), scale)
-            divisor = math.gcd(denominator, int(target * scale), *(int(weight * scale) for weight, _ in terms))
-            quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
-            desired, bound = int(target * scale) // divisor, max(maximum, int(target * scale)) // divisor
-            deviation = model.new_int_var(0, bound, 'quota_score_deviation')
-            if holds is not None:
-                counted = model.new_int_var(0, bound, 'quota_counted')
-                model.add(counted == quantity).only_enforce_if(holds)
-                model.add(counted == 0).only_enforce_if(holds.Not())
-                quantity = counted
-            differences = quota_loss_terms(row['comparison'], quantity - desired)
-            if len(differences) == 2:
-                model.add_abs_equality(deviation, differences[1])
+            loss = _loss_against(model, scoring, target, row['comparison'], terms, scale, maximum, holds)
+            if not isinstance(adjusted, int):
+                after = 0 if changed is None else _loss_against(
+                    model, scoring, changed, row['comparison'], terms, scale, maximum, holds)
+                loss = scoring.maximum([scoring.minimum([loss, SCORE_SCALE * (1 - adjusted)]),
+                                        scoring.minimum([after, SCORE_SCALE * adjusted])])
+            # A shared quota emits two internal readings for one report row.
+            # Keep the score on the report row so the advisory is counted once.
+            if '_beside' in policy:
+                beside_loss = (row, loss)
             else:
-                model.add_max_equality(deviation, [0, *differences])
-            denominator //= divisor
-            clipped = scoring.minimum([deviation, denominator], denominator)
-            loss = scoring.ratio(clipped, denominator)
-            score_items.append((score_weight, loss, 1))
-            if staffing_targets is not None and row['comparison'] in {'minimum', 'target'}:
-                staffing_targets.append(score_weight * loss)
-            if score_strengths is not None:
-                score_strengths.append(score_strength)
+                if beside_loss is not None and beside_loss[0] is row:
+                    loss = loss + beside_loss[1]
+                    beside_loss = None
+                score_items.append((score_weight, loss, 1))
+                if staffing_targets is not None and row['comparison'] in {'minimum', 'target'}:
+                    staffing_targets.append(score_weight * loss)
+                if score_strengths is not None:
+                    score_strengths.append(score_strength)
     for rows in targets.values():
         if len(rows) < 2:
             continue

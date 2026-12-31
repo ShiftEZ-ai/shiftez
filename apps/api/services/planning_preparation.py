@@ -246,9 +246,14 @@ def within_budget(db):
 
 def command_evaluate(db, data, **kwargs):
     from . import planning
+    from apps.api.version import release_evidence
     if check := db.info.get('_check_budget'):
         data = {**data, '_check_budget': check}
-    return command_compute(db, 'validation', data, lambda: planning.evaluate(data, **kwargs), options=kwargs)
+    result = command_compute(db, 'validation', data, lambda: planning.evaluate(data, **kwargs), options=kwargs)
+    # Persist the exact redacted release that produced this check. This is evidence metadata,
+    # separate from the input fingerprint so a release upgrade cannot masquerade as a data change.
+    return ({**result, 'release_evidence': result.get('release_evidence') or release_evidence()}
+            if isinstance(result, dict) else result)
 
 
 class ComputePreparation(Exception):

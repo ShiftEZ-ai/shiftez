@@ -362,8 +362,10 @@ def test_fix_an_unreadable_open_session_through_check_and_save(browser, live_ser
     context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/upload')
     try:
         main = page.locator('#main')
-        main.locator('input[type=file]').set_input_files(
-            {'name': 'sessions.csv', 'mimeType': 'text/csv', 'buffer': contents.encode()})
+        with page.expect_response('**/api/score-imports') as uploaded:
+            main.locator('input[type=file]').set_input_files(
+                {'name': 'sessions.csv', 'mimeType': 'text/csv', 'buffer': contents.encode()})
+        assert uploaded.value.ok, uploaded.value.text()
         page.get_by_role('button', name='Continue').click()
         main.get_by_role('button', name='Fix…').click()
         form = page.locator('.bm-cell-form')

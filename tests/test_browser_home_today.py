@@ -69,16 +69,15 @@ def test_published_full_duty_recorded_away_after_publication_marks_home_today(br
         else:
             expect(today.locator('.home-today-now')).to_contain_text('Nobody is on duty now')
             expect(today.locator('.home-today-list li')).to_have_count(1)
-            away_rows = today.locator('.home-today-row.away')
-            expect(away_rows.first).to_be_visible()
-            expect(away_rows).to_have_count(1)
-            edge = away_rows.first.evaluate("""el => {
-                const s = getComputedStyle(el);
-                return {start: s.borderInlineStartWidth, left: s.borderLeftWidth, right: s.borderRightWidth,
-                        padStart: parseFloat(s.paddingInlineStart)};
-            }""")
-            assert edge['start'] == '3px' and edge['padStart'] > 0, edge
-            assert (edge['right'] == '3px' and edge['left'] == '0px') if rtl else (edge['left'] == '3px' and edge['right'] == '0px'), edge
+            row = today.locator('.home-today-row.away')
+            expect(row).to_have_count(1)
+            expect(row.locator('.rp.open')).to_be_visible()
+            expect(row.locator('.rp.open')).to_have_text('1 away')
+        clinic = today.locator('.home-strip-row.away .home-strip-clinic, .home-today-row.away .home-clinic')
+        expect(clinic).to_be_visible()
+        expect(clinic).to_have_css('direction', 'rtl' if rtl else 'ltr')
+        warn = clinic.evaluate("el => getComputedStyle(el).getPropertyValue('--warn-text').trim()")
+        expect(clinic).to_have_css('color', f'rgb{tuple(bytes.fromhex(warn.removeprefix("#")))}')
         assert page.evaluate(CUT) == []
 
 
@@ -99,6 +98,7 @@ def test_published_full_duty_without_away_keeps_no_open_places(browser, live_ser
         today = page.locator('#main .home-today')
         expect(today.locator('.home-today-now')).to_contain_text('No open places')
         expect(today).not_to_contain_text('1 away')
+        expect(today.locator('.home-strip-row.away, .home-today-row.away')).to_have_count(0)
 
 
 @contextmanager

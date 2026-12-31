@@ -131,6 +131,7 @@ TABLES = {
     "bulk_staged": Table(DEPARTMENT, "payload"),
     "bulk_jobs": Table(DEPARTMENT, "request_payload result_summary"),
     "calendar_feeds": Table(DEPARTMENT, "hidden_event_type_ids"),
+    "capacity_slot_absence_closures": Table(Owner("organisation", scope="organisation_id")),
     "capabilities": Table(DEPARTMENT),
     "capability_grants": Table(DEPARTMENT),
     "catalogue_conversions": Table(DEPARTMENT, "manifest plan proof"),

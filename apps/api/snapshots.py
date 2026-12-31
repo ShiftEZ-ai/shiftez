@@ -18,12 +18,13 @@ from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, TYPED_LEAVE_TEXT, _record_fields, json_array_rows, json_strings, json_value,
-                            record, records_many, rows_many, shift_link_rows)
+                            record, records_many, rows_many, shift_link_rows, active_closure_links)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.input_manifest import advice_cache_hint
 from packages.domain.time import aware, local_midnight, overlaps
-from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
+from packages.domain.capacity_absence import has_capacity_evidence
+from packages.domain.recurrence import CAPACITY_STATE_FIELD, SERIES_STATE_FIELDS, issued_state, with_series_state
 from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
 from packages.domain.supervision_continuity import history_needs
@@ -209,6 +210,10 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('wish_ledger', m.WishLedger, 'general', 'department', None, frozenset(),
         SnapshotInputBaseline('live')),
+    # One session's closed capacity slots. They belong to one rota, so `shift_records` puts them on their own
+    # session and never in the shared department inputs, where another rota's baseline would show them.
+    SnapshotInputSpec('capacity_slot_absence_closures', m.CapacitySlotAbsenceClosure, 'general', 'department', None,
+        frozenset(), SnapshotInputBaseline('live')),
     # Leave/absence and protected-time inputs use the separate availability
     # revision so consumers can invalidate the narrower availability layer.
     SnapshotInputSpec('availability', m.Availability, 'availability', 'department', None, frozenset(),
@@ -404,16 +409,19 @@ def _sqlite_shift_link_rows(db, ids, *, execution_options=None):
             for field in fields
         )
         service_cols = tuple(m.ShiftService.shift_id if key == 'shift_id' else null() for key in keys)
-        plan = (keys, dt_pairs, date_pairs, json_pairs, shift_index, assign_cols, service_cols)
+        closure_cols = tuple(m.CapacitySlotAbsenceClosure.shift_id if key == 'shift_id' else null() for key in keys)
+        plan = (keys, dt_pairs, date_pairs, json_pairs, shift_index, assign_cols, service_cols, closure_cols)
         _ASSIGNMENT_SQLITE_PLAN = plan
-    keys, dt_pairs, date_pairs, json_pairs, shift_index, assign_cols, service_cols = plan
-    assignments = select(*assign_cols, null()).where(m.Assignment.shift_id.in_(ids))
-    services = select(*service_cols, m.ShiftService.service_id).where(m.ShiftService.shift_id.in_(ids))
-    rows = db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))).all()
+    keys, dt_pairs, date_pairs, json_pairs, shift_index, assign_cols, service_cols, closure_cols = plan
+    assignments = select(*assign_cols, null(), null()).where(m.Assignment.shift_id.in_(ids))
+    services = select(*service_cols, m.ShiftService.service_id, null()).where(m.ShiftService.shift_id.in_(ids))
+    closures = select(*closure_cols, null(), m.CapacitySlotAbsenceClosure.id).where(
+        active_closure_links(m.CapacitySlotAbsenceClosure.shift_id.in_(ids)))
+    rows = db.execute(union_all(assignments, services, closures).execution_options(**(execution_options or {}))).all()
     jloads = json.loads
     for row in rows:
-        shift_id, service_id = row[shift_index], row[-1]
-        if service_id is not None:
+        shift_id, service_id, closure_id = row[shift_index], row[-2], row[-1]
+        if service_id is not None or closure_id is not None:
             yield shift_id, service_id, None
             continue
         value = dict(zip(keys, row))
@@ -428,6 +436,21 @@ def _sqlite_shift_link_rows(db, ids, *, execution_options=None):
             elif type(raw) is str:
                 value[key] = [] if raw == '[]' else {} if raw == '{}' else jloads(raw)
         yield shift_id, None, value
+
+
+def _shift_id_chunks(db, ids, *, variables_per_id=1, fixed_variables=0):
+    """Keep SQLite expanded IN predicates below the connection's variable limit."""
+    if not ids:
+        return
+    if db.get_bind().dialect.name != 'sqlite':
+        size = 1000
+    else:
+        from sqlite3 import SQLITE_LIMIT_VARIABLE_NUMBER
+        limit = db.connection().connection.driver_connection.getlimit(SQLITE_LIMIT_VARIABLE_NUMBER)
+        size = max(1, (limit - fixed_variables) // variables_per_id)
+    size = min(1000, size)  # `fixed_variables`: the other values of the statement, draft visibility included
+    for start in range(0, len(ids), size):
+        yield ids[start:start + size]
 
 
 def _has_pending_shift_edits(db):
@@ -466,17 +489,21 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     workspaces = {row.get('workspace_id') if isinstance(row, Mapping) else row.workspace_id for row in rows}
     # Link visibility is evaluated again in SQL, within the scope of the selected rows.
     options = {'shift_workspace_id': next(iter(workspaces))} if len(workspaces) == 1 else None
-    services, people = {i: [] for i in ids}, {i: [] for i in ids}
+    services, people, with_closures = {i: [] for i in ids}, {i: [] for i in ids}, set()
     use_sqlite_fast = include_participants and db.get_bind().dialect.name == 'sqlite'
-    for chunk in (ids[k:k + 1000] for k in range(0, len(ids), 1000)):
+    for chunk in _shift_id_chunks(db, ids, variables_per_id=3, fixed_variables=32):
         link_iter = (_sqlite_shift_link_rows(db, chunk, execution_options=options) if use_sqlite_fast
                      else shift_link_rows(db, chunk, include_participants=include_participants,
                                           execution_options=options))
         for shift_id, service_id, assignment in link_iter:
-            if assignment is None:
+            if assignment is not None:
+                people[shift_id].append(assignment)
+            elif service_id is not None:
                 services[shift_id].append(service_id)
             else:
-                people[shift_id].append(assignment)
+                with_closures.add(shift_id)
+    # The link read above names the sessions with closures, so a rota without any costs no other statement.
+    closed = capacity_slot_closures(db, with_closures) if with_closures else {}
     by_person = itemgetter('person_id')
     for assignments in people.values():
         assignments.sort(key=by_person)
@@ -501,19 +528,58 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
             shift = record(row)
         shift.update(service_ids=sorted(services[sid]), participants=people[sid])
         result.append(shift)
+    if closed:
+        for shift in result:
+            if rows := closed.get(shift['id']):
+                shift['capacity_slot_closures'] = rows
     return result
+
+
+# Beside the sessions of an edit's stored pre-state, for Undo only: {closure id: its written reason}.
+CLOSURE_REASONS_KEY = '_closure_reasons'
+
+
+def closure_record(row):
+    """A closure as every session record, snapshot and publication holds it: without the written reason, which can describe
+    someone's absence. Only the planners' own closures route answers with that."""
+    return record(row, exclude=('reason',))
+
+
+def closure_reasons(db, shifts):
+    """{closure id: its written reason} for the closures on these session records, to copy or restore them. Never part of
+    an answer. A rota without closures costs no statement."""
+    closure = m.CapacitySlotAbsenceClosure
+    ids = [row['id'] for shift in shifts for row in shift.get('capacity_slot_closures') or ()]
+    return {ident: reason for chunk in _shift_id_chunks(db, ids, fixed_variables=32)
+            for ident, reason in db.execute(select(closure.id, closure.reason).where(closure.id.in_(chunk)))}
+
+
+def capacity_slot_closures(db, ids):
+    """{session id: its closures in force}, in a fixed order. Read only for sessions known to have some."""
+    closure, found = m.CapacitySlotAbsenceClosure, defaultdict(list)
+    for chunk in _shift_id_chunks(db, sorted(ids), fixed_variables=32):
+        for row in db.scalars(select(closure).join(m.Shift, m.Shift.id == closure.shift_id).where(
+                closure.shift_id.in_(chunk), closure.status == 'active',
+                closure.effective_start < m.Shift.end, closure.effective_end > m.Shift.start)
+                .order_by(closure.effective_start, closure.id)):
+            found[row.shift_id].append(closure_record(row))
+    return dict(found)
 
 
 def saved_shift_records(shifts, links) -> list[dict]:
     """The records `shift_records` would read back for sessions `planning.flush_shift_batch` just saved."""
-    services, people = defaultdict(list), defaultdict(list)
+    services, people, closures = defaultdict(list), defaultdict(list), defaultdict(list)
     for link in links:
         if isinstance(link, m.ShiftService):
             services[link.shift_id].append(link.service_id)
+        elif isinstance(link, m.CapacitySlotAbsenceClosure):
+            closures[link.shift_id].append(closure_record(link))
         else:
             people[link.shift_id].append(record(link))
     return [{**record(row), 'service_ids': sorted(services[row.id]),
-             'participants': sorted(people[row.id], key=itemgetter('person_id'))} for row in shifts]
+             'participants': sorted(people[row.id], key=itemgetter('person_id')),
+             **({'capacity_slot_closures': sorted(closures[row.id], key=itemgetter('effective_start', 'id'))}
+                if row.id in closures else {})} for row in shifts]
 
 
 def project_draft_type_labels(db, workspace, rows, *, live_types=None):
@@ -557,13 +623,19 @@ def project_draft_type_labels(db, workspace, rows, *, live_types=None):
 
 def shift_record(db, row) -> dict:
     result = record(row)
-    result["service_ids"] = sorted(db.scalars(select(m.ShiftService.service_id).where(m.ShiftService.shift_id == row.id)))
+    links = db.execute(union_all(
+        select(m.ShiftService.service_id, null()).where(m.ShiftService.shift_id == row.id),
+        select(null(), m.CapacitySlotAbsenceClosure.id).where(active_closure_links(
+            m.CapacitySlotAbsenceClosure.shift_id == row.id)))).all()
+    result["service_ids"] = sorted(service_id for service_id, _ in links if service_id is not None)
     result["participants"] = [record(p) for p in db.scalars(select(m.Assignment).where(m.Assignment.shift_id == row.id).order_by(m.Assignment.person_id))]
+    if any(closure_id is not None for _, closure_id in links) and (rows := capacity_slot_closures(db, [row.id])):
+        result['capacity_slot_closures'] = rows[row.id]
     return result
 
 
 def _follows_usual_assignees(rows):
-    return any((row.get('series_snapshot') or {}).get('definition', {}).get(key) for row in rows
+    return any(has_capacity_evidence(row) or (row.get('series_snapshot') or {}).get('definition', {}).get(key) for row in rows
                for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))
 
 
@@ -571,7 +643,7 @@ def frozen_series_states(rows, publication):
     if not _follows_usual_assignees(rows):
         return rows
     frozen = _issued_series_states(publication, {row['id'] for row in rows})
-    return [{**row, **{key: frozen[row['id']].get(key) for key in SERIES_STATE_FIELDS}, 'series_state_frozen': True}
+    return [{**row, **issued_state(frozen[row['id']]), 'series_state_frozen': True}
             if row['id'] in frozen else row for row in rows]
 
 
@@ -615,7 +687,7 @@ def holds_escaped_nul(db, document):
 def _read_series_states(db, publications, ids=None):
     """Read the issued closure facts of already authorised publications in one query, `ids` only when given."""
     P = m.Publication
-    fields = ('id', 'series_state_frozen', *SERIES_STATE_FIELDS)
+    fields = ('id', 'series_state_frozen', *SERIES_STATE_FIELDS, CAPACITY_STATE_FIELD)
     if db.get_bind().dialect.name == 'postgresql':
         # PostgreSQL cannot look inside JSON holding an escaped NUL. One frozen entry without an id stands for such
         # a snapshot, which Python then opens itself. CASE keeps the failing operator from running, and leaves
@@ -655,7 +727,7 @@ def _read_series_states(db, publications, ids=None):
             if shift_id is None:
                 found[publication_id] = None
             elif found[publication_id] is not None:
-                found[publication_id][shift_id] = dict(zip(SERIES_STATE_FIELDS, states))
+                found[publication_id][shift_id] = issued_state(dict(zip(fields[2:], states, strict=True)))
     for row in publications:
         inspect(row).info[_SERIES_STATES] = None if ids is None else frozenset(ids), found[row.id]
 
@@ -864,8 +936,11 @@ def workspace_snapshot_record(workspace) -> dict:
 def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
-    return {"workspace": workspace_snapshot_record(workspace),
-            "shifts": read_shifts(db, workspace.id) if shifts is None else shifts}
+    shifts = read_shifts(db, workspace.id) if shifts is None else shifts
+    # Undo of a deleted session brings its closures back, reasons included; the session records never hold those.
+    reasons = closure_reasons(db, shifts)
+    return {"workspace": workspace_snapshot_record(workspace), "shifts": shifts,
+            **({CLOSURE_REASONS_KEY: reasons} if reasons else {})}
 
 
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):
@@ -3484,8 +3559,8 @@ def prepared_edit_snapshot_from_base(workspace, entry, prior, edited, own_shifts
 
     base = entry['base_snapshot']
     projected_prior = entry['projected_own_by_id'].get(prior['id'])
-    if projected_prior is None:
-        return None
+    if projected_prior is None or has_capacity_evidence(projected_prior):
+        return None  # A capacity projection also depends on who is assigned: read it again.
     # Assignment-only edit leaves start, end, cancelled, series_snapshot, location, type, and services unchanged,
     # so any derived series state fields on this shift stay identical to projected_prior.
     projected_edited = {
@@ -3906,7 +3981,7 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     from packages.domain.reports import METRIC_VERSION
     result["metric_version"] = METRIC_VERSION
     states = {row['id']: row for row in data['shifts']}
-    result['shifts'] = [{**row, **{key: states[row['id']].get(key) for key in SERIES_STATE_FIELDS},
+    result['shifts'] = [{**row, **issued_state(states[row['id']]),
                          'series_state_frozen': True} if 'closed' in states.get(row['id'], {}) else row for row in result['shifts']]
     result['overtime_offered_intervals'] = json_value(offered_intervals(
         {**data, 'scheduling_facts': _offer_history(db, data['scheduling_facts'])},

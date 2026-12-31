@@ -164,6 +164,22 @@ def _(h, method, path):
     return Send('local_installation_admin', path={'floor_id': floor_id})
 
 
+@route('POST /api/capacity-slot-absence-closures', 'PATCH /api/capacity-slot-absence-closures/{closure_id}',
+       'DELETE /api/capacity-slot-absence-closures/{closure_id}')
+def _(h, method, path):
+    person = h.seed['people'][0]
+    _, shift = draft(h, people=[person])
+    body = {'shift_id': shift['id'], 'person_id': person, 'capacity_slot_key': person, 'closure_scope': 'person_capacity',
+            'reason': REASON, 'effective_start': shift['start'], 'effective_end': shift['end']}
+    if method == 'POST':
+        return Send('coordinator', body)
+    saved = h.client('coordinator').post(path.removesuffix('/{closure_id}'), json=body)
+    assert saved.status_code == 200, saved.text
+    row = saved.json()['record']
+    return Send('coordinator', {**body, 'status': 'ended'} if method == 'PATCH' else None,
+                params={'expected_revision': row['revision']}, path={'closure_id': row['id']})
+
+
 def _seed_policy_blueprint(h, *, status='published', revision=1, hours=11,
                            grant_sibling_org_admin=False, adopt_in_departments=()):
     from datetime import date

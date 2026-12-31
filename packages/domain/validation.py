@@ -6376,6 +6376,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if complete_partial:
         _merge_session_checks(partial, data['shifts'], findings, coverage, non_session_found)
     findings = grouped_findings(findings, coverage)
+    from .capacity_absence import projection_for_shift
+    capacity_absence = {shift['id']: projection for shift in data['shifts']
+                        if (projection := projection_for_shift(shift)) is not None}
     session_keys = {tuple(f.get(key) for key in ('code', 'shift_id', 'person_id', 'rule_id', 'start'))
                     for f in findings[non_session_found:]} if session_parts else set()
     if not data.get('skip_coverage') and eval_pidx['has_handover']:
@@ -6884,6 +6887,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return {"session_findings": checked_findings(session_items, data),
                 "person_findings": checked_findings(person_items, data),
                 'coverage': coverage,
+                **({'capacity_absence': capacity_absence} if capacity_absence else {}),
                 **({'counted_windows': counted_windows} if asked_windows else {}),
                 "quota_report": quota_report}
 
@@ -7149,11 +7153,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         )
     from .generation_scope import population_info
     population = population_info(data)
+    from .capacity_absence import projection_for_shift
+    capacity_absence = {shift['id']: projection for shift in data['shifts']
+                        if (projection := projection_for_shift(shift)) is not None}
     return {"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "fingerprint": data.get("fingerprint"),
             "valid": not any(f["severity"] == "error" for f in findings),
             "error_count": sum(f["severity"] == "error" for f in findings),
             "warning_count": sum(f["severity"] == "warning" for f in findings),
             "findings": findings, "coverage": coverage,
+            **({'capacity_absence': capacity_absence} if capacity_absence else {}),
             **({'counted_windows': counted_windows} if asked_windows else {}),
             **({'_person_parts': personal_parts} if session_parts else {}),
             **({'_session_parts': [index for index, f in enumerate(findings)

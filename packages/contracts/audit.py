@@ -14,6 +14,7 @@ AUDIT_TONES = frozenset({'ok', 'warn', 'err', 'info', 'draft', 'neutral'})
 _KINDS = {
     'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore worked delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
     'shift': ('session', 'sessions', 'rotas', 'draft', 'create update action copy undo_batch'),
+    'capacity_closure': ('closed place', 'closed places', 'people', 'info', 'create update remove'),
     'publication': ('publication', 'publications', 'rotas', 'draft', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'draft', 'create cancel add_time continue stop_keep_best dismiss attach release'),
     'generation': ('auto-schedule result', 'auto-schedule results', 'rotas', 'draft', 'apply'),

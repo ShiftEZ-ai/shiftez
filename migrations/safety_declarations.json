@@ -891,5 +891,10 @@
     "class": "destructive",
     "sha256": "22a62992a6251d48f2d6212bd34b103f5df04f4dbd93fc8ef0754f4ffe936144",
     "review": "Adds nullable/defaulted provenance and lifecycle columns, status checks, lookup indexes, and a composite department/import-batch foreign key, and widens the request status check to the two new states. Existing request and availability rows remain unchanged. SQLite batch recreation restores insertion-order triggers and PostgreSQL keeps tenant-scoped referential integrity."
+  },
+  "0196_capacity_slot_closures": {
+    "class": "destructive",
+    "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
+    "sha256": "ad8cc59c643f14281ea4f6e0d47daeb3a3ef03c65a9023224c440b9cd059ea6b"
   }
 }

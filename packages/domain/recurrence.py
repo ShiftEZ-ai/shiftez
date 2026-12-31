@@ -3,10 +3,13 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, DutySeriesDefinition, ParticipantInput, SeriesDefinition
+from packages.domain.capacity_absence import has_capacity_evidence, project_recorded_closures
 from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_clock, local_stamp, local_midnight,
                                   merge_intervals, overlaps, timezone_of, week_start_of)
 
 SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailability')
+# Present only on sessions with capacity-slot evidence, so every other session keeps its issued and stored bytes.
+CAPACITY_STATE_FIELD = 'capacity_absence'
 
 
 def series_edit_defaults(definition):
@@ -124,14 +127,42 @@ def usual_assignee_unavailability(data, shift):
 def series_state(data, shift):
     definition = series_definition(shift)
     usual = usual_assignee_ids(shift)
-    if not usual or not (definition.get('usual_assignees_fixed') or definition.get('close_when_all_usual_unavailable')):
-        return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': []}
-    absent = usual_assignee_unavailability(data, shift)
+    usual_enabled = bool(usual and (definition.get('usual_assignees_fixed')
+                                    or definition.get('close_when_all_usual_unavailable')))
+    absent = usual_assignee_unavailability(data, shift) if usual_enabled else []
     # shortcut: `close_when_all_usual_unavailable` remains in versioned definitions for
     # compatibility, but an absence never removes a required place. Closing is an
     # explicit coordinator action (`shift.action`/`publication.change`), so this
     # derived state is informational only and must stay open.
-    return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': absent}
+    state = {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': absent}
+    if has_capacity_evidence(shift):
+        # An earlier derived `closed` is never evidence; only recorded closures and absences are.
+        # Someone away for part of the duty still works the rest of it, so their place stays open.
+        projection = project_recorded_closures({**shift, 'closed': False},
+                                               {row['person_id'] for row in absent if row['fully_unavailable']})
+        if projection['closed_session']:
+            state.update(closed=True, closure_reason='all_capacity_slots_unavailable')
+        state[CAPACITY_STATE_FIELD] = projection
+    return state
+
+
+def with_state(shift, state):
+    """The session with its derived state, dropping a capacity projection its evidence no longer supports."""
+    stale = CAPACITY_STATE_FIELD in shift and CAPACITY_STATE_FIELD not in state
+    if not stale and all(shift.get(field) == value for field, value in state.items()):
+        return shift
+    row = {**shift, **state}
+    if stale:
+        del row[CAPACITY_STATE_FIELD]
+    return row
+
+
+def issued_state(row):
+    """The derived state a publication keeps for one session."""
+    state = {key: row.get(key) for key in SERIES_STATE_FIELDS}
+    if (projection := row.get(CAPACITY_STATE_FIELD)) is not None:
+        state[CAPACITY_STATE_FIELD] = projection
+    return state
 
 
 def _overlap_lookup(rows):
@@ -613,6 +644,7 @@ def with_series_state(data, *, cache=False):
         definition = series_definition(shift)
         return not shift.get('series_state_frozen') and (definition.get('usual_assignees_fixed')
                 or definition.get('close_when_all_usual_unavailable')
+                or has_capacity_evidence(shift) or CAPACITY_STATE_FIELD in shift
                 or shift.get('usual_assignee_unavailability') or shift.get('closure_reason') == 'usual_assignees_unavailable')
     previous = data.get('_series_state_cache')
     reuse = cache or previous is not None
@@ -635,13 +667,16 @@ def with_series_state(data, *, cache=False):
             continue
         definition = series_definition(shift)
         key = (shift['start'], shift['end'], shift.get('cancelled', False), tuple(definition.get('default_person_ids', ())),
-               bool(definition.get('usual_assignees_fixed')), bool(definition.get('close_when_all_usual_unavailable')))
+               bool(definition.get('usual_assignees_fixed')), bool(definition.get('close_when_all_usual_unavailable')),
+               # What the capacity projection reads of this one session, its people included.
+               repr([shift.get(name) for name in ('capacity_slots', 'capacity_slot_closures', 'required_capacity')]
+                    + [row['person_id'] for row in shift['participants']]) if has_capacity_evidence(shift) else None)
         state = states.get(key)
         if state is None:
             if key not in additions:
                 additions[key] = series_state(context, shift)
             state = additions[key]
-        shifts.append({**shift, **state} if any(shift.get(field) != state[field] for field in SERIES_STATE_FIELDS) else shift)
+        shifts.append(with_state(shift, state))
     result = {**data, 'shifts': shifts}
     if not reuse:
         return result

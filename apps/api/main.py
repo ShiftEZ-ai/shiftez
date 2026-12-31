@@ -2659,6 +2659,48 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return score_review.read(db, actor_for(request, db), workspace_id)
 
+    @app.get('/api/workspaces/{workspace_id}/capacity-slot-absence-closures')
+    def capacity_slot_absence_closures(workspace_id: s.ID, request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'admin', 'coordinator')
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            rows = db.scalars(select(m.CapacitySlotAbsenceClosure).where(
+                m.CapacitySlotAbsenceClosure.workspace_id == workspace.id,
+                m.CapacitySlotAbsenceClosure.department_id == actor.department_id,
+                m.CapacitySlotAbsenceClosure.organisation_id == actor.organisation_id,
+            ).order_by(m.CapacitySlotAbsenceClosure.effective_start, m.CapacitySlotAbsenceClosure.id))
+            return {'closures': [record(row) for row in rows]}
+
+    @app.post('/api/capacity-slot-absence-closures')
+    def capacity_slot_absence_closure_create(value: s.CapacitySlotAbsenceClosureInput, request: Request):
+        from .services import capacity_slot_closures
+        admit_before_writer(request, csrf=True)
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, 'coordinator')
+            return capacity_slot_closures.create(db, actor, value.model_dump(mode='json'))
+
+    @app.patch('/api/capacity-slot-absence-closures/{closure_id}')
+    def capacity_slot_absence_closure_update(closure_id: s.ID, value: s.CapacitySlotAbsenceClosureInput,
+                                             request: Request, expected_revision: int | None = Query(None, ge=1)):
+        from .services import capacity_slot_closures
+        admit_before_writer(request, csrf=True)
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, 'coordinator')
+            return capacity_slot_closures.update(db, actor, closure_id, value.model_dump(mode='json'), expected_revision)
+
+    @app.delete('/api/capacity-slot-absence-closures/{closure_id}')
+    def capacity_slot_absence_closure_remove(closure_id: s.ID, request: Request,
+                                             expected_revision: int | None = Query(None, ge=1)):
+        from .services import capacity_slot_closures
+        admit_before_writer(request, csrf=True)
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, 'coordinator')
+            return capacity_slot_closures.remove(db, actor, closure_id, expected_revision)
+
     @app.get('/api/workspaces/{workspace_id}/publication-audience', response_model=s.PublicationAudiencePreview)
     def workspace_publication_audience(workspace_id: s.ID, request: Request):
         from types import SimpleNamespace

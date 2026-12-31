@@ -761,13 +761,16 @@ def occurrence_participants(definition, occurrence, snapshot, bookings):
     usual, skipped = series_participants(definition, occurrence), []
     busy = set()
     if usual:
-        from .overlap import evaluate_overlaps
-        candidate = {'id': 'pending-series-occurrence', **occurrence}
-        commitments = {p.person_id: [(candidate, None, a, b),
-            *(({'id': sid}, None, lo, hi) for sid, lo, hi in bookings.get(p.person_id, []))]
-            for p in usual}
-        busy = {row['person_id'] for row in evaluate_overlaps(snapshot, focus_ids={candidate['id']},
-                include_unavailability=False, commitments=commitments)}
+        # ``bookings`` already contains every active assignment in the snapshot and
+        # the occurrences materialised earlier in this batch.  Rebuilding the full
+        # overlap sweep for each occurrence made expansion quadratic in the number
+        # of sessions.  A candidate only needs to know whether its usual person has
+        # one intersecting booking, so use the indexed per-person intervals directly.
+        busy = {
+            participant.person_id
+            for participant in usual
+            if any(lo < b and a < hi for _, lo, hi in bookings.get(participant.person_id, ()))
+        }
     for participant in usual:
         pid = participant.person_id
         if rotation_blocks(snapshot, pid, a, b):

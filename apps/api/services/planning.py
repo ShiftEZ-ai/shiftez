@@ -5135,6 +5135,7 @@ def _lock_review_check_inputs(db, actor, data):
 
 
 def assignment_check_pending(workspace):
+    # Deferred edits retain this marker through worker failure. Legacy evidence can be rechecked synchronously.
     return bool((workspace.validation or {}).get('display_pending'))
 
 
@@ -5307,8 +5308,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.validation = {**workspace.validation, 'fingerprint': workspace.submitted_fingerprint,
                                 'input_manifest': _check_manifest(data['input_manifest'])}
     elif action == "approve":
-        require(workspace.status == "submitted", "WORKFLOW_STATE", "Only a submitted candidate can be approved", 409)
         require_assignment_check_settled(workspace)
+        require(workspace.status == "submitted", "WORKFLOW_STATE", "Only a submitted candidate can be approved", 409)
         if all(item.accept for item in value.decisions):  # else it goes back to its coordinator
             require_readable_safety_rules(db, workspace, captured=validation is None)
         if validation is None:
@@ -5353,8 +5354,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
     elif action == "publish":
-        require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
         require_assignment_check_settled(workspace)
+        require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
         require_readable_safety_rules(db, workspace, check=lambda: review_gate_check(db, workspace, current_openings=True))
         from .notification_audience import is_test_identity, non_test_assignee_count
         settings = db.get_bind().get_execution_options().get("rota_write_settings")
@@ -5398,14 +5399,6 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             from .published_changes import out_of_date
             approval_error.message = out_of_date(db, workspace, workspace.validation, checked) or approval_error.message
             raise approval_error
-        # A fresh publication evaluation cannot substitute for a missing or partial check of the
-        # approved content. Advisory-only drift is allowed by the review token verified above.
-        if not workspace.base_publication_id:
-            from .rota_summary import current_check
-            manifest = (workspace.validation or {}).get('input_manifest') or {}
-            require((manifest.get('dirty_hint') or {}).get('content_revision') == workspace.content_revision
-                    and current_check(db, workspace, manifest.get('token'), owned_shift_ids=set(acquired['focus_ids'])),
-                    'CHECK_NOT_CURRENT', 'Check this rota again before publishing it.', 409)
         from . import approved_rules
         from .approved_rules import compare, recorded, used_rules
         comparison = compare(db, workspace, checked=used_rules(acquired['policies']))

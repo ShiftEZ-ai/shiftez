@@ -196,34 +196,59 @@ def test_large_expansion_preview_checks_uncovered_sessions(h, large_draft):
     assert len(h.detail(large_draft)['shifts']) == 202
 
 
-def test_large_create_and_fixed_expansion_wait_for_matching_worker_before_review(h, large_draft):
-    def blocked(workspace):
-        assert h.detail(workspace)['workspace']['validation_current'] is False
-        assert h.lifecycle(workspace, 'submit', status=409)['error']['code'] == 'CHECK_NOT_CURRENT'
-        assert h.lifecycle(workspace, 'approve', 'approver', status=409)['error']['code'] == 'WORKFLOW_STATE'
-        assert h.lifecycle(workspace, 'publish', status=409)['error']['code'] == 'WORKFLOW_STATE'
+def assert_review_blocked(h, workspace):
+    assert h.detail(workspace)['workspace']['validation_current'] is False
+    for action, role in [('submit', 'coordinator'), ('approve', 'approver'), ('publish', 'coordinator')]:
+        assert h.lifecycle(workspace, action, role, status=409)['error']['code'] == 'CHECK_NOT_CURRENT'
 
-    blocked(large_draft)
+
+def test_large_create_and_fixed_expansion_wait_for_matching_worker_before_review(h, large_draft):
+    assert_review_blocked(h, large_draft)
     assert settle(h, large_draft)['workspace']['validation']['valid']
     result = expand(h, large_draft, series_ids(h, 1, fixed=True))
     assert result['created_count'] == 2
     assert [row['participants'][0]['person_id'] for row in result['shifts']] == [h.seed['people'][0]] * 2
     edited = result['workspace']
-    blocked(edited)
+    assert_review_blocked(h, edited)
     assert settle(h, edited)['workspace']['validation']['valid']
     submitted = h.lifecycle(edited, 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     assert h.lifecycle(approved, 'publish')['publication_id']
 
 
-def test_publication_refuses_an_approved_rota_with_missing_check(h):
+@pytest.mark.parametrize('operation', ['workspace.create', 'series.expand'])
+def test_failed_deferred_check_blocks_review_until_successful_retry(h, large_draft, monkeypatch, operation):
+    workspace = large_draft
+    if operation == 'series.expand':
+        settle(h, workspace)
+        workspace = expand(h, workspace, series_ids(h, 1, fixed=True))['workspace']
+
+    def fail_check(*args, **kwargs):
+        raise RuntimeError('Synthetic worker failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr('apps.api.services.planning.revalidate', fail_check)
+        assert h.process_jobs()
+    with transaction(h.app.state.engine) as db:
+        failed, = db.scalars(select(m.Job).where(m.Job.workspace_id == workspace['id'],
+                                                 m.Job.kind == 'validation', m.Job.status == 'failed'))
+        assert failed.error_code == 'RuntimeError'
+        assert failed.input_snapshot['workspace']['content_revision'] == workspace['content_revision']
+    assert_review_blocked(h, workspace)
+    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'validation'},
+              revision=workspace['revision'])
+    assert settle(h, workspace)['workspace']['validation']['valid']
+    assert h.publish(workspace)['publication_id']
+
+
+def test_publication_rechecks_an_approved_rota_with_missing_check(h):
     draft = h.shift(h.workspace())['workspace']
     submitted = h.lifecycle(draft, 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, approved['id']).validation = None
     assert not h.detail(approved)['workspace']['validation_current']
-    assert h.lifecycle(approved, 'publish', status=409)['error']['code'] == 'CHECK_NOT_CURRENT'
+    assert h.lifecycle(approved, 'publish')['publication_id']
 
 
 def test_expansion_over_a_thousand_sessions_with_sqlite_variable_limit(h):

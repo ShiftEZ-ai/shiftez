@@ -362,7 +362,13 @@ def test_a_csv_with_fewer_rows_than_the_days_shown_is_named_filtered(browser, cl
     """A search or a filter inside the page, as the app's own files say it; whole, the name says nothing."""
     from .test_client_page_data import partly_there
     context, page = read_page(browser, made(client_modules, tmp_path, partly_there(), filters=[], left=None)[0])
-    save = lambda: (page.get_by_role('button', name='View settings', exact=True).click(), csv_of(page, 'Save what is shown (CSV)'), page.keyboard.press('Escape'))[1]
+
+    def save():
+        page.get_by_role('button', name='View settings', exact=True).click()
+        saved = csv_of(page, 'Save what is shown (CSV)')
+        page.keyboard.press('Escape')
+        return saved
+
     try:
         name, rows = save()
         assert (name, len(rows)) == ('schedule (draft, not published).csv', 5)

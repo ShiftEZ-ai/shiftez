@@ -351,7 +351,8 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         expected(policy, change.expected_revision)
         require(policy.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active rule')
         definition = change.definition.model_dump(mode='json') if change.definition else policy.definition
-        checked = check_policy(db, actor, definition, preview=False, stored_quota=change.definition is None)
+        checked = check_policy(db, actor, definition, preview=False, stored_quota=change.definition is None,
+                               lifecycle_candidate={**record(policy), 'definition': definition})
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking', 422, checked['issues'])
         candidate = {**record(policy), 'definition': definition, 'status': 'active'}
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields},
@@ -368,8 +369,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         require(fact.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active scheduling fact')
         require(fact.migration_proposal_id is None, 'CONVERSION_CHILD', 'Check converted facts through the department conversion', 409)
         candidate = {**record(fact), 'status': 'active'}
-        definition = fact_policy(candidate)['definition']
-        checked = check_policy(db, actor, definition, preview=False, stored_quota=True)
+        projected_fact = fact_policy(candidate)
+        definition = projected_fact['definition']
+        checked = check_policy(db, actor, definition, preview=False, stored_quota=True,
+                               lifecycle_candidate={**projected_fact, 'organisation_id': actor.organisation_id})
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
         definitions[fact.id] = definition
@@ -377,9 +380,13 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
         candidate = value.proposed_rule.model_dump(mode='json')
-        checked = check_policy(db, actor, candidate['definition'], preview=False)
+        proposed_id = str(uuid4())
+        checked = check_policy(db, actor, candidate['definition'], preview=False, lifecycle_candidate={
+            **candidate, 'id': proposed_id, 'revision': 1, 'department_id': actor.department_id,
+            'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+        })
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking', 422, checked['issues'])
-        overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
+        overrides.append({**candidate, 'id': proposed_id, 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
     tokens = safety_selector_currencies(db, actor, definitions)

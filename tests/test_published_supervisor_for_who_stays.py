@@ -63,15 +63,33 @@ def test_an_absence_names_who_is_there_already_and_both_hear_it_once(rota):  # n
     assert absences == [(supervisor, 'actual_absence')]
 
 
+@pytest.mark.parametrize('uncovered', [False, True], ids=['cover_first', 'approver_confirms'])
 @pytest.mark.parametrize('open_place', ['nobody asked', 'left open by name'])
-def test_with_nobody_named_a_required_supervisor_stays_required(rota, open_place):  # noqa: F811
+def test_with_nobody_named_a_required_supervisor_stays_required(rota, open_place, uncovered):  # noqa: F811
     h = rota
+    from .test_older_problems_stop import switch_older_problems
+    switch_older_problems(h, False, absence_can_publish_uncovered=uncovered)
     supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=True)
     changed = absent(h, publication_id, duty, supervisor, None if open_place == 'nobody asked' else {trainee: None})
     assert roles(h, changed['workspace']) == {here: (False, None), trainee: (False, None)}
-    assert pairing(changed['change']['must_fix']) == [(trainee, 'error')]
-    refused = send(h, publication_id, changed, status=422)['error']
-    assert refused['code'] == 'VALIDATION_FAILED' and pairing(refused['details']['findings']) == [(trainee, 'error')]
+    assert pairing(changed['validation']['findings']) == [(trainee, 'error')]
+    if not uncovered:
+        assert pairing(changed['change']['must_fix']) == [(trainee, 'error')]
+        refused = send(h, publication_id, changed, status=422)['error']
+        assert refused['code'] == 'VALIDATION_FAILED' and pairing(refused['details']['findings']) == [(trainee, 'error')]
+    else:
+        assert not changed['change']['must_fix']
+        assert [(p['point_kind'], p['person_id']) for p in changed['absence_open_points']] == [('supervision', trainee)]
+        sent = send(h, publication_id, changed)
+        [item] = sent['review_items']
+        assert item['kind'] == 'absence_open_point' and item['source']['point_kind'] == 'supervision'
+        assert h.lifecycle(sent['workspace'], 'approve', 'approver', status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
+        approved = h.command('approver', 'workspace.approve', {
+            'reason': 'Confirmed supervision gap',
+            'decisions': [{'item_id': item['id'], 'kind': 'absence_open_point', 'accept': True,
+                           'evidence_hash': item['source']['evidence_hash']}],
+        }, sent['workspace']['id'], sent['workspace']['revision'])['workspace']
+        assert 'publication_id' in h.lifecycle(approved, 'publish')
 
 
 def test_the_absence_first_and_the_supervisor_after_it_store_the_same_as_one_step(rota):  # noqa: F811

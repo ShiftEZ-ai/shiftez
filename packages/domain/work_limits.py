@@ -13,7 +13,7 @@ import logging
 from .conditions import (INHERITED_LEVEL, INTERNAL, OUTRANKED, OVERRIDDEN, SESSION_FIELDS, ScopeContextLimit, _line_values,
                          _source_points, absolute_values, active_rules, change_points, evaluate, has_session_lines, is_universal_scope,
                          outranking_source, rule_holds, safety_scope_inputs, scope_tree, selector_sources)
-from .time import aware, local_midnight, zone_info
+from .time import aware, local_midnight, week_start_of, zone_info
 from packages.contracts.schemas import safety_rule
 
 logger = logging.getLogger(__name__)
@@ -170,7 +170,7 @@ class _Limit:
         self.scope, self.tree, self.named = scope, scope_tree(scope), named_people(scope)
         # Every duty in its scope counts: no overtime, participation or fixed schedule is left out.
         counts_all = not (rule.get('include_overtime') is False or rule.get('overtime', 'include') != 'include'
-                          or rule.get('participation') or rule.get('exclude_fixed_schedule'))
+                          or rule.get('participation') or rule.get('exclude_fixed_schedule') or rule.get('adjust_mode'))
         # "Hours off after a run" asks for nothing while the run goes on: no one is sure to meet it.
         self.whole = (counts_all and not _chooses_duties(scope) and rule['kind'] != 'rest_after_duty_run'
                       and share is not None)
@@ -223,7 +223,7 @@ class WorkLimits:
     def __init__(self, data, department_id, first, last=ALWAYS):
         self.policies, self.department_id, self.zone = data['policies'], department_id, data['organisation']['timezone']
         self.a, self.b = (local_midnight(str(day), self.zone) for day in (first, last))
-        cache, week_start = {}, data['organisation'].get('week_start', 0)
+        cache, week_start = {}, week_start_of(data)
         self.week_start = week_start
         from .validation import cross_department_workload_policy
 

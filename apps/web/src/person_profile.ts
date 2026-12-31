@@ -25,6 +25,7 @@ import {personTimelineTab} from './person_timeline.js';
 import {sessionPlace} from './session_place.js';
 import type {Row,Catalogues} from './types.js';
 import {profileCurrent,profileRead,type OwnProfile} from './person_summary.js';
+import {sessionUnitWords} from './person_hours.js';
 
 export type PersonPanel=[string,string,()=>Node];
 export type ProfileParts={
@@ -261,7 +262,7 @@ function periodCards(ctx:Context,p:Row,period:Period,fair:PersonFairness|null,ro
       [top.g.name,`${aimText(top.g,top.r)}${tolerance(top.r)?' '+tolerance(top.r):''}`,span(ctx,top.g.starts_on,top.g.ends_on)].join(' · ')],true);
   const weekends=period.weekends[0]?.value??0;
   const cards=el('div',{class:'ov-stats pr-stats'},card('Duties',String(period.totals.duties),compare('duties',period.totals.duties)),
-    card('Session units',num(period.totals.session_units),compare('session_units',period.totals.session_units)),
+    card('Session units',sessionUnitWords(period.totals.session_units),compare('session_units',period.totals.session_units)),
     card('Hours',`${num(period.totals.hours)} h`,compare('hours',period.totals.hours)),card('Weekends',String(weekends),compare('weekends',weekends)),
     // Overtime they volunteered for in this period (approved offers); shown once there is some.
     period.totals.overtime_offered_hours?card('Overtime offered',`${num(period.totals.overtime_offered_hours)} h`,null):'',fairness||'');
@@ -370,7 +371,7 @@ function personLeave(ctx:Context,p:Row):HTMLElement{
     const leave=(a.availability as Row[]).filter(r=>!r.retracted);
     const weekly=(a.patterns as Row[]).filter(r=>['active','proposed'].includes(String(r.status)));
     t.append(profileSection('Leave and time away',el('small',{class:'muted'},`${formatDate(start)} – ${formatDate(end)}`),leave.length?el('ul',{class:'ph-rows'},...leave.map(r=>profileRow(String(r.label),r.note||'',when(r),
-        r.end<=new Date().toISOString()?badge('Past'):''))):emptyLine('None in these dates.'),
+        r.unresolved||r.status==='unresolved'?badge('Unresolved','warn'):r.end<=new Date().toISOString()?badge('Past'):''))):emptyLine('None in these dates.'),
       a.availability_partial?note('Showing the first 2,000 records.','warning'):''),
       weekly.length?profileSection('Weekly unavailability','',el('ul',{class:'ph-rows'},...weekly.map(r=>profileRow(String(r.label),
         `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}`,dates(r),r.status==='proposed'?statusBadge('proposed','Awaiting decision'):'')))):'');

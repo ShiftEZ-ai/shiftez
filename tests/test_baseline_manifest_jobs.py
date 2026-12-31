@@ -729,6 +729,8 @@ def test_undo_of_a_later_version_manifest_reports_unavailable_not_not_recorded(h
 
 
 def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkeypatch):
+    other_draft = h.workspace("Other baseline")
+    other_token = h.get("coordinator", f"/api/workspaces/{other_draft['id']}/baseline/dependencies?limit=1")["page_token"]
     draft = h.workspace("Pages of one list")
     checked, real = [], baseline_manifest.manifest_is_intact
     monkeypatch.setattr(baseline_manifest, "manifest_is_intact",
@@ -736,6 +738,7 @@ def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkey
     dependencies = f"/api/workspaces/{draft['id']}/baseline/dependencies?limit=1"
     first = h.get("coordinator", dependencies)
     assert first["manifest_state"] == "intact" and first["page_token"]
+    assert other_token and other_token != first["page_token"]
     second = h.get("coordinator", f"{dependencies}&offset=1&page_token={first['page_token']}")
     assert second.get("manifest_state") is None and second["page_token"] == first["page_token"]
     assert len(checked) == 1
@@ -752,3 +755,8 @@ def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkey
     non_ascii = h.get("coordinator", dependencies + "&offset=1&page_token=%C3%A9")
     assert non_ascii["manifest_state"] == "intact" and non_ascii["page_token"] == first["page_token"]
     assert non_ascii["items"] == direct["items"] and len(checked) == 3
+
+    # A continuation token from another baseline is rejected just like an unknown token and triggers a full check.
+    foreign = h.get("coordinator", f"{dependencies}&offset=1&page_token={other_token}")
+    assert foreign["manifest_state"] == "intact" and foreign["page_token"] == first["page_token"]
+    assert foreign["items"] == direct["items"] and len(checked) == 4

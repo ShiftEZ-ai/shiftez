@@ -9,7 +9,7 @@ from calendar import day_name
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from .time import aware, duty_minutes, local_midnight, local_stamp, overlaps, duration_hours
+from .time import aware, duty_minutes, local_midnight, local_stamp, merge_intervals, overlaps, duration_hours
 from .date_sets import DateSetRangeError, matching_date_sets, prepare_date_sets
 
 
@@ -76,7 +76,7 @@ def explicit_override_intervals(calendar, start, end):
             b = _opening_time(day, window['end_time'], definition['timezone'])
             if a < b and overlaps(a, b, start, end):
                 intervals.append((max(a, start), min(b, end)))
-    return intervals if matched else None
+    return merge_intervals(intervals) if matched else None
 
 
 def _opening_time(day, clock, zone):

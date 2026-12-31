@@ -73,7 +73,8 @@ def test_series_occurrences_apply_calendar_overrides_per_owner_and_keep_other_ca
     ids['snapshot']['services'][urgent_service] = {'calendar_id': urgent_id}
     urgent_series = SimpleNamespace(location_id=ids['ids'][3], assignment_type_id=ids['ids'][2],
                                     service_ids=[urgent_service])
-    urgent_definition = clinic_definition.model_copy(update={'service_ids': [urgent_service]})
+    urgent_definition = SeriesDefinition.model_validate({**clinic_definition.model_dump(mode='json'),
+        'service_ids': [urgent_service]})
     urgent_rows = series_occurrences(ids['snapshot'], urgent_series, urgent_definition,
                                      date(2027, 2, 22), date(2027, 2, 23))
     assert [row['occurrence_on'] for row in urgent_rows] == [date(2027, 2, 22)]
@@ -87,10 +88,40 @@ def test_series_occurrences_apply_calendar_overrides_per_owner_and_keep_other_ca
     assert (modified['start'], modified['end']) == (
         aware('2027-03-01T10:00:00+02:00'), aware('2027-03-01T11:00:00+02:00'))
 
-    outside_definition = clinic_definition.model_copy(update={'days': [
+    outside_definition = SeriesDefinition.model_validate({**clinic_definition.model_dump(mode='json'), 'days': [
         {'weekday': 0, 'start_time': '08:00', 'end_time': '09:00'}]})
     assert series_occurrences(ids['snapshot'], ids['series'], outside_definition,
                               date(2027, 3, 1), date(2027, 3, 2)) == []
+
+
+def test_series_occurrences_merge_contiguous_overnight_override_windows_and_keep_gaps_closed():
+    ids = _explicit_override_snapshot()
+    calendar_id = ids['ids'][1]
+    ids['snapshot']['services'][ids['ids'][0]]['calendar_id'] = calendar_id
+    ids['snapshot']['operating_calendars'][calendar_id] = _opening_calendar(calendar_id, week=[], overrides=[
+        {'on': '2027-02-22', 'windows': [{'start_time': '22:00', 'end_time': '24:00'}]},
+        {'on': '2027-02-23', 'windows': [{'start_time': '00:00', 'end_time': '02:00'}]},
+    ])
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2027-02-22',
+        days=[{'weekday': 0, 'start_time': '22:00', 'end_time': '02:00'}], service_ids=[ids['ids'][0]])
+    rows = series_occurrences(ids['snapshot'], ids['series'], definition,
+                              date(2027, 2, 22), date(2027, 2, 24))
+    assert len(rows) == 1 and rows[0]['occurrence_on'] == date(2027, 2, 22)
+
+    ids['snapshot']['operating_calendars'][calendar_id]['definition']['overrides'][0]['windows'][0]['end_time'] = '23:30'
+    assert series_occurrences(ids['snapshot'], ids['series'], definition,
+                              date(2027, 2, 22), date(2027, 2, 24)) == []
+
+    weekly = _opening_calendar(calendar_id, week=[
+        {'weekday': 0, 'windows': [{'start_time': '22:00', 'end_time': '24:00'}]},
+        {'weekday': 1, 'windows': [{'start_time': '00:00', 'end_time': '02:00'}]},
+    ])
+    ids['snapshot']['operating_calendars'][calendar_id] = weekly
+    assert len(series_occurrences(ids['snapshot'], ids['series'], definition,
+                                  date(2027, 2, 22), date(2027, 2, 24))) == 1
+    weekly['definition']['overrides'] = [{'on': '2027-02-23', 'windows': []}]
+    assert series_occurrences(ids['snapshot'], ids['series'], definition,
+                              date(2027, 2, 22), date(2027, 2, 24)) == []
 
 
 def test_series_occurrences_honor_department_calendar_and_local_timezone_boundary():

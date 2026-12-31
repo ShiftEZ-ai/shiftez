@@ -70,12 +70,12 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         view.goto(path.as_uri())
         expect(view.locator('.bar .draft')).to_have_text('QA planner · Draft, not published')  # the draft's own name goes with Status
         expect(view.locator('.g.grid .s').first).to_be_visible()
-        # What is chosen is marked, in the row of quick views and in the View window.
-        view.get_by_role('button', name='Filter', exact=True).click()
-        expect(view.locator('.quicks .q[aria-pressed=true]')).to_have_text('Everything')
-        view.keyboard.press('Escape')
+        # A line says what is chosen, and its page marks it.
         settings(view)
-        expect(view.get_by_label('Names', exact=True).locator('option:checked')).to_have_text('Full name')
+        expect(line(view, 'Sort').locator('.val')).to_have_text('Time')
+        line(view, 'Show').click()
+        expect(view.get_by_role('group', name='Names', exact=True).locator('[aria-pressed=true]')).to_have_text('Full')
+        view.get_by_role('button', name='Back', exact=True).click()
         view.get_by_role('button', name='Collapse all', exact=True).click(); view.keyboard.press('Escape')
         expect(view.locator('.g.grid .s')).to_have_count(0)
         view.locator('.band button').first.click()
@@ -188,23 +188,65 @@ def view_as(page, view, span='Week'):
         chosen(page, Period=span)
 
 
-def settings(page):
-    """The View window with all its groups open."""
+# The page of the one window each choice is on; a list of its own is a page further.
+AT = {'Period': 'Layout', 'Layout': 'Layout', 'Columns': 'Layout', 'Size': 'Layout', 'Long text': 'Layout', 'Two in a day': 'Layout', 'Names': 'Show', 'Start times': 'Show', 'Names in a session': 'Show',
+      'Group by': 'Group', 'Then by': 'Group', 'Order': 'Group', 'Colour by': 'Colour', 'Last column': 'Figures'}
+
+
+def settings(page, *path):
+    """The settings window, opened at a page of it by the lines that lead there."""
     page.get_by_role('button', name='View settings', exact=True).click()
-    page.locator('details.folds').evaluate_all('ns => ns.forEach(n => { n.open = true; })')
+    for name in path:
+        line(page, name).click()
+
+
+def line(page, name):
+    return page.get_by_role('dialog').locator('.mi').filter(has=page.locator('span:first-of-type', has_text=re.compile(f'^{re.escape(name)}$')))
+
+
+def choose_in(page, name, value):
+    """One choice of the page shown: side by side, or on a page of its own."""
+    ways = page.get_by_role('dialog').get_by_role('group', name=name, exact=True)
+    if ways.count():
+        ways.get_by_role('button', name=value, exact=True).click()
+    else:
+        line(page, name).click()
+        line(page, value).click()
 
 
 def chosen(page, **choices):
-    """Choices of the View window, by their row's name."""
+    """Choices of the settings window, by their names."""
     settings(page)
     for name, value in choices.items():
-        page.get_by_role('dialog').get_by_label(name.replace('_', ' '), exact=True).select_option(label=value)
+        name = name.replace('_', ' ')
+        line(page, AT[name]).click()
+        choose_in(page, name, value)
+        page.get_by_role('button', name='Back', exact=True).click()
     page.keyboard.press('Escape')
 
 
-def quick(page, name):
+def sorted_by(page, *names):
+    """The sort, from nothing; none is an order by hand."""
+    page.get_by_role('button', name='Sort', exact=True).click()
+    window = page.get_by_role('dialog')
+    line(page, 'My order').click()
+    for name in names:
+        line(page, 'Add sort').click()
+        line(page, name.removesuffix(' up')).click()
+        if name.endswith(' up'):
+            window.get_by_role('button', name=re.compile('descending$')).last.click()
+    page.keyboard.press('Escape')
+
+
+def narrowed(page, prop, *values):
+    """A property narrowed to these values alone."""
     page.get_by_role('button', name='Filter', exact=True).click()
-    page.get_by_role('dialog').get_by_role('button', name=name).click()
+    line(page, prop).click()
+    window = page.get_by_role('dialog')
+    for box in window.get_by_role('checkbox', checked=True).all():
+        box.uncheck()
+    for value in values:
+        window.get_by_role('checkbox', name=re.compile('^' + re.escape(value))).check()
     page.keyboard.press('Escape')
 
 
@@ -379,10 +421,10 @@ def test_a_csv_with_fewer_rows_than_the_days_shown_is_named_filtered(browser, cl
         name, rows = save()
         assert (name, len(rows)) == ('schedule (draft, not published).csv', 5)
         assert rows[0]['People'] == 'Person 018 Sample (08:00–12:00); Person 019 Sample (08:00–10:00, 14:00–16:00); Person 021 Sample' and [r['End date'] for r in rows[1:3]] == ['2026-10-22', '2026-10-24']
-        quick(page, re.compile('^Nights'))
+        narrowed(page, 'Time of day', 'Night')
         name, rows = save()
         assert name == 'schedule (draft, not published) filtered.csv' and len(rows) < 5
-        quick(page, re.compile('^Everything'))
+        narrowed(page, 'Time of day')
         page.locator('input[type=search]').fill('Person 020')
         expect(page.locator('.chip')).to_have_count(1)
         name, rows = save()
@@ -415,7 +457,7 @@ def test_a_missing_team_lead_never_reads_as_a_full_day(browser, client_modules, 
             view_as(page, 'Coverage', span)
             expect(page.locator('.cover .q.short')).to_have_text([said])
             expect(page.locator('.cover .q.short')).to_have_attribute('data-tip', '1 of 1 places filled · 1 needs a team lead')
-        quick(page, 'Needs a team lead 1')
+        narrowed(page, 'Status', 'Needs a team lead')
         page.get_by_role('button', name='View settings', exact=True).click()
         with page.expect_download() as got:
             page.get_by_role('button', name='Save what is shown (CSV)').click()
@@ -519,11 +561,10 @@ def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):
         for view, text in (('Staff', 'person 04'), ('Grid', 'number 4')):
             view_as(page, view, 'Month')
             page.evaluate('made()')
-            settings(page)
-            colour = page.get_by_label('Colour', exact=True)
-            colour.select_option(label='Duty')
+            chosen(page, Colour_by='Duty')
+            settings(page, 'Colour', 'Colour by')
             page.evaluate('made()')
-            colour.select_option(label='Service')
+            line(page, 'Service').click()
             whole = page.evaluate('made()')
             page.keyboard.press('Escape'); page.evaluate('made()')
             page.locator('.find input').fill(text)
@@ -531,10 +572,8 @@ def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):
             key = page.evaluate('made()')
             assert key * 5 < whole, (view, key, whole)
             found = page.locator('main').inner_html()
-            settings(page)
             for name in ('Duty', 'Service'):
-                colour.select_option(label=name)
-            page.keyboard.press('Escape')
+                chosen(page, Colour_by=name)
             assert page.locator('main').inner_html() == found and 'erson' in found, view
             page.locator('.find input').fill('')
             expect(page.locator('.chip')).to_have_count(0)
@@ -619,16 +658,15 @@ def test_the_sum_is_of_the_days_and_sessions_shown(browser, client_modules, tmp_
         page.locator('.find input').fill('')
         # Two kinds of duty told apart by a name, or by ticking them; and only the figures asked for.
         chosen_kind = page.get_by_label('Name of the first kind', exact=True)
-        settings(page)
+        settings(page, 'Figures')
         chosen_kind.fill('Duty 0')
         chosen_kind.press('Tab')
         page.keyboard.press('Escape')
         expect(said).to_contain_text('Duty 02/2')
         expect(said).to_contain_text('Shifts0/1')
-        settings(page)
-        page.locator('summary', has_text='In the bar').click()
+        settings(page, 'Figures')
         for name in ('Services', 'Duty 0', 'Shifts', 'All sessions'):
-            page.get_by_role('group', name='In the bar').get_by_role('checkbox', name=name).uncheck()
+            page.get_by_role('switch', name=name, exact=True).click()
         page.keyboard.press('Escape')
         expect(said).to_be_hidden()
         settings(page)
@@ -700,7 +738,7 @@ def test_a_morning_and_an_afternoon_stand_in_their_own_halves(browser, client_mo
         assert morning.locator('.k').bounding_box()['height'] == both.locator('.k').first.bounding_box()['height']
         # Who never has two on a day has one row; what goes on past noon is not in a half.
         expect(cell_of(page, 'Person 021', 1).locator('.half')).to_have_count(0)
-        chosen(page, Two_in_a_day='One after another')
+        chosen(page, Two_in_a_day='Stacked')
         expect(page.locator('.half')).to_have_count(0)
         expect(both.locator('.k')).to_have_text(['Early clinic', 'Late clinic'])
         chosen(page, Start_times='Shown')
@@ -752,12 +790,13 @@ def test_groups_and_sorts_stand_one_in_another_and_an_order_by_hand_is_kept(brow
         expect(bands).to_have_text(['Rank 1', 'Rank 0'])  # the department's order, not the alphabet's
         chosen(page, Then_by='Main service')
         assert len(bands.all_inner_texts()) > 2
-        chosen(page, Group_by='No groups', Sort_by='Most hours first')
+        chosen(page, Group_by='None')
+        sorted_by(page, 'Hours')
         assert names_in(page)[0] == 'Person 021 Sample' and len(names_in(page)) == 4
         page.locator('.h.c9 .sorter').click()
         assert names_in(page)[-1] == 'Person 021 Sample'
         # By hand: with the keys, with the handle's own window, and by dragging.
-        chosen(page, Sort_by='My order')
+        sorted_by(page)
         start = names_in(page)
         row_of(page, start[0]).focus()
         page.keyboard.press('Alt+ArrowDown')
@@ -827,6 +866,100 @@ def test_nothing_spills_and_every_pill_is_of_one_size(browser, client_modules, t
             for columns in ('Wide', 'Balanced', 'Fit screen'):
                 chosen(page, Columns=columns)
                 assert page.evaluate(SPILLS) == [], (view, columns)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def teams_page(browser, client_modules, tmp_path):
+    """Two supervisors on one duty with trainees written in any order, somebody with no team, and a trainee who is with another supervisor the next day."""
+    period = days('2026-12-07', 7)
+    under = lambda who, head: {'person_id': who, 'participation': 'trainee', 'supervisor_person_id': head}
+    data = schedule([session(0, period[0], [under('p025', 'p018'), 'p018', under('p026', 'p019'), 'p019', 'p020', under('p027', 'p018')], type_name='Taught clinic', service=0),
+                     session(1, period[1], ['p019', under('p025', 'p019')], kind=1, type_name='Ward day', service=1), session(2, period[2], ['p020'], kind=2, type_name='Lone duty', service=1)], people(28), period)
+    return read_page(browser, made(client_modules, tmp_path, data, filters=[], left=None)[0])
+
+
+def test_a_trainee_stands_beneath_their_own_supervisor_and_says_with_whom(browser, client_modules, tmp_path):
+    context, page = teams_page(browser, client_modules, tmp_path)
+    try:
+        view_as(page, 'Grid')
+        chosen(page, Names_in_a_session='All')
+        block = page.locator('.s').first
+        assert block.locator('.p').evaluate_all("ns => ns.map(n => [n.textContent.slice(7, 10), ['sup', 'tr', 'in'].filter(c => n.classList.contains(c)).join(' ')])") == [
+            ['018', 'sup'], ['025', 'tr in'], ['027', 'tr in'], ['019', 'sup'], ['026', 'tr in'], ['020', '']]
+        # Seen, not only said: a supervisor is bolder, and whoever is with them begins further in.
+        weight, left = "n => Number(getComputedStyle(n).fontWeight)", lambda n: block.locator('.p').nth(n).bounding_box()['x']
+        assert block.locator('.p.sup').first.evaluate(weight) > block.locator('.p.tr').first.evaluate(weight) and left(1) > left(0) == left(3) == left(5)
+        view_as(page, 'Staff')
+        trainee, head = cell_of(page, 'Person 025', 1).locator('.k'), cell_of(page, 'Person 018', 1).locator('.k')
+        expect(trainee.locator('.mate')).to_have_text('Person 018 Sample')
+        expect(head.locator('.mate')).to_have_text('Person 025 Sample+1')
+        expect(head).to_have_attribute('aria-label', re.compile('Supervising Person 025 Sample, Person 027 Sample'))
+        expect(cell_of(page, 'Person 025', 2).locator('.mate')).to_have_text('Person 019 Sample')
+        # Pointed at, everybody on that session is marked.
+        trainee.hover()
+        expect(page.locator('.k.together')).to_have_count(6)
+        # In teams: a supervisor heads their rows, and somebody with two is in both, each with its own duties alone.
+        chosen(page, Group_by='Supervision team')
+        assert page.locator('.g.staff > .r').evaluate_all("ns => ns.map(n => n.querySelector('b').textContent.slice(7, 10) + (n.matches('.lead') ? ' heads' : n.matches('.under') ? ' under' : ''))") == [
+            '018 heads', '025 under', '027 under', '019 heads', '025 under', '026 under', '020']
+        expect(page.locator('.g.staff > .band bdi')).to_have_text(['No team'])
+        assert [last_of_row(page, n) for n in (1, 4)] == ['8', '8']
+        # Off, nobody is said to be with anybody.
+        settings(page, 'Show')
+        page.get_by_role('switch', name='Supervision teams', exact=True).click()
+        page.keyboard.press('Escape')
+        view_as(page, 'Grid')
+        expect(page.locator('.p:is(.sup, .tr, .in)')).to_have_count(0)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def last_of_row(page, n):
+    return page.locator('.g.staff > .load').nth(n).inner_text().strip()
+
+
+def test_any_property_narrows_groups_and_colours_and_the_browser_keeps_no_name(browser, client_modules, tmp_path):
+    context, page = teams_page(browser, client_modules, tmp_path)
+    pills = page.locator('.pills')
+    try:
+        view_as(page, 'Staff')
+        expect(pills).to_be_hidden()
+        # What is asked of a person is asked of them, not of whoever they share a duty with.
+        narrowed(page, 'Supervision team', 'Person 019')
+        assert sorted(x[7:10] for x in names_in(page)) == ['019', '025', '026']
+        expect(pills.locator('.chip')).to_have_text(['Supervision team: Person 019 Sample'])
+        pills.get_by_role('button', name='Supervision team: Person 019 Sample').click()
+        page.get_by_role('dialog').get_by_role('button', name='None of', exact=True).click()
+        page.keyboard.press('Escape')
+        assert '026' not in {x[7:10] for x in names_in(page)}
+        pills.get_by_role('button', name='Reset', exact=True).click()
+        expect(pills).to_be_hidden()
+        # A colour for one value, and a rule that comes before it.
+        chosen(page, Colour_by='Supervision team')
+        settings(page, 'Colour', 'Person 018 Sample')
+        page.get_by_role('button', name='Brown', exact=True).click()
+        page.keyboard.press('Escape')
+        expect(cell_of(page, 'Person 025', 1).locator('.k')).to_have_class(re.compile(r'\bbrown\b'))
+        settings(page, 'Colour', 'Add rule', 'Duty')
+        page.get_by_role('checkbox', name=re.compile('^Taught clinic')).check()
+        page.get_by_role('button', name='Green', exact=True).click()
+        page.keyboard.press('Escape')
+        expect(cell_of(page, 'Person 025', 1).locator('.k')).to_have_class(re.compile(r'\bgreen\b'))
+        # A hidden group is told, and comes back.
+        view_as(page, 'Grid')
+        settings(page, 'Group')
+        page.get_by_role('switch', name='Service 1', exact=True).click()
+        page.keyboard.press('Escape')
+        expect(page.locator('.g.grid .s')).to_have_count(1)
+        expect(pills).to_contain_text('1 group hidden')
+        view_as(page, 'Staff')
+        narrowed(page, 'Supervision team', 'Person 018')
+        page.reload()
+        expect(pills).to_contain_text('Supervision team: Person 018 Sample')
+        assert 'Person' not in page.evaluate('JSON.stringify({...localStorage})')
     finally:
         context.close()
     assert page.faults == []

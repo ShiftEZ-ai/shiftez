@@ -14,7 +14,6 @@ from .test_api_write_and_command_sweep import WRITE_ROUTE_EXPECTATIONS
 UNEXERCISED_WRITE_ROUTES = {
     ('POST', '/api/commands'): 'One case per command kind in test_api_command_sweep_*.py',
     ('POST', '/api/support-access/leave'): 'It takes a support session, which no role signs in to: tests/test_support_access.py',
-    ('POST', '/api/bulk/jobs/{job_id}/cancel'): 'It requires a durable bulk job created by the async command path; tests/test_bulk_jobs.py covers cancellation with a real queued job.',
 }
 # What each route answers where that is not the usual refusal (see Expected).
 NEIGHBOURS = ('organisation', 'sibling')
@@ -49,6 +48,8 @@ EXPECTED = {
     ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme
     # A staged change is its author's.
     ('POST', '/api/bulk/staged/{staged_id}/reopen'): {'limited': ALL},
+    # A bulk job is its requester's, with administrators allowed to cancel within the department.
+    ('POST', '/api/bulk/jobs/{job_id}/cancel'): {'allowed': roles('coordinator', 'admin'), 'role_refusal': (404, 'NOT_FOUND')},
     # The review stamp belongs to the reviewer's department, whose own preview does not know these people.
     ('POST', '/api/account-onboarding/apply'): {'neighbours': dict.fromkeys(NEIGHBOURS, (409, 'STALE_PREVIEW'))},
     # An organisation-wide switch needs an administrator who also holds the installation role there.

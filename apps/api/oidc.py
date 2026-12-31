@@ -366,7 +366,7 @@ def exchange(settings, flow, code):
         require(claims["azp"] == settings.oidc_client_id, "OIDC_AUDIENCE", "Authorised party mismatch", 401)
     if flow.get("reauthenticate_after") is not None:
         authenticated = claims.get("auth_time")
-        require(type(authenticated) is int and flow["reauthenticate_after"] - 30 <= authenticated <= m.now().timestamp() + 30,
+        require(type(authenticated) is int and flow["reauthenticate_after"] - 30 <= authenticated <= time.time() + 30,
                 "OIDC_REAUTHENTICATION", "Fresh institutional authentication is required; restart sign-in", 401)
     username_claim = getattr(settings, "oidc_username_claim", "preferred_username")
     email_claim = getattr(settings, "oidc_email_claim", "email")

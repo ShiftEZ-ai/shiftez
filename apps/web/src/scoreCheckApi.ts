@@ -6,9 +6,11 @@ import {get,request,command,ApiError,sessionChanged,sessionKey,onSessionReset} f
 import {jobErrorWords} from './findings.js';
 import {SCORE_CHECK_LIMITS} from './generated.js';
 import type {ScoreImport,ImportSource,ImportCheck,CheckItem,ImportDecisionInput,ScoreImportTime,ScoreImportSaved,ScoreImportUpdateSource,
-  RotaExtractionAssignment,Benchmark,BenchmarkSide,BenchmarkRule,ScoreReviewLine,ScoreCheckBenchmarkResult,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,AiCallRecord,ScoreProviderChoice,ScoreProviderChoices,ImportMatch,ImportMatches} from './generated.js';
+  RotaExtractionAssignment,Benchmark,BenchmarkSide,BenchmarkRule,BenchmarkSession,BenchmarkFindingDetail,BenchmarkSolverEvidence,BenchmarkProvenance,
+  ScoreReviewLine,ScoreCheckBenchmarkResult,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,AiCallRecord,ScoreProviderChoice,ScoreProviderChoices,ImportMatch,ImportMatches} from './generated.js';
 
-export type {ScoreImport,ImportSource,ImportCheck,CheckItem,ImportDecisionInput,ScoreImportTime,RotaExtractionAssignment,Benchmark,BenchmarkSide,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,ScoreProviderChoice,ImportMatch,ImportMatches};
+export type {ScoreImport,ImportSource,ImportCheck,CheckItem,ImportDecisionInput,ScoreImportTime,RotaExtractionAssignment,Benchmark,BenchmarkSide,BenchmarkRule,
+  BenchmarkSession,BenchmarkFindingDetail,BenchmarkSolverEvidence,BenchmarkProvenance,ScoreReviewLine,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,ScoreProviderChoice,ImportMatch,ImportMatches};
 export type ProviderKind=AiProviderProfileRecord['kind'];
 export type Reasoning=AiProviderProfileRecord['reasoning'];
 
@@ -100,33 +102,11 @@ export const decide=(c:ImportCheck,itemId:string,decision:ImportDecisionInput|nu
 export const saveDraft=(c:ImportCheck)=>command<ScoreImportSaved>('score_import.save',{import_id:c.import_id},c.import_id,c.revision);
 // ---- Compare
 // Evidence is optional on assessments saved before detailed audits were available.
-export type CoverageBasis='assignments_only'|'complete_sessions';
-export interface BenchmarkSolverEvidence{
-  source:'manual'|'auto'|'planner';status?:string|null;weighted_status?:string|null;is_optimal?:boolean|null;
-  stop_reason?:string|null;algorithm_version?:string|null;toolchain_fingerprint?:string|null;job_id?:string|null;
-}
-export interface BenchmarkFindingDetail{
-  rule_id?:string|null;rule_name:string;rule_number?:string|null;mandatory:boolean;severity:string;code:string;message:string;
-  date?:string|null;session_id?:string|null;session_label?:string|null;person_ids?:string[];person_names?:string[];
-}
-export interface BenchmarkSession{
-  session_id:string;date:string;start:string;end:string;label:string;duty_type:string;location?:string|null;services?:string[];
-  cancelled?:boolean;people?:string[];person_ids?:string[];open_places:number;mandatory_count:number;advisory_count:number;finding_indices?:number[];
-}
-export interface BenchmarkProvenance{
-  evaluated_at?:string|null;baseline_publication_id?:string|null;common_inputs_fingerprint?:string|null;
-  workspace_fingerprints?:string[];input_manifest_tokens?:string[];coverage_basis?:CoverageBasis;assessment_basis?:string;
-}
-export interface BenchmarkRuleReport extends BenchmarkRule{lost_points?:(number|null)[]}
-export interface BenchmarkSideReport extends BenchmarkSide{
-  solver_evidence?:BenchmarkSolverEvidence|null;score_review_lines?:ScoreReviewLine[];
-  finding_details?:BenchmarkFindingDetail[];findings_total?:number;findings_truncated?:boolean;
-  schedule_sessions?:BenchmarkSession[];sessions_truncated?:boolean;
-}
-export interface BenchmarkReport extends Omit<Benchmark,'provenance'>{
-  sides:BenchmarkSideReport[];rules:BenchmarkRuleReport[];coverage_basis?:CoverageBasis;provenance?:BenchmarkProvenance|null;
-}
-export interface SavedBenchmarkRecord extends Omit<ScoreCheckBenchmarkResult,'frontend'>{frontend?:BenchmarkReport|null}
+export type CoverageBasis=NonNullable<Benchmark['coverage_basis']>;
+export type BenchmarkRuleReport=BenchmarkRule;
+export type BenchmarkSideReport=BenchmarkSide;
+export type BenchmarkReport=Benchmark;
+export type SavedBenchmarkRecord=ScoreCheckBenchmarkResult;
 export const saveBenchmark=(workspaceIds:string[])=>command<{benchmark:SavedBenchmarkRecord}>('score_check.benchmark',{workspace_ids:workspaceIds});
 export const readBenchmarks=(limit?:number)=>get<{benchmarks:SavedBenchmarkRecord[]}>('/api/benchmarks'+(limit===undefined?'':'?limit='+limit));
 export const readBenchmarkDetail=(resultId:string)=>get<{benchmark:SavedBenchmarkRecord}>(`/api/benchmarks/${encodeURIComponent(resultId)}`);

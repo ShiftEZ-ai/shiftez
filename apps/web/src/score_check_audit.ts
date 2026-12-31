@@ -104,7 +104,7 @@ export function rulesAudit(b:Report){
 }
 function sessionRow(x:api.BenchmarkSession,s:Side){
   const links=(x.finding_indices??[]).flatMap(i=>s.finding_details?.[i]?[finding(s.finding_details[i])]:[]);
-  const must=x.mandatory_count,advice=x.advisory_count,gap=x.open_places,issue=must||advice||gap;
+  const must=x.mandatory_count??0,advice=x.advisory_count??0,gap=x.open_places??0,issue=must||advice||gap;
   const clock=(value:string)=>value.includes('T')?formatTime(value,departmentTimeZone()):value;
   return el('details',{class:['bma-session',issue?'issue':'',must?'mandatory':'',gap?'open':''].join(' ')},
     el('summary',{},el('strong',{},clock(x.start)+'–'+clock(x.end)+' · '+x.label),

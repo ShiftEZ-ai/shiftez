@@ -215,6 +215,7 @@ def retime(data, sid, start):
 def check_rest(data, ids, spec):
     sid, pid, rid = ids['early'], ids['p0'], ids['rest']
     expected = spec['expect']
+    directional_rid = ids.get('directional_rest')
     assert ids['rest_tag'] not in data['tags']
     programme, tag = ids['programme'], ids['programme_tag']
     current_scope = data['_current_safety_scope_inputs']
@@ -231,10 +232,14 @@ def check_rest(data, ids, spec):
     place(broken, sid, [pid])
     retime(broken, sid, expected['boundary']['one_over_start'])
     assert expected_findings(broken, ids, expected['validator'], 'rest')
+    if directional_rid:
+        assert expected_findings(broken, ids, expected['validator'], 'directional_rest')
     at = copy.deepcopy(broken)
     retime(at, sid, expected['boundary']['at_start'])
     assert evaluate(at)['valid'], evaluate(at)
     assert not finding(at, 'MIN_REST', sid, pid, rid)
+    if directional_rid:
+        assert not finding(at, 'MIN_REST', sid, pid, directional_rid)
     assert (datetime.fromisoformat(shift(at, sid)['start']) -
             datetime.fromisoformat(shift(at, ids['night'])['end'])) == timedelta(hours=expected['boundary']['hours'])
     assert datetime.fromisoformat(shift(at, sid)['start']) - datetime.fromisoformat(shift(broken, sid)['start']) == timedelta(minutes=1)
@@ -243,6 +248,8 @@ def check_rest(data, ids, spec):
         on = feasible(data, solve(data, seed))
         assert pid not in {p['person_id'] for p in shift(on, sid)['participants']}
         off_data = disabled(data, rid)
+        if directional_rid:
+            off_data = disabled(off_data, directional_rid)
         off = feasible(off_data, solve(off_data, seed))
         # Re-enable only for the independent validator, after obtaining the off-rule candidate.
         off['policies'] = copy.deepcopy(data['policies'])
@@ -252,15 +259,21 @@ def check_rest(data, ids, spec):
         programme_on = feasible(programme_data, solve(programme_data, seed))
         assert pid not in {p['person_id'] for p in shift(programme_on, sid)['participants']}
         programme_off_data = disabled(programme_data, ids['programme_rest'])
+        if directional_rid:
+            programme_off_data = disabled(programme_off_data, directional_rid)
         programme_off = feasible(programme_off_data, solve(programme_off_data, seed))
         programme_off['policies'] = copy.deepcopy(programme_data['policies'])
         hits = expected_findings(programme_off, ids, expected['counterfactual'], 'programme_rest')
         assert hits, 'programme authority scenario not sensitive'
         programme_bound.update((f['person_id'], f['shift_id']) for f in hits)
         assert shift(on, ids['night'])['participants'] == shift(data, ids['night'])['participants']
-    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness',
-                           'programme_authority', 'tag_member_authority'},
-            'bindings': {'rest': len(rest_bound), 'programme_rest': len(programme_bound)}}
+    assertions = {'counterfactual', 'boundary', 'validator', 'seed_robustness',
+                  'programme_authority', 'tag_member_authority'}
+    if directional_rid:
+        assertions.add('directional')
+    return {'assertions': assertions,
+            'bindings': {'rest': len(rest_bound), 'programme_rest': len(programme_bound),
+                         **({'directional_rest': len(rest_bound)} if directional_rid else {})}}
 
 
 @register_check

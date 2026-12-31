@@ -5,7 +5,7 @@ import io
 import json
 import pytest
 from uuid import uuid4
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 from sqlalchemy import select, true
@@ -904,7 +904,7 @@ def test_upgrade_grant_uses_its_source_in_raw_folded_filtered_and_exported_histo
     with transaction(h.app.state.engine, write=True) as db:
         holder_name = db.get(m.Identity, holder_id).display_name
         fields = dict(department_id=h.seed['department_id'], actor_id=holder_id, action='role.grant',
-                      target_id=str(uuid4()), created_at=datetime(2026, 10, 4, 9, tzinfo=timezone.utc),
+                      target_id=str(uuid4()), created_at=datetime(2026, 10, 4, 9, tzinfo=UTC),
                       reason='Grant the installation role')
         db.add_all([
             m.AuditEvent(**fields, correlation_id=upgrade_reference, detail={'source': 'migration'}),
@@ -969,7 +969,7 @@ def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monke
         identity(h, role, role.split('_'))
     ids = h.seed['identities']
     target = str(uuid4())
-    stamp = datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+    stamp = datetime(2026, 10, 3, 7, tzinfo=UTC)
     actions = ('auth.config.update', 'account.first_sign_in', 'auth.sign_in', 'auth.sign_in',
                'auth.sign_out', 'auth.session_revoke', 'account.invite')
     other_actions = {'auth.config.update', 'account.invite'}
@@ -1027,6 +1027,194 @@ def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monke
     assert ('x-export-truncated' in export(h, query, role).headers) == auth_visible
 
 
+@pytest.mark.parametrize('role,all_account_activity_visible', [
+    ('operator', False), ('auditor', True), ('admin', True),
+    ('admin_operator', True), ('operator_auditor', True),
+])
+def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_csv(
+        h, role, all_account_activity_visible):
+    if role in ('admin_operator', 'operator_auditor'):
+        identity(h, role, role.split('_'))
+    ids = h.seed['identities']
+    target = str(uuid4())
+    stamp = datetime(2026, 10, 3, 8, tzinfo=UTC)
+    actions = (
+        ('account.invite_accepted', ids['staff']),
+        ('account.password_reset', ids['staff']),
+        ('account.password_change', ids['staff']),
+        ('account.reset_link', ids['staff']),
+        ('account.end_other_sessions', ids['staff']),
+        ('account.end_sessions', ids['staff']),
+        ('account.invite_accepted', ids[role]),
+        ('account.password_reset', ids[role]),
+        ('account.password_change', ids[role]),
+        ('account.reset_link', ids[role]),
+        ('account.end_other_sessions', ids[role]),
+        ('account.end_sessions', ids[role]),
+        ('session.revoke', ids['staff']),
+        ('session.revoke', ids[role]),
+        ('account.invite', ids['coordinator']),
+    )
+    made = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for index, (action, actor_id) in enumerate(actions):
+            correlation_id = str(uuid4())
+            event = m.AuditEvent(
+                department_id=h.seed['department_id'], actor_id=actor_id, action=action,
+                target_id=target, reason=f'Synthetic {action}', correlation_id=correlation_id,
+                created_at=stamp + timedelta(seconds=index),
+                detail={'identity_id': actor_id} if action == 'session.revoke' else {})
+            db.add(event)
+            db.flush()
+            made.append((event.id, action, actor_id, correlation_id))
+
+    private_actions = {'account.invite_accepted', 'account.password_reset', 'account.password_change',
+                       'account.reset_link', 'account.end_other_sessions', 'account.end_sessions', 'session.revoke'}
+    visible = made if all_account_activity_visible else [
+        row for row in made if row[2] == ids[role] or row[1] not in private_actions]
+    query = f'target_id={target}'
+    assert [(row['id'], row['action']) for row in h.get(role, '/api/audit?' + query)['events']] == [
+        (ident, action) for ident, action, _, _ in reversed(visible)]
+
+    searched = h.get(role, '/api/audit?' + query + '&q=' + quote_plus('Synthetic account.password_reset'))['events']
+    expected_reset = [row for row in visible if row[1] == 'account.password_reset']
+    assert [(row['id'], row['action']) for row in searched] == [
+        (ident, action) for ident, action, _, _ in reversed(expected_reset)]
+    for ident, action, actor_id, _ in made:
+        response = h.client(role).get('/api/audit/' + ident)
+        assert response.status_code == (200 if all_account_activity_visible or actor_id == ids[role]
+                                        or action not in private_actions else 404), response.text
+    jsonl = [json.loads(line) for line in h.client(role).get('/api/audit.jsonl?' + query).text.splitlines()]
+    assert {row['id'] for row in jsonl} == {ident for ident, *_ in visible}
+
+    first = h.get(role, '/api/audit?limit=2&' + query)
+    assert [row['id'] for row in first['events']] == [ident for ident, _, _, _ in reversed(visible[-2:])]
+    assert first['has_more'] is (len(visible) > 2)
+    assert [row['id'] for row in h.get(role, '/api/audit?offset=2&' + query)['events']] == [
+        ident for ident, _, _, _ in reversed(visible[:-2])]
+
+    exported = csv_rows(export(h, query, role))
+    assert [(row[6], row[2]) for row in exported[1:]] == [
+        (correlation_id, action) for _, action, _, correlation_id in reversed(visible)]
+
+    recent_ids = {row['id'] for row in h.get(role, '/api/home')['recent_changes']}
+    assert {ident for ident, _, _, _ in visible} <= recent_ids
+    assert ({ident for ident, _, _, _ in made} - recent_ids) == (
+        set() if all_account_activity_visible else {ident for ident, _, actor_id, _ in made
+                                                     if actor_id == ids['staff']})
+
+
+def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_events(h):
+    ids = h.seed['identities']
+    h.client('operator')
+    h.client('staff')
+    with transaction(h.app.state.engine) as db:
+        operator_session = db.scalar(select(m.Session.id).where(
+            m.Session.department_id == h.seed['department_id'], m.Session.identity_id == ids['operator']
+        ).order_by(m.Session.created_at.desc()))
+        staff_session = db.scalar(select(m.Session.id).where(
+            m.Session.department_id == h.seed['department_id'], m.Session.identity_id == ids['staff']
+        ).order_by(m.Session.created_at.desc()))
+    assert operator_session and staff_session
+    actor_detail = str(uuid4())
+    detail_actor = str(uuid4())
+    paired = str(uuid4())
+    collision = str(uuid4())
+    staff_target = str(uuid4())
+    mismatched_detail = str(uuid4())
+    stored_owner = str(uuid4())
+    stored_other = str(uuid4())
+    unknown = str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        rows = [
+            m.AuditEvent(id=actor_detail, department_id=h.seed['department_id'], actor_id=ids['staff'],
+                         action='account.password_reset', target_id=unknown, reason='Synthetic reset',
+                         detail={'identity_id': ids['operator']}, correlation_id=actor_detail),
+            m.AuditEvent(id=detail_actor, department_id=h.seed['department_id'], actor_id=ids['operator'],
+                         action='account.password_reset', target_id=unknown, reason='Synthetic reset',
+                         detail={'identity_id': ids['staff']}, correlation_id=detail_actor),
+            m.AuditEvent(id=paired, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=unknown, reason='Synthetic revoke', detail={},
+                         correlation_id=paired),
+            m.AuditEvent(id=collision, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=str(uuid4()), reason='Synthetic revoke', detail={},
+                         correlation_id=paired),
+            m.AuditEvent(id=unknown, department_id=h.seed['department_id'], actor_id=ids['operator'],
+                         action='session.revoke', target_id=unknown, reason='Synthetic revoke', detail={},
+                         correlation_id=unknown),
+            m.AuditEvent(id=staff_target, department_id=h.seed['department_id'], actor_id=ids['operator'],
+                         action='session.revoke', target_id=staff_target, reason='Synthetic revoke', detail={},
+                         correlation_id=staff_target),
+            m.AuditEvent(id=mismatched_detail, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=mismatched_detail, reason='Synthetic revoke',
+                         detail={'identity_id': ids['staff']}, correlation_id=mismatched_detail),
+            m.AuditEvent(id=stored_owner, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=operator_session, reason='Synthetic revoke', detail={},
+                         correlation_id=stored_owner),
+            m.AuditEvent(id=stored_other, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=staff_session, reason='Synthetic revoke', detail={},
+                         correlation_id=stored_other),
+            m.AuditEvent(department_id=h.seed['department_id'], actor_id=ids['operator'],
+                         action='auth.session_revoke', target_id=unknown, reason='Synthetic revoke',
+                         detail={'identity_id': ids['operator']}, correlation_id=paired),
+            m.AuditEvent(department_id=h.seed['department_id'], actor_id=ids['staff'],
+                         action='auth.session_revoke', target_id=staff_target, reason='Synthetic revoke',
+                         detail={'identity_id': ids['staff']}, correlation_id=staff_target),
+            m.AuditEvent(department_id=h.seed['department_id'], actor_id=ids['operator'],
+                         action='auth.session_revoke', target_id=mismatched_detail, reason='Synthetic revoke',
+                         detail={'identity_id': ids['operator']}, correlation_id=mismatched_detail),
+        ]
+        db.add_all(rows)
+    query = '/api/audit?action=session&people=false'
+    assert {row['id'] for row in h.get('operator', query)['events']} == {paired, stored_owner}
+    assert h.client('operator').get('/api/audit/' + actor_detail).status_code == 404
+    assert h.client('operator').get('/api/audit/' + detail_actor).status_code == 200
+    assert h.client('operator').get('/api/audit/' + unknown).status_code == 404
+    assert h.client('operator').get('/api/audit/' + staff_target).status_code == 404
+    assert h.client('operator').get('/api/audit/' + mismatched_detail).status_code == 404
+    assert h.client('operator').get('/api/audit/' + stored_owner).status_code == 200
+    assert h.client('operator').get('/api/audit/' + stored_other).status_code == 404
+
+
+def test_operator_session_revoke_requires_consistent_ownership(h):
+    ids = h.seed['identities']
+    department = h.seed['department_id']
+    for role in ('operator', 'staff'):
+        h.client(role)
+    with transaction(h.app.state.engine, write=True) as db:
+        def session_for(role):
+            return db.scalars(select(m.Session.id).where(
+                m.Session.department_id == department, m.Session.identity_id == ids[role])).first()
+
+        own, other = session_for('operator'), session_for('staff')
+        assert own and other
+
+        def revoke(target, *paired_owners, explicit=None):
+            ident = str(uuid4())
+            fields = dict(department_id=department, actor_id=ids['admin'], target_id=target,
+                          reason='Synthetic revoke', correlation_id=ident)
+            db.add(m.AuditEvent(**fields, id=ident, action='session.revoke',
+                                detail={'identity_id': ids[explicit]} if explicit else {}))
+            for role in paired_owners:
+                db.add(m.AuditEvent(**fields, action='auth.session_revoke', detail={'identity_id': ids[role]}))
+            return ident
+
+        hidden = {
+            revoke(other, 'operator'),
+            revoke(own, 'staff'),
+            revoke(str(uuid4()), 'operator', 'staff'),
+            revoke(str(uuid4()), 'staff', explicit='operator'),
+            revoke(other, explicit='operator'),
+        }
+        visible = {revoke(own, 'operator'), revoke(str(uuid4()), 'operator', 'operator')}
+
+    query = '/api/audit?action=session&people=false'
+    assert {row['id'] for row in h.get('admin', query)['events']} == visible | hidden
+    assert {row['id'] for row in h.get('operator', query)['events']} == visible
+    for ident in hidden:
+        assert h.client('operator').get('/api/audit/' + ident).status_code == 404
+
+
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     w = fast_shift(h, fast_workspace(h, 'CSV check'))['workspace']
     h.command('coordinator', 'workspace.submit', {'reason': '=HYPERLINK("x")'}, w['id'], w['revision'],
@@ -1043,7 +1231,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     assert submit[4] == '\'=HYPERLINK("x")' and submit[3] == api['summary'] == 'submitted a rota' and submit[5] == 'no' and submit[6]
     zone = ZoneInfo(h.get('auditor', '/api/me')['organisation']['timezone'])
     local = datetime.fromisoformat(api['created_at'].replace('Z', '+00:00'))
-    local = (local if local.tzinfo else local.replace(tzinfo=timezone.utc)).astimezone(zone)
+    local = (local if local.tzinfo else local.replace(tzinfo=UTC)).astimezone(zone)
     assert submit[0] == local.strftime('%Y-%m-%d %H:%M:%S') and submit[1] == api['actor_display_name']
     assert all(r[2].startswith('workspace.') for r in rows[1:])
     monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', 1)
@@ -1056,7 +1244,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
 @pytest.mark.parametrize('cap', [2, 3])
 def test_csv_rows_stay_exactly_once_when_a_newer_change_arrives_between_batches(h, monkeypatch, cap):
     from packages.domain.reports import CsvWriter
-    engine, target, stamp = h.app.state.engine, str(uuid4()), datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+    engine, target, stamp = h.app.state.engine, str(uuid4()), datetime(2026, 10, 3, 7, tzinfo=UTC)
 
     def add(minute):
         ident = str(uuid4())
@@ -1426,11 +1614,11 @@ def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h
     with transaction(h.app.state.engine, write=True) as db:
         for ident, role in ((own, 'operator'), (other, 'staff')):
             db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=now,
-                actor_id=h.seed['identities'][role], action='account.first_sign_in', target_id=str(uuid4()),
-                reason='Synthetic first sign-in', detail={}, correlation_id=ident))
+                actor_id=h.seed['identities'][role], action='account.password_reset', target_id=str(uuid4()),
+                reason='Synthetic password reset', detail={}, correlation_id=ident))
 
     with monkeypatch.context() as before_upgrade:
-        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 5)
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 26)
         before_upgrade.setattr(home.audit_log, 'authentication_read_scope', lambda actor: true())
         h.get('operator', '/api/home')
     with transaction(h.app.state.engine) as db:
@@ -1446,7 +1634,7 @@ def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h
 def test_operator_reads_its_own_sign_ins_but_no_one_elses(h, role):
     ids = h.seed['identities']
     target = str(uuid4())
-    stamp = datetime(2026, 10, 4, 7, tzinfo=timezone.utc)
+    stamp = datetime(2026, 10, 4, 7, tzinfo=UTC)
     # (actor, session owner or None, action, owned by the operator)
     rows = [(ids['operator'], ids['operator'], 'auth.sign_in', True),
             (ids['operator'], None, 'account.first_sign_in', True),

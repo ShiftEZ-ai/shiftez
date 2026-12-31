@@ -33,7 +33,7 @@ import {whoHead} from './person_chips.js';
 import {ABSENT_WORD} from './generated.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {sessionPlace} from './session_place.js';
-import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
+import {issueKey,findingNumbers,leadRejectionText,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf,clashText} from './double_booking.js';
 import {scheduleEmpty} from './schedule.js';
 import {SCHED_VIEWS} from './schedule_data.js';
@@ -221,7 +221,9 @@ export type SummaryCell={/** Sessions whose check is out of date: their mark. */
 /** The new Schedule's dressing of the Week grid (wb_grid.ts): it adds to the headings this grid drew, never to what they do. */
 /** A day's numbers in the grid of codes: places filled of needed, and sessions to fix. */
 export type DayNumbers={/** Sessions whose check is out of date: their mark. */waiting?:HTMLElement|null;have:number;need:number;short:boolean;over:boolean;pct:number;fix:number};
-export type TableLook={/** People with no duty in these days have a row too. */everyone:()=>boolean;/** Leave and wishes on a person's days. */leave:()=>boolean;
+/** What runs over several days of a person's row. */
+export interface Band{kind:'rot'|'leave'|'leave-soft';words:string;hue:string;/** Days it covers here. */days:number}
+export type TableLook={/** It is drawn once, from the first day it covers. */band:(b:Band)=>HTMLElement;/** People with no duty in these days have a row too. */everyone:()=>boolean;/** Leave and wishes on a person's days. */leave:()=>boolean;
   day:(head:HTMLElement,day:string,n:DayNumbers|null,/** More days than a week: the number of people away has no room. */narrow:boolean)=>void;chip:(chip:HTMLElement,session:Row,timed:boolean)=>void;
   /** The view's sort on people by id, given each one's load; ties by name. `day`: the one their rank is read on. */people:(load:(id:string)=>{hours:number;duties:number},day:string)=>(a:string,b:string)=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
@@ -241,8 +243,8 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
 export const ROW_FACTS=['time','location','service','hours'] as const;
 /** Whether supervision teams show as team boxes (the view's Supervisor property, for the kind of item drawn). */
 export const showPairs=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='supervisor'&&p.on);
-/** View › Supervision teams: Tree | Box (the property's form; when the view names none, Box in the new look and the contract's first form in today's). */
-export const teamLayout=():TeamLayout=>{if(weekView.look&&!weekView.props?.some(p=>p.key==='supervisor'))return 'box';const f=propertiesOf(weekView.props).find(p=>p.key==='supervisor')?.form;return f==='tree'||f==='box'?f:TEAM_LAYOUT_DEFAULT;};
+/** View › Supervision teams: Tree | Box (the property's form; when the view names none, the contract's first). */
+export const teamLayout=():TeamLayout=>{const f=propertiesOf(weekView.props).find(p=>p.key==='supervisor')?.form;return f==='tree'||f==='box'?f:TEAM_LAYOUT_DEFAULT;};
 /** View › Rule marks: could-improve markers too (D78). Must-fix markers always show: an essential conflict stays visible (AGENTS §2). */
 export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='rule'&&p.on);
 /** A session's open-place findings: their marker sits beside its "1 open" place, every other one at the cell's top right. */
@@ -1225,7 +1227,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(more){expanded.add(more.dataset.cell!);more.closest('.wk-cell')?.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box)').forEach(c=>c.hidden=false);more.remove();return;}
     // A Month day's "+N": that lane's sessions on the day, drawn as they are now.
     const month=t.closest<HTMLElement>('button.pchip.more[data-sessions]');
-    if(month){const list=month.dataset.sessions!.split(' ').map(sessionNow).filter((x):x is Row=>!!x);
+    if(month){const list=month.dataset.sessions!.split(' ').map(id=>sessionNow(id)||visible.find(s=>s.id===id)||data.shifts.find(s=>s.id===id)).filter((x):x is Row=>!!x);
       popover(month,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},month.dataset.group||''),el('small',{},`${month.dataset.day||''} · ${plural(list.length,'session')}`)),
         // The popover's chips repeat the grid's marks and close with it: they are not entered in the key.
         cellEvents(el('div',{class:'mo-more'},...asNow(()=>drawnMarks(()=>chipsOf(list),()=>[]))))),{label:month.dataset.label||'More',placement:'below'});return;}
@@ -2899,7 +2901,13 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
         issue.rule_id?el('a',{href:'#rules?source='+encodeURIComponent(issue.rule_id)},'Open the rule'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),`${issue.title}: met on this session.`));}
   if(!open&&role==='lead'&&!state.replace&&!state.more){
-    body.append(leadPicker(data,shift,hooks,people,state),el('div',{class:'actions'},button('Add another person anyway',()=>info.open({kind:'fill',shift:shift.id,more:true}),'ghost small')));
+    const gap=findingsNow(data.workspace).find(f=>f.code==='LEAD_GAP'&&findingAppliesTo(f,shift.id)
+      && (Array.isArray(f.detail?.lead_rejection_dimensions)&&f.detail.lead_rejection_dimensions.length
+        || (f.detail?.required != null || f.required != null)
+        && Number(f.detail?.available??f.available??0)<Number(f.detail?.required??f.required??1)));
+    const diagnostics=gap?leadRejectionText(gap):'';
+    body.append(...(diagnostics?[el('details',{class:'wk-lead-diagnostics'},el('summary',{},'Why candidates were rejected'),el('p',{},diagnostics))]:[]),
+      leadPicker(data,shift,hooks,people,state),el('div',{class:'actions'},button('Add another person anyway',()=>info.open({kind:'fill',shift:shift.id,more:true}),'ghost small')));
     return aside;
   }
   if(!open&&!state.replace&&!state.more&&!issue){

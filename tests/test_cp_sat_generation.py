@@ -1,4 +1,5 @@
 import copy
+import time
 from fractions import Fraction
 from uuid import uuid4
 
@@ -399,6 +400,33 @@ def test_rest_and_coverage_conflict_has_a_source_linked_sufficient_set(h):
     # Changing the configured rest requirement really makes this known case feasible.
     rest['definition']['rule']['hours'] = 8
     assert generate(data, 5)['status'] == 'candidate_feasible'
+
+
+def test_outer_deadline_preserves_partial_conflict_diagnostics(h):
+    person = h.seed['people'][0]
+    h.policy({'kind': 'min_rest', 'hours': 12})
+    workspace = h.shift(h.workspace(), start='2026-10-04T16:00:00+02:00',
+                        end='2026-10-05T00:00:00+02:00', people=[])
+    workspace = h.shift(workspace['workspace'], start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])
+    data = h.snapshot(workspace['workspace'])
+    data['people'] = {person: data['people'][person]}
+
+    control = None
+
+    def outer_deadline_cancelled():
+        # The worker's cancellation event is observed after the hard deadline
+        # expires, while explanation has already retained its partial receipt.
+        return control is not None and control._stage == 'explaining'
+
+    control = SolverControl(cancelled=outer_deadline_cancelled)
+    result = generate(data, 5, _control=control, _hard_deadline=time.monotonic() - 0.001)
+
+    assert result['status'] == 'requirements_conflict', result
+    assert result['conflict']
+    assert result['conflict']['explanation_status'] == 'UNKNOWN'
+    assert result['conflict']['timing']['stop_reason'] == 'deadline'
+    assert result['diagnostics'] and result['diagnostics'][-1] == result['conflict']
 
 
 def test_unsupported_rule_is_rejected_before_search(h):

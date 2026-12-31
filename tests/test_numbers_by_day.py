@@ -50,7 +50,13 @@ def weekly(kind, duties, touched, number, own, last):
         for n in {n for duty in work for n in of[duty]} | set(own):
             its_own = [duty for duty in work if n in of[duty]]
             if last:
-                counted = work if work and n in of[max(work, key=lambda duty: duty[not quota])] else its_own
+                is_last = bool(work and n in of[max(work, key=lambda duty: duty[not quota])])
+                if quota and hours and not alone and not is_last:
+                    total = sum(max(0, min(duty[1], (day + 1) * 24) - max(duty[0], day * 24))
+                                for duty in work for day in days if number(day) == n)
+                    broken |= {(monday + 6, n)} if total > n else set()
+                    continue
+                counted = work if is_last else its_own
             elif n in own:  # hours: any duty touching the week; duties: any duty starting in the week (#5097)
                 anchors = (duty for duty in duties if set(touched[duty]) & set(days)) if hours else of
                 counted = list(of) if any(number(day) == n for duty in anchors for day in touched[duty]) else []

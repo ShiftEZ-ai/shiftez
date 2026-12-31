@@ -82,24 +82,28 @@ class EvaluationSnapshot(dict):
     def __reduce_ex__(self, protocol):
         return dict, (dict(self),)  # copy, deepcopy and pickle also give a plain dict
 
+    def share_answers(self, target):
+        """Share immutable-fact slot caches with another EvaluationSnapshot holding the same facts."""
+        target.has_current_safety = self.has_current_safety
+        target.avail_people = self.avail_people
+        target.away_rot_people = self.away_rot_people
+        target.session_selectors, target.scope_answers, target.session_kinds = (
+            self.session_selectors, self.scope_answers, self.session_kinds)
+        target.location_ancestors, target.scope_person_answers = (
+            self.location_ancestors, self.scope_person_answers)
+        target.universal_scopes, target.interval_meta, target.person_change_points = (
+            self.universal_scopes, self.interval_meta, self.person_change_points)
+        target.session_match_meta, target.session_sigs = self.session_match_meta, self.session_sigs
+        target.clock_boundaries, target.clock_matches, target.policy_meta = (
+            self.clock_boundaries, self.clock_matches, self.policy_meta)
+        return target
+
     def view(self, **private):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
         view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
-        view.has_current_safety = self.has_current_safety
-        view.avail_people = self.avail_people
-        view.away_rot_people = self.away_rot_people
-        view.session_selectors, view.scope_answers, view.session_kinds = (
-            self.session_selectors, self.scope_answers, self.session_kinds)
-        view.location_ancestors, view.scope_person_answers = (
-            self.location_ancestors, self.scope_person_answers)
-        view.universal_scopes, view.interval_meta, view.person_change_points = (
-            self.universal_scopes, self.interval_meta, self.person_change_points)
-        view.session_match_meta, view.session_sigs = self.session_match_meta, self.session_sigs
-        view.clock_boundaries, view.clock_matches, view.policy_meta = (
-            self.clock_boundaries, self.clock_matches, self.policy_meta)
-        return view
+        return self.share_answers(view)
 
 
 def beside_facts(data, private):
@@ -555,13 +559,28 @@ def with_tags(data, *, explain=False):
         data['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': tagged['people']}
     # Callers can share the person maps with a frozen snapshot, including the live safety overlay.
     people = data.get('people', {})
-    for t in tags.values():
-        for pid in t['members'].get('people', []):
+    for tag_key, t in tags.items():
+        if not isinstance(t, dict):
+            continue
+        # Catalogue snapshots use the mapping key as the canonical tag UUID.
+        # Older or partial records may omit the redundant ``id`` field.
+        tag_id = tag_key or t.get('id')
+        name = t.get('name')
+        members = t.get('members')
+        if not tag_id or not name or not isinstance(members, dict):
+            continue
+        for pid in members.get('people', []):
             person = people.get(pid)
-            if person is not None and t['name'].lower() not in {h.lower() for h in person.get('tags') or []}:
-                if people is data['people']:
-                    people = dict(people)
-                people[pid] = {**person, 'tags': (person.get('tags') or []) + [t['name']]}
+            if person is not None:
+                names = person.get('tags') or []
+                tag_ids = person.get('tag_ids') or []
+                if name.lower() not in {h.lower() for h in names} or tag_id not in tag_ids:
+                    if people is data['people']:
+                        people = dict(people)
+                    people[pid] = {**person,
+                                   'tags': names if name.lower() in {h.lower() for h in names}
+                                   else [*names, name],
+                                   'tag_ids': tag_ids if tag_id in tag_ids else [*tag_ids, tag_id]}
     if 'people' in data:
         data['people'] = people
 
@@ -633,6 +652,21 @@ def with_tags(data, *, explain=False):
     if changed:
         data['policies'] = new_policies
     return data
+
+
+def person_tag_values(data, person_id):
+    """Return a person's canonical tag IDs and display names for condition matching.
+
+    Person catalogue rows retain the historical display-name ``tags`` field, while
+    authored condition trees and ``selection_order`` use tag IDs.  Keeping both
+    representations in the evaluator makes raw snapshots and catalogue previews
+    agree without ever comparing an ID to a name by accident.
+    """
+    people = data.get('_safety_person_tags', data.get('people', {})) or {}
+    person = people.get(person_id, {}) or {}
+    values = {str(tag).lower() for tag in person.get('tags') or ()}
+    values.update(str(tag).lower() for tag in person.get('tag_ids') or ())
+    return values
 
 
 def _tagged_line(data, line, *, explain=False):
@@ -1109,7 +1143,8 @@ def counting_views(data, policies):
         return beside[id(other), bucket['values'][0]]
     for policy in policies:
         data.get('_check_budget', lambda: None)()
-        scope = policy['definition']['scope']
+        base, _ = read_for(policy)
+        scope = base['definition']['scope']
         if 'count_bucket' in policy or not has_each(scope_tree(scope)):
             out.append(policy)
             continue
@@ -1126,9 +1161,15 @@ def counting_views(data, policies):
                 counted['_counted_scope'] = bind(policy['_counted_scope'], _work_tree(tree))
                 [bucket] = counted['_counted_scope']['conditions']['conditions']
                 counted['_others'] = [chosen(other, bucket, where[key] if where else None) for other in policy['_others']]
-            out.append({**{field: value for field, value in policy.items() if field not in ('_read_as', '_hours_by')}, 'count_bucket': key, '_count_scope': scope,
-                        **counted,
-                        'definition': {**policy['definition'], 'scope': bound}})
+            item = {**{field: value for field, value in policy.items() if field not in ('_by_rank', '_read_as', '_hours_by')},
+                    'count_bucket': key, '_count_scope': scope, **counted,
+                    'definition': {**policy['definition'], 'scope': bound}}
+            if '_read_as' in policy:
+                people = policy['_read_as'][1]
+                item = {**item, '_by_rank': policy['_by_rank'], '_read_as': (item, people),
+                        'definition': {**item['definition'], 'scope': and_scope_conditions(
+                            bound, [{'field': 'person_ids', 'op': policy['_by_rank'], 'values': people}])}}
+            out.append(item)
     return out
 
 
@@ -1323,21 +1364,22 @@ def _val():
     return _VAL_MOD
 
 
-NOTHING, LINES, PERSON = range(3)  # what a quota reads at a duty's start besides placement; the rest holds for the whole duty
+NOTHING, LINES, HELD, PERSON = 0, 1, 2, 3  # what a quota reads at a duty's start besides placement; PERSON = LINES | HELD
 
 
 def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, role_bindings=None,
                duty_bounds=None):
     """Values throughout [a, b). A quota names the duty's start (`rotation_at`), at which the person's placement is always read.
-    `at_start`: what else is read there. LINES: which narrower line has the duty, with the strength it has then. PERSON: the
-    person's ranks, groups and skills too. NOTHING: a day of a share, which must hold for the whole duty."""
+    `at_start`: what else is read there. LINES: which narrower line has the duty, with the strength it has then. HELD: the
+    person's ranks, groups and skills at `rotation_at` while replacement guards (`OUTRANKED`/`OVERRIDDEN`/`OWN_LINE`) are
+    checked on `[a, b)`. PERSON (`LINES | HELD`): both. NOTHING: a day of a share, which must hold for the whole duty."""
     v = _val()
     ancestor_ids, capabilities_for, categories_for, person_rows, valid_dates = (
         v.ancestor_ids, v.capabilities_for, v.categories_for, v.person_rows, v.valid_dates)
     zone = data['organisation']['timezone']
     start_a, start_b = (rotation_at, rotation_at + timedelta(microseconds=1)) if rotation_at is not None else (a, b)
-    held_a, held_b = (start_a, start_b) if at_start >= PERSON else (a, b)
-    line_a, line_b = (start_a, start_b) if at_start >= LINES else (a, b)
+    held_a, held_b = (start_a, start_b) if at_start & HELD else (a, b)
+    line_a, line_b = (start_a, start_b) if at_start & LINES else (a, b)
 
     def date_sets(set_ids=None, entry_names=None):
         if shift is None:
@@ -1421,6 +1463,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             outrank_window = shift.get('_outrank_window') if shift is not None else None
             date_a, date_b = outrank_window or (line_a, line_b)
             scope_a, scope_b = outrank_window or (a, b)
+            line_start = bool(at_start & LINES)
             result = set()
             for key, c, level in (*by_person.get(person_id, ()), *others):
                 rule = c.get('definition', {}).get('rule') or {}
@@ -1438,13 +1481,13 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
                             scope_a, scope_b,
                             rotation_at=None if outrank_window else rotation_at,
                             at_start=(NOTHING if outrank_window
-                                      else PERSON if at_start else NOTHING),
+                                      else PERSON if line_start else NOTHING),
                             duty_bounds=None if outrank_window else duty_bounds)
                         and (level is None or all(
                             _inherited_level(data, level, person_id, a, b,
                                              shift=shift, day=day,
                                              rotation_at=(rotation_at
-                                                          if at_start else None))
+                                                          if line_start else None))
                             for day in _counted_from(data, c, level, shift)))):
                     result.add(key)
             return result
@@ -1454,8 +1497,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
         if field == OVERRIDDEN:
             return overridden(values, False)
         if field == 'tags':
-            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
-            return {t.lower() for t in person.get('tags') or []}
+            return person_tag_values(data, person_id)
         if field == 'category_ids':
             return categories_for(data, person_id, held_a, held_b)
         if field == 'capability_ids':
@@ -2184,7 +2226,38 @@ def read_alone(copy):
 
 def read_beside(copies, context):
     """The copies that are left of some rules, as they read without the lines that are gone."""
-    return _lines_count_together([read_alone(copy) for copy in copies], _changes_on_a_date(context))
+    changes = _changes_on_a_date(context)
+    if not any('_by_rank' in copy for copy in copies):
+        return _lines_count_together([read_alone(copy) for copy in copies], changes)
+
+    def unwrap(copy):
+        base, _ = read_for(copy)
+        plain = {key: value for key, value in copy.items() if key not in ('_by_rank', '_read_as')}
+        return read_alone({**plain, 'definition': {**plain['definition'], 'scope': base['definition']['scope']}})
+
+    def only(copy, op, people):
+        scope = and_scope_conditions(copy['definition']['scope'], [{'field': 'person_ids', 'op': op, 'values': people}])
+        return {**copy, '_by_rank': op, '_read_as': (copy, people), 'definition': {**copy['definition'], 'scope': scope}}
+
+    plain, by_rank = [], {}
+    for copy in copies:
+        if '_by_rank' not in copy:
+            plain.append(read_alone(copy))
+        else:
+            key = copy['id'], copy.get('_current_safety_scope')
+            entry = by_rank.setdefault(key, {'none': [], 'any': [], 'people': copy['_read_as'][1]})
+            entry[copy['_by_rank']].append(unwrap(copy))
+    out = _lines_count_together(plain, changes)
+    for entry in by_rank.values():
+        none_linked = _lines_count_together(entry['none'], changes, ranked=False)
+        any_linked = _lines_count_together(entry['any'], changes, ranked=True)
+        if none_linked == any_linked:
+            out.extend(none_linked)
+        else:
+            people = entry['people']
+            out.extend(only(copy, 'none', people) for copy in none_linked)
+            out.extend(only(copy, 'any', people) for copy in any_linked)
+    return out
 
 
 def _span(copies):
@@ -2653,7 +2726,8 @@ def cover_trigger_ids(data, rule, shift, person_ids):
 COMPANION_PREVIEW_DAYS = 31
 
 
-def companion_supervision_preview(data, rule, scope, department_id, people, a, b):
+def companion_supervision_preview(data, rule, scope, department_id, people, a, b, *,
+                                  equivalence_policy=None):
     """Authoring preview of one per-supervisor Companion cover line on its own dates [a, b), before any duty exists:
     (whether a duty type its where can reach has supervision set up, whether one of `people`, active that day, whom the
     trigger selects is a qualified supervisor on one in force that day). With no supervised duty type in reach,
@@ -2692,8 +2766,10 @@ def companion_supervision_preview(data, rule, scope, department_id, people, a, b
                     # Trigger fields are person facts (COMPANION_TRIGGER_FIELDS): one answer per day for every duty.
                     here = [pid for pid in people if person_active_for_interval(view, pid, lo, hi)]
                     triggers = sorted(cover_trigger_ids(view, rule, duty, here))
-                if any(qualified_supervisor(view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
-                                            definition=typ['definition']) for pid in triggers):
+                if any(qualified_supervisor(
+                        view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
+                        definition=typ['definition'],
+                        equivalence_policy=equivalence_policy) for pid in triggers):
                     return bool(reached), True
     return bool(reached), False
 
@@ -3593,7 +3669,7 @@ PERSON_FACTS = {
     'category_ids': _held('memberships', 'category_id'),
     'programme_ids': _held('programme_memberships', 'programme_id'),
     'tags': lambda data, person_id, line, a, b: _asked_for(
-        line, data.get('_safety_person_tags', data['people']).get(person_id, {}).get('tags') or (), lambda tag: str(tag).lower()),
+        line, person_tag_values(data, person_id), lambda tag: str(tag).lower()),
     'person_ids': lambda data, person_id, line, a, b: _asked_for(line, (person_id,)),
     # The dates of a person's own number are none of the person's: all of them count.
     OWN_LINE: lambda data, person_id, line, a, b: frozenset(
@@ -4131,8 +4207,7 @@ def _witness_profile(data, cache, scope, person_id, a, b, department_id):
              frozenset(lines for lines, ids in alike.items() if any(sid not in at for sid in ids))]
     for field in sorted(reading['fields']):
         if field == 'tags':
-            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
-            facts.append(frozenset(tag.lower() for tag in person.get('tags') or []))
+            facts.append(frozenset(person_tag_values(data, person_id)))
         elif field in _WITNESS_ROWS:
             table, columns = _WITNESS_ROWS[field]
             facts.append(frozenset((*(row.get(column) for column in columns), *span(row))

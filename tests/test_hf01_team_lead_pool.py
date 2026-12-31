@@ -2,6 +2,7 @@
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 from pydantic import TypeAdapter
 
 from apps.api.services import rule_catalogue
@@ -9,6 +10,7 @@ from packages.contracts.rule_catalogue import CATALOGUE_BY_ID
 from packages.contracts.schemas import FindingCause, PublicFindingCause
 from packages.domain import leadership
 from packages.domain.finding_causes import FindingCauses
+from tests.governance_support import identity
 
 
 A = datetime(2026, 10, 5, 8, tzinfo=UTC)
@@ -119,6 +121,29 @@ def test_catalogue_pool_requires_dated_service_eligibility_and_tier_union():
         data, {'p1', 'p2', 'p3'}, scope, A, B, line=line) == {'p1', 'p2'}
 
 
+def test_team_lead_tag_uuid_selection_order_matches_display_name_person_facts_and_ranks_tiers():
+    data = _typed_data()
+    data['tags'] = {
+        'tag-primary': {'id': 'tag-primary', 'name': 'Lead Primary', 'members': {'people': ['p1']}},
+        'tag-backup': {'id': 'tag-backup', 'name': 'Lead Backup', 'members': {'people': ['p2']}},
+    }
+    # Snapshots and /api/catalogues preserve this display-name field for older clients.
+    data['people']['p1']['tags'] = ['Lead Primary']
+    data['people']['p2']['tags'] = ['Lead Backup']
+    order = [
+        {'conditions': [{'field': 'tags', 'values': ['tag-primary']}]},
+        {'conditions': [{'field': 'tags', 'values': ['tag-backup']}]},
+    ]
+    line = {'settings': {'team_lead_requirement': {'selection_order': order}}}
+    scope = {'conditions': [{'field': 'assignment_type_ids', 'values': ['type_1']}]}
+    assert leadership.catalogue_staffing_pool(data, {'p1', 'p2', 'p3'}, scope, A, B, line=line) == {'p1', 'p2'}
+
+    shift = _lead_shift('tag-tier', ['clinic_a'])
+    requirement = {'selection_order': tuple(order), 'continuity': 'continuous'}
+    groups = leadership._candidate_groups(data, shift, requirement, {'p1', 'p2'}, A, B)
+    assert groups == [{'p1'}, {'p2'}]
+
+
 def test_catalogue_pool_rejects_people_without_service_eligibility():
     data = _data()
     scope = {'conditions': [{'field': 'service_ids', 'values': ['missing-clinic']}]}
@@ -196,6 +221,48 @@ def test_catalogue_pool_multi_service_op_any_vs_op_all_with_assignment_type():
     data['eligibilities'].append({'person_id': 'p1', 'service_id': 'clinic_b', 'starts_on': '2020-01-01'})
     assert rule_catalogue._pool_shortfall_warnings(
         entry, rule_all, [line_all], {'line-all': {'p1', 'p2', 'p3'}}, data=data, a=A, b=B) == []
+
+
+def test_catalogue_pool_uses_rotation_grants_and_composite_service_eligibility():
+    data = _typed_data()
+    data['eligibilities'] = []
+    data['rotation_type_service_grants'] = [{
+        'id': 'grant-a', 'department_id': 'dept-1', 'rotation_type_id': 'rotation-a',
+        'service_id': 'clinic_a', 'duty_type_ids': ['type_1'], 'duty_mode': 'any',
+    }]
+    data['rotations'] = [{
+        'id': f'rotation-{pid}', 'person_id': pid, 'department_id': 'dept-1',
+        'rotation_type_id': 'rotation-a', 'starts_on': '2020-01-01', 'ends_on': '2030-01-01',
+        'department_available': True,
+    } for pid in ('p1', 'p2')]
+    line = {
+        'id': 'line-rotation-grant',
+        'where': {'conditions': [
+            {'field': 'service_ids', 'values': ['clinic_a']},
+            {'field': 'assignment_type_ids', 'values': ['type_1']},
+        ]},
+        'numbers': {'min': {'value': 2, 'level': 'mandatory'}},
+        'settings': {},
+    }
+    rule = {'id': 'team_leads', 'catalogue_version': 2, 'settings': {}, 'lines': [line]}
+    assert rule_catalogue._pool_shortfall_warnings(
+        CATALOGUE_BY_ID['team_leads'], rule, [line],
+        {'line-rotation-grant': {'p1', 'p2', 'p3'}}, data=data, a=A, b=B) == []
+
+    data['rotation_type_service_grants'] = []
+    data['rotations'] = []
+    data['eligibilities'] = [{
+        'id': 'composite-a-b', 'person_id': 'p1', 'service_id': 'clinic_a',
+        'scope_service_ids': ['clinic_a', 'clinic_b'], 'starts_on': '2020-01-01',
+    }]
+    line['where'] = {'conditions': [
+        {'field': 'service_ids', 'op': 'all', 'values': ['clinic_a', 'clinic_b']},
+        {'field': 'assignment_type_ids', 'values': ['type_1']},
+    ]}
+    composite_warnings = rule_catalogue._pool_shortfall_warnings(
+        CATALOGUE_BY_ID['team_leads'], rule, [line],
+        {'line-rotation-grant': {'p1', 'p2', 'p3'}}, data=data, a=A, b=B)
+    assert len(composite_warnings) == 1 and composite_warnings[0]['eligible_people'] == 1
 
 
 def test_catalogue_pool_mid_window_eligibility_and_line_date_clipping():
@@ -367,6 +434,62 @@ def test_team_leads_check_endpoint_bounds_reach_and_warns_on_ineligible_clinic(h
     assert body['reach'][lid] == 0
     assert any(w['kind'] == 'pool_shortfall' and w['line_id'] == lid and w['eligible_people'] == 0
                for w in body['warnings'])
+
+
+def test_team_leads_check_and_catalogues_preserve_tag_uuid_display_name_contract(h):
+    primary = h.configure('tags', {'name': 'Lead Primary', 'labels': ['people']})['record']
+    backup = h.configure('tags', {'name': 'Lead Backup', 'labels': ['people']})['record']
+    for pid, name in zip(h.seed['people'][:2], ('Lead Primary', 'Lead Backup'), strict=True):
+        person = next(row for row in h.get('admin', '/api/catalogues')['people'] if row['id'] == pid)
+        h.configure('people', {'display_name': person['display_name'], 'tags': [name]}, pid, person['revision'])
+    people = {row['id']: row for row in h.get('admin', '/api/catalogues')['people']}
+    assert people[h.seed['people'][0]]['tags'] == ['Lead Primary']
+    assert people[h.seed['people'][0]]['tag_ids'] == [primary['id']]
+    assert people[h.seed['people'][1]]['tag_ids'] == [backup['id']]
+
+    line_id = str(uuid.uuid4())
+    response = h.client('coordinator').post('/api/rules/catalogue/team_leads/check', json={
+        'catalogue_version': 2,
+        'settings': {'team_lead_requirement': {'selection_order': [
+            {'conditions': [{'field': 'tags', 'values': [primary['id']]}]},
+            {'conditions': [{'field': 'tags', 'values': [backup['id']]}]},
+        ]}},
+        'lines': [{'id': line_id, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}],
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['reach'][line_id] == 2
+    assert not [warning for warning in body['warnings'] if warning['kind'] == 'pool_shortfall']
+
+    draft = h.shift(h.workspace('HF-01 tag tier draft'), people=h.seed['people'][:2])['workspace']
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'team_leads', 'catalogue_version': 2,
+        'settings': {'team_lead_requirement': {'selection_order': [
+            {'conditions': [{'field': 'tags', 'values': [primary['id']]}]},
+            {'conditions': [{'field': 'tags', 'values': [backup['id']]}]},
+        ]}},
+        'lines': [{'id': str(uuid.uuid4()), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}}],
+        'reason': 'Synthetic HF-01 tag UUID tier regression',
+    })['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic regression review'},
+              proposal['id'], proposal['revision'])
+    checked = h.lifecycle(draft, 'validate')['workspace']['validation']
+    assert not [finding for finding in checked['findings'] if finding['code'] == 'POOL_SHORTFALL']
+
+
+@pytest.mark.parametrize('role', ['approver', 'programme_lead', 'auditor', 'credentialer'])
+def test_non_admin_catalogue_readers_receive_canonical_person_tag_ids(h, role):
+    reader = role
+    if role == 'programme_lead':
+        reader = 'programme_lead_reader'
+        identity(h, reader, ['programme_lead'])
+    tag = h.configure('tags', {'name': f'Test {role}', 'labels': ['people']})['record']
+    person = h.get('admin', '/api/catalogues')['people'][0]
+    h.configure('people', {'display_name': person['display_name'], 'tags': [tag['name']]},
+                person['id'], person['revision'])
+
+    people = {row['id']: row for row in h.get(reader, '/api/catalogues')['people']}
+    assert people[person['id']]['tag_ids'] == [tag['id']]
 
 
 def test_staffing_pool_breakdown_handles_empty_tier_people_and_privacy_safe_counts():

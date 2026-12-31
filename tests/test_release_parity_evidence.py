@@ -1,7 +1,7 @@
 """Release identity and approval evidence stay redacted and backward compatible."""
 
 from apps.api.services.approved_rules import _rule_receipt, recorded
-from apps.api.version import release_evidence
+from apps.api.version import __version__, release_evidence
 from packages.contracts.schemas import RotaCauseSummary, RotaSummary, WorkerSummary
 
 
@@ -13,7 +13,7 @@ def test_release_evidence_is_a_redacted_immutable_release_identity(monkeypatch):
     value = release_evidence()
 
     assert value == {
-        "release": "0.1.9+0123456",
+        "release": f"{__version__}+0123456",
         "commit": "0123456",
         "image_digest": "sha256:" + "a" * 12,
     }

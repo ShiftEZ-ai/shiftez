@@ -408,7 +408,7 @@ function filterMenu():void{const ds=new Set(shownDays()),xs=D.sessions.filter(s=
 const unfolded=new Set(['Arrange']);
 function viewMenu():void{
   const part=(name_:Setting['part'],...more:Kid[])=>{const list=SETTINGS.filter(s=>s.part===name_&&s.options.length>1&&s.when()).map(s=>pick(s,viewMenu));if(!list.length&&!more.some(Boolean))return null;
-    const box=el('details',{class:'sec part',open:unfolded.has(name_)},el('summary',{},name_,icon('fold')),el('div',{class:'sets'},list,more)) as HTMLDetailsElement;box.addEventListener('toggle',e=>{if(e.target===box){if(box.open)unfolded.add(name_);else unfolded.delete(name_);}});return box;};
+    const box=el('details',{class:'sec folds',open:unfolded.has(name_)},el('summary',{},name_,icon('fold')),el('div',{class:'sets'},list,more)) as HTMLDetailsElement;box.addEventListener('toggle',e=>{if(e.target===box){if(box.open)unfolded.add(name_);else unfolded.delete(name_);}});return box;};
   open('menu',el('header',{},el('h2',{},'View settings'),closeButton()),part('Arrange'),
     part('Look',PARTS.length?several('Show',PARTS.map(([v,t])=>({v,t})),()=>PARTS.map(p=>p[0]).filter(shows),k=>set({hide:shows(k)?[...U.hide,k]:U.hide.filter(x=>x!==k)}),'Nothing more'):null),
     part('Figures',several('In the bar',FIGURES.filter(f=>f.ok).map(f=>({v:f.key,t:f.label()})),()=>U.sum,k=>set({sum:U.sum.includes(k)?U.sum.filter(x=>x!==k):[...U.sum,k]}),'Nothing',true),

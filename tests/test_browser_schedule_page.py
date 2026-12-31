@@ -191,7 +191,7 @@ def view_as(page, view, span='Week'):
 def settings(page):
     """The View window with all its groups open."""
     page.get_by_role('button', name='View settings', exact=True).click()
-    page.locator('details.part').evaluate_all('ns => ns.forEach(n => { n.open = true; })')
+    page.locator('details.folds').evaluate_all('ns => ns.forEach(n => { n.open = true; })')
 
 
 def chosen(page, **choices):
@@ -710,18 +710,21 @@ def test_a_morning_and_an_afternoon_stand_in_their_own_halves(browser, client_mo
     assert page.faults == []
 
 
+def days_under(band):
+    return band.evaluate("n => {const r = n.getBoundingClientRect(); return [...document.querySelectorAll('.h[data-day]')].filter(h => {const b = h.getBoundingClientRect(), x = (b.left + b.right) / 2; return x > r.left && x < r.right;}).map(h => Number(h.dataset.day) + 1);}")
+
+
 def test_leave_and_rotations_are_bands_over_their_days(browser, client_modules, tmp_path):
     context, page = halved_page(browser, client_modules, tmp_path)
     try:
         view_as(page, 'Staff', 'Month')
         chosen(page, Columns='Fit screen')
-        spans = lambda n: n.evaluate("n => {const r = n.getBoundingClientRect(); return [...document.querySelectorAll('.h[data-day]')].filter(h => {const b = h.getBoundingClientRect(), x = (b.left + b.right) / 2; return x > r.left && x < r.right;}).map(h => Number(h.dataset.day) + 1);}")
         bands = page.locator('.rot')
         expect(bands).to_have_text(['Cardiology rotation', 'Research block'])
-        assert spans(bands.nth(0)) == list(range(5, 15)) and spans(bands.nth(1)) == list(range(15, 32))
+        assert days_under(bands.nth(0)) == list(range(5, 15)) and days_under(bands.nth(1)) == list(range(15, 32))
         # Away on 2 to 6 December: on duty in the night of the 3rd and 6th, whose pills are marked and not covered.
         leave = page.locator('.off')
-        taken = sorted(d for n in leave.all() for d in spans(n))
+        taken = sorted(d for n in leave.all() for d in days_under(n))
         marked = page.locator('.k.clash')
         clash = sorted({int(n.get_attribute('data-of')) + 1 for n in marked.all()})
         assert not set(taken) & set(clash) and set(taken) | set(clash) == {*range(2, 7), *range(25, 28)} and clash
@@ -737,38 +740,41 @@ def test_leave_and_rotations_are_bands_over_their_days(browser, client_modules, 
     assert page.faults == []
 
 
+def names_in(page):
+    return page.locator('.g.staff > .r b').all_inner_texts()
+
+
 def test_groups_and_sorts_stand_one_in_another_and_an_order_by_hand_is_kept(browser, client_modules, tmp_path):
     context, page = halved_page(browser, client_modules, tmp_path)
     try:
         view_as(page, 'Staff', 'Month')
         bands = page.locator('.g.staff > .band bdi')
-        names = lambda: page.locator('.g.staff > .r b').all_inner_texts()
         expect(bands).to_have_text(['Rank 1', 'Rank 0'])  # the department's order, not the alphabet's
         chosen(page, Then_by='Main service')
         assert len(bands.all_inner_texts()) > 2
         chosen(page, Group_by='No groups', Sort_by='Most hours first')
-        assert names()[0] == 'Person 021 Sample' and len(names()) == 4
+        assert names_in(page)[0] == 'Person 021 Sample' and len(names_in(page)) == 4
         page.locator('.h.c9 .sorter').click()
-        assert names()[-1] == 'Person 021 Sample'
+        assert names_in(page)[-1] == 'Person 021 Sample'
         # By hand: with the keys, with the handle's own window, and by dragging.
         chosen(page, Sort_by='My order')
-        start = names()
+        start = names_in(page)
         row_of(page, start[0]).focus()
         page.keyboard.press('Alt+ArrowDown')
         moved = [start[1], start[0], *start[2:]]
-        assert names() == moved
+        assert names_in(page) == moved
         row_of(page, moved[3]).locator('.grip').click()
         page.get_by_role('button', name='Move to the top', exact=True).click()
         page.keyboard.press('Escape')
         top = [moved[3], *moved[:3]]
-        assert names() == top
+        assert names_in(page) == top
         grip, target = row_of(page, top[2]).locator('.grip').bounding_box(), row_of(page, top[0]).bounding_box()
         page.mouse.move(grip['x'] + 6, grip['y'] + 8)
         page.mouse.down()
         page.mouse.move(target['x'] + 30, target['y'] + 4, steps=5)
         page.mouse.up()
         hand = [top[2], top[0], top[1], top[3]]
-        assert names() == hand
+        assert names_in(page) == hand
         # A view of one's own has the order with it, stands among the tabs, and names no one in the browser's store.
         page.get_by_role('button', name='All views', exact=True).click()
         expect(page.get_by_role('button', name='Favourite: Grid', exact=True)).to_have_attribute('aria-pressed', 'true')
@@ -781,24 +787,27 @@ def test_groups_and_sorts_stand_one_in_another_and_an_order_by_hand_is_kept(brow
         tabs.get_by_role('button', name='Grid', exact=True).click()
         page.reload()
         tabs.get_by_role('button', name='Ward order', exact=True).click()
-        assert names() == hand
+        assert names_in(page) == hand
         assert 'Person' not in page.evaluate('JSON.stringify({...localStorage})')
     finally:
         context.close()
     assert page.faults == []
 
 
+def last_of(page, who):
+    return ' '.join(row_of(page, who).locator('xpath=following-sibling::*[contains(@class,"load")][1]').inner_text().split())
+
+
 def test_the_last_column_counts_what_is_asked(browser, client_modules, tmp_path):
     context, page = halved_page(browser, client_modules, tmp_path)
     try:
         view_as(page, 'Staff', 'Month')
-        said = lambda who: ' '.join(row_of(page, who).locator('xpath=following-sibling::*[contains(@class,"load")][1]').inner_text().split())
-        assert said('Person 018') == str(31 * 4 + 20 * 4)
+        assert last_of(page, 'Person 018') == str(31 * 4 + 20 * 4)
         chosen(page, Last_column='Clinics and shifts')
         expect(page.locator('.h.c9')).to_have_text('ClinicsShifts')
-        assert (said('Person 018'), said('Person 019')) == ('51 0', '31 11')
+        assert (last_of(page, 'Person 018'), last_of(page, 'Person 019')) == ('51 0', '31 11')
         chosen(page, Last_column='Nights and days')
-        assert said('Person 019') == '11 31'
+        assert last_of(page, 'Person 019') == '11 31'
         chosen(page, Last_column='None')
         expect(page.locator('.h.c9')).to_have_count(0)
     finally:

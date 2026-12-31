@@ -6346,12 +6346,12 @@ button.tl-bar:hover{filter:brightness(.97)}
 .tl-offer{border:1px dotted var(--amber);background:var(--amber-bg);color:var(--amber-ink);box-shadow:none}
 .tl-pending{z-index:2;border:1.5px dashed var(--amber);background:color-mix(in srgb,var(--amber-bg) 60%,transparent);color:var(--amber-ink);box-shadow:none}
 .tl-plan{justify-content:center;border:1px dashed var(--line-2);background:none;color:var(--muted);box-shadow:none}
-.tl-rail{height:14px;padding:0;background:none;box-shadow:none;font-size:var(--text-2xs)}
-.tl-rail::before{content:"";position:absolute;left:0;right:0;top:calc(50% - 1.5px);height:3px;border-radius:var(--radius-2xs);background:var(--duty)}
-.tl-rail .tl-lbl{position:relative;margin-left:var(--space-1-5);padding:0 calc(var(--space-1-5) - var(--space-px));border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);background:var(--surface)}
+.tl-bar.tl-rail{height:14px;padding:0;background:none;box-shadow:none;font-size:var(--text-2xs)}
+.tl-bar.tl-rail::before{content:"";position:absolute;left:0;right:0;top:calc(50% - 1.5px);height:3px;border-radius:var(--radius-2xs);background:var(--duty)}
+.tl-bar.tl-rail .tl-lbl{position:relative;margin-left:var(--space-1-5);padding:0 calc(var(--space-1-5) - var(--space-px));border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);background:var(--surface)}
 .tl-bar.tl-milestone{width:auto;min-width:0;height:14px;padding:0 0 0 var(--space-2-5);overflow:visible;background:none;box-shadow:none;font-size:var(--text-2xs);color:var(--duty-ink)}
 .tl-bar.tl-milestone::before{content:"";position:absolute;left:-4px;top:calc(50% - 4.5px);width:9px;height:9px;border-radius:calc(var(--radius-xs) * 3 / 8);transform:rotate(45deg);background:var(--duty);box-shadow:0 0 0 2px var(--surface)}
-button.tl-rail,button.tl-bar.tl-milestone{height:24px;min-width:24px}
+button.tl-bar.tl-rail,button.tl-bar.tl-milestone{height:24px;min-width:24px}
 .tl-side{position:absolute;z-index:2;top:calc(var(--t)*1px);left:calc(var(--l)*1% + var(--px)*1px);height:24px;display:flex;align-items:center;font-size:var(--text-2xs);color:var(--muted);white-space:nowrap;pointer-events:none}
 .tl-zone{position:absolute;z-index:3;top:calc(var(--t)*1px);bottom:3px;left:calc(var(--l)*1%);width:calc(var(--w)*1%);border:1.5px dashed var(--err);border-radius:var(--r-sm);
   background:color-mix(in srgb,var(--err) 7%,transparent);pointer-events:none}
@@ -6372,7 +6372,6 @@ button.tl-rail,button.tl-bar.tl-milestone{height:24px;min-width:24px}
 .tl-swatch{position:static;display:inline-block;flex:none;width:30px;min-width:0;height:12px;padding:0;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);background:var(--duty-bg,var(--sub));box-shadow:inset 0 0 0 1px var(--duty,var(--control-line))}
 .tl-card-head .tl-swatch{width:12px}
 .tl-swatch.tl-rail{height:3px;background:var(--duty)}
-.tl-swatch.tl-rail::before{display:none}
 .tl-swatch.tl-milestone{width:10px;height:10px;margin:0 var(--space-2-5);transform:rotate(45deg);background:var(--duty)}
 .tl-swatch.tl-heat{height:8px;box-shadow:none;background:linear-gradient(90deg,var(--heat0) 0 25%,var(--heat1) 25% 50%,var(--heat2) 50% 75%,var(--heat3) 75%)}
 .tl-swatch.tl-conflict{border:1.5px dashed var(--err);background:color-mix(in srgb,var(--err) 7%,transparent)}

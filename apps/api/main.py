@@ -26,7 +26,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import defer, load_only, undefer
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
@@ -64,7 +64,13 @@ from .services.leave_disclosure import disclose_leave, leave_setting, with_leave
 from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
-from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
+from packages.web_assets import (
+    WEB,
+    WEB_V2,
+    asset_url,
+    available_bundle_version,
+    is_bundle_id,
+)
 from .schema import accepts_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
@@ -73,6 +79,7 @@ from .services.access import SWAP_AUTOMATION_ISSUER
 from .services.schedule import in_force_snapshot, publication_zone
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
+from .services.feature_flags import is_feature_enabled
 from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
@@ -207,6 +214,19 @@ def legacy_web_client(request, route):
     if not sent:
         return "missing"
     return None if len(sent) == 1 and is_bundle_id(sent[0]) else "malformed"
+
+
+
+class UiPreferenceInput(BaseModel):
+    ui: Literal["v1", "v2", "auto"]
+
+
+V2_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'none'; "
+    "object-src 'none'; form-action 'self'"
+)
 
 
 def create_app(settings: Settings | None = None, engine=None):
@@ -428,9 +448,17 @@ def create_app(settings: Settings | None = None, engine=None):
         # Server time (application and database) only on replies to a signed-in session, so a slow call can be split from
         # its network path. Never on identity routes or any unauthenticated reply: separate timings there would sharpen
         # account probing (OWASP information exposure).
-        if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
-                and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
+        if (
+            getattr(request.state, "session_authenticated", False)
+            and request.url.path.startswith("/api/")
+            and not request.url.path.startswith(
+                ("/api/account-links/", "/api/account/password")
+            )
+        ):
+            response.headers["Server-Timing"] = (
+                f"app;dur={(time.monotonic() - started) * 1000:.1f}, "
+                f"db;dur={db_work.ms:.1f}"
+            )
             response.headers["X-Server-Time"] = m.now().isoformat()
         # This is deliberately the redacted release name only. It lets operators bind a response to the
         # immutable application release without exposing deployment URLs, credentials, or customer data.
@@ -440,7 +468,21 @@ def create_app(settings: Settings | None = None, engine=None):
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
                                  "X-Permitted-Cross-Domain-Policies": "none",
                                  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-                                 "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"})
+                                 "Content-Security-Policy": (
+                                     V2_CSP
+                                     if (
+                                         request.url.path == "/v2"
+                                         or request.url.path.startswith("/v2/")
+                                         or getattr(request.state, "v2_shell", False)
+                                     )
+                                     else (
+                                         "default-src 'self'; script-src 'self'; "
+                                         "style-src 'self'; img-src 'self' data:; "
+                                         "connect-src 'self'; frame-ancestors 'none'; "
+                                         "base-uri 'none'; object-src 'none'; "
+                                         "form-action 'self'"
+                                     )
+                                 )})
         if secure:
             response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         status = response.status_code
@@ -6504,6 +6546,31 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"settings": effective, "limits": bulk_settings.guardrails(effective),
                     "department_revision": db.get(m.Department, actor.department_id).revision}
 
+    @app.get("/api/bulk/jobs")
+    def bulk_jobs_list(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
+        from .services import bulk_jobs
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, *bulk_jobs.BULK_JOB_ROLES)
+            return bulk_jobs.list_jobs(db, actor, offset=offset, limit=limit)
+
+    @app.get("/api/bulk/jobs/{job_id}")
+    def bulk_job_detail(job_id: s.ID, request: Request):
+        from .services import bulk_jobs
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, *bulk_jobs.BULK_JOB_ROLES)
+            return bulk_jobs.get_job(db, actor, job_id)
+
+    @app.post("/api/bulk/jobs/{job_id}/cancel")
+    def bulk_job_cancel(job_id: s.ID, request: Request):
+        from .services import bulk_jobs
+        def operation(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, *bulk_jobs.BULK_JOB_ROLES)
+            return bulk_jobs.cancel(db, actor, job_id)
+        return retry_write(engine, operation)
+
     @app.get("/api/bulk/staged")
     def bulk_staged_list(request: Request, offset: int = Query(0, ge=0, le=s.BULK_RESOLVE_MAX),
                          limit: int | None = Query(None, ge=1, le=5_000)):
@@ -6557,25 +6624,44 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services.bulk_selection import collection_readers
         with transaction(engine) as db:
             actor_for(request, db)
-        types = [s.AssignmentTypeInput, s.PolicyInput, s.SeriesInput, s.ShiftInput, s.Command, s.MembershipInput, s.GrantInput, s.ReviewRouteInput, s.ReviewDelegationInput,
-                 s.ReviewDecisionInput, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PlannerViewInput,
+        types = [
+                 s.AssignmentTypeInput, s.PolicyInput, s.SeriesInput, s.ShiftInput,
+                 s.Command, s.MembershipInput, s.GrantInput, s.ReviewRouteInput,
+                 s.ReviewDelegationInput,
+                 s.ReviewDecisionInput, s.SwapOfferInput, s.SwapCounterofferInput,
+                 s.SwapPrepareInput, s.PlannerViewInput,
                  s.FeedbackCreate, s.FeedbackUpdate, s.FeedbackUndo, s.FeedbackExport,
-                 s.DateSetInput, s.DateSetDeleteInput, s.DateSetEntryWriteInput, s.DateSetEntryDeleteInput,
-                 s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput, s.ResolvedDateSetEntry,
-                 s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
+                 s.DateSetInput, s.DateSetDeleteInput, s.DateSetEntryWriteInput,
+                 s.DateSetEntryDeleteInput,
+                 s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput,
+                 s.ResolvedDateSetEntry,
+                 s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput,
+                 s.RotationCopyInput, s.RotationRemoveInput,
                  s.RotationChangeInput, s.TraineeNoteInput, s.TraineeNoteEdit,
-                 s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect, s.GithubTest,
+                 s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect,
+                 s.GithubTest,
                  s.BulkApply, s.BulkApplyResult, s.BulkPreview, s.BulkSelection, s.BulkResolved,
                  s.BulkRowsInput, s.BulkRows, s.BulkStageInput, s.BulkStagedRow, s.BulkStagedList,
                  s.BulkSettings, s.BulkSettingsInput, s.AvailabilityUpdate, s.AvailabilityUndoUpdate,
-                  s.AvailabilityUndoCreate, s.DraftMove, s.ShiftAction, s.PolicyVersionApproval, s.ExceptionApproval,
-                 s.RelationshipUpdateDates, s.ConditionResolveInput, s.ConditionResolution,
-                 s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.ConditionDateParseInput, s.ConditionDateParseResult]
-        return {"schema_version": 1, "schemas": {c.__name__: c.model_json_schema() for c in types},
-                "condition_fields": s.CONDITION_FIELDS,
-                "table_condition_definitions": s.table_condition_registry(),
-                "condition_field_definitions": s.CONDITION_FIELD_DEFINITIONS, "generator": MANIFEST,
-                "bulk_item_kinds": s.BULK_ITEM_KINDS, "bulk_collections": s.bulk_collection_registry(command_roles, collection_readers)}
+                 s.AvailabilityUndoCreate, s.DraftMove, s.ShiftAction,
+                 s.PolicyVersionApproval, s.ExceptionApproval,
+                 s.RelationshipUpdateDates, s.ConditionResolveInput,
+                 s.ConditionResolution,
+                 s.ConditionResolveBatchInput, s.ConditionResolveBatchResult,
+                 s.ConditionDateParseInput, s.ConditionDateParseResult,
+                 ]
+        return {
+            "schema_version": 1,
+            "schemas": {c.__name__: c.model_json_schema() for c in types},
+            "condition_fields": s.CONDITION_FIELDS,
+            "table_condition_definitions": s.table_condition_registry(),
+            "condition_field_definitions": s.CONDITION_FIELD_DEFINITIONS,
+            "generator": MANIFEST,
+            "bulk_item_kinds": s.BULK_ITEM_KINDS,
+            "bulk_collections": s.bulk_collection_registry(
+                command_roles, collection_readers
+            ),
+        }
 
     @app.get("/api/openapi.json")
     def openapi(request: Request):
@@ -6584,27 +6670,147 @@ def create_app(settings: Settings | None = None, engine=None):
         return app.openapi()
 
     web = WEB
+    web_v2 = WEB_V2
     if (web / "assets").is_dir():
-        app.mount("/assets", IndependentStaticFiles(directory=web / "assets",
-            cache_seconds=settings.static_cache_seconds, precompressed=settings.static_precompressed), name="assets")
+        app.mount(
+            "/assets",
+            IndependentStaticFiles(
+                directory=web / "assets",
+                cache_seconds=settings.static_cache_seconds,
+                precompressed=settings.static_precompressed,
+            ),
+            name="assets",
+        )
+    if (web_v2 / "assets-v2").is_dir():
+        app.mount(
+            "/assets-v2",
+            IndependentStaticFiles(
+                directory=web_v2 / "assets-v2",
+                cache_seconds=settings.static_cache_seconds,
+                precompressed=settings.static_precompressed,
+            ),
+            name="assets-v2",
+        )
+    else:
+        @app.get("/assets-v2")
+        @app.get("/assets-v2/{asset_path:path}")
+        async def missing_v2_asset(asset_path: str = ""):
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "WEB_V2_NOT_BUILT",
+                        "message": "The v2 web bundle is not built",
+                    }
+                },
+                status_code=404,
+            )
 
     @app.get("/sw.js")
     async def service_worker():
-        """The installable app's worker (served from the root so it covers the whole app; it never stores API data)."""
-        require(await background_io((web / "sw.js").is_file), "WEB_NOT_BUILT", "Run the frontend build script", 503)
-        return IndependentFileResponse(web / "sw.js", media_type="text/javascript", headers={'Cache-Control': 'no-cache'})
+        """Serve the installable worker from the root so it covers the whole app."""
+        require(
+            await background_io((web / "sw.js").is_file),
+            "WEB_NOT_BUILT",
+            "Run the frontend build script",
+            503,
+        )
+        return IndependentFileResponse(
+            web / "sw.js",
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-cache"},
+        )
 
-    # While a deployment's tabs move off the previous bundle, the page also reads and writes that bundle's browser storage
-    # names (storage_names.ts). The prefix is a validated attribute value (Settings.check), so no inline script is needed.
-    legacy_prefix_meta = (f'<meta name="rota-legacy-client-prefix" content="{settings.legacy_client_prefix}">'
-                          if settings.legacy_client_prefix else "")
+    async def v2_index():
+        require(
+            await background_io((web_v2 / "index.html").is_file),
+            "WEB_V2_NOT_BUILT",
+            "Run the v2 frontend build script before opening the application",
+            404,
+        )
+        return IndependentFileResponse(
+            web_v2 / "index.html", headers={"Cache-Control": "no-store"}
+        )
 
-    async def index():
-        require(await background_io((web / "index.html").is_file), "WEB_NOT_BUILT", "Run the frontend build script before opening the application", 503)
+    @app.get("/v2")
+    @app.get("/v2/{rest:path}")
+    async def v2_page():
+        return await v2_index()
+
+    # While tabs move off the previous bundle, the page also reads and writes
+    # that bundle's browser storage names. The prefix is a validated setting.
+    legacy_prefix_meta = (
+        f'<meta name="rota-legacy-client-prefix" '
+        f'content="{settings.legacy_client_prefix}">'
+        if settings.legacy_client_prefix
+        else ""
+    )
+
+    async def index(request: Request | None = None):
+        selected_v2 = False
+        dynamic_selection = False
+        if (
+            request is not None
+            and (web_v2 / "index.html").is_file()
+            and request.cookies.get(cookie_name)
+        ):
+            try:
+                with transaction(engine) as db:
+                    actor = authenticate(
+                        db,
+                        request.cookies.get(cookie_name),
+                        None,
+                        False,
+                        settings=settings,
+                    )
+                    preference = request.cookies.get(
+                        "__Host-rota_ui" if secure else "rota_ui"
+                    )
+                    dynamic_selection = True
+                    production_environment = settings.environment not in {
+                        "dev",
+                        "development",
+                        "test",
+                        "staging",
+                    }
+                    selected_v2 = preference != "v1" and (
+                        (
+                            preference == "v2"
+                            and (
+                                not production_environment
+                                or is_feature_enabled(
+                                    db, actor.organisation_id, "web_v2"
+                                )
+                            )
+                        )
+                        or (
+                            preference not in {"v1", "v2"}
+                            and is_feature_enabled(db, actor.organisation_id, "web_v2")
+                        )
+                    )
+                    request.state.session_authenticated = True
+                    request.state.v2_shell = selected_v2
+                response = await v2_index() if selected_v2 else None
+                if response is not None:
+                    response.headers["Cache-Control"] = "no-store"
+                    response.headers["Vary"] = "Cookie"
+                    return response
+            except Problem:
+                # Invalid, expired, or tenant-unbound cookies never select a shell.
+                request.state.session_authenticated = False
+        require(await background_io((web / "index.html").is_file), "WEB_NOT_BUILT",
+                "Run the frontend build script before opening the application", 503)
         if not legacy_prefix_meta:
-            return IndependentFileResponse(web / "index.html")
-        page = await background_io((web / "index.html").read_text, "utf-8")
-        return Response(page.replace("</head>", legacy_prefix_meta + "</head>", 1), media_type="text/html")
+            response = IndependentFileResponse(web / "index.html")
+        else:
+            page = await background_io((web / "index.html").read_text, "utf-8")
+            response = Response(
+                page.replace("</head>", legacy_prefix_meta + "</head>", 1),
+                media_type="text/html",
+            )
+        if dynamic_selection:
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Vary"] = "Cookie"
+        return response
 
     @app.get("/")
     async def sign_in_page(request: Request, state: str = ""):
@@ -6615,16 +6821,33 @@ def create_app(settings: Settings | None = None, engine=None):
             response = RedirectResponse("/", status_code=303)
             response.delete_cookie(oidc_logout_cookie, path="/", secure=secure, httponly=True, samesite="lax")
             return response
-        return await index()
-
-    agent_transport.register(app)
+        return await index(request)
 
     @app.get("/n/{token}")
     @app.get("/invite/{token}")
     @app.get("/reset/{token}")
-    async def account_link_page(token: str):
-        return await index()  # the app reads the token from the address and asks the API about it
+    async def account_link_page(token: str, request: Request):
+        # The app reads the token from the address and asks the API about it.
+        return await index(request)
 
+    @app.post("/api/ui-preference")
+    def ui_preference(value: UiPreferenceInput, request: Request):
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor_for(request, db, write=True)
+        response = JSONResponse({"ui": value.ui})
+        name = "__Host-rota_ui" if secure else "rota_ui"
+        options = {"secure": secure, "httponly": True, "samesite": "lax", "path": "/"}
+        if value.ui == "auto":
+            response.delete_cookie(name, **options)
+        elif value.ui == "v1":
+            response.set_cookie(name, "v1", **options)
+        else:
+            response.set_cookie(name, "v2", **options)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    agent_transport.register(app)
     agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     return app
 

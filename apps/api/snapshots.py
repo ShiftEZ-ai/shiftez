@@ -430,6 +430,19 @@ def _sqlite_shift_link_rows(db, ids, *, execution_options=None):
         yield shift_id, None, value
 
 
+def _shift_id_chunks(db, ids, *, variables_per_id=1, fixed_variables=0):
+    """Keep SQLite expanded IN predicates below the connection's variable limit."""
+    if db.get_bind().dialect.name != 'sqlite':
+        size = len(ids)
+    else:
+        from sqlite3 import SQLITE_LIMIT_VARIABLE_NUMBER
+        limit = db.connection().connection.driver_connection.getlimit(SQLITE_LIMIT_VARIABLE_NUMBER)
+        size = max(1, (limit - fixed_variables) // variables_per_id)
+    size = min(1000, size)
+    for start in range(0, len(ids), size):
+        yield ids[start:start + size]
+
+
 def _has_pending_shift_edits(db):
     return any(isinstance(obj, (m.Shift, m.Assignment, m.ShiftService)) for obj in (*db.new, *db.dirty, *db.deleted))
 
@@ -468,7 +481,7 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     options = {'shift_workspace_id': next(iter(workspaces))} if len(workspaces) == 1 else None
     services, people = {i: [] for i in ids}, {i: [] for i in ids}
     use_sqlite_fast = include_participants and db.get_bind().dialect.name == 'sqlite'
-    for chunk in (ids[k:k + 1000] for k in range(0, len(ids), 1000)):
+    for chunk in _shift_id_chunks(db, ids, variables_per_id=2):
         link_iter = (_sqlite_shift_link_rows(db, chunk, execution_options=options) if use_sqlite_fast
                      else shift_link_rows(db, chunk, include_participants=include_participants,
                                           execution_options=options))
@@ -505,16 +518,17 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     # beside the shifts so every snapshot consumer receives the same projection.
     # Empty lists are omitted to preserve legacy receipt and wire bytes.
     closures = defaultdict(list)
-    closure_rows = db.scalars(select(m.CapacitySlotAbsenceClosure).join(
-        m.Shift, m.Shift.id == m.CapacitySlotAbsenceClosure.shift_id).where(
-            m.CapacitySlotAbsenceClosure.shift_id.in_(ids),
-            m.CapacitySlotAbsenceClosure.workspace_id.in_(workspaces),
-            m.CapacitySlotAbsenceClosure.status == 'active',
-            m.CapacitySlotAbsenceClosure.effective_start < m.Shift.end,
-            m.CapacitySlotAbsenceClosure.effective_end > m.Shift.start,
-        )).all()
-    for row in closure_rows:
-        closures[row.shift_id].append(record(row))
+    for chunk in _shift_id_chunks(db, ids, fixed_variables=len(workspaces)):
+        closure_rows = db.scalars(select(m.CapacitySlotAbsenceClosure).join(
+            m.Shift, m.Shift.id == m.CapacitySlotAbsenceClosure.shift_id).where(
+                m.CapacitySlotAbsenceClosure.shift_id.in_(chunk),
+                m.CapacitySlotAbsenceClosure.workspace_id.in_(workspaces),
+                m.CapacitySlotAbsenceClosure.status == 'active',
+                m.CapacitySlotAbsenceClosure.effective_start < m.Shift.end,
+                m.CapacitySlotAbsenceClosure.effective_end > m.Shift.start,
+            )).all()
+        for row in closure_rows:
+            closures[row.shift_id].append(record(row))
     for shift in result:
         if closures.get(shift['id']):
             shift['capacity_slot_closures'] = closures[shift['id']]

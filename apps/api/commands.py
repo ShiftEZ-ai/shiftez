@@ -1320,6 +1320,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             planner_tools.assert_precondition(db, actor, previewed)
         receipt_id = m.uid()
         db.info["receipt_id"] = receipt_id
+        db.info["idempotency_key"] = idempotency_key
         if workspace_check is not None:
             from .services.finding_privacy import seed_policy_cache
             seed_policy_cache(db, workspace_check[2].get('policies'))

@@ -3,8 +3,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0194_capacity_slot_closures"
-down_revision = "0193_rotation_service_grants"
+revision = "0195_capacity_slot_closures"
+down_revision = "0194_bulk_jobs"
 branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"
 DESTRUCTIVE_REVIEWED = ("Creates an empty organisation-owned capacity-slot absence closure table, adds tenant-bound lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation.")

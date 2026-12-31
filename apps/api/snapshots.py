@@ -7,7 +7,7 @@ from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, UTC
 from operator import itemgetter
 from threading import Lock
 from typing import Literal, NamedTuple
@@ -17,7 +17,7 @@ from sqlalchemy import JSON, Date, DateTime, Text, and_, case, cast, column, fal
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, _record_fields, json_array_rows, json_strings, json_value,
+from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, TYPED_LEAVE_TEXT, _record_fields, json_array_rows, json_strings, json_value,
                             record, records_many, rows_many, shift_link_rows, active_closure_links)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
@@ -370,7 +370,7 @@ def _iso_datetime(value):
             return value[:10] + 'T' + value[11:] + '+00:00'
         return aware(datetime.fromisoformat(value)).isoformat()
     if type(value) is datetime:
-        return value.isoformat() if value.tzinfo is timezone.utc else aware(value).isoformat()
+        return value.isoformat() if value.tzinfo is UTC else aware(value).isoformat()
     return json_default(value)
 
 
@@ -823,11 +823,15 @@ def overlap_projection_inputs(db, workspace, rows, *, window=None):
         batched = rows_many(db, {
             'availability': (m.Availability, m.Availability.person_id.in_(people_list)
                              & (m.Availability.start < hi) & (m.Availability.end > lo)
-                             & m.Availability.retracted.is_(False) & m.Availability.counts_as_unavailable.is_(True)),
+                             & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
+                             & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo))
+                             & ((m.Availability.counts_as_unavailable.is_(True))
+                                | m.Availability.unresolved.is_(True)
+                                | (m.Availability.status == 'unresolved'))),
             'patterns': availability_patterns.snapshot_source(departments, people_list),
             'rotations': (m.Rotation, m.Rotation.department_id.in_(departments) & m.Rotation.person_id.in_(people_list)),
         })
-        data['availability'] = [record(row, exclude=('private_reason',)) for row in batched['availability']]
+        data['availability'] = [record(row, exclude=TYPED_LEAVE_TEXT) for row in batched['availability']]
         data['availability'] += availability_patterns.expand(db, departments, people_list, lo, hi, org.timezone,
                                                              acquired=batched['patterns'])
         data['rotations'] = [record(row) for row in batched['rotations']]
@@ -886,9 +890,13 @@ def inactive_series_shift_ids(db, selected_ids):
         people = {pid for row in shifts for pid in
             (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
-        absence = [record(row, exclude=('private_reason',)) for row in db.scalars(select(m.Availability).where(
+        absence = [record(row, exclude=TYPED_LEAVE_TEXT) for row in db.scalars(select(m.Availability).where(
             m.Availability.person_id.in_(people), m.Availability.start < hi, m.Availability.end > lo,
-            m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)))]
+            m.Availability.retracted.is_(False), m.Availability.status != 'retired',
+            (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo)),
+            (m.Availability.counts_as_unavailable.is_(True)
+             | m.Availability.unresolved.is_(True)
+             | (m.Availability.status == 'unresolved'))))]
         absence += expand(db, dept_ids, list(people), lo, hi, org.timezone)
         rotations = [record(row) for row in db.scalars(select(m.Rotation).where(
             m.Rotation.department_id.in_(dept_ids), m.Rotation.person_id.in_(people)))]
@@ -2744,7 +2752,9 @@ def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo,
     from .services import availability_patterns, events
 
     availability = {'availability': (m.Availability, m.Availability.person_id.in_(people)
-        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo) & m.Availability.retracted.is_(False))}
+        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo)
+        & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
+        & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > availability_lo)))}
     key = (tuple(department_ids), tuple(people), lo, hi) if sources is not None else None
     held = sources.get('window') if sources is not None else None
     if held is not None and held[0] == key:
@@ -3046,9 +3056,11 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                                                 **({'availability_hi': absence_hi} if absence_hi != hi else {}))
         # Draft baselines freeze governed rules/configuration, but approved leave and
         # recorded absence remain current person facts and must be read at run time.
-        result['rotation_leave_availability'] = [record(r, exclude=("private_reason",))
+        result['rotation_leave_availability'] = [record(r, exclude=TYPED_LEAVE_TEXT)
                                                  for r in window_inputs['availability']]
-        result['availability'] = [row for row in result['rotation_leave_availability'] if row['counts_as_unavailable']]
+        result['availability'] = [row for row in result['rotation_leave_availability']
+                                  if row['counts_as_unavailable'] or row.get('unresolved')
+                                  or row.get('status') == 'unresolved']
         # Approved weekly patterns count as ordinary unavailability for the same window.
         weekly = availability_patterns.expand(db, department_ids, list(result["people"]), availability_lo, hi, org.timezone,
                                              acquired=window_inputs['patterns'])

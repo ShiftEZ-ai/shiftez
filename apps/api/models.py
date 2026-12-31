@@ -1846,9 +1846,27 @@ class Availability(InsertionOrdered, Record, Base):
     private_reason: Mapped[str] = mapped_column(String(1000))
     recorded_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     request_id: Mapped[str | None] = mapped_column(ForeignKey("requests.id"))
+    # Durable source evidence. These fields are nullable/defaulted so pre-0193 rows remain readable.
+    source_kind: Mapped[str] = mapped_column(String(32), default="manual", server_default="manual", nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(String(500))
+    import_batch_id: Mapped[str | None] = mapped_column(String(36))
+    import_row_no: Mapped[int | None] = mapped_column(Integer)
+    category: Mapped[str] = mapped_column(String(32), default="leave", server_default="leave", nullable=False)
+    effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    effective_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(24), default="approved", server_default="approved", nullable=False)
+    unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     retracted: Mapped[bool] = mapped_column(Boolean, default=False)
     __table_args__ = (CheckConstraint('"end" > start'),
                      CheckConstraint("kind IN ('recorded_leave','approved_leave','actual_absence','external_commitment','protected_time','off_duty')"),
+                     CheckConstraint("status IN ('approved','unresolved','retired')", name="ck_availability_provenance_status"),
+                     CheckConstraint("source_kind IN ('manual','import','roster_feed','api','unresolved_source')", name="ck_availability_provenance_source_kind"),
+                     CheckConstraint("category IN ('request','leave','break','absence','availability')", name="ck_availability_provenance_category"),
+                     CheckConstraint("NOT unresolved OR status = 'unresolved'", name="ck_availability_unresolved_status"),
+                     ForeignKeyConstraint(["department_id", "import_batch_id"], ["import_batches.department_id", "import_batches.id"], name="fk_availability_import_batch_department"),
+                     CheckConstraint("effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from",
+                                     name="ck_availability_effective_interval"),
+                     CheckConstraint("import_row_no IS NULL OR import_row_no >= 0", name="ck_availability_import_row_no"),
                      Index("ix_availability_department_person_window", "department_id", "person_id", "start", "end", "retracted"))
 
 
@@ -1872,8 +1890,24 @@ class RequestRecord(InsertionOrdered, Record, DepartmentRecord, Base):
     # A rotation change: the rotation it changes and {proposed: {...}, before: {...}} (apps/api/services/training.py).
     rotation_id: Mapped[str | None] = mapped_column(ForeignKey("rotations.id"), index=True)
     details: Mapped[dict | None] = mapped_column(JSON)
+    # Durable source evidence. Existing requests intentionally keep NULL provenance references.
+    source_kind: Mapped[str] = mapped_column(String(32), default="manual", server_default="manual", nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(String(500))
+    import_batch_id: Mapped[str | None] = mapped_column(String(36))
+    import_row_no: Mapped[int | None] = mapped_column(Integer)
+    category: Mapped[str] = mapped_column(String(32), default="request", server_default="request", nullable=False)
+    effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    effective_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     __table_args__ = (CheckConstraint('"end" > start'),
-                     CheckConstraint("status IN ('submitted','approved','rejected','withdrawn')"),
+                     CheckConstraint("status IN ('submitted','approved','rejected','withdrawn','unresolved','retired')"),
+                     CheckConstraint("source_kind IN ('manual','import','roster_feed','api','unresolved_source')", name="ck_requests_provenance_source_kind"),
+                     CheckConstraint("category IN ('request','leave','break','absence','availability')", name="ck_requests_provenance_category"),
+                     CheckConstraint("NOT unresolved OR status = 'unresolved'", name="ck_requests_unresolved_status"),
+                     ForeignKeyConstraint(["department_id", "import_batch_id"], ["import_batches.department_id", "import_batches.id"], name="fk_requests_import_batch_department"),
+                     CheckConstraint("effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from",
+                                     name="ck_requests_effective_interval"),
+                     CheckConstraint("import_row_no IS NULL OR import_row_no >= 0", name="ck_requests_import_row_no"),
                      Index("ix_requests_person_status_end", "person_id", "status", "end"),
                      Index("ix_requests_department_status_start", "department_id", "status", "start", "id"),
                      Index("ix_requests_department_person_status_end", "department_id", "person_id", "status", "end"))
@@ -2210,7 +2244,9 @@ class ImportBatch(InsertionOrdered, Record, DepartmentRecord, Base):
     status: Mapped[str] = mapped_column(String(24), default="preview")
     created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     workspace_revision: Mapped[int] = mapped_column(Integer)
-    __table_args__ = (UniqueConstraint("workspace_id", "source_hash"),)
+    # Requests and absences name the batch they came from together with its department.
+    __table_args__ = (UniqueConstraint("workspace_id", "source_hash"),
+                      Index("uq_import_batches_department_id_id", "department_id", "id", unique=True))
 
 
 class AiProviderProfile(Record, DepartmentRecord, Base):

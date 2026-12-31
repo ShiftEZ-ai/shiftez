@@ -5,7 +5,7 @@ import {withUnavailableEntries} from './conditions.js';
 import {attachEmptySetup} from './setup_guide.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
-import type {DateSetCalendarRule,OpeningWindow,OperatingCalendarDefinition,ResourceRequirement} from './generated.js';
+import type {CalendarOverride,DateSetCalendarRule,OpeningWindow,OperatingCalendarDefinition,ResourceRequirement} from './generated.js';
 
 const clockPattern='([01][0-9]|2[0-3]):[0-5][0-9]|24:00';
 /** Words of one opening-hours list: by default "<label> opening start", "Add <label> window"…; a date-set rule says them
@@ -39,15 +39,18 @@ export function operatingCalendarFields(ctx:Context,row?:Row){
   const definition:OperatingCalendarDefinition=row?.definition||{timezone:ctx.me.organisation.timezone};
   const zone=field('Opening calendar timezone','text',definition.timezone,{required:true,maxlength:100});zone.wrap.classList.add('span-2');
   const days=weekOrder().map(weekday=>({weekday,windows:windowsBuilder(WEEKDAYS[weekday],definition.week?.find(d=>d.weekday===weekday)?.windows||[])}));
-  const exceptions=el('div',{}),reads:(()=>{on:string;label:string;windows:OpeningWindow[]})[]=[];
-  function addOverride(value?:{on:string;label:string;windows?:OpeningWindow[]}){
+  const exceptions=el('div',{}),reads:(()=>CalendarOverride)[]=[];
+  function addOverride(value?:CalendarOverride){
     if(reads.length>=366)return;
-    const day=field('Override date','date',value?.on||'',{required:true});
+    const day=value?.date_set_id
+      ?select('Date set',(ctx.catalogues.date_sets||[]).map(r=>({value:r.id,label:labelOf(r)})),value.date_set_id)
+      :field('Override date','date',value?.on||'',{required:true});
     const label=field('Override label','text',value?.label||'',{required:true,maxlength:160});
     const windows=windowsBuilder('override',value?.windows||[]);
     const row=el('fieldset',{class:'nested-card'},el('legend',{},'Date-specific replacement'),el('div',{class:'mini-grid'},day.wrap,label.wrap),
       el('p',{class:'muted'},'Leave hours empty to close this date. Added hours replace the usual weekly hours.'),windows.wrap);
-    const read=()=>({on:dateValue(day.input),label:label.input.value,windows:windows.read()});reads.push(read);
+    const read=()=>({...(day.input instanceof HTMLSelectElement?{date_set_id:day.input.value}:{on:dateValue(day.input)}),
+      label:label.input.value,windows:windows.read()});reads.push(read);
     row.append(button('Remove date override',()=>{reads.splice(reads.indexOf(read),1);row.remove();},'ghost'));exceptions.append(row);
   }
   definition.overrides?.forEach(addOverride);

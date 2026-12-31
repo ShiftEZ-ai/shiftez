@@ -365,6 +365,40 @@ def mandatory_minimum(policy):
     return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
 
 
+def _calendar_periods(data, policies):
+    """Clip quota validity at cadence transitions, including overrides inside a parent cycle."""
+    from .accounting_calendars import CadenceResolver, calendar_values, resolve_rule_accounting_calendar
+
+    resolver = None
+    w = data['workspace']
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if not (ident := rule.get('accounting_calendar_id')):
+            yield policy
+            continue
+        if resolver is None:
+            rows = [calendar_values(row) for row in data.get('accounting_calendars', {}).values()]
+            resolver = CadenceResolver(rows)
+        slug = resolver.resolve_calendar_by_id(ident).slug
+        department = policy['department_id']
+        organisation = data['organisation']['id']
+        boundaries = {str(row[key]) for row in rows if row['slug'] == slug
+                      and row['organisation_id'] == organisation and row.get('department_id') in (None, department)
+                      for key in ('effective_from', 'effective_to') if row.get(key)}
+        first, end = rule['starts_on'], rule.get('ends_on')
+        changes = sorted(day for day in boundaries if first < day and (not end or day < end))
+        for start, stop in zip([first, *changes], [*changes, end], strict=True):
+            if start >= w['ends_on'] or (stop and stop <= w['starts_on']):
+                continue
+            calendar = resolve_rule_accounting_calendar(rule, resolver, organisation, department, start)
+            fixed = calendar.kind == 'fixed_cycle'
+            alignment = {'fixed_cycle': 'fixed', 'weekly': 'calendar_week', 'calendar_month': 'calendar_month'}
+            resolved = dated(policy, starts_on=start, ends_on=stop, repeat=True,
+                             window_alignment=alignment[calendar.kind], window_days=calendar.cycle_days if fixed else None,
+                             window_anchor_on=str(calendar.anchor_on) if fixed else None)
+            yield {**resolved, '_calendar_week_start': calendar.week_start}
+
+
 def applicable_policies(data, *, active=None):
     """The quotas counted for this workspace's dates. `active`: its rules when `active_rules` has already read them."""
     w = data["workspace"]
@@ -375,7 +409,7 @@ def applicable_policies(data, *, active=None):
     active = active_rules(data.get("policies", []), context=data) if active is None else active
     policies = workspace_quotas(w, [_text_dates(p) if p['definition']['rule']['kind'] == 'block_quota' else p for p in active])
     result = []
-    for policy in counting_views(data, policies):
+    for policy in _calendar_periods(data, counting_views(data, policies)):
         rule = policy['definition']['rule']
         repeat = rule.get('repeat', False)
         if repeat:
@@ -418,7 +452,7 @@ def applicable_policies(data, *, active=None):
                     first = max(first, nearby)
                     horizon = hi + timedelta(days=rule['window_days'])
                 elif alignment == 'calendar_week':
-                    ws = week_start_of(data)
+                    ws = policy.get('_calendar_week_start', week_start_of(data))
                     first = max(first, lo - timedelta(days=(lo.weekday() - ws) % 7))
                     horizon = hi + timedelta(days=7)
                 else:
@@ -426,7 +460,7 @@ def applicable_policies(data, *, active=None):
                     final = hi - timedelta(days=1)
                     horizon = date(final.year + final.month // 12, final.month % 12 + 1, 1)
                 last = min(last, horizon) if last else horizon
-            ws = week_start_of(data)
+            ws = policy.get('_calendar_week_start', week_start_of(data))
             for start, end in window_blocks(
                 first, last, alignment, rule.get('window_days'), ws, anchor,
             ):

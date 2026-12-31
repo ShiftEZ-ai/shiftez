@@ -2127,6 +2127,22 @@ def create_app(settings: Settings | None = None, engine=None):
         "id", "display_name", "given_name", "family_name", "title", "directory_section", "directory_order"})
     DIRECTORY_FIELDS = ("display_name", "given_name", "family_name", "title", "directory_section", "work_phone", "work_extension", "work_email", "pager", "directory_order")
 
+    @app.get("/api/accounting-calendars", response_model=list[s.AccountingCalendarRecord])
+    def accounting_calendars(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
+        from .services.accounting_calendars import list_calendars
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_catalogue_read(actor, 'policies')
+            return list_calendars(db, actor, offset, limit)
+
+    @app.get("/api/accounting-calendars/effective", response_model=s.AccountingCalendarRecord)
+    def effective_calendar(request: Request, day: date, slug: str = Query(min_length=1, max_length=80)):
+        from .services.accounting_calendars import resolve_effective_calendar
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_catalogue_read(actor, 'policies')
+            return resolve_effective_calendar(db, actor.organisation_id, actor.department_id, slug, day)
+
     @app.get("/api/date-sets", response_model=dict[str, list[s.DateSetRecord]])
     def date_sets_list(request: Request, include_inactive: bool = False):
         from .services import date_sets
@@ -3894,6 +3910,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 data["quota_report"] = project_report(data["quota_report"], actor.person_id)
             data.pop("resource_pools", None)
             data.pop("operating_calendars", None)
+            data.pop("accounting_calendars", None)
             data["workspace"].pop("urgency_reason", None)
             data["workspace"].pop("review_snapshot", None)
             data['workspace'].pop('target_overrides', None)

@@ -229,6 +229,11 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         check_audience(db, actor, value.audience)
     if kind == 'operating_calendars':
         from .date_sets import references
+        ids = {row.date_set_id for row in value.definition.overrides if row.date_set_id}
+        if ids:
+            active = select(m.DateSet.id).where(m.DateSet.department_id == actor.department_id,
+                                                m.DateSet.id.in_(ids), m.DateSet.active.is_(True))
+            require(set(db.scalars(active)) == ids, 'NOT_FOUND', 'Active date set not found', 404)
         for rule in value.definition.date_set_rules:
             references(db, actor, [rule.date_set_id], rule.entry_names)
     if kind == 'leave_types':

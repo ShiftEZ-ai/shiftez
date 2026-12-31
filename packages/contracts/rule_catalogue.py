@@ -286,6 +286,11 @@ def slot_for_number(entry, key, rule, line, keys):
         if not matches:
             raise ValueError(f"{entry['name']}: {key} cannot retain the {kind} source slot")
         return matches[0]
+    if line.get('accounting_calendar_id'):
+        for slot in slots:
+            if slot['kind'] == 'block_quota':
+                return slot
+        raise ValueError('Only a quota can use an accounting calendar')
     forced = {entry['numbers'][k][0]['kind'] for k in keys if len(entry['numbers'][k]) == 1}
     return max(slots, key=lambda s: (s['kind'] in (line.get('settings') or {}), s['kind'] in forced,
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))

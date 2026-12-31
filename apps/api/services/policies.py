@@ -340,6 +340,12 @@ def condition_references(db, actor, tree, tags=True, *, reference_rows=None):
 
 def policy_references(db, actor, definition, *, reference_rows=None):
     reference_rows = {} if reference_rows is None else reference_rows
+    if isinstance(definition.rule, s.BlockQuota) and (ident := definition.rule.accounting_calendar_id):
+        from .accounting_calendars import visible
+        if m.AccountingCalendar not in reference_rows:
+            reference_rows[m.AccountingCalendar] = set(db.scalars(visible(
+                actor.organisation_id, actor.department_id).with_only_columns(m.AccountingCalendar.id)))
+        require(ident in reference_rows[m.AccountingCalendar], 'NOT_FOUND', 'Calendar not found', 404)
     scope = definition.scope
     # Role-equivalence evidence is stored inside the policy definition, so every
     # referenced tenant record must be checked before the JSON can be persisted.

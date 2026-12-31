@@ -2118,6 +2118,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
             or spec.key in _REFRESH_DRIFT_SCHEDULING
         )
     }
+    sources['accounting_calendars'] = (m.AccountingCalendar, m.AccountingCalendar.organisation_id == org.id)
     sources['tag_members'] = (
         m.TagMember,
         (m.TagMember.department_id == dep_id) & (m.TagMember.kind != 'people'),

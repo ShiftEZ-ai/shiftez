@@ -33,6 +33,9 @@ def date_conditions(definition):
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
+            for key in ('include_date_set_ids', 'exclude_date_set_ids'):
+                if node.get(key):
+                    yield {'field': 'date_set_ids', 'values': node[key]}
             if node.get('field') == 'date_set_ids':
                 yield node
             pending.extend(node.values())
@@ -103,7 +106,8 @@ def check_write(db, actor, value, row):
     calendars = [calendar.name for calendar in db.scalars(select(m.OperatingCalendar).where(
         m.OperatingCalendar.department_id == actor.department_id, m.OperatingCalendar.active.is_(True)))
         if any(broken([rule['date_set_id']], rule.get('entry_names') or [])
-               for rule in calendar.definition.get('date_set_rules', []))]
+               for rule in [*calendar.definition.get('date_set_rules', []), *calendar.definition.get('overrides', [])]
+               if rule.get('date_set_id'))]
     used = [*(f'Rule: {name}' for name in sorted(rules)), *(f'Fact: {name}' for name in sorted(facts)),
             *(f'Calendar: {name}' for name in sorted(calendars))]
     require(not used, 'DATE_SET_IN_USE', 'Update these references before removing the date set or entry names: '

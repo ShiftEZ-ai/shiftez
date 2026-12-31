@@ -123,7 +123,7 @@ def command_roles(command):
                               ("grant.", "grant.create"), ("role.", "role.grant")):
         if kind.startswith(prefix):
             return command_roles(command.model_copy(update={"kind": canonical}))
-    if kind.startswith("date_set."):
+    if kind.startswith(("date_set.", "accounting_calendar.")):
         return ["admin"]
     if kind == 'series.occurrence.cancel':
         return ['admin']
@@ -303,6 +303,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
             db.info['email_authorization_url'] = mailboxes.start(db, actor, settings)['authorization_url']
             return {'connected': False}
         return mailboxes.disconnect(db, actor)
+    if command.kind in {"accounting_calendar.create", "accounting_calendar.update"}:
+        from .services import accounting_calendars
+        return accounting_calendars.command(db, actor, command)
     if command.kind.startswith("date_set."):
         from .services import date_sets
         return date_sets.command(db, actor, command)
@@ -1451,7 +1454,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # A configuration create names the record it made, and every configuration change its list (an enum, never
         # private text). Requests and swaps add their "created" entries in their own histories.
         fact = result.get("fact") if isinstance(result.get("fact"), dict) else {}
-        made = (result.get("record") or {}) if command.kind.startswith(("catalogue.", "date_set.", "rule.catalogue.", "rule.migrate_to_catalogue")) else fact
+        made = (result.get("record") or {}) if command.kind.startswith(("catalogue.", "date_set.", "accounting_calendar.", "rule.catalogue.", "rule.migrate_to_catalogue")) else fact
         if command.kind == "catalogue.bulk_update" and command.payload.get("catalogue") == "programmes" and result.get("removed_ids"):
             made = {"id": result["removed_ids"][0]}
         if command.kind == 'rule.catalogue.check':

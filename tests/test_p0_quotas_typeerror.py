@@ -1,6 +1,6 @@
 """Legacy rotation rows must not crash quota report, validation, or CP-SAT preparation."""
 import copy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -172,7 +172,7 @@ def test_split_period_overnight_quota_has_no_typeerror_across_all_three_paths(h,
 
 
 def test_split_period_session_units_use_only_the_clipped_day_parts(h):
-    start = datetime(2027, 6, 30, 20, tzinfo=timezone.utc)
+    start = datetime(2027, 6, 30, 20, tzinfo=UTC)
     midnight = start + timedelta(hours=4)
     end = start + timedelta(hours=12)
     shift = {

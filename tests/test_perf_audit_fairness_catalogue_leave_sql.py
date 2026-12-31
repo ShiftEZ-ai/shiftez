@@ -126,7 +126,9 @@ def test_people_contacts_tags_policies_and_catalogue_batched_sql(h):
 
         with capture_selects(h.app.state.engine) as stmts:
             period = people_service.period_records(db, actor.department_id, FIRST, LAST)
-        assert len(stmts) == 1 and set(period) == {'memberships', 'eligibilities', 'grants', 'rotations', 'programme_memberships'}
+        assert len(stmts) == 1 and set(period) == {
+            'memberships', 'eligibilities', 'grants', 'rotation_type_service_grants',
+            'rotations', 'programme_memberships'}
 
         with capture_selects(h.app.state.engine) as stmts:
             current = people_service.current_people(db, actor, FIRST, people={r['id']: r for r in person_rows})

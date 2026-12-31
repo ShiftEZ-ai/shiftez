@@ -51,6 +51,12 @@ QUERY_SAMPLES = {
 PUBLIC_SHELLS = dict.fromkeys(('/', '/n/{token}', '/invite/{token}', '/reset/{token}'), SHELL)
 PUBLIC_MANIFESTS = {'/assets/manifest.webmanifest', '/api/pwa/manifest.webmanifest'}
 PUBLIC_PNGS = {'/api/pwa/icons/{artifact_id}.png', '/api/pwa/apple-touch-icon.png'}
+PUBLIC_V2_MISSING = {
+    "/assets-v2",
+    "/assets-v2/{asset_path:path}",
+    "/v2",
+    "/v2/{rest:path}",
+}
 
 
 def refused(response, status, code, message=None, *, case):
@@ -72,6 +78,8 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     (tmp_path / 'index.html').write_bytes(SHELL)
     (tmp_path / 'sw.js').write_bytes(SCRIPT)
     monkeypatch.setattr(main, 'WEB', tmp_path)
+    from apps.api.services import branding as branding_service
+    monkeypatch.setattr(branding_service, 'asset_url', lambda name: f'/assets/{name}')
     monkeypatch.delenv('ROTA_BUILD_COMMIT', raising=False)
     app = main.create_app(h.settings, engine=h.app.state.engine)
 
@@ -80,13 +88,17 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     other = h.workspace('Synthetic comparison draft')['id']
     person = h.seed['people'][0]
     samples = {
-        **dict.fromkeys(('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id', 'event_id', 'exception_id',
-                         'fact_id', 'image_id', 'import_id', 'job_id', 'notification_id', 'occurrence_id', 'policy_id',
-                         'publication_id', 'report_id', 'request_id', 'result_id', 'sequence_id', 'series_id', 'swap_id'),
+        **dict.fromkeys(
+            ('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id',
+             'event_id', 'exception_id', 'fact_id', 'image_id', 'import_id',
+             'job_id', 'notification_id', 'occurrence_id', 'policy_id',
+             'publication_id', 'report_id', 'request_id', 'result_id',
+             'sequence_id', 'series_id', 'swap_id'),
                         MISSING_ID),
         'catalogue_id': 'people_per_session', 'day': '2026-10-05', 'kind': 'services', 'object_id': h.seed['services'][0],
         'operation_key': MISSING_ID, 'organisation_id': h.seed['organisation_id'], 'person_id': person, 'shift_id': shift,
         'token': MISSING_TOKEN, 'workspace_id': workspace['id'],
+        'asset_path': 'missing.js', 'rest': 'missing',
     }
     queries = {**QUERY_SAMPLES, '/api/workspaces/{workspace_id}/compare': {'other_id': other},
                '/api/fairness/sessions': {'person_id': person}, '/api/policies/applies': {'person_id': person},
@@ -108,20 +120,34 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
               or (isinstance(route, Route) and (route.methods is None or 'GET' in route.methods))]
     registered = {route.path for route in routes}
     assert len(routes) == len(registered), 'Duplicate GET registrations can shadow a route'
-    assert (queries.keys() | public_errors.keys() | contracts.keys() | mounts.keys() | PUBLIC_SHELLS.keys()
-            | PUBLIC_PNGS | PUBLIC_MANIFESTS | {'/sw.js', '/health/live', '/health/ready', '/health/service',
-                                              '/auth/callback'}) <= registered
+    assert (
+        queries.keys() | public_errors.keys() | contracts.keys() | mounts.keys()
+        | PUBLIC_SHELLS.keys()
+        | PUBLIC_PNGS
+        | PUBLIC_MANIFESTS
+        | {
+            '/sw.js', '/health/live', '/health/ready', '/health/service',
+            '/auth/callback',
+        }
+    ) <= registered
 
-    with TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as client:
-        # The health contract can be checked with a warm application and without a running worker.
+    with TestClient(
+        app, base_url=h.settings.public_origin, follow_redirects=False
+    ) as client:
+        # Check the health contract with a warm application and no worker.
         for route in routes:
             template = route.path
-            path = mounts[template] if isinstance(route, Mount) else template.format_map(samples)
+            path = mounts[template] if isinstance(route, Mount) else template.replace(
+                '{asset_path:path}', '{asset_path}'
+            ).replace('{rest:path}', '{rest}').format_map(samples)
             scope = {'type': 'http', 'method': 'GET', 'path': path, 'root_path': ''}
             assert next(r for r in routes if r.matches(scope)[0] is Match.FULL) is route, template
             response = client.get(path, params=queries.get(template))
             if template == AGENT_PATH:
                 assert response.status_code == 404 and not response.content and not response.cookies
+            elif template in PUBLIC_V2_MISSING:
+                assert response.status_code == 404
+                assert response.json()['error']['code'] == 'WEB_V2_NOT_BUILT'
             elif template in public_errors:
                 code, message = public_errors[template]
                 refused(response, 404, code, message, case=template)

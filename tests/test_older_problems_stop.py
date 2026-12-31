@@ -27,14 +27,16 @@ def before_the_duties(monkeypatch):
     freeze_clock(monkeypatch, lambda: real() + ahead)
 
 
-def switch_older_problems(h, value):
+def switch_older_problems(h, value, *, absence_can_publish_uncovered=None):
     me = h.get('admin', '/api/me')
     dept, org = me['department'], me['organisation']
     return h.command('admin', 'department.settings', {
         'department_name': dept['name'], 'department_revision': dept['revision'], 'organisation_name': org['name'], 'timezone': org['timezone'],
         'week_start': org['week_start'], 'weekend_days': dept['weekend_days'], 'leave_reason_display': dept['leave_reason_display'],
         **{key: dept[key] for key in ('swap_auto_prepare', 'swap_auto_publish')},  # a save without them switches both on
-        'older_problems_stop': value, 'reason': 'Synthetic setting'}, target=dept['id'], revision=org['revision'])
+        'older_problems_stop': value,
+        **({'absence_can_publish_uncovered': absence_can_publish_uncovered} if absence_can_publish_uncovered is not None else {}),
+        'reason': 'Synthetic setting'}, target=dept['id'], revision=org['revision'])
 
 
 class Rota:
@@ -94,11 +96,19 @@ def test_a_new_problem_stops_the_change_beside_an_older_one(store):
     assert {f['person_id'] for f in refused['details']['findings'] if f['severity'] == 'error' and not f.get('already_published')} == {rota.other}
 
 
-def test_a_place_that_the_change_opens_is_not_older(store):
+@pytest.mark.parametrize('uncovered', [False, True], ids=['cover_first', 'approver_confirms'])
+def test_a_place_that_the_change_opens_is_not_older(store, uncovered):
     rota = Rota(store, minimum=1)
-    refused = rota.send(('absence', 3, {'absence_reason': 'Sick'}))['error']
-    assert refused['code'] == 'VALIDATION_FAILED'
-    assert ['COVERAGE_GAP'] == [f['code'] for f in refused['details']['findings'] if f['severity'] == 'error' and not f.get('already_published')]
+    switch_older_problems(store, False, absence_can_publish_uncovered=uncovered)
+    reply = rota.send(('absence', 3, {'absence_reason': 'Sick'}))
+    if not uncovered:
+        refused = reply['error']
+        assert refused['code'] == 'VALIDATION_FAILED'
+        assert ['COVERAGE_GAP'] == [f['code'] for f in refused['details']['findings'] if f['severity'] == 'error' and not f.get('already_published')]
+    else:
+        assert 'error' not in reply, reply
+        assert ['COVERAGE_GAP'] == [f['code'] for f in reply['validation']['findings'] if f['severity'] == 'error' and not f.get('already_published')]
+        assert [i['source']['point_kind'] for i in reply['review_items']] == ['place']
 
 
 def published(h, sent):
@@ -338,13 +348,30 @@ def test_the_coordinator_reads_how_many_problems_stop_the_change(store):
     assert pending['workspace']['validation']['stopping_count'] == 1 and read(pending['changes'][-1]) == (['MIN_REST'], [('MIN_REST', 'must')])
 
 
-def test_with_the_setting_on_an_open_place_still_stops_it(store):
+@pytest.mark.parametrize('uncovered', [False, True], ids=['cover_first', 'approver_confirms'])
+def test_with_the_setting_on_an_open_place_follows_second_setting(store, uncovered):
     rota = Rota(store, minimum=1)
     rota.stricter()
     rota.older_problems_stop(True)
-    refused = rota.send(('absence', 0, {'absence_reason': 'Sick'}))['error']
-    assert refused['code'] == 'VALIDATION_FAILED'
-    assert ['COVERAGE_GAP'] == [f['code'] for f in refused['details']['findings'] if f['severity'] == 'error' and not f.get('already_published')]
+    switch_older_problems(store, True, absence_can_publish_uncovered=uncovered)
+    reply = rota.send(('absence', 0, {'absence_reason': 'Sick'}))
+    if not uncovered:
+        refused = reply['error']
+        assert refused['code'] == 'VALIDATION_FAILED'
+        assert ['COVERAGE_GAP'] == [f['code'] for f in refused['details']['findings'] if f['severity'] == 'error' and not f.get('already_published')]
+    else:
+        assert 'error' not in reply, reply
+        items = reply['review_items']
+        assert [i['kind'] for i in items] == ['absence_open_point']
+        assert items[0]['source']['point_kind'] == 'place'
+        # Approver cannot approve without explicitly confirming the open place.
+        assert store.lifecycle(reply['workspace'], 'approve', 'approver', status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
+        approved = store.command('approver', 'workspace.approve', {
+            'reason': 'Urgent open place confirmed',
+            'decisions': [{'item_id': items[0]['id'], 'kind': 'absence_open_point', 'accept': True,
+                           'evidence_hash': items[0]['source']['evidence_hash']}],
+        }, reply['workspace']['id'], reply['workspace']['revision'])['workspace']
+        assert 'publication_id' in store.lifecycle(approved, 'publish')
 
 
 @pytest.mark.parametrize('now', [False, True])

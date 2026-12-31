@@ -12,7 +12,7 @@ import {ABSENCE_CODES,isClosed,outsideDraft as isOutside,outsideWords,publishedO
 import {routeHash} from './routes.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
 import {wishWords} from './wishes.js';
-import {factsOf,placesWords,troublesOn,lockWords,waitOf,waitWords,type LayoutBoard} from './schedule_layout.js';
+import {checksShown,factsOf,placesWords,troublesOn,lockWords,waitOf,waitWords,type LayoutBoard} from './schedule_layout.js';
 import {troubleWords} from './schedule_facts.js';
 import type {Row} from './types.js';
 
@@ -43,7 +43,7 @@ export function wishStar(b:LayoutBoard,p:Row):{mark:HTMLElement;words:string}|nu
 // ---- issues --------------------------------------------------------------------------------------------------------
 /** What the last check found on these sessions, worst first; Could improve only where the view shows it. */
 export function issuesOf(b:LayoutBoard,sessions:readonly Row[],person?:string):Issue[]{
-  if(b.hooks?.hidePlanningBadges||b.hooks?.checks===false)return [];
+  if(!checksShown(b))return [];
   const facts=factsOf(b),advisory=showAdvisory(),many=sessions.length>1,out:Issue[]=[];
   for(const s of sessions){if(s.context)continue;const f=facts.of(s);
     for(const x of [...f.must,...advisory?f.could:[]])if(!person||String(x.person_id||'')===person)
@@ -57,7 +57,7 @@ function fixList(b:LayoutBoard,sessions?:readonly Row[]){
 }
 /** Everything wrong on these sessions, or with one person on them: what the check found, and somebody away or in two
  *  places whom it has not named. */
-export const dayIssues=(b:LayoutBoard,sessions:readonly Row[],person?:string):Issue[]=>[...sessions.flatMap(s=>{const f=factsOf(b).of(s);if(s.context||f.state==='closed')return [];
+export const dayIssues=(b:LayoutBoard,sessions:readonly Row[],person?:string):Issue[]=>!checksShown(b)?[]:[...sessions.flatMap(s=>{const f=factsOf(b).of(s);if(s.context||f.state==='closed')return [];
   const at=()=>({severity:'error' as const,where:`${b.duty(s).name} ${timesOf(b,s)}`,shift:String(s.id)}),said=(id:string,...codes:string[])=>f.must.some(x=>String(x.person_id||'')===id&&codes.includes(x.code));
   return peopleOf(s).map(p=>String(p.person_id)).filter(id=>!person||id===person).flatMap(id=>[
     ...(f.away.has(id)&&!said(id,...ABSENCE_CODES)?[{...at(),words:troubleWords(f.troubles.find(t=>t.kind==='away'&&t.person===id)!,b.name,b.ctx.me.person_id)}]:[]),
@@ -78,7 +78,7 @@ export function markMore<T extends HTMLElement>(b:LayoutBoard,more:T,hidden:read
  *  Beside a day or a row it says how many sessions are to fix, as their other marks do; on a session or a line, how
  *  many things are wrong. */
 export function issuesMark(b:LayoutBoard,sessions:readonly Row[],title:string,o:{inside?:boolean;words?:boolean;person?:string}={}):HTMLElement|null{
-  if(!b.hooks)return null;
+  if(!b.hooks||!checksShown(b))return null;
   const fix=fixList(b,sessions),n=issueMarker(dayIssues(b,sessions,o.person),{title,key:b.legend,...(fix?{act:fix,...(sessions.length>1?{all:fix}:{})}:{}),...(o.inside?{inside:true}:{})});if(!n)return null;
   const must=factsOf(b).toFix(sessions);
   if(must&&!o.inside&&sessions.length>1||must&&o.words){n.querySelector('.iss-n')?.remove();n.append(el('span',{class:'iss-n','aria-hidden':'true'},String(must)));if(o.words)n.append(el('span',{class:'wl-fix-words','aria-hidden':'true'},'to fix'));}
@@ -146,7 +146,7 @@ export function sessionsCard(b:LayoutBoard,sessions:readonly Row[],title:string,
   if(sessions.length===1)return sessionCard(b,sessions[0]);
   // What needs someone comes first, so "And N more" never hides it unsaid.
   const facts=factsOf(b),t=facts.tally(sessions),rank=(s:Row)=>{const f=facts.of(s);return f.state==='fix'?0:f.trouble?1:2;},list=[...sessions].sort((x,y)=>rank(x)-rank(y)),
-    rest=list.slice(CARD_SESSIONS),fix=facts.toFix(rest),open=rest.filter(s=>rank(s)===1).length;
+    rest=list.slice(CARD_SESSIONS),fix=checksShown(b)?facts.toFix(rest):0,open=checksShown(b)?rest.filter(s=>rank(s)===1).length:0;
   return [el('div',{class:'hc-head'},el('div',{},el('strong',{},title),el('small',{},[day?formatDate(day,b.zone):'',plural(sessions.length,'session'),placesWords(b,t,sessions)].filter(Boolean).join(' · ')))),
     el('ul',{class:'hc-lines'},...list.slice(0,CARD_SESSIONS).map(given=>{const s=asNow(b,given),f=facts.of(given),said=troublesOn(b,f),{adds,gone}=proposedOn(b,s);
       return line(f.state==='fix'?'err':f.trouble?'warn':f.state==='closed'||f.old?'na':'info',[b.duty(s).name,timesOf(b,s),shiftPlace(b.ctx,s)].filter(Boolean).join(' · '),
@@ -163,6 +163,7 @@ export function dressSessions<T extends HTMLElement>(b:LayoutBoard,n:T,sessions:
   const p=o.person&&one?peopleOf(s).find(x=>String(x.person_id)===o.person):undefined,name=o.person?b.fullName(o.person):o.title||b.duty(s).name;
   if(p){n.dataset.person=String(p.person_id);n.dataset.assignment=String(p.id);}
   if(!h)return n;
+  if(h.editable&&!s.locked&&!s.saving&&!s.context&&p)h.dnd(n,p,name);
   if(sessions.every(x=>x.context))markPublished(b.legend,n);
   else if(!s.context)tag(n,one?{kind:p?'assignment':'session',shift:String(s.id),day:factsOf(b).of(s).day,label:name,...(p?{person:String(p.person_id)}:{}),sub:`${b.duty(s).name} · ${timesOf(b,s)}`}
     :{kind:'row',label:name,shifts:sessions.map(x=>String(x.id))},{own:true});

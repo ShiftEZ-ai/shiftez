@@ -37,7 +37,7 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
         'settings_pages', 'autoschedule_settings', 'scheduling_groups', 'branding_settings', 'integrations',
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
         'details_records', 'details_rules', 'platform_organisations',
-        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints'})
+        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints', 'org_governance'})
 
 
 def test_all_code_that_comes_later_comes_through_lazy():

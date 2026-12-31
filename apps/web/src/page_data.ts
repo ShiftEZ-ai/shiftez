@@ -29,6 +29,7 @@ export interface PageSource{
   /** Read with their own permission; absent where this reader has none. Away says that alone, never why. */
   away?:ReadonlyMap<string,ReadonlySet<string>>;rotations?:readonly {person_id:string;first:string;last:string;name:string;hue:string}[];
   targets?:readonly {person_id:string;have:number;amount:number;period:string}[];
+  /** Every rank in the department's own order; only those of people on the page go in. */ranks?:readonly string[];
   /** Said on the page: what was asked for and could not be read whole. */
   note?:string;
 }
@@ -45,6 +46,7 @@ export interface PageSession extends Partial<PageSpan>{d:number;k?:number;s?:num
 /** `marks`: each mark drawn, by its letter in a seat: its short sign and its words, as the department has them. */
 export interface PageData{v:1;marks?:Record<string,[string,string]>;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;/** What is left out, in the line every file says it in. */left?:string;note?:string;
   /** The draft's own name, and what the check of a draft or of published cover is worth where that is not current. */plan?:string;check?:string;
+  /** The ranks on the page in the department's own order; where its afternoon begins, when that is not 12:00. */ranks?:string[];noon?:string;
   zone:string;days:string[];weekend:number[];week:number;kinds:PageKind[];services:{n:string;h:string}[];places:string[];people:PagePerson[];sessions:PageSession[];
   away?:[number,number,number][];rot?:[number,number,number,string,string][];goal?:[number,number,number,string][]}
 
@@ -120,9 +122,11 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   // The page draws every session kept and who is on it, whatever rows the view on screen has; its days are its headings.
   const left=filteredWords([{filters:src.filters||[],left:src.left,schedule:data,layout:{kind:'grid',rows:'person',columns:'day',closed:true,coverage:has('places')}}],[...on]);
   const used=new Set(sessions.flatMap(s=>(s.w||[]).flatMap(w=>[...(w.m||'')]))),drawn=[...Object.entries(MARKS).map(([k,key])=>[k,legendMark(key)] as const),['E',EXTERNAL_MARK] as const].filter(([k])=>used.has(k)).map(([k,m]):[string,[string,string]]=>[k,[m.short,m.label]]);
+  const held=new Set(people.rows.flatMap(p=>p.r?.split(' + ')||[])),ranks=(src.ranks||[]).filter(r=>held.has(r));
+  const noon=timed?[...new Set(data.sessions.map(s=>s.part?.start||''))].filter(x=>x>='11:00'&&x<='14:00').sort()[0]:undefined;
   return {v:1,...(drawn.length?{marks:Object.fromEntries(drawn)}:{}),draft:src.draft,...(src.check?{check:src.check}:{}),...(src.draft&&src.plan&&has('status')?{plan:src.plan}:{}),made:src.made,...(src.revision===null?{}:{rev:src.revision}),
     ...(has('title')?{title:src.title,dept:src.department}:{}),...(has('period')?{period:src.period}:{}),...(has('status')?{status:src.status}:{}),...(has('printed_by')?{by:src.by}:{}),...(left?{left:filteredLine(left)}:{}),...(src.note?{note:src.note}:{}),
-    zone,days:[...data.days],weekend:[...data.weekend_days],week:data.week_start,kinds:kinds.rows,services:services.rows,places:places.rows,people:people.rows,sessions,
+    ...(ranks.length>1?{ranks}:{}),...(noon&&noon!=='12:00'?{noon}:{}),zone,days:[...data.days],weekend:[...data.weekend_days],week:data.week_start,kinds:kinds.rows,services:services.rows,places:places.rows,people:people.rows,sessions,
     ...(away.length?{away}:{}),...(rot.length?{rot}:{}),...(goal.length?{goal}:{})};
 }
 /** A person's full name, told apart where two would read the same; without a record, the screen's words for one, never an

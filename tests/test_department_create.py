@@ -293,6 +293,21 @@ def test_case_variant_duplicate_departments_fail_closed(department_h):
     assert reply['error']['code'] == 'DEPARTMENT_NAME_CONFLICT'
 
 
+@pytest.mark.parametrize(('stored', 'requested'), [
+    ('Équipe (test)', 'éQUIPE (test)'),
+    ('İstanbul (test)', 'İSTANBUL (test)'),
+])
+def test_unicode_department_name_conflicts_match_on_sqlite_and_postgresql(department_h, stored, requested):
+    h = department_h
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all([
+            m.Department(organisation_id=h.seed['organisation_id'], name=stored),
+            m.Department(organisation_id=h.seed['organisation_id'], name=stored),
+        ])
+    reply = preview(h, payload(h, name=requested), status=409)
+    assert reply['error']['code'] == 'DEPARTMENT_NAME_CONFLICT'
+
+
 @pytest.mark.parametrize('new_first_admin', [False, True])
 def test_preview_lists_org_settings_holders_lost_before_confirmation(department_h, new_first_admin):
     """The loss list stays empty for both choices of first administrator."""

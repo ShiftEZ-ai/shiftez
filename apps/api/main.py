@@ -5585,12 +5585,10 @@ def create_app(settings: Settings | None = None, engine=None):
                                end: s.date | None = Query(None, alias="to"),
                                cursor: str | None = Query(None, max_length=1000)):
         from .services.agent_grants import agent_calls
-        require(not cursor or offset == 0, "INVALID_CURSOR", "Use a cursor without an offset")
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return agent_calls(db, actor, offset=offset, limit=limit, grant_id=grant_id,
-                               tool=tool, outcome=outcome, start=start, end=end,
-                               cursor=cursor, settings=app.state.settings)
+            return agent_calls(db, actor, app.state.settings, offset=offset, limit=limit, grant_id=grant_id,
+                               tool=tool, outcome=outcome, start=start, end=end, cursor=cursor)
 
     @app.get("/api/access")
     def access_list(request: Request):

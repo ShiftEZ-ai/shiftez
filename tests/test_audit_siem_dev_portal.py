@@ -1,10 +1,11 @@
 """Track 3: SIEM incremental audit JSONL export, scoped agent call log, and operator auth summary."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 import hashlib
 import json
 import subprocess
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -15,10 +16,13 @@ from sqlalchemy.orm import Session
 from apps.api import main, models as m
 from apps.api.auth import PASSWORDS
 from apps.api.db import bind_organisation, transaction
+from apps.api.errors import Problem
 from apps.api.services import audit_log
+from apps.api.services.signed_cursor import SignedCursor
 from packages.contracts import schemas as s
 
 from .clock_support import freeze_clock
+from .conftest import TEST_PASSWORD
 from .governance_support import identity, second_department
 from .test_client_agent_access import AGENT_DOM
 from .test_organisation_isolation import OTHER, second_organisation
@@ -499,12 +503,9 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
     )
 
     # Seed a call in a second organisation AND a call in a sibling department of the same org.
+    sibling_dept_id = second_department(h)
     with transaction(engine, write=True) as db:
-        other = second_organisation(db, PASSWORDS.hash("Synthetic-Password-123!"))
-        sibling_dept = m.Department(organisation_id=org_id, name="Sibling Dept (test)")
-        db.add(sibling_dept)
-        db.flush()
-        sibling_dept_id = sibling_dept.id
+        other = second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
 
     foreign_grant, _ = _seed_agent_call(
         engine, organisation_id=other["organisation_id"], department_id=other["department_id"],
@@ -572,23 +573,81 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
     assert [c["id"] for c in page2["calls"]] == [call_1]
     assert page2["total"] == 3 and page2["has_more"] is False
 
-    # Opaque keyset cursors keep the newest-first audit stream stable while new calls arrive.
-    parameter_names = {p["name"] for p in h.app.openapi()["paths"]["/api/agent-calls"]["get"]["parameters"]}
-    assert "cursor" in parameter_names
-    cursor_page1 = h.get("admin", "/api/agent-calls?limit=2")
-    cursor = cursor_page1["next_cursor"]
-    assert cursor and cursor.count(".") == 2
-    cursor_page2 = h.get("admin", f"/api/agent-calls?limit=2&cursor={cursor}")
-    assert [c["id"] for c in cursor_page2["calls"]] == [call_1]
-    assert cursor_page2["has_more"] is False and cursor_page2["next_cursor"] is None
-    # The signed cursor is bound to its filters and cannot be tampered with or reused with an offset.
-    assert h.client("admin").get(f"/api/agent-calls?tool=list_my_duties&cursor={cursor}").status_code == 422
-    assert h.client("admin").get(f"/api/agent-calls?offset=1&cursor={cursor}").status_code == 422
-    tampered = cursor[:-1] + ("A" if cursor[-1] != "A" else "B")
-    assert h.client("admin").get(f"/api/agent-calls?cursor={tampered}").status_code == 422
+    # A real continuation cannot be replayed by a reader of either neighbouring scope.
+    cursor = page1["next_cursor"]
+    assert cursor and page2["next_cursor"] is None
+    for reader, grant in (("separate-admin", sibling_grant), (OTHER + "admin", foreign_grant)):
+        assert [c["grant_id"] for c in h.get(reader, "/api/agent-calls")["calls"]] == [grant]
+        refused = h.get(reader, f"/api/agent-calls?cursor={cursor}", status=422)
+        assert refused["error"]["code"] == "INVALID_CURSOR"
+    for role in ("staff", "coordinator", "approver", "credentialer"):
+        h.get(role, f"/api/agent-calls?cursor={cursor}", status=403)
+    for role in ("admin", "operator", "auditor"):
+        assert h.get(role, f"/api/agent-calls?limit=2&cursor={cursor}")["calls"] == page2["calls"]
 
-    # Limit > 100 refused
-    assert h.client("admin").get("/api/agent-calls?limit=101").status_code == 422
+    for query in ("limit=0", "limit=101", "offset=-1", "offset=1000001", "cursor=" + "x" * 1001):
+        h.get("admin", f"/api/agent-calls?{query}", status=422)
+
+
+def test_signed_cursor_requires_a_key_and_binds_purpose_and_organisation():
+    settings = SimpleNamespace(environment="production", fmuc_data_key="")
+    actor = SimpleNamespace(organisation_id=m.uid(), department_id=m.uid())
+
+    def positions(purpose=b"test-list:v1"):
+        return SignedCursor(settings, actor, purpose=purpose, filters={})
+
+    with pytest.raises(Problem) as unavailable:
+        positions()
+    assert unavailable.value.status == 503
+    settings.fmuc_data_key = "ab" * 32
+    position = (datetime(2026, 10, 12, 12, tzinfo=UTC), m.uid())
+    token = positions().encode(*position)
+    assert positions().decode(token) == position
+    wrong_purpose = positions(b"another-list:v1")
+    actor.organisation_id = m.uid()
+    for reader in (wrong_purpose, positions()):
+        with pytest.raises(Problem) as invalid:
+            reader.decode(token)
+        assert invalid.value.code == "INVALID_CURSOR"
+
+
+def test_agent_calls_cursor_preserves_ties_and_rejects_changed_scope(h):
+    client = h.client("admin")
+    instant = datetime(2026, 10, 12, 11, 0, 0, 123456, tzinfo=UTC)
+
+    def record(at):
+        return _seed_agent_call(
+            h.app.state.engine, organisation_id=h.seed["organisation_id"], department_id=h.seed["department_id"],
+            identity_id=h.seed["identities"]["staff"], person_id=h.seed["people"][0], created_at=at,
+        )
+
+    tied = sorted((record(instant)[1] for _ in range(4)), reverse=True)
+    grant, oldest = record(instant - timedelta(microseconds=1))
+    filters = {"grant_id": grant, "tool": "list_my_duties", "outcome": "OK", "from": "2026-10-10", "to": "2026-10-13"}
+    first = client.get("/api/agent-calls", params={**filters, "limit": 2}).json()
+    assert [c["id"] for c in first["calls"]] == tied[:2]
+    cursor = first["next_cursor"]
+    record(instant + timedelta(seconds=1))
+    second = client.get("/api/agent-calls", params={**filters, "tool": " list_my_duties ", "cursor": cursor,
+                                                     "limit": 2}).json()
+    assert [c["id"] for c in second["calls"]] == tied[2:]
+    assert second["total"] == 6 and second["has_more"]
+    last = client.get("/api/agent-calls", params={**filters, "cursor": second["next_cursor"]}).json()
+    assert [c["id"] for c in last["calls"]] == [oldest]
+    assert not last["has_more"] and last["next_cursor"] is None
+
+    version, position, signature = cursor.split(".")
+    changed_signature = ("a" if signature[0] != "a" else "b") + signature[1:]
+    for bad in ("", "broken", cursor[:-1], cursor + "=", f"v2.{position}.{signature}",
+                f"{version}.{position}.{changed_signature}",
+                f"{version}.x{position}.{signature}", f"{version}.{position}.é", f"{version}.é.{signature}"):
+        response = client.get("/api/agent-calls", params={**filters, "cursor": bad})
+        assert response.status_code == 422 and response.json()["error"]["code"] == "INVALID_CURSOR"
+    for key in filters:
+        changed = {k: v for k, v in filters.items() if k != key}
+        response = client.get("/api/agent-calls", params={**changed, "cursor": cursor})
+        assert response.status_code == 422 and response.json()["error"]["code"] == "INVALID_CURSOR"
+    assert client.get("/api/agent-calls", params={**filters, "cursor": cursor, "offset": 1}).status_code == 422
 
 
 # ---------------------------------------------------------------------------
@@ -686,7 +745,7 @@ Object.defineProperty(globalThis, 'navigator', {{
   configurable: true,
 }});
 const mod = await import({mod_url});
-const {{ApiError}} = await import({api_url});
+const {{ApiError, clearSessionState}} = await import({api_url});
 
 // 1. Loaded state with calls + copyable correlation_id.
 const host = mod.recentAgentCallsSection({{
@@ -710,12 +769,12 @@ const host = mod.recentAgentCallsSection({{
   }}),
 }});
 document.body.append(host);
-await new Promise(r => setTimeout(r, 30));
+await until('calls missing', () => host.querySelector('th'));
 const headers = host.querySelectorAll('th').map(th => th.textContent.trim());
 const badges = host.querySelectorAll('.badge').map(b => ({{text: b.textContent.trim(), cls: b.className}}));
 const copyBtn = host.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Copy reference corr-ui-123');
 copyBtn.click();
-await new Promise(r => setTimeout(r, 10));
+await until('copy failed', () => copied.length);
 
 // 2. Error state shows unavailableNote with Retry.
 const errHost = mod.recentAgentCallsSection({{
@@ -723,7 +782,7 @@ const errHost = mod.recentAgentCallsSection({{
   read: async () => {{ throw new ApiError('SERVER_ERROR', 'Unavailable', 503); }},
 }});
 document.body.append(errHost);
-await new Promise(r => setTimeout(r, 30));
+await until('error missing', () => errHost.querySelector('.read-unavailable'));
 
 // 3. Empty state shows quiet message.
 const emptyHost = mod.recentAgentCallsSection({{
@@ -731,9 +790,34 @@ const emptyHost = mod.recentAgentCallsSection({{
   read: async () => ({{ calls: [], offset: 0, limit: 25, total: 0, has_more: false }}),
 }});
 document.body.append(emptyHost);
-await new Promise(r => setTimeout(r, 30));
+await until('empty state missing', () => emptyHost.textContent.includes('No agent calls recorded.'));
+
+// 4. A late continuation and detached controls cannot carry call history into another session.
+const reads = [];
+let release;
+const row = {{id: 'c', created_at: '2026-10-12T11:00:00Z', client_name: 'Helper', tool: 'read',
+              outcome: 'OK', correlation_id: 'old-ref'}};
+const panel = () => mod.recentAgentCallsSection({{zone: 'UTC', read: async cursor => {{
+  reads.push(cursor);
+  if (cursor) return new Promise(resolve => {{ release = resolve; }});
+  return {{calls: [row], total: 26, has_more: true, next_cursor: 'old-position'}};
+}}}});
+const old = panel();
+document.body.append(old);
+const next = () => old.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Next agent calls');
+await until('next missing', next);
+const stale = next();
+stale.click();
+await until('request missing', () => release);
+clearSessionState();
+release({{calls: [{{...row, correlation_id: 'late-ref'}}], total: 26, has_more: false}});
+stale.click();
+const fresh = panel();
+document.body.append(fresh);
+await until('new session missing', () => fresh.querySelector('th'));
 
 console.log(JSON.stringify({{
+  reads, detached: !old.isConnected, late: old.textContent.includes('late-ref'),
   headers,
   badges,
   copied,
@@ -746,6 +830,8 @@ process.exit(0);
     done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, f"stdout:\n{done.stdout}\nstderr:\n{done.stderr}"
     out = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out["reads"] == [None, "old-position", None]
+    assert out["detached"] and not out["late"]
     assert out["headers"] == ["Time", "Account", "Agent", "Tool", "Outcome", "Reference"]
     assert out["badges"][0]["text"] == "OK" and "ok" in out["badges"][0]["cls"].split()
     assert out["badges"][1]["text"] == "INVALID PARAMS" and "warn" in out["badges"][1]["cls"].split()

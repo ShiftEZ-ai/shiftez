@@ -86,7 +86,7 @@ CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
-CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
+CLASSES += [s.OrganisationTerminology, s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
@@ -393,6 +393,8 @@ def render():
             starting[name] = value
     content += "export const DEPARTMENT_SETTING_DEFAULTS = " + json.dumps(starting) + " as const;\n"
     content += "export const ORGANISATION_SETTING_DEFAULTS = " + json.dumps(s.OrganisationSettings().model_dump(mode='json')) + " as const;\n"
+    content += "export const NEUTRAL_TERMINOLOGY = " + json.dumps(s.NEUTRAL_TERMINOLOGY.model_dump()) + " as const;\n"
+    content += f"export const TERM_MAX_LENGTH = {s.TERM_MAX_LENGTH};\n"
     content += "export const ORGANISATION_SETTING_LIMITS = " + json.dumps({
         key: {'min': field['minimum'], 'max': field['maximum']}
         for key, field in schemas['OrganisationSettings']['properties'].items() if 'minimum' in field}) + " as const;\n"

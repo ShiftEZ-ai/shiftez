@@ -1,6 +1,6 @@
 import {grants,CAPABILITY,plural} from './dom.js';
-import {ABSENCE_REPORT_LABEL,REQUEST_STAGE_LABELS,type REQUEST_KINDS} from './generated.js';
-import type {Row} from './types.js';
+import {ORGANISATION_SETTING_DEFAULTS as ORG,type OrganisationTerminology,ABSENCE_REPORT_LABEL,REQUEST_STAGE_LABELS,type REQUEST_KINDS} from './generated.js';
+import type {Me,Row} from './types.js';
 /** A long wait's words (DL-045): kept in loading.ts, which imports nothing (api.ts loads it before any page module). */
 export {WAIT_WORDS,timedOutWords} from './loading.js';
 
@@ -9,8 +9,11 @@ export const assignedOn=(s:Row)=>s.participants||s.colleagues?new Set([...((s.pa
 
 /** One name per concept. Navigation, page titles, the command menu and forms use these words, and so do the
  *  user guides. API and field names are unchanged (a rota is still a `workspace` there). */
+/** Read from the current session, never a shared mutable label table. Older servers have the legacy wording. */
+export const organisationTerms=(me?:Me|null):Required<OrganisationTerminology>=>me?.terminology??ORG;
+
 /** How a person takes part in a session (participation), in words. */
-export const PARTICIPATION: Record<string, string> = {staff: 'Staff member', trainee: 'Trainee', supervisor: 'Supervisor'};
+export const PARTICIPATION: Record<string, string> = {staff: 'Staff member', trainee: ORG.term_trainee, supervisor: ORG.term_supervisor};
 
 /** The role a duty is shown with: the server's label (by rank and skill, unless a planner chose one). It is sent only where it
  *  is not the role stored with the duty; who does not plan the rota gets it only where it says "trainee". */
@@ -63,7 +66,7 @@ export const TERMS = {
   ruleNow: 'Rule now', yourChange: 'your change', discardUnsentChange: 'Discard my unsent change',
   autoSchedule: 'Auto-schedule', runAutoSchedule: 'Run auto-schedule',
   announcements: 'Announcements', newAnnouncement: 'New announcement', addAnnouncement: 'Add an announcement',
-  rank: 'Rank', ranks: 'Ranks', accessRole: 'Access role',
+  rank: ORG.term_rank, ranks: 'Ranks', accessRole: 'Access role',
   inbox: 'Inbox', auditLog: 'Audit log',
   offerInReturn: 'Offer a duty in return',
   acceptDuty: 'Accept duty',

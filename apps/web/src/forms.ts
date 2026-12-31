@@ -19,7 +19,7 @@ import {configurationImpact,notifyPublishedImpact,type Impacts} from './configur
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {renderPager} from './table_view.js';
 import {warningLines} from './findings.js';
-import {TERMS,onlyRotaCoordinator} from './terms.js';
+import {TERMS,organisationTerms,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
 import {dockPanel,rowMark,type Parked} from './side_panel.js';
@@ -366,7 +366,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({name:name.input.value,programme_id:programme.input.value,kind:entryKind.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input),description:description.input.value});
     }else if(kind==='mentorships'){
       const person=personField(row?.person_id||''),mentor=select('Mentor',peopleChoices(ctx),row?.mentor_id||''),programme=select('Programme (optional)',options(all(ctx,'programmes')),row?.programme_id||'',false);
-      const types=multi('Duty types',options(all(ctx,'assignment_types')),row?.assignment_type_ids||[],'All duty types'),clinics=multi('Clinics',options(all(ctx,'services')),row?.service_ids||[],'All clinics');
+      const types=multi('Duty types',options(all(ctx,'assignment_types')),row?.assignment_type_ids||[],'All duty types'),clinics=multi(organisationTerms(ctx.me).term_services,options(all(ctx,'services')),row?.service_ids||[],'All clinics');
       const strength=select('Pairing',[{value:'required',label:'Required · always pair them'},{value:'preferred',label:'Preferred · pair them when possible'}],row?.strength||'preferred');
       const authority=el('small',{class:'hint',id:strength.input.id+'-authority'},'Grants no supervision authority.');
       strength.wrap.append(authority);strength.input.setAttribute('aria-describedby',authority.id);
@@ -1101,7 +1101,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // the form asks before anything is calculated or saved.
     const serviceChoices=options(all(ctx,'services'));
     // The shared multi-choice field (dom.ts multi: ticks for a short list, the multi-select once it is long).
-    const services=multi('Clinics',serviceChoices,base?.service_ids||(serviceChoices.length===1?[serviceChoices[0].value]:[]));
+    const services=multi(organisationTerms(ctx.me).term_services,serviceChoices,base?.service_ids||(serviceChoices.length===1?[serviceChoices[0].value]:[]));
     const missingServices=missingSetup(ctx,'services','Staffed duties need a service.');
     if(missingServices)services.wrap.append(missingServices);
     requireClinic(ctx,services,typ,missingServices);
@@ -1270,7 +1270,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const own=prior&&shift?{person:String(prior.person_id),times:{start:String(prior.start),end:String(prior.end),segments:((prior.segments||[]) as Row[]).map(x=>({start:String(x.start),end:String(x.end)}))},was:{start:String(shift.start),end:String(shift.end)}}:null;
       const saved=(id:string|undefined)=>prior?.id&&id?{value:id,label:fullNameOf(lookup(ctx,'people',id))}:undefined;
       const person=people.picker('Participant',{value:prior?.person_id||'',saved:saved(prior?.person_id)});
-      const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor · verified capability required'}],prior?.participation||'staff');
+      const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:organisationTerms(ctx.me).term_trainee},{value:'supervisor',label:organisationTerms(ctx.me).term_supervisor+' · verified capability required'}],prior?.participation||'staff');
       const overtime=check('Overtime',prior?prior.overtime||false:Boolean(lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)),fixed=check('Keep assigned',prior?.fixed||false);
       // Two ideas named side by side (SR-15): Keep assigned holds this person; Lock (on the session) holds all of it.
       fixed.wrap.dataset.tip='Auto-schedule keeps this person here. Lock the session to keep everyone.';
@@ -1523,12 +1523,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
   formDialog(titles[kind],'Membership labels do not establish clinical authority. Clinical records require an authorised credentialer.',form=>{
     const who=select('Person',peopleChoices(ctx),person?.id||'');
     attachEmptySetup(ctx,who,'people','',!person&&!all(ctx,'people').length);
-    const category=select(kind==='membership'?TERMS.rank:'Skill',options(all(ctx,list)));
+    const category=select(kind==='membership'?organisationTerms(ctx.me).term_rank:'Skill',options(all(ctx,list)));
     if(kind!=='eligibility')attachEmptySetup(ctx,category,list,'',false);
     const start=field('From','date',departmentToday(),{required:true}),end=field('Last day (optional)','date','');lastDayIncluded(end.input);
     const service=select('Only at clinic',options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
     // Onboarding usually covers several clinics: eligibility takes many clinics, one record each, same dates.
-    const services=kind==='eligibility'?multi('Clinics',options(all(ctx,'services')),[],'Choose one or more clinics'):null;
+    const services=kind==='eligibility'?multi(organisationTerms(ctx.me).term_services,options(all(ctx,'services')),[],'Choose one or more '+organisationTerms(ctx.me).term_services.toLowerCase()):null;
     const scopeKind=kind==='eligibility'?select('Permission scope',[
       {value:'service',label:'Each service separately'},
       {value:'composite',label:'Exact shared service combination'},
@@ -2304,7 +2304,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const weekendDays=field('Weekend length in days','number',given.weekend_days??weekend.weekend_days,{min:1,max:3,required:true});
         const overtime=select('Overtime',[{value:'include',label:'Counted with ordinary duties'},{value:'exclude',label:'Not counted'},{value:'only',label:'Only overtime is counted'}],given.overtime||'include');
         const types=multi('Duty types counted',options(all(ctx,'assignment_types')),given.assignment_type_ids||[],'Every duty type');
-        const participation=multi('Roles counted',[{value:'staff',label:'Staff'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor'}],given.participation||[],'Every role');
+        const participation=multi('Roles counted',[{value:'staff',label:'Staff'},{value:'trainee',label:organisationTerms(ctx.me).term_trainee},{value:'supervisor',label:organisationTerms(ctx.me).term_supervisor}],given.participation||[],'Every role');
         const limits=quotaLimits(given);
         const blockStart=field('From','date',given.starts_on||dateValue(start.input),{required:true}),blockEnd=field('Until (included)','date',given.ends_on||'',{required:true});lastDayIncluded(blockEnd.input);
         // One rule covers every week or month of the dates: no per-week copies.
@@ -2542,7 +2542,7 @@ export function audienceFields(ctx:Context,given?:Row){
   const who=select('For',[{value:'everyone',label:'Everyone in the department'},{value:'some',label:'People matching conditions'}],a.everyone?'everyone':'some');
   const roleChoices=preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),[...storedRoles]);
   const fields:ConditionField[]=[
-    {key:'category_ids',label:'Rank',choices:rankOptions(ctx)},
+    {key:'category_ids',label:organisationTerms(ctx.me).term_rank,choices:rankOptions(ctx)},
     {key:'roles',label:'Role',choices:roleChoices},
     {key:'service_ids',label:'Clinic they can work',choices:[...options(all(ctx,'services')),...tagChoices(ctx,'service_ids')]},
     {key:'programme_ids',label:'Programme',choices:[...options(all(ctx,'programmes')),...tagChoices(ctx,'programme_ids')]},

@@ -4,7 +4,7 @@
 import {membersCode,organisationGovernance} from './page_code.js';
 import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace,type Undone} from './api.js';
-import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
+import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,NEUTRAL_TERMINOLOGY,TERM_MAX_LENGTH,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
@@ -204,6 +204,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
     ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],
     ['invitation_email_domains',textControl(d('invitation_email_domains'),saved.invitation_email_domains,{required:false,placeholder:'Any domain',spellcheck:'false'})],
+    ...Object.keys(NEUTRAL_TERMINOLOGY).map((k):SettingEntry=>[k,textControl(d(k),saved[k],{maxLength:TERM_MAX_LENGTH,pattern:'.*\\S.*'})]),
     ['clear_leaver_absence_notes',switchControl(d('clear_leaver_absence_notes'),saved.clear_leaver_absence_notes)]]:[];
   draw(target,host,{kind:'organisation',what:'organisation settings',title:'Save organisation settings',confirm:'Save settings',done:'Organisation settings saved.',
     says:'Applies to every department. Drafts are checked again after a change to the name, timezone or week. Published rotas keep their dates and timezone.',saved,entries:[...own,...rest],

@@ -1,5 +1,6 @@
 """One way to make an organisation, for the first one (scripts/manage.py) and every later one (platform_organisations.py)."""
 from apps.api import models as m
+from packages.contracts import schemas as s
 from apps.api.db import bind_organisation
 from apps.api.settings import new_department_display_settings, new_department_session_limits
 
@@ -15,6 +16,8 @@ def provision(db, *, name, timezone, week_start, department_name, organisation_i
     bind_organisation(db, organisation.id)
     db.add(organisation)
     db.flush()
+    db.add(m.OrganisationSettings(organisation_id=organisation.id,
+                                  values=s.NEUTRAL_TERMINOLOGY.model_dump(exclude_defaults=True)))
     department = m.Department(organisation_id=organisation.id, name=department_name,
                               display_settings=new_department_display_settings(), **new_department_session_limits())
     db.add(department)

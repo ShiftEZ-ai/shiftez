@@ -4513,6 +4513,11 @@ export type OrganisationPolicyBlueprintDrift = {
 };
 
 export type OrganisationSettings = {
+  "term_service"?: string;
+  "term_services"?: string;
+  "term_rank"?: string;
+  "term_trainee"?: string;
+  "term_supervisor"?: string;
   "invitation_days"?: number;
   "password_reset_hours"?: number;
   "invitation_email_domains"?: Array<string>;
@@ -4531,6 +4536,14 @@ export type OrganisationSettingsInput = {
   "share_people_between_departments"?: boolean | null;
   "settings"?: Record<string, unknown>;
   "reason": string;
+};
+
+export type OrganisationTerminology = {
+  "term_service"?: string;
+  "term_services"?: string;
+  "term_rank"?: string;
+  "term_trainee"?: string;
+  "term_supervisor"?: string;
 };
 
 export type OverlapCancelAction = {
@@ -9801,7 +9814,7 @@ export const INVOICE_LIMITS = {"address": 500, "tax_number": 40, "tax_name": 20,
 export const PAYMENT_PROVIDERS = {"moyasar": "Moyasar"} as const;
 export const SEARCH_DEFAULTS = {"match": "partial", "scope": "all", "case_sensitive": false, "reference": null} as const;
 export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];
-export const BRANDING_DEFAULTS = {"short_name": "Rota", "app_name": "ShiftEZ Clinical", "institution_name": "Organisation", "emblem_url": "brand/emblem.png", "wordmark_url": "", "emblem_alt": "", "wordmark_alt": "ShiftEZ Clinical"} as const;
+export const BRANDING_DEFAULTS = {"short_name": "Rota", "app_name": "ShiftEZ", "institution_name": "Organisation", "emblem_url": "brand/emblem.png", "wordmark_url": "", "emblem_alt": "", "wordmark_alt": "ShiftEZ"} as const;
 export const GENERATION_SEARCH_FINISHED_STAGES: readonly string[] = ["validating", "summarizing", "ready", "explaining"];
 export const GENERATION_PROGRESS_STAGES = {"queued": "Queued", "checking": "Checking rules", "preparing": "Preparing", "finding": "Searching", "improving": "Improving", "searching": "Searching", "scoring": "Scoring", "validating": "Checking result", "summarizing": "Scoring", "ready": "Ready", "explaining": "Explaining conflicts"} as const;
 export const BULK_SETTING_FIELDS = {"bulk_max_items": {"label": "Most items per change", "description": "Maximum affected records in one bulk change.", "minimum": 1, "maximum": 50000, "default": 10000}, "bulk_direct_max": {"label": "Most applied directly", "description": "Maximum ready items applied without opening the review panel; 0 always opens it.", "minimum": 0, "maximum": 5000, "default": 50}, "bulk_staged_days": {"label": "Days staged changes are kept", "description": "Days to keep unapplied staged changes before they expire.", "minimum": 1, "maximum": 365, "default": 14}, "rate_bulk_preview_per_minute": {"label": "Previews per minute", "description": "Previews allowed per person per minute in each session; 0 means no limit.", "minimum": 0, "maximum": 10000, "default": 30}, "bulk_resolve_max": {"label": "Most records resolved", "description": "Maximum records selected or browsed in one operation.", "minimum": 100, "maximum": 100000, "default": 50000}, "bulk_page_size": {"label": "Rows per bulk page", "description": "Default number of rows returned by bulk pages.", "minimum": 25, "maximum": 1000, "default": 200}, "bulk_chunk_size": {"label": "Bulk query chunk size", "description": "Maximum identifiers per bulk database query.", "minimum": 50, "maximum": 2000, "default": 250}, "bulk_async_threshold": {"label": "Async bulk threshold", "description": "Affected-record count that uses asynchronous processing.", "minimum": 0, "maximum": 50000, "default": 1000}} as const;
@@ -9811,7 +9824,9 @@ export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, 
 export const PERSON_CODE_MAX = 6 as const;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const DEPARTMENT_SETTING_DEFAULTS = {"score_check_enabled": false, "agent_access_enabled": false, "swap_auto_prepare": true, "swap_auto_publish": true, "policy_retire_approvals_required": 1, "week_start": 6, "share_people_between_departments": false, "weekend_days": [4, 5], "leave_reason_display": "type", "swap_offer_window_days": 7, "swap_open_offer_cap": 25, "swap_kinds_allowed": ["exchange", "give"], "swap_open_offers": true, "announcement_send_time": "07:00", "announcement_reminder_interval_hours": 24, "event_horizon_days": 365, "event_receipt_window_days": 14, "cover_alert_lead_hours": [24, 2]} as const;
-export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
+export const ORGANISATION_SETTING_DEFAULTS = {"term_service": "Service", "term_services": "Clinics", "term_rank": "Rank", "term_trainee": "Trainee", "term_supervisor": "Supervisor", "invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
+export const NEUTRAL_TERMINOLOGY = {"term_service": "Service", "term_services": "Services", "term_rank": "Level", "term_trainee": "Learner", "term_supervisor": "Supervisor"} as const;
+export const TERM_MAX_LENGTH = 40;
 export const ORGANISATION_SETTING_LIMITS = {"invitation_days": {"min": 1, "max": 30}, "password_reset_hours": {"min": 1, "max": 72}} as const;
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
 export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;

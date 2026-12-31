@@ -38,3 +38,30 @@ def test_give_and_undo_a_role_in_another_department(browser, live_server, h):  #
         expect(page.get_by_label('Organisation name', exact=True)).to_have_value('Unsaved synthetic name')
     finally:
         context.close()
+
+
+def test_organisation_words_reach_people_and_undo_restores_the_previous_labels(browser, live_server, h):
+    from .test_browser_person_profile import open_person, person, section
+
+    grant_branding_editor(h)
+    member = person(h)
+    context, page = sign_in(browser, live_server, 'admin', route='configuration/organisation')
+    try:
+        level = page.get_by_label('Level', exact=True)
+        expect(level).to_have_value('Rank')
+        level.fill('Grade')
+        page.get_by_label('Services', exact=True).fill('Work areas')
+        changes = page.get_by_role('region', name='Unsaved changes')
+        changes.get_by_role('button', name='Save settings', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Save organisation settings')
+        dialog.get_by_label('Reason', exact=True).fill('Use our department terminology')
+        save_dialog(dialog, 'Save settings')
+        expect(changes).to_be_hidden()
+        panel = open_person(page, member)
+        expect(section(panel, 'Grade')).to_be_visible()
+        expect(section(panel, 'Work areas')).to_be_visible()
+        page.get_by_role('button', name='Undo', exact=True).click()
+        expect(section(panel, 'Rank')).to_be_visible()
+        expect(section(panel, 'Clinics')).to_be_visible()
+    finally:
+        context.close()

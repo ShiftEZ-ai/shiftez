@@ -516,3 +516,35 @@ def test_a_revoked_role_in_another_organisation_keeps_the_sign_in_out_of_reach(t
         refused = h.command('admin', 'identity.disable', {'reason': REASON}, staff, revision, status=404)
         assert refused['error']['code'] == 'NOT_FOUND'
         h.command('admin', 'account.end_sessions', {'reason': REASON}, staff, status=404)
+
+
+def test_terminology_is_sparse_audited_and_undoable_without_changing_stored_branding_or_events(h):
+    grant_branding_editor(h)
+    assert s.BrandingSettings().app_name == 'ShiftEZ'
+    names = {'app_name': 'ShiftEZ Clinical', 'institution_name': 'Synthetic team', 'reason': REASON}
+    brand = h.command('admin', 'branding.update', names, revision=1)['branding']
+    event = h.configure('event_types', {'name': 'M&M', 'starts_on': '2020-01-01'})['record']
+    save(h, settings={'invitation_email_domains': ['example.org']})
+    staff = h.get('staff', '/api/me')
+    assert 'invitation_email_domains' not in staff['terminology']
+    assert staff['terminology']['term_services'] == 'Clinics'
+    saved = save(h, settings={'term_services': '  Facilities  ', 'term_rank': 'Rank'})
+    assert stored(h) == {'invitation_email_domains': ['example.org'], 'term_services': 'Facilities'}
+    assert h.get('staff', '/api/me')['terminology'] == {**staff['terminology'], 'term_services': 'Facilities'}
+    with transaction(h.app.state.engine) as db:
+        events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'organisation.settings'))
+        changes = [item for entry in events for item in entry.detail['changes'] if item['field'] == 'term_services']
+        assert [(item['before'], item['after']) for item in changes] == [('Clinics', 'Facilities')]
+    save(h, **saved['previous'])
+    assert stored(h) == {'invitation_email_domains': ['example.org']}
+    assert h.get('staff', '/api/me')['terminology'] == staff['terminology']
+    assert h.get('admin', '/api/admin/branding')['branding'] == brand
+    assert h.command('admin', 'event_types.import_defaults', {'reason': REASON})['imported'] == 0
+    rows = h.get('admin', '/api/event-types')['event_types']
+    assert next(row['name'] for row in rows if row['id'] == event['id']) == 'M&M'
+
+
+@pytest.mark.parametrize('invalid', [' ', 'x' * 41, 1, 'Team\nlead', '<b>Team</b>'])
+def test_invalid_terminology_is_rejected(invalid):
+    with pytest.raises(s.ValidationError, match='term_rank'):
+        s.OrganisationSettingsInput(settings={'term_rank': invalid}, reason=REASON)

@@ -454,3 +454,29 @@ def test_a_department_can_be_added_only_to_the_operators_own_organisation(harbou
     assert {h.seed["identities"][role] for role in ("admin", "coordinator")} <= ids
     assert h.seed["identities"]["operator"] not in ids and "Avery Quill (test)" not in str(own)
     assert h.get("operator", f"{PATH}/{organisation}")["department_admins"] is None
+
+
+def test_new_and_upgraded_organisations_keep_independent_terminology(harbour):
+    h, organisation, client = harbour
+    legacy = {"term_service": "Service", "term_services": "Clinics", "term_rank": "Rank",
+              "term_trainee": "Trainee", "term_supervisor": "Supervisor"}
+    neutral = {**legacy, "term_services": "Services", "term_rank": "Level", "term_trainee": "Learner"}
+    assert h.get("staff", "/api/me")["terminology"] == legacy
+    assert client.get("/api/me").json()["terminology"] == neutral
+    assert {row["name"] for row in client.get("/api/event-types").json()["event_types"]} == {
+        "Morning meeting", "Team review", "Conference", "Activity"}
+
+    def save(settings):
+        revision = client.get("/api/me").json()["organisation"]["revision"]
+        reply = client.post("/api/commands", headers={"idempotency-key": str(uuid4())}, json={
+            "kind": "organisation.settings", "target_id": organisation, "expected_revision": revision,
+            "payload": {"settings": settings, "reason": REASON}})
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    changed = save({"term_rank": "Grade", "term_services": "Teams"})
+    assert changed["previous"]["settings"] == {"term_rank": "Level", "term_services": "Services"}
+    assert client.get("/api/me").json()["terminology"] == {**neutral, "term_rank": "Grade", "term_services": "Teams"}
+    assert h.get("staff", "/api/me")["terminology"] == legacy
+    save(changed["previous"]["settings"])
+    assert client.get("/api/me").json()["terminology"] == neutral

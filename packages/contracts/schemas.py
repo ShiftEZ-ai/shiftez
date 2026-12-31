@@ -2251,7 +2251,7 @@ class EventTypeInput(NamedInput):
 # Editable initial catalogue data, never names used to select behaviour.
 EVENT_TYPE_DEFAULTS = (
     {'name': 'Morning meeting', 'attendance': 'expected', 'blocks_duties': False},
-    {'name': 'M&M', 'attendance': 'expected'},
+    {'name': 'Team review', 'attendance': 'expected'},
     {'name': 'Conference', 'attendance': 'expected', 'blocks_duties': True},
     {'name': 'Activity', 'attendance': 'optional', 'calendar': 'everyone', 'notify_inbox': False, 'rsvp': True},
 )
@@ -9866,7 +9866,27 @@ def dns_names(values: list[str]) -> list[str]:
     return sorted(set(normalized))
 
 
-class OrganisationSettings(Schema):
+TERM_MAX_LENGTH = 40
+OrganisationTerm = Annotated[str, StringConstraints(
+    min_length=1, max_length=TERM_MAX_LENGTH, pattern=r"^[^\p{Cc}\p{Zl}\p{Zp}<>]+$")]
+
+
+class OrganisationTerminology(Schema):
+    """Legacy clinical preset. Rows predating terminology have no overrides and retain their existing labels."""
+    term_service: OrganisationTerm = "Service"
+    term_services: OrganisationTerm = "Clinics"
+    term_rank: OrganisationTerm = "Rank"
+    term_trainee: OrganisationTerm = "Trainee"
+    term_supervisor: OrganisationTerm = "Supervisor"
+
+
+NEUTRAL_TERMINOLOGY = OrganisationTerminology(
+    term_service="Service", term_services="Services", term_rank="Level", term_trainee="Learner",
+    term_supervisor="Supervisor",
+)
+
+
+class OrganisationSettings(OrganisationTerminology):
     """What an organisation decides for all its departments, with the default of each. Only what differs from the
     default is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.
     A setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule."""
@@ -9876,6 +9896,10 @@ class OrganisationSettings(Schema):
     invitation_email_domains: list[str] = Field(default_factory=list, max_length=50)
     # Whether removing a leaver's personal details also clears the notes and document references on their absence reports.
     clear_leaver_absence_notes: bool = Field(default=True, strict=True)
+
+    def terminology(self) -> dict[str, str]:
+        """Only shared labels are visible to every signed-in person."""
+        return self.model_dump(include=set(OrganisationTerminology.model_fields))
 
     @field_validator("invitation_email_domains")
     @classmethod
@@ -12201,7 +12225,7 @@ class Command(Schema):
 
 BRANDING_DEFAULTS = {
     'short_name': 'Rota',
-    'app_name': 'ShiftEZ Clinical',
+    'app_name': 'ShiftEZ',
     'institution_name': 'Organisation',
     # Bundle-relative filenames: the client resolves against import.meta.url, HTTP against the built index.
     'emblem_url': 'brand/emblem.png', 'wordmark_url': '',

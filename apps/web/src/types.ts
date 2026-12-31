@@ -1,5 +1,5 @@
 import type {QuotaReport} from './quotas.js';
-import type { TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
+import type { OrganisationTerminology, TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
 /** A named date on a day (date_set_markers of the schedule and calendar reads). */
 export type {DateSetMarker};
 
@@ -19,6 +19,7 @@ export interface Me {
   staff_swap_access: boolean;
   organisation: Row & {name: string; timezone: string; week_start: number};
   can_edit_organisation_settings: boolean;
+  terminology?: Required<OrganisationTerminology>;
   /** The optional features that are on for this organisation (feature_flags.py): their rollout and its own choice. */
   features: string[];
   /** The organisation's setting, told to whoever may remove a leaver's personal details; null for everyone else. */

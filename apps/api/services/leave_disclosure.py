@@ -22,6 +22,7 @@ from packages.domain.time import aware
 from . import leave_types
 from .common import NAMED_PER_READ
 from .leave_types import KIND_LABELS
+from .people_projection import OUTSIDE_PERSON, reader_ids
 
 # A programme lead without a wider role reads that somebody is away; the leave requests they decide on keep the kind.
 PLANNING_ROLES = tuple(role for role in TEAM_READER_ROLES if role != 'programme_lead')
@@ -157,6 +158,7 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
     if not category_only and not team and not own_person:
         return body
     items = []
+    stored = []
 
     def walk(node, person, start, end):
         if isinstance(node, list):
@@ -167,6 +169,8 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
         if not isinstance(node, dict):
             return
         person, start, end = node.get('person_id') or person, node.get('start') or start, node.get('end') or end
+        if person and ('leave' in node or 'person_name' in node and node.get('code') in LEAVE_CODES):
+            stored.append((node, person))
         evidence = node.pop('_availability_ids', ()) if category_only else None
         if (node.get('code') == 'UNAVAILABLE' and person and start and end
                 and (team or person == own_person) and (not category_only or evidence)):
@@ -177,6 +181,13 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
             if key not in opaque_fields and isinstance(child, (dict, list)):
                 walk(child, person, start, end)
     walk(body, None, None, None)
+    visible = reader_ids(db, actor, {p for _, p in stored} | {p for _, p, *_ in items})
+    for node, person in stored:
+        if person not in visible:
+            node.pop('leave', None)
+            if 'person_name' in node:
+                node['person_name'] = OUTSIDE_PERSON
+    items = [item for item in items if item[1] in visible]
     if not items or category_only and (mode == 'none' or not team):
         return body
     from .planning import chunks

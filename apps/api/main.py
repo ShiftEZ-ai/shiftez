@@ -3875,7 +3875,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         # Only the parts changed below are copied: the rest of the answer shares the stored snapshot, which no reader changes.
         data = {key: value for key, value in in_force_snapshot(db, publication).items()
-                if key not in {'fairness_qualification', 'staffing_role_bindings'}}
+                if key not in {'fairness_qualification', 'staffing_role_bindings', 'accounting_calendars'}}
         data['timezone'] = publication_zone(db, publication)
         from .services.former_staff import with_current_labels
         data = {**with_current_labels(db, data, data.get('people'))}
@@ -3910,7 +3910,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 data["quota_report"] = project_report(data["quota_report"], actor.person_id)
             data.pop("resource_pools", None)
             data.pop("operating_calendars", None)
-            data.pop("accounting_calendars", None)
             data["workspace"].pop("urgency_reason", None)
             data["workspace"].pop("review_snapshot", None)
             data['workspace'].pop('target_overrides', None)

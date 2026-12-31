@@ -46,7 +46,7 @@ def test_effective_calendars_and_isolation(h):
     future = h.command('admin', CREATE, {**local, 'effective_from': '2026-11-01', 'cycle_days': 7})['record']
     for day, wanted in [('2026-10-03', default), ('2026-10-04', saved), ('2026-11-01', future)]:
         found = h.get('coordinator', f'{PATH}/effective?slug=period&day={day}')
-        assert found == wanted
+        assert s.AccountingCalendarRecord.model_validate(found) == s.AccountingCalendarRecord.model_validate(wanted)
     with transaction(h.app.state.engine, write=True) as db:
         other = m.Organisation(name='Synthetic second organisation')
         db.add(other)
@@ -65,12 +65,15 @@ def test_rule_quota_windows_follow_named_calendar_and_keep_inline_compatibility(
     grant_branding_editor(h)
     default = h.command('admin', CREATE, BASE)['record']
     h.command('admin', CREATE, {**FIXED, 'department_id': h.seed['department_id'], 'effective_to': '2026-10-09'})
-    snapshot = h.snapshot(h.workspace())
-    quota = catalogue('other_counts_per_period', line(
-        accounting_calendar_id=default['id'], numbers={'max': {'value': 2}},
-        settings={'block_quota': {'metric': 'duties'}}))
-    quota['department_id'] = h.seed['department_id']
-    quota['definition'] = s.PolicyDefinition.model_validate(quota['definition']).model_dump(mode='json')
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'other_counts_per_period', 'reason': 'Count by period',
+        'lines': [line(accounting_calendar_id=default['id'], starts_on='2026-10-04', numbers={'max': {'value': 2}},
+                       settings={'block_quota': {'metric': 'duties'}})]})['record']
+    quota = h.command('approver', 'policy.activate', {'reason': 'Review period count'},
+                      proposal['id'], proposal['revision'])['record']
+    workspace = h.workspace()
+    snapshot = h.snapshot(workspace)
+    assert quota['id'] in {row['id'] for row in snapshot['policies']}
     snapshot['policies'] = [quota]
     before = deepcopy(quota)
     windows = [p['definition']['rule'] for p in applicable_policies(snapshot)]

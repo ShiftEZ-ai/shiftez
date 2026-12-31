@@ -36,6 +36,7 @@ KINDS = frozenset({
     'supervision_continuity', 'supervision_limit', 'team_lead_requirement', 'together_apart', 'travel_buffer',
     'weekday_rotation', 'weekend_shape'})
 DEFINITION = frozenset('''
+    accounting_calendar_id include_date_set_ids exclude_date_set_ids
     aggregation aim allow_closure alternation_unit amount anchor_on apply_max_deficit assignment_type_id
     assignment_type_ids auto_close balance_between_people balance_by balance_target_mode balance_target_share
     balance_weight balance_window balance_window_days block_when_mandatory_cover_affected

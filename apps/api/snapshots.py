@@ -3979,8 +3979,11 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         calendar_ids.add(department_calendar_id)
     result['operating_calendars'] = {ident: json_value(data['operating_calendars'][ident])
                                      for ident in sorted(calendar_ids) if ident in data['operating_calendars']}
-    result['accounting_calendars'] = {ident: json_value(row) for ident, row in data.get('accounting_calendars', {}).items()
-                                      if row['department_id'] in (None, workspace.department_id)}
+    from packages.domain.accounting_calendars import calendar_values
+    calendars = {ident: json_value(calendar_values(row)) for ident, row in data.get('accounting_calendars', {}).items()
+                 if row['department_id'] in (None, workspace.department_id)}
+    if calendars:
+        result['accounting_calendars'] = calendars
     result['date_sets'] = {ident: json_value(row) for ident, row in data['date_sets'].items()
                            if row['department_id'] == workspace.department_id}
     from packages.domain.fairness import offered_intervals

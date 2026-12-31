@@ -989,8 +989,10 @@ def _moved_working_days(frozen, current, department_id, date_sets):
     before, after = (_working_days(data, department_id, clinics) for data in (frozen, current))
 
     def moved(*keys, calendars):
-        rules = (rule for row in after[calendars].values() for rule in (row["definition"] or {}).get("date_set_rules") or ())
-        return any(before[key] != after[key] for key in (*keys, calendars)) or any(rule["date_set_id"] in date_sets for rule in rules)
+        rules = (rule for row in after[calendars].values() for field in ("date_set_rules", "overrides")
+                 for rule in (row["definition"] or {}).get(field) or ())
+        return any(before[key] != after[key] for key in (*keys, calendars)) or any(
+            rule.get("date_set_id") in date_sets for rule in rules)
     parts = [part for part, changed in (("department", moved("department", calendars="department_calendar")),
                                         ("clinics", moved("clinics", calendars="clinic_calendars"))) if changed]
     return {**after, "moved": parts} if parts else None

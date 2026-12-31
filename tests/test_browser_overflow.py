@@ -379,6 +379,25 @@ def sweep(browser, live_server, h, role, *, prepared=None):
     assert not lines, '\n'.join(lines)
 
 
+def test_home_subtitle_fits_beside_the_greeting(browser, adversarial_server):
+    """The long department name stays readable alongside the greeting at both desktop widths."""
+    origin, _, _ = adversarial_server
+    context, page = sign_in(browser, origin, 'coordinator', route='home')
+    try:
+        title = page.locator('.topbar h1')
+        subtitle = page.locator('.topbar .page-sub')
+        expect(subtitle).to_contain_text('Extended Hours Department (North)')
+        fonts_ready(page)
+        for width in (1024, 1440):
+            page.set_viewport_size({'width': width, 'height': 900})
+            for label in (title, subtitle):
+                expect(label).to_be_visible()
+                assert label.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), (width, label)
+            assert page.locator('.topbar').evaluate('e => e.scrollWidth <= e.clientWidth + 1'), width
+    finally:
+        context.close()
+
+
 def test_sign_in_page(browser, live_server):
     context = new_context(browser)
     page = open_app(context, live_server)

@@ -3147,19 +3147,12 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .note-read{display:grid;place-items:center;width:28px;height:28px;color:var(--muted)}
 .note-read svg{width:14px;height:14px}
 .note-pop{width:min(420px,calc(100vw - 24px));padding:0;max-height:min(560px,80vh);display:flex;flex-direction:column}
-.note-pop-head{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3) var(--space-3-5);border-bottom:1px solid var(--line)}
+.note-pop-head{display:flex;align-items:center;min-height:44px;gap:var(--space-2);padding:var(--space-3) var(--space-3-5);border-bottom:1px solid var(--line)}
 .note-pop .note-list{overflow:auto;padding:var(--space-1-5)}
 .note-pop-foot{padding:var(--space-2) var(--space-3-5);border-top:1px solid var(--line);display:flex;align-items:center;gap:var(--space-2);justify-content:flex-end}
 .note-empty{padding:var(--space-6) var(--space-3-5);text-align:center}
 
-/* The shell stays legible when the page title or an unread count grows. The title may yield space, while the bell and
-   account controls keep their touch targets and never disappear behind a clipped action row. */
-.topbar .page-title{flex:1 1 0;max-width:none}
-.topbar .page-title h1{min-width:0}
-.topbar>.actions{flex:none}
-.note-pop-head{min-height:44px}
 @media(max-width:720px){
-  .topbar .page-title{max-width:min(15ch,42vw)}
   .note-pop{max-height:min(70dvh,560px)}
   .note-pop .note-list{padding:var(--space-1)}
 }
@@ -3171,7 +3164,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-none .empty-state{padding:var(--space-4-5) var(--space-4);min-height:0}.dt-none .empty-state .empty-icon{display:none}.dt-none .empty-state h2{font-size:var(--text-base);margin:0 0 var(--space-0-5)}.dt-none .empty-state>.button{margin-left:0;max-width:100%}
 .dt .ct-main{display:flex;flex-direction:row;align-items:center;gap:var(--space-2-5);padding:0;border:0;min-width:220px}.dt .ct-name{display:flex;flex-direction:column;min-width:0}.dt .ct-name small{color:var(--muted);font-size:var(--text-xs)}
 .page-sub{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);margin-left:var(--space-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@media(max-width:720px){.page-sub{display:none}}
-@media(max-width:1100px){.page-sub{display:none}}
 
 .dt .ct-name h3{font-size:calc((var(--text-sm) + var(--text-base)) / 2);margin:0;font-weight:600}
 .page-actions .field{margin:0;display:flex;align-items:center}
@@ -4817,7 +4809,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 .home-card,.home-hero{overflow-wrap:anywhere}
 .home-head h2,.home-month-head strong,.home-need-text strong{min-width:0;overflow-wrap:anywhere}
 .home-needs-list li{align-items:flex-start}
-.home-count{margin-top:var(--space-0-5)}
+.home-needs-list .home-count{margin-top:var(--space-0-5)}
 .home-needs-list .home-need-text{padding-top:var(--space-0-5)}
 
 @media(max-width:720px){
@@ -4829,7 +4821,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
   .home-hero{padding:var(--space-3-5)}
   .home-hero h2{font-size:var(--text-2xl);line-height:1.2;letter-spacing:-.2px}
   .home-needs-list li{gap:var(--space-2);padding-inline:0}
-  .home-need-items{margin-left:calc(var(--space-10) + var(--space-1))}
+  .home-need-items{margin-left:var(--space-12)}
 }
 .home-hero p .wk-tag{margin-left:var(--space-1-5)}
 @container work (max-width:1000px){.home-grid{grid-template-columns:minmax(0,1fr)}}

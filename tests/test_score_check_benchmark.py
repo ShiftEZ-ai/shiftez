@@ -651,3 +651,18 @@ def test_real_cp_sat_worker_apply_and_persisted_benchmark_journey(h, cp_sat_engi
         assert db.scalar(select(func.count()).select_from(m.AiCall)) == 0
     history = h.get('auditor', '/api/benchmarks?starts_on=2026-10-04&ends_on=2026-10-11')['benchmarks']
     assert [report['id'] for report in history] == [persisted['id']]
+
+
+def test_single_import_benchmark_keeps_enriched_audit_snapshot(h):
+    source = imported(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        report = benchmark.compare(db, actor(h), command('score_check.benchmark',
+            workspace_ids=[source['id']]), h.settings)['benchmark']
+        frontend = report['frontend']
+        assert len(report['rotas']) == len(frontend['sides']) == 1
+        assert frontend['coverage_basis'] == 'assignments_only'
+        assert frontend['provenance']['assessment_basis']
+        assert frontend['sides'][0]['solver_evidence']['source'] == 'manual'
+        assert frontend['sides'][0]['score_review_lines'] == report['rotas'][0]['score_review_lines']
+        assert frontend['sides'][0]['findings_total'] == len(frontend['sides'][0]['finding_details'])
+        assert benchmark.frontend_view(db, replace(actor(h), roles=frozenset({'auditor'})), source['id']) == frontend

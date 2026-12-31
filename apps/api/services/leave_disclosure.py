@@ -105,8 +105,11 @@ def _neutral(node):
     if not isinstance(node, dict):
         return node
     # Other parts of an answer use `classification` for something else.
-    return _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
-                             and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
+    result = _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
+                               and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
+    if result.get('code') in LEAVE_CODES and isinstance(result.get('message'), str):
+        result['message'] = 'On leave or away'
+    return result
 
 
 def _same_away_cause(cause):

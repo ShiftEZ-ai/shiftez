@@ -10614,6 +10614,17 @@ class ScoreCheckTime(Schema):
     source: Literal['entered', 'measured', 'estimated', 'mixed', 'not_entered']
 
 
+class BenchmarkSolverEvidence(Schema):
+    source: Literal['manual', 'auto', 'planner']
+    status: str | None = None
+    weighted_status: str | None = None
+    is_optimal: bool | None = None
+    stop_reason: str | None = None
+    algorithm_version: str | None = None
+    toolchain_fingerprint: str | None = None
+    job_id: str | None = None
+
+
 class ScoreCheckBenchmarkRota(Schema):
     workspace_id: ID
     revision: int = Field(ge=1)
@@ -10631,6 +10642,26 @@ class ScoreCheckBenchmarkRota(Schema):
     findings: list[dict[str, Any]]
     time: ScoreCheckTime | None = None
     import_gaps: ScoreCheckGapCounts | None = None
+    solver_evidence: BenchmarkSolverEvidence | None = None
+    score_review_lines: list[ScoreReviewLine] = Field(default_factory=list)
+    finding_details: list['BenchmarkFindingDetail'] = Field(default_factory=list)
+    findings_total: int = Field(default=0, ge=0)
+    findings_truncated: bool = False
+
+
+class BenchmarkFindingDetail(Schema):
+    rule_id: str | None = None
+    rule_name: str
+    rule_number: str | None = None
+    mandatory: bool
+    severity: str
+    code: str
+    message: str
+    date: str | None = None
+    session_id: str | None = None
+    session_label: str | None = None
+    person_ids: list[str] = Field(default_factory=list)
+    person_names: list[str] = Field(default_factory=list)
 
 
 class ScoreImportTime(Schema):
@@ -10873,6 +10904,11 @@ class BenchmarkSide(Schema):
     time_detail: str
     parts: list[BenchmarkPart]
     stability_detail: str = ''
+    solver_evidence: BenchmarkSolverEvidence | None = None
+    score_review_lines: list[ScoreReviewLine] = Field(default_factory=list)
+    finding_details: list[BenchmarkFindingDetail] = Field(default_factory=list)
+    findings_total: int = Field(default=0, ge=0)
+    findings_truncated: bool = False
 
 
 class BenchmarkRule(Schema):
@@ -10881,6 +10917,7 @@ class BenchmarkRule(Schema):
     name: str
     mandatory: bool
     counts: list[int] = Field(description='Finding counts in the same order as sides')
+    lost_points: list[float | None] = Field(default_factory=list, description='Score losses in the same order as sides')
 
 
 class BenchmarkFairness(Schema):
@@ -10904,6 +10941,16 @@ class BenchmarkImportSummary(Schema):
     acknowledged: int = Field(ge=0)
 
 
+class BenchmarkProvenance(Schema):
+    evaluated_at: str | None = None
+    baseline_publication_id: str | None = None
+    common_inputs_fingerprint: str | None = None
+    workspace_fingerprints: list[str] = Field(default_factory=list)
+    input_manifest_tokens: list[str] = Field(default_factory=list)
+    coverage_basis: Literal['assignments_only', 'complete_sessions'] = 'assignments_only'
+    assessment_basis: str
+
+
 class Benchmark(Schema):
     period_start: date
     period_end: date
@@ -10915,6 +10962,8 @@ class Benchmark(Schema):
     gaps_total: int = Field(ge=0)
     import_summary: BenchmarkImportSummary | None
     fairness_unit: str | None = None
+    coverage_basis: Literal['assignments_only', 'complete_sessions'] = 'assignments_only'
+    provenance: BenchmarkProvenance | None = None
 
 
 class ScoreCheckBenchmarkResult(Schema):

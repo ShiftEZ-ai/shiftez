@@ -116904,6 +116904,26 @@
             ],
             "default": null,
             "title": "Fairness Unit"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -116979,6 +116999,114 @@
           "counts"
         ],
         "title": "BenchmarkFairness",
+        "type": "object"
+      },
+      "BenchmarkFindingDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "title": "Rule Name",
+            "type": "string"
+          },
+          "rule_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Number"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "session_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Label"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "person_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rule_name",
+          "mandatory",
+          "severity",
+          "code",
+          "message"
+        ],
+        "title": "BenchmarkFindingDetail",
         "type": "object"
       },
       "BenchmarkGap": {
@@ -117069,6 +117197,79 @@
         "title": "BenchmarkPart",
         "type": "object"
       },
+      "BenchmarkProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evaluated At"
+          },
+          "baseline_publication_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Publication Id"
+          },
+          "common_inputs_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Common Inputs Fingerprint"
+          },
+          "workspace_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Workspace Fingerprints",
+            "type": "array"
+          },
+          "input_manifest_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Input Manifest Tokens",
+            "type": "array"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
+          "assessment_basis": {
+            "title": "Assessment Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assessment_basis"
+        ],
+        "title": "BenchmarkProvenance",
+        "type": "object"
+      },
       "BenchmarkRule": {
         "additionalProperties": false,
         "properties": {
@@ -117102,6 +117303,21 @@
               "type": "integer"
             },
             "title": "Counts",
+            "type": "array"
+          },
+          "lost_points": {
+            "description": "Score losses in the same order as sides",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Lost Points",
             "type": "array"
           }
         },
@@ -117271,6 +117487,42 @@
             "default": "",
             "title": "Stability Detail",
             "type": "string"
+          },
+          "solver_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkSolverEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "score_review_lines": {
+            "items": {
+              "$ref": "#/$defs/ScoreReviewLine"
+            },
+            "title": "Score Review Lines",
+            "type": "array"
+          },
+          "finding_details": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkFindingDetail"
+            },
+            "title": "Finding Details",
+            "type": "array"
+          },
+          "findings_total": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Findings Total",
+            "type": "integer"
+          },
+          "findings_truncated": {
+            "default": false,
+            "title": "Findings Truncated",
+            "type": "boolean"
           }
         },
         "required": [
@@ -117294,6 +117546,109 @@
           "parts"
         ],
         "title": "BenchmarkSide",
+        "type": "object"
+      },
+      "BenchmarkSolverEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "enum": [
+              "manual",
+              "auto",
+              "planner"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "weighted_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weighted Status"
+          },
+          "is_optimal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Is Optimal"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Reason"
+          },
+          "algorithm_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Algorithm Version"
+          },
+          "toolchain_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Toolchain Fingerprint"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Job Id"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "BenchmarkSolverEvidence",
         "type": "object"
       },
       "ScheduleScore": {
@@ -117548,6 +117903,42 @@
               }
             ],
             "default": null
+          },
+          "solver_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkSolverEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "score_review_lines": {
+            "items": {
+              "$ref": "#/$defs/ScoreReviewLine"
+            },
+            "title": "Score Review Lines",
+            "type": "array"
+          },
+          "finding_details": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkFindingDetail"
+            },
+            "title": "Finding Details",
+            "type": "array"
+          },
+          "findings_total": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Findings Total",
+            "type": "integer"
+          },
+          "findings_truncated": {
+            "default": false,
+            "title": "Findings Truncated",
+            "type": "boolean"
           }
         },
         "required": [
@@ -117700,6 +118091,170 @@
           "source"
         ],
         "title": "ScoreCheckTime",
+        "type": "object"
+      },
+      "ScoreReviewLine": {
+        "additionalProperties": false,
+        "description": "One advisory line, including zero-loss lines so the review can explain the whole catalogue.",
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "restriction",
+              "max_hours",
+              "max_duties",
+              "min_rest",
+              "handover_overlap",
+              "forbidden_transition",
+              "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
+              "max_consecutive_weekends",
+              "travel_buffer",
+              "block_quota",
+              "minimum_cover",
+              "maximum_participants",
+              "supervision_limit",
+              "spread_evenly",
+              "supervision_continuity",
+              "team_lead_requirement",
+              "absence_closure",
+              "allocation_preference",
+              "allocation_overtime",
+              "run_length",
+              "days_off_run",
+              "weekend_shape",
+              "shift_succession",
+              "together_apart",
+              "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
+              "balance_goal",
+              "staffing_combinations"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "critical"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "off",
+                "type": "string"
+              }
+            ],
+            "title": "Level"
+          },
+          "weight": {
+            "minimum": 0,
+            "title": "Weight",
+            "type": "number"
+          },
+          "lost_points": {
+            "minimum": 0,
+            "title": "Lost Points",
+            "type": "number"
+          },
+          "lost_share": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Lost Share",
+            "type": "number"
+          },
+          "session_count": {
+            "minimum": 0,
+            "title": "Session Count",
+            "type": "integer"
+          },
+          "people_count": {
+            "minimum": 0,
+            "title": "People Count",
+            "type": "integer"
+          },
+          "component": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rules",
+                  "fairness",
+                  "preferences"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Component"
+          }
+        },
+        "required": [
+          "rule_id",
+          "name",
+          "kind",
+          "level",
+          "weight",
+          "lost_points",
+          "lost_share",
+          "session_count",
+          "people_count"
+        ],
+        "title": "ScoreReviewLine",
         "type": "object"
       }
     },
@@ -119014,6 +119569,114 @@
         "title": "BenchmarkFairness",
         "type": "object"
       },
+      "BenchmarkFindingDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "title": "Rule Name",
+            "type": "string"
+          },
+          "rule_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Number"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "session_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Label"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "person_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rule_name",
+          "mandatory",
+          "severity",
+          "code",
+          "message"
+        ],
+        "title": "BenchmarkFindingDetail",
+        "type": "object"
+      },
       "BenchmarkGap": {
         "additionalProperties": false,
         "properties": {
@@ -119102,6 +119765,79 @@
         "title": "BenchmarkPart",
         "type": "object"
       },
+      "BenchmarkProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evaluated At"
+          },
+          "baseline_publication_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Publication Id"
+          },
+          "common_inputs_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Common Inputs Fingerprint"
+          },
+          "workspace_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Workspace Fingerprints",
+            "type": "array"
+          },
+          "input_manifest_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Input Manifest Tokens",
+            "type": "array"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
+          "assessment_basis": {
+            "title": "Assessment Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assessment_basis"
+        ],
+        "title": "BenchmarkProvenance",
+        "type": "object"
+      },
       "BenchmarkRule": {
         "additionalProperties": false,
         "properties": {
@@ -119135,6 +119871,21 @@
               "type": "integer"
             },
             "title": "Counts",
+            "type": "array"
+          },
+          "lost_points": {
+            "description": "Score losses in the same order as sides",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Lost Points",
             "type": "array"
           }
         },
@@ -119304,6 +120055,42 @@
             "default": "",
             "title": "Stability Detail",
             "type": "string"
+          },
+          "solver_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkSolverEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "score_review_lines": {
+            "items": {
+              "$ref": "#/$defs/ScoreReviewLine"
+            },
+            "title": "Score Review Lines",
+            "type": "array"
+          },
+          "finding_details": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkFindingDetail"
+            },
+            "title": "Finding Details",
+            "type": "array"
+          },
+          "findings_total": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Findings Total",
+            "type": "integer"
+          },
+          "findings_truncated": {
+            "default": false,
+            "title": "Findings Truncated",
+            "type": "boolean"
           }
         },
         "required": [
@@ -119327,6 +120114,273 @@
           "parts"
         ],
         "title": "BenchmarkSide",
+        "type": "object"
+      },
+      "BenchmarkSolverEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "enum": [
+              "manual",
+              "auto",
+              "planner"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "weighted_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weighted Status"
+          },
+          "is_optimal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Is Optimal"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Reason"
+          },
+          "algorithm_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Algorithm Version"
+          },
+          "toolchain_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Toolchain Fingerprint"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Job Id"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "BenchmarkSolverEvidence",
+        "type": "object"
+      },
+      "ScoreReviewLine": {
+        "additionalProperties": false,
+        "description": "One advisory line, including zero-loss lines so the review can explain the whole catalogue.",
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "restriction",
+              "max_hours",
+              "max_duties",
+              "min_rest",
+              "handover_overlap",
+              "forbidden_transition",
+              "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
+              "max_consecutive_weekends",
+              "travel_buffer",
+              "block_quota",
+              "minimum_cover",
+              "maximum_participants",
+              "supervision_limit",
+              "spread_evenly",
+              "supervision_continuity",
+              "team_lead_requirement",
+              "absence_closure",
+              "allocation_preference",
+              "allocation_overtime",
+              "run_length",
+              "days_off_run",
+              "weekend_shape",
+              "shift_succession",
+              "together_apart",
+              "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
+              "balance_goal",
+              "staffing_combinations"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "critical"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "off",
+                "type": "string"
+              }
+            ],
+            "title": "Level"
+          },
+          "weight": {
+            "minimum": 0,
+            "title": "Weight",
+            "type": "number"
+          },
+          "lost_points": {
+            "minimum": 0,
+            "title": "Lost Points",
+            "type": "number"
+          },
+          "lost_share": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Lost Share",
+            "type": "number"
+          },
+          "session_count": {
+            "minimum": 0,
+            "title": "Session Count",
+            "type": "integer"
+          },
+          "people_count": {
+            "minimum": 0,
+            "title": "People Count",
+            "type": "integer"
+          },
+          "component": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rules",
+                  "fairness",
+                  "preferences"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Component"
+          }
+        },
+        "required": [
+          "rule_id",
+          "name",
+          "kind",
+          "level",
+          "weight",
+          "lost_points",
+          "lost_share",
+          "session_count",
+          "people_count"
+        ],
+        "title": "ScoreReviewLine",
         "type": "object"
       }
     },
@@ -119401,6 +120455,26 @@
         ],
         "default": null,
         "title": "Fairness Unit"
+      },
+      "coverage_basis": {
+        "default": "assignments_only",
+        "enum": [
+          "assignments_only",
+          "complete_sessions"
+        ],
+        "title": "Coverage Basis",
+        "type": "string"
+      },
+      "provenance": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BenchmarkProvenance"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [

@@ -16,7 +16,7 @@ from packages.domain.input_manifest import generation_input
 from packages.domain.patterns import wish_outcomes
 from packages.domain.rota_summary import rota_summary
 from packages.domain.rule_map import rule_number
-from packages.domain.score import COMPONENTS
+from packages.domain.score import COMPONENTS, score_review_lines
 from packages.domain.time import aware
 from packages.domain.validation import place_capacity_inputs
 from . import former_staff, jobs, planning
@@ -25,6 +25,104 @@ from .leave_disclosure import with_leave_wording
 from .schedule import current_publications
 
 READ_ROLES = ('coordinator', 'approver', 'programme_lead', 'auditor')
+MAX_FINDING_DETAILS = 500
+
+
+def _solver_evidence(db, workspace):
+    """Return the immutable solver receipt for a rota, preserving CP-SAT status verbatim."""
+    if workspace.origin == 'import':
+        return {'source': 'manual'}
+    source = 'auto' if workspace.origin == 'auto' else 'planner'
+    if source != 'auto':
+        return {'source': source}
+    jobs = list(db.scalars(select(m.Job).where(
+        m.Job.workspace_id == workspace.id, m.Job.department_id == workspace.department_id,
+        m.Job.kind == 'generation', m.Job.status.in_(('applied', 'succeeded'))
+    ).order_by(m.Job.created_at.desc(), m.Job.id.desc()).limit(10)))
+    for job in jobs:
+        from apps.api.serialization import job_result_with_reconciliation
+        result = job_result_with_reconciliation(job, job.result) or {}
+        manifest = result.get('generation_manifest') or job.input_snapshot.get('generation_manifest') or {}
+        generation = manifest.get('generation') if isinstance(manifest, dict) else {}
+        toolchain = generation.get('toolchain') if isinstance(generation, dict) else None
+        if isinstance(toolchain, dict):
+            from packages.domain.input_manifest import digest
+            toolchain = digest(toolchain)
+        outcome = result.get('generation_outcome') or {}
+        status = result.get('solver_status') or outcome.get('status')
+        return {'source': source, 'status': status, 'weighted_status': result.get('weighted_status'),
+                'is_optimal': result.get('optimality_proven'), 'stop_reason': result.get('stop_reason'),
+                'algorithm_version': result.get('algorithm_version'),
+                'toolchain_fingerprint': result.get('toolchain_fingerprint') or toolchain,
+                'job_id': job.id}
+    return {'source': source}
+
+
+def _rule_number_text(policy):
+    number = rule_number((policy or {}).get('definition', {}).get('rule', {})) if policy else None
+    value = number.get('value') if number else None
+    return f"{value:g} {number.get('unit') or ''}".strip() if isinstance(value, (int, float)) else None
+
+
+def _finding_details(data, check):
+    policies = {row['id']: row for row in data.get('policies', [])}
+    shifts = {row['id']: row for row in data.get('shifts', [])}
+    people_value = data.get('people', {})
+    people_rows = people_value.values() if isinstance(people_value, dict) else people_value
+    people = {row['id']: row for row in people_rows if isinstance(row, dict) and row.get('id')}
+    details = []
+    for finding in check.get('findings', []):
+        detail = finding.get('detail') or {}
+        session_ids = []
+        for ident in [finding.get('shift_id'), *(detail.get('affected_shift_ids') or ())]:
+            if ident and ident not in session_ids:
+                session_ids.append(ident)
+        sessions = [shifts[ident] for ident in session_ids if ident in shifts]
+        person_ids = []
+        for ident in [finding.get('person_id'), *(detail.get('person_ids') or ())]:
+            if ident and ident not in person_ids:
+                person_ids.append(ident)
+        for ident in detail.get('contributing_assignments') or ():
+            if isinstance(ident, dict) and ident.get('person_id') and ident['person_id'] not in person_ids:
+                person_ids.append(ident['person_id'])
+        for session in sessions:
+            for participant in session.get('participants') or ():
+                if participant.get('person_id') in (finding.get('person_id'),):
+                    if participant['person_id'] not in person_ids:
+                        person_ids.append(participant['person_id'])
+        policy = policies.get(finding.get('rule_id'))
+        first = sessions[0] if sessions else None
+        start = finding.get('start') or (first or {}).get('start')
+        date_value = aware(start).date().isoformat() if start else None
+        names = [people[ident].get('display_name', '') for ident in person_ids if ident in people]
+        details.append({'rule_id': finding.get('rule_id'), 'rule_name': policy.get('name', 'Rule') if policy else 'Rule',
+                        'rule_number': _rule_number_text(policy),
+                        'mandatory': bool(policy and policy.get('definition', {}).get('severity') == 'mandatory')
+                        or finding.get('severity') == 'error',
+                        'severity': finding.get('severity', 'warning'), 'code': finding.get('code', ''),
+                        'message': finding.get('message', ''), 'date': date_value,
+                        'session_id': first.get('id') if first else finding.get('shift_id'),
+                        'session_label': (first or {}).get('type_snapshot', {}).get('name') if first else None,
+                        'person_ids': person_ids, 'person_names': names})
+    return details[:MAX_FINDING_DETAILS], len(details) > MAX_FINDING_DETAILS, len(details)
+
+
+def _coverage_basis(db, actor, workspaces):
+    imported = next((row for row in workspaces if row.origin == 'import'), None)
+    if imported is None:
+        return 'assignments_only'
+    batch = db.scalar(select(m.ScoreCheckImportBatch).where(
+        m.ScoreCheckImportBatch.department_id == actor.department_id,
+        m.ScoreCheckImportBatch.workspace_id == imported.id).order_by(
+            m.ScoreCheckImportBatch.created_at.desc(), m.ScoreCheckImportBatch.id.desc()).limit(1))
+    if batch is None:
+        return 'assignments_only'
+    sources = list(db.scalars(select(m.ImportSource).where(
+        m.ImportSource.department_id == actor.department_id, m.ImportSource.batch_id == batch.id,
+        m.ImportSource.removed_at.is_(None))))
+    return 'complete_sessions' if sources and all(
+        isinstance(row.extraction, dict) and row.extraction.get('coverage_basis') == 'complete_sessions'
+        for row in sources) else 'assignments_only'
 
 
 def _baseline(db, actor, workspace):
@@ -207,7 +305,7 @@ def _time_description(time):
     return 'estimated' if time.get('review_hours') is not None else None, ' + '.join(parts)
 
 
-def _frontend_projection(workspaces, rotas, contexts, checks):
+def _frontend_projection(workspaces, rotas, contexts, checks, *, coverage_basis='assignments_only', provenance=None):
     labels = {'coverage': 'Coverage', 'rules': 'Rules and targets', 'fairness': 'Fairness',
               'preferences': 'Wishes', 'stability': 'Stability'}
     workload = [max((goal for goal in check.get('goals', []) if goal.get('metric') == 'workload'),
@@ -242,7 +340,10 @@ def _frontend_projection(workspaces, rotas, contexts, checks):
             'people': len(rows), 'wishes_met': round(100 * sum(w['honoured'] * points.get(w['wish_id'], 0)
                 for w in wishes) / total_points, 1) if total_points else None,
             'time_hours': time.get('work_hours') if time else None, 'time_basis': basis, 'time_detail': time_detail,
-            'stability_detail': stability_detail, 'parts': [{'label': labels[key],
+            'stability_detail': stability_detail, 'solver_evidence': rota.get('solver_evidence'),
+            'score_review_lines': rota.get('score_review_lines', []),
+            'finding_details': rota.get('finding_details', []), 'findings_total': rota.get('findings_total', 0),
+            'findings_truncated': rota.get('findings_truncated', False), 'parts': [{'label': labels[key],
                 'value': -(score['components'][key]['lost']) if score.get('components', {}).get(key, {}).get('value') is not None else None}
                 for key in COMPONENTS]})
     fairness = []
@@ -264,7 +365,12 @@ def _frontend_projection(workspaces, rotas, contexts, checks):
         rules.append({'rule_id': rid, 'number': f"{value:g} {number.get('unit') or ''}".strip() if isinstance(value, (int, float)) else None,
             'name': policy['name'] if policy else 'Rule',
             'mandatory': bool(policy and policy['definition']['severity'] == 'mandatory') or rid in blocking_rules,
-            'counts': [side[rid] for side in counts]})
+            'counts': [side[rid] for side in counts],
+            'lost_points': [
+                (round(sum(line['lost_points'] for line in rota.get('score_review_lines', [])
+                           if line.get('rule_id') == rid), 1)
+                 if any(line.get('rule_id') == rid for line in rota.get('score_review_lines', [])) else None)
+                for rota in rotas]})
     groups = []
     for data, check in zip(contexts, checks):
         focus = set(data['focus_ids'])
@@ -289,7 +395,8 @@ def _frontend_projection(workspaces, rotas, contexts, checks):
         rules=rules, fairness=fairness, gaps=gaps, gaps_total=sum(max(row['open']) for row in gaps),
         import_summary={'added': gap_counts['added'], 'left_out': gap_counts['excluded'] + gap_counts['unknown']
                         + gap_counts['uncertain'] + gap_counts['unreadable'],
-                        'acknowledged': gap_counts['acknowledged']} if gap_counts is not None else None).model_dump(mode='json')
+                        'acknowledged': gap_counts['acknowledged']} if gap_counts is not None else None,
+        coverage_basis=coverage_basis, provenance=provenance).model_dump(mode='json')
 
 
 def compare_report(db, actor, workspaces):
@@ -321,6 +428,8 @@ def compare_report(db, actor, workspaces):
         checks.append(check)
         summary = rota_summary(check, rows)
         score = check.get('score')
+        review = score_review_lines(captured[0], check, captured[0].get('generation_options'), score)
+        finding_details, findings_truncated, findings_total = _finding_details(captured[0], check)
         outcomes = wish_outcomes(captured[0])
         spreads = [{'goal_id': goal.get('goal_id', goal['policy_id']), 'unit': goal['unit'],
                     'value': max(row['actual'] for row in goal['people']) - min(row['actual'] for row in goal['people'])}
@@ -336,12 +445,26 @@ def compare_report(db, actor, workspaces):
             'stability': {**{key: value for key, value in stability.items() if key != 'assignments'}, 'baseline_publication_id': publication.id,
                 'component': (score or {}).get('components', {}).get('stability')} if publication and stability else None,
             'findings': check.get('findings', []), 'time': _time(db, workspace),
-            'import_gaps': _import_gaps(db, actor, workspace)})
+            'import_gaps': _import_gaps(db, actor, workspace), 'solver_evidence': _solver_evidence(db, workspace),
+            'score_review_lines': review['lines'], 'finding_details': finding_details,
+            'findings_truncated': findings_truncated, 'findings_total': findings_total})
+    coverage_basis = _coverage_basis(db, actor, workspaces)
+    provenance = {'evaluated_at': m.now().isoformat(), 'baseline_publication_id': publication.id if publication else None,
+                  'common_inputs_fingerprint': snapshots.snapshot_hash({'inputs': common, 'sessions': demand,
+                      'baseline_publication_id': publication.id if publication else None}),
+                  'workspace_fingerprints': [row['fingerprint'] for row in rotas],
+                  'input_manifest_tokens': [((data.get('input_manifest') or {}).get('token')) for data in contexts
+                                            if (data.get('input_manifest') or {}).get('token')],
+                  'coverage_basis': coverage_basis,
+                  'assessment_basis': ('Complete sessions were evaluated, including imported source coverage.'
+                                       if coverage_basis == 'complete_sessions' else
+                                       'Assignments were evaluated. Omitted demand is unknown.')}
     return {'starts_on': first.starts_on, 'ends_on': first.ends_on,
         'baseline_publication_id': publication.id if publication else None,
         'common_inputs_fingerprint': snapshots.snapshot_hash({'inputs': common, 'sessions': demand,
             'baseline_publication_id': publication.id if publication else None}),
-        'rotas': rotas, 'frontend': _frontend_projection(workspaces, rotas, contexts, checks)}
+        'rotas': rotas, 'frontend': _frontend_projection(workspaces, rotas, contexts, checks,
+            coverage_basis=coverage_basis, provenance=provenance)}
 
 
 def compare(db, actor, command, settings):
@@ -397,4 +520,13 @@ def frontend_view(db, actor, imported_workspace_id):
             if (workspace.id not in {row.id for row in selected} and workspace.origin != 'auto'
                     and workspace.archived_at is None and workspace.status in ('draft', 'submitted', 'approved')):
                 selected.append(workspace)
-    return compare_report(db, actor, selected)['frontend']
+    frontend = compare_report(db, actor, selected)['frontend']
+    if latest and isinstance(latest.report, dict) and isinstance(latest.report.get('frontend'), dict):
+        previous = latest.report['frontend'].get('provenance') or {}
+        current = frontend.get('provenance') or {}
+        if (previous.get('common_inputs_fingerprint') == current.get('common_inputs_fingerprint')
+                and previous.get('workspace_fingerprints') == current.get('workspace_fingerprints')):
+            current['evaluated_at'] = previous.get('evaluated_at')
+            frontend['provenance'] = current
+    frontend = former_staff.of_reports(db, actor, [frontend])[0]
+    return with_leave_wording(db, actor, frontend)

@@ -23,7 +23,8 @@ NOT_WORDS = ('id', 'ids', 'code', 'key', 'keys', 'kind', 'status', 'hash', 'fing
 # other one, a new field too, is that of a place, a clinic, a duty type or a rota, and stays whatever it contains.
 NAMES = ('name', 'names', 'label', 'labels')
 OF_PEOPLE = ('person', 'people', 'display', 'who', 'by', 'actor', 'author', 'owner', 'partner', 'proposer', 'recipient', 'replacement',
-             'reporter', 'supervisor', 'rule', 'rules', 'policy', 'policies', 'lines', 'goals', 'sources')
+             'reporter', 'supervisor', 'rule', 'rules', 'policy', 'policies', 'lines', 'goals', 'sources',
+             'finding_details')
 
 
 def left(db, person_ids):

@@ -759,6 +759,8 @@ export type Benchmark = {
   "gaps_total": number;
   "import_summary": BenchmarkImportSummary | null;
   "fairness_unit"?: string | null;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
+  "provenance"?: BenchmarkProvenance | null;
 };
 
 export type BenchmarkFairness = {
@@ -767,6 +769,21 @@ export type BenchmarkFairness = {
   "fair_share": number | null;
   "counts": Array<number | null>;
   "within"?: Array<boolean | null>;
+};
+
+export type BenchmarkFindingDetail = {
+  "rule_id"?: string | null;
+  "rule_name": string;
+  "rule_number"?: string | null;
+  "mandatory": boolean;
+  "severity": string;
+  "code": string;
+  "message": string;
+  "date"?: string | null;
+  "session_id"?: string | null;
+  "session_label"?: string | null;
+  "person_ids"?: Array<string>;
+  "person_names"?: Array<string>;
 };
 
 export type BenchmarkGap = {
@@ -787,12 +804,23 @@ export type BenchmarkPart = {
   "value": number | null;
 };
 
+export type BenchmarkProvenance = {
+  "evaluated_at"?: string | null;
+  "baseline_publication_id"?: string | null;
+  "common_inputs_fingerprint"?: string | null;
+  "workspace_fingerprints"?: Array<string>;
+  "input_manifest_tokens"?: Array<string>;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
+  "assessment_basis": string;
+};
+
 export type BenchmarkRule = {
   "rule_id": string;
   "number": string | null;
   "name": string;
   "mandatory": boolean;
   "counts": Array<number>;
+  "lost_points"?: Array<number | null>;
 };
 
 export type BenchmarkSide = {
@@ -815,6 +843,22 @@ export type BenchmarkSide = {
   "time_detail": string;
   "parts": Array<BenchmarkPart>;
   "stability_detail"?: string;
+  "solver_evidence"?: BenchmarkSolverEvidence | null;
+  "score_review_lines"?: Array<ScoreReviewLine>;
+  "finding_details"?: Array<BenchmarkFindingDetail>;
+  "findings_total"?: number;
+  "findings_truncated"?: boolean;
+};
+
+export type BenchmarkSolverEvidence = {
+  "source": "manual" | "auto" | "planner";
+  "status"?: string | null;
+  "weighted_status"?: string | null;
+  "is_optimal"?: boolean | null;
+  "stop_reason"?: string | null;
+  "algorithm_version"?: string | null;
+  "toolchain_fingerprint"?: string | null;
+  "job_id"?: string | null;
 };
 
 export type BillingAccount = {
@@ -7697,6 +7741,11 @@ export type ScoreCheckBenchmarkRota = {
   "findings": Array<Record<string, unknown>>;
   "time"?: ScoreCheckTime | null;
   "import_gaps"?: ScoreCheckGapCounts | null;
+  "solver_evidence"?: BenchmarkSolverEvidence | null;
+  "score_review_lines"?: Array<ScoreReviewLine>;
+  "finding_details"?: Array<BenchmarkFindingDetail>;
+  "findings_total"?: number;
+  "findings_truncated"?: boolean;
 };
 
 export type ScoreCheckFileResult = {

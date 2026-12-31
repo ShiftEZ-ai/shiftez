@@ -36,6 +36,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.DateSetInput, s.DateSetRecord, s.DateSetMarker, s.ResolvedDateSetEntry, s.DateSetDeleteInput, s.DateSetEntryWriteInput,
            s.DateSetEntryDeleteInput, s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput,
            s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect, s.GithubTest,
+           s.RumMetric, s.RumSample, s.RumReceipt,
            s.MonitorTokenInput, s.MonitorIntegrationStatus, s.MonitorTokenResult, s.MonitorEvent, s.MonitorIncident,
            s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.AuthLoginDayBucket, s.AuthLoginSummary, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
@@ -327,6 +328,8 @@ def render():
     content += "export const RELEASE_ITEM_KINDS = " + json.dumps(s.RELEASE_ITEM_KINDS) + " as const;\n"
     content += "export const ROLLOUT_STAGES = " + json.dumps(s.ROLLOUT_STAGES) + " as const;\n"
     content += "export const FEATURE_FLAG_LIMITS = " + json.dumps(s.FEATURE_FLAG_LIMITS) + " as const;\n"
+    content += "export const RUM_LIMITS = " + json.dumps(s.RUM_LIMITS) + " as const;\n"
+    content += "export const RUM_ROUTES = " + json.dumps(s.RUM_ROUTES) + " as const;\n"
     content += "export const MONITOR_LIMITS = " + json.dumps(s.MONITOR_LIMITS) + " as const;\n"
     content += "export const MAX_COUNT_BUCKETS = " + str(s.MAX_COUNT_BUCKETS) + ";\n"
     content += "export const CONTENT_PAGE_SIZE = " + str(s.CONTENT_PAGE_SIZE) + ";\n"

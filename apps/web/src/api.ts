@@ -252,6 +252,17 @@ export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init)
   headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
+/** Keep background samples bound to the original tab's verified session, even across cookie changes. */
+export function sampleHeaders(){
+  if(!sessionBinding||signingOut||sessionBinding.csrf!==csrf())return null;
+  return clientHeaders({'Content-Type':'application/json',[SESSION_HEADER]:sessionBinding.id,'X-CSRF-Token':sessionBinding.csrf});
+}
+let apiOutcome:((failed:boolean)=>void)|undefined;
+export function observeApi(outcome?:typeof apiOutcome){apiOutcome=outcome;}
+function measured(path:string,response?:Response){
+  if(apiOutcome&&path.startsWith('/api/')&&path!=='/api/telemetry/rum')
+    apiOutcome(!response||!response.ok&&response.status!==304);
+}
 /** Whose session it is, told apart as the sign-in over a kept page does; '' while nobody is known to be signed in. */
 let signedInAs='';
 const accountOf=(me:Me|null)=>me?.identity_id&&me.department?.id?recoveryAccountKey(me):'';
@@ -320,7 +331,8 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
   arm(true);
   const release=endsWith(own,stop);
   return sent<T>(path,{...options,signal:stop.signal,page:!!own},health,0,false,onSession)
-    .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT')throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);throw e;})
+    .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT'){
+      measured(path);throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);}throw e;})
     .finally(()=>{clearTimeout(timer);release();});
 }
 export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
@@ -469,7 +481,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
   try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
   catch {
-    if(!options.signal?.aborted)answered(true);
+    if(!options.signal?.aborted){measured(path);answered(true);}
     requireSession(generation);left();
     const endpoint=path.split('?')[0];
     // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
@@ -489,6 +501,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
+  measured(path,response);
   // Only a save's outcome is kept past its session, never its reply.
   try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
   catch(e){unread(response);throw e;}
@@ -2190,10 +2203,11 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
   let response:Response;
   try{response=await track(fetch(path,{method,body,headers,credentials:'same-origin',cache:'no-store',signal:options.signal}));}
   catch{
-    requireSession(generation);left();
+    requireSession(generation);left();measured(path);
     recordError(`${method} ${path.split('?')[0]} · no response`,'network');
     throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
   }
+  measured(path,response);
   try{requireSession(generation);left();}catch(e){unread(response);throw e;}
   recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   if(!response.ok){

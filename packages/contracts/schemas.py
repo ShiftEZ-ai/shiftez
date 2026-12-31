@@ -738,6 +738,36 @@ class DraftWishOutcome(Schema):
     total_days: int = Field(ge=1)
 
 
+RUM_LIMITS = {"body_bytes": 16 * 1024, "metrics": 20, "sample_rate": 10, "per_minute": 30,
+              "duration_ms": 600_000, "cls": 100, "reconnects": 600}
+RumRoute = Literal["home", "schedule", "people", "rules", "requests", "settings", "billing", "other"]
+RUM_ROUTES = get_args(RumRoute)
+
+
+class RumMetric(Schema):
+    name: Literal["lcp", "inp", "cls", "route_render", "api_error_rate", "sse_reconnects", "stale_bundle"]
+    value: float = Field(ge=0, le=RUM_LIMITS["duration_ms"], strict=True)
+    route: RumRoute
+
+    @model_validator(mode="after")
+    def check_dimension(self):
+        if self.name in {"api_error_rate", "stale_bundle"} and self.value not in (0, 1):
+            raise ValueError("Expected a binary observation")
+        if self.name == "sse_reconnects" and (not self.value.is_integer() or self.value > RUM_LIMITS["reconnects"]):
+            raise ValueError("Invalid reconnect count")
+        if self.name == "cls" and self.value > RUM_LIMITS["cls"]:
+            raise ValueError("Invalid layout shift score")
+        return self
+
+
+class RumSample(Schema):
+    metrics: list[RumMetric] = Field(min_length=1, max_length=RUM_LIMITS["metrics"])
+
+
+class RumReceipt(Schema):
+    accepted: Literal[True] = True
+
+
 MONITOR_LIMITS = {"body_bytes": 64 * 1024, "page_size": 50, "status_bytes": 1024 * 1024,
                   "alert_lines": 200}
 

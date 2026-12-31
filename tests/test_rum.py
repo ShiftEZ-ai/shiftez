@@ -1,0 +1,78 @@
+import json
+import logging
+from datetime import timedelta
+from pathlib import Path
+from typing import get_args
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from apps.api.logging_setup import JsonFormatter
+from packages.contracts.schemas import RUM_LIMITS, RumMetric, RumSample
+from packages.web_assets import available_bundle_version
+from tests.clock_support import freeze_clock
+from tests.test_session_hardening import expiry, session_of, shift_session
+
+URL = "/api/telemetry/rum"
+LCP = {"name": "lcp", "value": 1200.5, "route": "home"}
+SAMPLE = {"metrics": [LCP]}
+
+
+@pytest.mark.parametrize("bad", [
+    {"name": "secret"}, {"route": "other?secret"}, {"status": "private"}, {"value": -1},
+    {"value": 600001}, {"value": True}, {"value": "1"}, {"value": float("nan")}, {"value": float("inf")},
+    {"name": "cls", "value": 101}, {"name": "api_error_rate", "value": 2},
+    {"name": "sse_reconnects", "value": 1.5}, {"name": "sse_reconnects", "value": 601},
+    {"name": "stale_bundle", "value": 0.5},
+])
+def test_rum_contract_is_strict_and_bounded(bad):
+    with pytest.raises(ValidationError):
+        RumSample.model_validate({"metrics": [{**LCP, **bad}]})
+
+
+def test_only_authenticated_bounded_samples_reach_logs(h, caplog):
+    with TestClient(h.app, base_url=h.settings.public_origin) as anon:
+        assert anon.post(URL, json=SAMPLE, headers={"origin": h.settings.public_origin}).status_code == 401
+    client = h.client("staff")
+    key = session_of(h, "staff")
+    shift_session(h, key, expires_in=timedelta(minutes=5))
+    before = expiry(h, key)
+    marker = "synthetic-private-input"
+    with caplog.at_level(logging.INFO):
+        assert client.post(URL, headers={"x-csrf-token": ""}, json=SAMPLE).status_code == 403
+        assert client.post(URL, headers={"origin": "https://other.invalid"}, json=SAMPLE).status_code == 403
+        assert client.post(URL, headers={"x-session-id": "other"}, json=SAMPLE).status_code == 401
+        assert client.post(URL, content=b" " * (RUM_LIMITS["body_bytes"] + 1)).status_code == 413
+        for invalid in ({"metrics": []}, {"metrics": [LCP] * 21}, {**SAMPLE, "build": marker},
+                        {**SAMPLE, "sample_rate": 1}, {"metrics": [{**LCP, "route": marker}]}):
+            assert client.post(URL, json=invalid).status_code == 422
+        headers = {"x-rota-client": marker, "x-refresh-correlation-id": marker}
+        reply = client.post(URL + "?search=" + marker, json=SAMPLE, headers=headers)
+    assert reply.status_code == 200 and reply.json() == {"accepted": True}
+    assert expiry(h, key) == before
+    rows = [JsonFormatter().format(record) for record in caplog.records if record.name.startswith("rota.")]
+    assert marker not in "".join(rows)
+    row, = [json.loads(line) for line in rows if json.loads(line)["message"] == "rum_sample"]
+    assert row["build"] == available_bundle_version()
+    assert row["metrics"] == [LCP] and row["sample_rate"] == 10
+    assert row["organisation_id"] and row["correlation_id"] == reply.headers["X-Correlation-ID"]
+    assert not {"identity_id", "session_id", "department_id", "display_name"} & row.keys()
+
+
+def test_shared_limit_is_per_authenticated_identity(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    staff = h.client("staff")
+    monkeypatch.setitem(RUM_LIMITS, "per_minute", 2)
+    assert [staff.post(URL, json=SAMPLE).status_code for _ in range(3)] == [200, 200, 429]
+    assert h.client("coordinator").post(URL, json=SAMPLE).status_code == 200
+
+
+def test_alert_config_defines_rum_slo_thresholds():
+    config = Path("infra/service/rum-alerts.yml").read_text()
+    path = Path("infra/service/rum-runbook.md")
+    assert str(path) in config
+    runbook = path.read_text()
+    for metric in get_args(RumMetric.model_fields["name"].annotation):
+        assert f"metric: {metric}\n" in config and metric in runbook
+    assert "2,500 ms" in runbook and "5%" in runbook

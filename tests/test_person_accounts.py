@@ -637,6 +637,9 @@ def test_auth_activity_contract_pagination_bounds_and_authentication(linked):
     page = linked.get("staff", path)
     assert set(page) == {"person_id", "events", "offset", "limit", "total", "has_more"}
     assert page["limit"] == 100 and page["offset"] == 0 and page["total"] == 1 and not page["has_more"]
+    [event] = page["events"]
+    assert set(event) == {"id", "revision", "created_at", "department_id", "actor_id", "action",
+                          "target_id", "reason", "detail", "correlation_id"}
     schema = linked.app.openapi()["paths"]["/api/people/{person_id}/auth-activity"]["get"]
     assert schema["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith("/PersonAuthActivity")
     for query in ("limit=0", "limit=101", "offset=-1", "offset=1000001", "offset=invalid"):

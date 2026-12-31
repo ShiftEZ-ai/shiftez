@@ -65,7 +65,7 @@ def test_series_occurrences_apply_calendar_overrides_per_owner_and_keep_other_ca
     ids['snapshot']['services'][ids['ids'][0]]['calendar_id'] = clinic_id
     ids['snapshot']['operating_calendars'] = {clinic_id: clinic, urgent_id: urgent}
     clinic_definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2027-02-22',
-        days=[{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}], service_ids=[ids['ids'][0]])
+        days=[{'weekday': 0, 'start_time': '10:00', 'end_time': '11:00'}], service_ids=[ids['ids'][0]])
     clinic_rows = series_occurrences(ids['snapshot'], ids['series'], clinic_definition,
                                      date(2027, 2, 22), date(2027, 3, 2))
     assert [row['occurrence_on'] for row in clinic_rows] == [date(2027, 3, 1)]
@@ -77,9 +77,20 @@ def test_series_occurrences_apply_calendar_overrides_per_owner_and_keep_other_ca
     urgent_rows = series_occurrences(ids['snapshot'], urgent_series, urgent_definition,
                                      date(2027, 2, 22), date(2027, 2, 23))
     assert [row['occurrence_on'] for row in urgent_rows] == [date(2027, 2, 22)]
+    location_calendar_id = '00000000-0000-0000-0000-000000000007'
+    ids['snapshot']['locations'][ids['ids'][3]]['calendar_id'] = location_calendar_id
+    ids['snapshot']['operating_calendars'][location_calendar_id] = _opening_calendar(
+        location_calendar_id, overrides=[{'on': '2027-02-22', 'windows': []}])
+    assert series_occurrences(ids['snapshot'], urgent_series, urgent_definition,
+                              date(2027, 2, 22), date(2027, 2, 23)) == []
     modified = next(row for row in clinic_rows if row['occurrence_on'] == date(2027, 3, 1))
     assert (modified['start'], modified['end']) == (
         aware('2027-03-01T10:00:00+02:00'), aware('2027-03-01T11:00:00+02:00'))
+
+    outside_definition = clinic_definition.model_copy(update={'days': [
+        {'weekday': 0, 'start_time': '08:00', 'end_time': '09:00'}]})
+    assert series_occurrences(ids['snapshot'], ids['series'], outside_definition,
+                              date(2027, 3, 1), date(2027, 3, 2)) == []
 
 
 def test_series_occurrences_honor_department_calendar_and_local_timezone_boundary():

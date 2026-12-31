@@ -812,19 +812,15 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     for occurrence in occurrences:
         if closed(occurrence):
             continue
-        adjusted = occurrence
         for calendar in calendars:
-            intervals = explicit_override_intervals(calendar, adjusted['start'], adjusted['end'])
+            intervals = explicit_override_intervals(calendar, occurrence['start'], occurrence['end'])
             if intervals is None:
                 continue
-            if not intervals:
-                adjusted = None
+            if not any(a <= occurrence['start'] and occurrence['end'] <= b for a, b in intervals):
+                occurrence = None
                 break
-            start, end = max(intervals, key=lambda pair: (pair[1] - pair[0], -pair[0].timestamp()))
-            adjusted = {**adjusted, 'start': start, 'end': end}
-        if adjusted is None:
+        if occurrence is None:
             continue
-        occurrence = adjusted
         a, b = occurrence['start'], occurrence['end']
         day = occurrence['occurrence_on']
         corrected = isinstance(definition, DutySeriesDefinition) and day.isoformat() in definition.time_overrides

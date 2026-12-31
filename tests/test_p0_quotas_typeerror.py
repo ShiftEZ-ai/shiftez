@@ -3,12 +3,15 @@ import copy
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from ortools.sat.python import cp_model
 
 from packages.domain.cp_sat import generate
+from packages.domain.cp_sat_quotas import add_quotas
 from packages.domain.input_manifest import manifest
 from packages.domain.quotas import departmental_dates
 from packages.domain.quotas import _credit_amounts
 from packages.domain.validation import evaluate
+from packages.domain.time import aware
 
 from .test_blank_dated import MUST, rule, world
 
@@ -185,3 +188,24 @@ def test_split_period_session_units_use_only_the_clipped_day_parts(h):
         participant, None, start, end, True, start, end, [(start, midnight)],
     )
     assert result['session_units'] == pytest.approx(4)
+
+
+def test_cp_sat_split_period_session_units_use_only_the_clipped_day_parts(h):
+    data = _split_period_snapshot(h)
+    shift = data['shifts'][0]
+    participant = shift['participants'][0]
+    shift['type_snapshot']['definition'].update({
+        'session_units': 12,
+        'session_unit_basis': 'proportional',
+    })
+    data['policies'][0]['definition']['rule'].update(metric='session_units', amount=4)
+    model = cp_model.CpModel()
+    var = model.new_bool_var('split_period_session_units')
+    pid = participant['person_id']
+    by_person = {pid: [(shift, participant, aware(shift['start']), aware(shift['end']), var)]}
+    assert add_quotas(model, data, by_person, lambda *_: None) == []
+    model.maximize(var)
+    solver = cp_model.CpSolver()
+    solver.parameters.num_search_workers = 1
+    assert solver.solve(model) == cp_model.OPTIMAL
+    assert solver.value(var) == 1

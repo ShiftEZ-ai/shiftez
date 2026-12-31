@@ -250,8 +250,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if metric in {'duties', 'lead_turns'}:
                 weight = Fraction(int(contribution['duty']))
             elif metric == 'session_units':
-                weight = participant_session_units_exact(
-                    shift, participant, start=a, end=b)
+                weight = sum((participant_session_units_exact(shift, participant, start=lo, end=hi)
+                              for lo, hi in contribution['spans']), Fraction(0))
             else:
                 presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))

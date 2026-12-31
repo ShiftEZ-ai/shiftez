@@ -1710,7 +1710,7 @@ def _credit_amounts(data, rule, definition, shift, participant, presence, start,
                if metric in {'workload_credit', 'training_credit'} else 0)
     weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
                 if metric == 'weekends' else ())
-    return {'duty': duty, 'session_units': units, 'intervals': intervals,
+    return {'duty': duty, 'session_units': units, 'spans': bounds, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}
 
 

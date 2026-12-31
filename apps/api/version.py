@@ -2,7 +2,7 @@
 import os
 import re
 
-__version__ = "0.1.9"
+__version__ = "0.1.10"
 
 
 def build(*, full_commit=False):
@@ -18,3 +18,9 @@ def build(*, full_commit=False):
             "dev_build": (os.getenv("ROTA_DEV_BUILD", "").strip() or None) if os.getenv("ROTA_DEPLOYMENT") == "dev" else None,
             # SemVer build metadata: two builds of one version (dev commits) still differ.
             "release": __version__ + (f"+{commit}" if commit else "")}
+
+
+def release_evidence():
+    """Redacted release identity safe for response, audit, and validation evidence."""
+    value = build()
+    return {key: value[key] for key in ("release", "commit", "image_digest")}

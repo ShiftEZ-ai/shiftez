@@ -13,7 +13,7 @@ import ssl
 from types import SimpleNamespace
 
 import httpx
-from sqlalchemy import select, text, update
+from sqlalchemy import event, select, text, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, roles_of
@@ -35,7 +35,26 @@ log = logging.getLogger("rota.worker.email")
 # This process-local marker closes the provider-accepted/row-commit window while the worker stays alive. A crash in that
 # window can still duplicate delivery because these providers offer no idempotency key, so the limit is explicit here.
 _ACCEPTED: set[str] = set()
+_ACCEPTED_EVENTS_KEY = "_email_accepted_events"
+_ACCEPTED_COMMIT_KEY = "_email_accepted_pending_commit"
 FAULT_ATTEMPTS = 5  # as for an inbox event (worker dispatch_batch); an email's own limit may be what cannot be read
+
+
+def _clear_committed_accepted(session):
+    if not session.in_nested_transaction():
+        _ACCEPTED.difference_update(session.info.pop(_ACCEPTED_COMMIT_KEY, ()))
+
+
+def _drop_rolled_back_accepted(session, _previous_transaction):
+    session.info.pop(_ACCEPTED_COMMIT_KEY, None)
+
+
+def _clear_on_commit(db, outbox_id):
+    if not db.info.get(_ACCEPTED_EVENTS_KEY):
+        event.listen(db, "after_commit", _clear_committed_accepted)
+        event.listen(db, "after_soft_rollback", _drop_rolled_back_accepted)
+        db.info[_ACCEPTED_EVENTS_KEY] = True
+    db.info.setdefault(_ACCEPTED_COMMIT_KEY, set()).add(outbox_id)
 
 
 class DeliveryError(Exception):
@@ -654,6 +673,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 asked.append(child.id)
                 send(db, delivery, message, config, settings)
                 _ACCEPTED.add(child.id)
+            _clear_on_commit(db, child.id)
             child.state, child.last_error = "sent", None
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
         except Exception as exc:

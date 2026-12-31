@@ -79,7 +79,7 @@ def test_every_primitive_kind_has_one_valid_combining_operator():
                 'restriction', 'min_rest', 'handover_overlap', 'forbidden_transition',
                 'max_consecutive_duty_days', 'rest_after_duty_run', 'minimum_cover',
                 'maximum_participants', 'supervision_limit', 'spread_evenly',
-                'team_lead_requirement',
+                'team_lead_requirement', 'day_pairing_limit',
             }
     assert {kind for kind, operator in COMBINING_OPERATOR_BY_KIND.items()
             if operator == 'partitioned_subject_override'} == {
@@ -92,7 +92,7 @@ def test_every_primitive_kind_has_one_valid_combining_operator():
             if operator == 'objective_pool'} == {
                 'allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run',
                 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
-                'balance_goal', 'staffing_combinations',
+                'balance_goal', 'staffing_combinations', 'weekday_rotation', 'slot_fairness',
             }
 
 

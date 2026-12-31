@@ -370,8 +370,7 @@ def test_people_with_a_tag_set_a_rule_number_is_proposed(browser, live_server, h
 
 
 def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(browser, live_server, h):
-    """Show their… child lists load 200 rows at a time (Show N more); "Select all N matching" asks the resolver
-    (Counting…) and the change applies to every matching record, not only the rows loaded."""
+    """Show their… child lists use server paging and Select all N matching changes every match."""
     alex = h.seed['people'][0]
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
@@ -390,8 +389,10 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
         pop = toolbar(page.locator('#main'), 'Filter')
         pop.get_by_role('button', name='Clear all filters', exact=True).click()
         close_popover(page)
-        more = page.locator('.bulk-more')
-        expect(more).to_contain_text('Showing 200 of 210')
+        pager = page.locator('#main .dt-pager').last
+        expect(pager).to_contain_text('Page 1 of 2')
+        expect(pager.get_by_role('button', name='Previous', exact=True)).to_be_disabled()
+        expect(pager.get_by_role('button', name='Next', exact=True)).to_be_enabled()
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         banner = page.locator('.dt-select-banner')
         banner.get_by_role('button', name='Select all 210 matching').click()
@@ -403,30 +404,28 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
         # Wait for the 210-row preview to finish before starting the Apply + first-page re-read wait.
         apply_button = panel(page).get_by_role('button', name='Apply ready rows (210) → Results')
         expect(apply_button).to_be_visible(timeout=30000)
-        # The saved change re-reads the list from its first page (bulk_children.ts load): Show more waits for that read,
-        # else a click on the old button is dropped when the re-read lands and the button comes back.
+        # The saved change re-reads the list from its first server page.
         reread = lambda r: '/api/bulk/rows' in r.url and r.request.method == 'POST' and (r.request.post_data_json or {}).get('offset') == 0
         with page.expect_response(reread, timeout=45000):
             apply_button.click()
         settled(page)
         expect(page.locator('.toast', has_text=re.compile(r'^210 .* changed'))).to_be_visible()
-        expect(more).to_contain_text('Showing 200 of 210')
+        expect(pager).to_contain_text('Page 1 of 2')
         with page.expect_response(lambda r: '/api/bulk/rows' in r.url and r.request.method == 'POST'
                                   and (r.request.post_data_json or {}).get('offset') == 200) as appended:
-            more.get_by_role('button', name='Show 10 more').click()
+            pager.get_by_role('button', name='Next', exact=True).click()
         assert appended.value.ok, appended.value.text()
         settled(page)
-        expect(page.locator('#main tbody tr[data-row]')).to_have_count(210)
-        expect(more).to_be_empty()
-        # Someone else's change refreshes the app: the list re-reads in place every row asked for, not a fresh first
-        # page that brings Show more back (a new list instance used to start again at 200).
+        expect(pager).to_contain_text('Page 2 of 2')
+        expect(page.locator('#main tbody tr[data-row]')).to_have_count(10)
+        # Someone else's change refreshes the app and returns to the first server page.
         with page.expect_response(reread) as again:
             h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind,
                       'private_reason': 'Paged record', 'start': '2027-12-01T08:00:00+02:00', 'end': '2027-12-01T09:00:00+02:00'})
             page.clock.run_for(61_000)
-        assert again.value.json()['count'] == 211 and len(again.value.json()['rows']) == 211
-        expect(more).to_be_empty()
-        # A refresh that finds a popover open is skipped and owed; once paid (in place), later pulses read nothing again.
+        assert again.value.json()['count'] == 211 and len(again.value.json()['rows']) == 200
+        expect(pager).to_contain_text('Page 1 of 2')
+        # A refresh that finds a popover open is skipped and owed; once paid, later pulses read nothing again.
         with holding(page) as held:
             held.hold('**/api/leave-types*')
             with page.expect_request('**/api/leave-types*'):
@@ -463,8 +462,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
 
 
 def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_server, h):
-    """rc.16: "Show 10 more" is out when a save reloads the child list: the reload reads every row asked for (not the
-    first 200 again), and the late page is dropped, so all 210 stay and nothing is left to show."""
+    """rc.16: server paging resets to page one after a save and keeps the pager consistent."""
     alex = h.seed['people'][0]
     kinds = h.get('admin', '/api/catalogues')['leave_types']
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
@@ -481,12 +479,13 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         pop = toolbar(page.locator('#main'), 'Filter')
         pop.get_by_role('button', name='Clear all filters', exact=True).click()
         close_popover(page)
-        more = page.locator('.bulk-more')
-        expect(more).to_contain_text('Showing 200 of 210')
-        page.route('**/api/bulk/rows', lambda route: held.append(route) if json.loads(route.request.post_data or '{}').get('offset') == 200 else route.continue_())
+        pager = page.locator('.dt-pager')
+        expect(pager).to_contain_text('Page 1 of 2')
         with page.expect_request(lambda r: r.url.endswith('/api/bulk/rows') and json.loads(r.post_data or '{}').get('offset') == 200):
-            more.get_by_role('button', name='Show 10 more').click()
-        wait_held(page, held)
+            pager.get_by_role('button', name='Next', exact=True).click()
+        expect(pager).to_contain_text('Page 2 of 2')
+        # Hold the first-page re-read triggered by the save. The visible second page remains stable until that read lands.
+        page.route('**/api/bulk/rows', lambda route: held.append(route) if json.loads(route.request.post_data or '{}').get('offset') == 0 else route.continue_())
         # A save meanwhile (one row retyped, the light path) reloads the list.
         page.locator('#main tbody tr').first.locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -496,12 +495,13 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         expect(apply).to_be_enabled()
         apply.click()
         expect(page.locator('.toast', has_text='changed')).to_be_visible()
-        expect(more).to_be_empty()
+        expect(pager).to_contain_text('Page 2 of 2')
+        wait_held(page, held)
         for route in held:
             route.continue_()
         page.unroute('**/api/bulk/rows')
-        expect(more).to_be_empty()  # all 210 still shown (a reload of the first 200 would offer "Show 10 more" again)
-        expect(page.locator('#main tbody tr[data-row]')).to_have_count(210)
+        expect(pager).to_contain_text('Page 1 of 2')
+        expect(page.locator('#main tbody tr[data-row]')).to_have_count(200)
     finally:
         context.close()
 
@@ -1726,8 +1726,8 @@ def test_a_child_list_reads_its_kept_as_of_day_after_navigating_away_and_back(br
     try:
         their_leave_of(page, 'Staff 01(test)')
         current_only(page)
-        more = page.locator('.bulk-more')
-        expect(more).to_contain_text('Showing 200 of 205')
+        pager = page.locator('.dt-pager')
+        expect(pager).to_contain_text('Page 1 of 2')
         expect(page.locator('#main tbody tr', has_text=re.compile(r'15 Sept? 2026')).first).to_be_visible()
         pop = toolbar(page.locator('#main'), 'Filter')
         pop.locator('.dt-as-of input').fill('15/09/2030')
@@ -1737,7 +1737,7 @@ def test_a_child_list_reads_its_kept_as_of_day_after_navigating_away_and_back(br
         navigate(page, 'people')
         sent.clear()
         page.go_back()  # back in the app (no reload): the shared View keeps its As of day
-        expect(more).to_contain_text('Showing 200 of 205')
+        expect(pager).to_contain_text('Page 1 of 2')
         # The rows read on re-entry are September's (the shared View still says As of 15 Sep 2030).
         expect(page.locator('#main tbody tr', has_text=re.compile(r'1 Sept? 2030')).first).to_be_visible()
         expect(page.locator('#main tbody tr', has_text=re.compile(r'15 Sept? 2026'))).to_have_count(0)
@@ -1838,8 +1838,7 @@ def test_show_their_opens_the_child_list_on_the_parent_lists_as_of_day(browser, 
 
 
 def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, live_server, h):
-    """Review (6210) #2: Select all 210 matching with 200 loaded, then Show 10 more: the selection stays
-    the server's 210 (the 10 loaded rows are ticked) and Apply changes all 210."""
+    """Review (6210) #2: Select all 210 matching, page to the last page, and apply all 210."""
     alex = h.seed['people'][0]
     kinds = h.get('admin', '/api/catalogues')['leave_types']
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
@@ -1850,23 +1849,18 @@ def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, l
     errors = errors_of(page)
     try:
         their_leave(page)
-        main, more = page.locator('#main'), page.locator('.bulk-more')
-        expect(more).to_contain_text('Showing 200 of 210')
+        main, pager = page.locator('#main'), page.locator('.dt-pager')
+        expect(pager).to_contain_text('Page 1 of 2')
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         page.locator('.dt-select-banner').get_by_role('button', name='Select all 210 matching').click()
         expect(bar(page)).to_contain_text('210')
-        more.get_by_role('button', name='Show 10 more').click()
-        expect(more).to_be_empty()
+        pager.get_by_role('button', name='Next', exact=True).click()
+        expect(pager).to_contain_text('Page 2 of 2')
         expect(bar(page)).to_contain_text('210')
         # Every page, the rows just loaded included, shows its boxes ticked, and the header box is ticked, not mixed
         # (#467 SHOULD 13: loaded members join before the roll-up).
-        while True:
-            expect(main.locator('tbody .bulk-check:not(:checked)')).to_have_count(0)
-            expect(page.get_by_role('checkbox', name=re.compile('^Select all .* shown'))).to_be_checked()
-            following = main.get_by_role('button', name='Next page')
-            if not following.count() or following.is_disabled():
-                break
-            following.click()
+        expect(main.locator('tbody .bulk-check:not(:checked)')).to_have_count(0)
+        expect(page.get_by_role('checkbox', name=re.compile('^Select all .* shown'))).to_be_checked()
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
@@ -1980,7 +1974,7 @@ def test_select_all_matching_by_ctrl_a_twice_takes_every_server_match(browser, l
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         main.locator('tbody td').first.click()
         page.keyboard.press('Control+a')
         expect(bar(page)).to_contain_text('200')  # the first Ctrl A: every row shown (all 200 loaded)
@@ -2002,7 +1996,7 @@ def test_a_server_selection_with_an_exclusion_survives_leaving_the_list_and_comi
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         page.locator('.dt-select-banner').get_by_role('button', name='Select all 210 matching').click()
         expect(bar(page)).to_contain_text('210')
@@ -2012,7 +2006,7 @@ def test_a_server_selection_with_an_exclusion_survives_leaving_the_list_and_comi
         expect(bar(page)).to_contain_text('209')
         navigate(page, 'people')
         page.go_back()
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         expect(bar(page)).to_contain_text('209')
         expect(main.locator(f'tr[data-row="{dropped_id}"] .bulk-check')).not_to_be_checked()
         retyped = retype_selected(page, h, kinds, 209)
@@ -2203,7 +2197,7 @@ def test_a_late_select_all_reply_never_undoes_a_clear(browser, live_server, h):
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         page.route('**/api/bulk/resolve', lambda route: held.append(route))
         caret(main).get_by_role('menuitem', name=re.compile('^Select all matching')).click()
         expect(bar(page)).to_contain_text('200')  # the rows loaded, at once
@@ -2503,13 +2497,13 @@ def test_a_late_count_never_revives_a_selection_cleared_after_a_rebuild(browser,
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         page.route('**/api/bulk/resolve', lambda route: held.append(route))
         caret(main).get_by_role('menuitem', name=re.compile('^Select all matching')).click()
         expect(bar(page)).to_contain_text('200')
         navigate(page, 'people')
         page.go_back()
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         expect(bar(page)).to_contain_text('200')
         caret(main).get_by_role('menuitem', name='Select none').click()
         expect(bar(page)).to_be_hidden()
@@ -2521,7 +2515,7 @@ def test_a_late_count_never_revives_a_selection_cleared_after_a_rebuild(browser,
         settled(page)  # the replies are handled
         navigate(page, 'people')
         page.go_back()
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         expect(bar(page)).to_be_hidden()
         assert not errors, errors
     finally:
@@ -2687,8 +2681,7 @@ def test_narrowing_a_child_lists_parents_keeps_only_their_selected_rows(browser,
 
 
 def test_narrowing_parents_keeps_a_selected_row_beyond_the_first_page(browser, live_server, h):
-    """#467 SHOULD 9: Staff 02's 205th leave row (loaded by Show more) ticked, then Staff 01 removed from the parents: the pick
-    is checked against the whole narrowed list, not only its first page, and stays selected."""
+    """#467 SHOULD 9: A selected row from the last server page survives parent narrowing."""
     alex, jordan = h.seed['people'][0], h.seed['people'][1]
     kinds = h.get('admin', '/api/catalogues')['leave_types']
     days = {alex: ['2027-03-01'], jordan: [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(205)]}
@@ -2701,15 +2694,15 @@ def test_narrowing_parents_keeps_a_selected_row_beyond_the_first_page(browser, l
     try:
         their_leave_of(page, 'Staff 01(test)', 'Staff 02(test)')
         every_status(page)
-        main, more = page.locator('#main'), page.locator('.bulk-more')
-        # A row the server sent on its second page (offset 200), not one that only reads like a late date.
+        main, pager = page.locator('#main'), page.locator('.dt-pager')
+        expect(pager).to_contain_text('Page 1 of 2')
+        # A row the server sent on its last page (offset 400), not one that only reads like a late date.
         later = lambda r: '/api/bulk/rows' in r.url and r.request.method == 'POST' and (r.request.post_data_json or {}).get('offset') == 200
         with page.expect_response(later) as reply:
-            more.get_by_role('button', name=re.compile(r'^Show \d+ more')).click()
-        expect(more).to_be_empty()
+            pager.get_by_role('button', name='Next', exact=True).click()
+        expect(pager).to_contain_text('Page 2 of 2')
         late = main.locator(','.join(f'tbody tr[data-row="{r["id"]}"]' for r in reply.value.json()['rows'])).filter(has_text='Staff 02').first
-        while not late.count():  # the list's own pages: the row is on one of the later ones
-            main.get_by_role('button', name='Next page').click()
+        expect(late).to_be_visible()
         late_id = late.get_attribute('data-row')
         late.locator('.bulk-check').check()
         expect(bar(page)).to_contain_text('1')
@@ -2721,8 +2714,8 @@ def test_narrowing_parents_keeps_a_selected_row_beyond_the_first_page(browser, l
         page.wait_for_function('t => !t.isConnected', arg=shown)  # the list is read afresh (Loading…), then drawn
         expect(main.locator('tbody tr').first).to_be_visible()
         kept = main.locator(f'tr[data-row="{late_id}"]')
-        if not kept.count():  # Staff 01's row gone, the kept row can move back across a 50-row page boundary
-            main.get_by_role('button', name='Previous page', exact=True).click()
+        if not kept.count():
+            pager.get_by_role('button', name='Next', exact=True).click()
         expect(kept.locator('.bulk-check')).to_be_checked()
         assert not errors, errors
     finally:

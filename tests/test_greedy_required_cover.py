@@ -241,10 +241,12 @@ def test_minimum_repair_refuses_a_new_finding(h, monkeypatch, severity):
 def test_exhausted_placement_does_not_use_frozen_search_time_for_repair(h, monkeypatch):
     from types import SimpleNamespace
 
+    from apps.api.serialization import job_result_summary
     from packages.domain import cp_sat
 
     data, _ = stranding_world(h)
     data['generation_options'] = {'search_minutes': 5}
+    original = copy.deepcopy(data)
     partial = generation._generate_with_redistribution(data, 5)
     assert partial['status'] == 'candidate_with_gaps'
 
@@ -258,6 +260,99 @@ def test_exhausted_placement_does_not_use_frozen_search_time_for_repair(h, monke
     result = generation.generate(data)
     assert result['status'] == 'candidate_with_gaps'
     assert result['unmet_requirements'] == partial['unmet_requirements']
+    assert result['warnings'] == [
+        'Required-cover repair skipped because placement used up its time limit. '
+        'The open required places were not checked again and may still be fillable. '
+        'Run it again or narrow the scope; adding search time does not extend placement.'
+    ]
+    assert job_result_summary(result)['warnings'] == result['warnings']
+    assert data == original
+
+
+def test_exhausted_placement_warning_matches_budget_and_omits_when_unneeded(h, monkeypatch):
+    from types import SimpleNamespace
+
+    from packages.domain import cp_sat
+
+    data, _ = stranding_world(h)
+    data['generation_options'] = {'search_minutes': 5}
+    original = copy.deepcopy(data)
+    timed_out_partial = generation._generate_with_redistribution(data, 0)
+    assert timed_out_partial['status'] == 'unknown_time_limit'
+    assert generation.deficit_score(timed_out_partial['validation'])[0] == 3
+
+    def unexpected_repair(*args, **kwargs):
+        pytest.fail('Placement exhausted its allowance; repair must not start')
+
+    # Explicit budget: placement_budget equals time_budget_seconds, so more time really helps placement.
+    with monkeypatch.context() as mp:
+        mp.setattr(cp_sat, 'generate', unexpected_repair)
+        explicit = generation.generate(data, 0)
+    assert explicit['status'] == 'unknown_time_limit'
+    assert explicit['warnings'] == [
+        'Required-cover repair skipped because placement used up its time limit. '
+        'The open required places were not checked again and may still be fillable. '
+        'Run it again with more time or narrow the scope.'
+    ]
+
+    # Default fixed 90 s placement budget with unknown_time_limit: adding search time does not extend placement.
+    with monkeypatch.context() as mp:
+        mp.setattr(generation, '_generate_with_redistribution', lambda *_, **kwargs: copy.deepcopy(timed_out_partial))
+        mp.setattr(cp_sat, 'generate', unexpected_repair)
+        fixed_timeout = generation.generate(data)
+    assert fixed_timeout['status'] == 'unknown_time_limit'
+    assert fixed_timeout['warnings'] == [
+        'Required-cover repair skipped because placement used up its time limit. '
+        'The open required places were not checked again and may still be fillable. '
+        'Run it again or narrow the scope; adding search time does not extend placement.'
+    ]
+
+    # Cancelled during placement: repair does not start and no exhausted-placement warning is added.
+    with monkeypatch.context() as mp:
+        mp.setattr(generation, '_generate_with_redistribution', lambda *_, **kwargs: copy.deepcopy(timed_out_partial))
+        mp.setattr(cp_sat, 'generate', unexpected_repair)
+        cancelled_result = generation.generate(data, cancelled=lambda: True)
+    assert cancelled_result['status'] == 'cancelled'
+    assert not any('placement used up its time limit' in w for w in cancelled_result.get('warnings', ()))
+
+    # When repair actually runs (and succeeds), no exhausted-placement warning appears.
+    repaired = generation.generate(data, 10)
+    assert repaired['status'] == 'candidate_feasible'
+    assert not any('placement used up its time limit' in w for w in repaired.get('warnings', ()))
+
+    # When no required places remain open (even if placement used its full budget), no warning appears.
+    complete_validation = repaired['validation']
+    for status in ('candidate_feasible', 'unknown_time_limit'):
+        with monkeypatch.context() as mp:
+            mp.setattr(generation, 'time', SimpleNamespace(monotonic=iter((0, 90, 90)).__next__))
+            mp.setattr(generation, '_generate_with_redistribution', lambda *_, s=status, **kwargs: {
+                'status': s, 'additions': copy.deepcopy(repaired['additions']), 'removals': [],
+                'validation': copy.deepcopy(complete_validation), 'issues': [], 'unmet_requirements': [],
+            })
+            mp.setattr(cp_sat, 'generate', unexpected_repair)
+            no_open = generation.generate(data)
+        assert not any('placement used up its time limit' in w for w in no_open.get('warnings', ()))
+
+    # Mandatory quota shortfall alone (0 open required cover places) with exhausted placement emits no repair warning.
+    quota_only_validation = {
+        **copy.deepcopy(complete_validation),
+        'valid': False,
+        'error_count': 1,
+        'findings': [{'code': 'QUOTA_BELOW_MINIMUM', 'severity': 'error', 'detail': {'difference': -1}}],
+    }
+    assert generation.deficit_score(quota_only_validation) == (0.0, 1.0, 0.0)
+    with monkeypatch.context() as mp:
+        clock = iter((0, 90, 90))
+        mp.setattr(generation, 'time', SimpleNamespace(monotonic=lambda: next(clock)))
+        mp.setattr(generation, '_generate_with_redistribution', lambda *_, **kwargs: {
+            'status': 'candidate_with_gaps', 'additions': [], 'removals': [],
+            'validation': copy.deepcopy(quota_only_validation), 'issues': [],
+            'unmet_requirements': list(quota_only_validation['findings']),
+        })
+        mp.setattr(cp_sat, 'generate', unexpected_repair)
+        quota_only = generation.generate(data)
+    assert not any('placement used up its time limit' in w for w in quota_only.get('warnings', ()))
+    assert data == original
 
 
 @pytest.mark.parametrize('protection', ['existing', 'population', 'series'])

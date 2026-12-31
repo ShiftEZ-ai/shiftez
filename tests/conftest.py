@@ -1257,3 +1257,16 @@ def dropped_explanations():
 def isolated_runner_identity(monkeypatch):
     for key in RUNNER_IDENTITY_ENV:
         monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def isolate_email_delivery_accepted():
+    """Process-local accepted email markers must not leak across tests after simulated rollbacks or crashes."""
+    def _clear():
+        module = sys.modules.get("apps.worker.email_delivery")
+        if module is not None:
+            module._ACCEPTED.clear()
+
+    _clear()
+    yield
+    _clear()

@@ -2,6 +2,7 @@
 taglines, and a rota created with "Run auto-schedule after setup" opens on its Auto-schedule panel, which shows the run
 and then its result without any click. Coordinator, 1440 light and 390 dark."""
 import re
+from contextlib import contextmanager
 
 import pytest
 from playwright.sync_api import expect
@@ -112,22 +113,57 @@ def test_new_rota_with_auto_schedule_opens_on_its_run_and_result(browser, cp_ser
         context.close()
 
 
-def test_new_rota_has_a_name_before_the_overlap_answer_lands(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator')
-    overlaps = '**/api/schedule/overlaps?**'
-    try:
-        with holding(page) as held:
-            navigate(page, 'planner')
-            held.hold(overlaps)
-            with page.expect_request(lambda r: '/api/schedule/overlaps?' in r.url):
+FIRST_WEEK_NAME = 'Rota 4–10 Oct 2026'
+
+
+@contextmanager
+def pending_first_week(page, route='planner'):
+    """Keep the initial overlap check in flight until the first edit or submit is complete."""
+    overlaps = '**/api/schedule/overlaps?starts_on=2026-10-04&ends_on=2026-10-11'
+    navigate(page, route)
+    with holding(page) as held:
+        held.hold(overlaps)
+        with page.expect_request(overlaps):
+            if route == 'home':
+                page.get_by_role('button', name='New rota', exact=True).first.click()
+            else:
                 new_draft(page)
-            dialog = page.get_by_role('dialog', name='New rota', exact=True)
-            name = dialog.get_by_label('Rota name', exact=True)
-            expect(name).to_have_value(re.compile(r'^Rota '))
-            expect(name).not_to_have_attribute('aria-invalid', 'true')
-            # Release answers what is held. The synchronous default remains valid after the overlap read completes.
+        dialog = page.get_by_role('dialog', name='New rota', exact=True)
+        name = dialog.get_by_label('Rota name', exact=True)
+        expect(name).to_have_value(FIRST_WEEK_NAME)
+        yield dialog, name
+        with page.expect_response(overlaps) as overlap:
             held.release(overlaps)
-            expect(name).to_have_value(re.compile(r'^Rota '))
+        assert overlap.value.json()['suggested_name'] == FIRST_WEEK_NAME
+
+
+def test_new_rota_creates_with_the_generated_name_before_overlap_returns(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        with pending_first_week(page) as (dialog, _):
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                      and r.request.post_data_json.get('kind') == 'workspace.create') as created:
+                dialog.get_by_role('button', name='Create draft', exact=True).click()
+            assert created.value.ok, created.value.text()
+            assert created.value.request.post_data_json['payload']['name'] == FIRST_WEEK_NAME
+            assert created.value.json()['workspace']['name'] == FIRST_WEEK_NAME
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_new_rota_suggestion_clears_the_error_for_an_emptied_name(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        with pending_first_week(page) as (dialog, name):
+            name.fill('')
+            dialog.get_by_role('button', name='Create draft', exact=True).click()
+            expect(name).to_have_attribute('aria-invalid', 'true')
+            error = dialog.locator('.field-error').filter(has_text=re.compile(r'^Add a rota name$'))
+            expect(error).to_be_visible()
+        expect(name).to_have_value(FIRST_WEEK_NAME)
+        expect(name).not_to_have_attribute('aria-invalid', 'true')
+        expect(error).to_be_hidden()
     finally:
         context.close()
 
@@ -181,7 +217,6 @@ def test_new_rota_from_schedule_starts_after_latest_rota_unless_viewing_future_e
 
 def test_new_rota_keeps_a_filled_or_programmatic_name_across_date_changes(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
-    overlaps = '**/api/schedule/overlaps?**'
     try:
         navigate(page, 'home')
         page.get_by_role('button', name='New rota', exact=True).first.click()
@@ -189,19 +224,24 @@ def test_new_rota_keeps_a_filled_or_programmatic_name_across_date_changes(browse
         name = dialog.get_by_label('Rota name', exact=True)
         first = dialog.get_by_label('First day', exact=True)
         last = dialog.get_by_label('Last day', exact=True)
-        expect(name).to_have_value(re.compile(r'^Rota '))
+        expect(name).to_have_value(FIRST_WEEK_NAME)
 
         # An untouched suggested name continues to track date changes.
         with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-02-01' in r.url and 'ends_on=2027-03-01' in r.url):
             first.fill('2027-02-01')
             last.fill('2027-02-28')
-        expect(name).to_have_value(re.compile(r'Feb 2027'))
+        expect(name).to_have_value('Rota 1–28 Feb 2027')
+
+        # A competing draft's notice proves the form has applied the response before we check a preserved value.
+        h.workspace('March draft', '2027-03-01', '2027-04-01')
+        h.workspace('May draft', '2027-05-01', '2027-06-01')
 
         # Filling a custom name before changing dates keeps it.
         name.fill('Custom coverage rota')
         with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-03-01' in r.url and 'ends_on=2027-04-01' in r.url):
             first.fill('2027-03-01')
             last.fill('2027-03-31')
+        expect(dialog).to_contain_text('Also being planned for these days: March draft')
         expect(name).to_have_value('Custom coverage rota')
 
         # Clearing the field hands it back to the suggested name on the next date change.
@@ -209,7 +249,7 @@ def test_new_rota_keeps_a_filled_or_programmatic_name_across_date_changes(browse
         with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-04-01' in r.url and 'ends_on=2027-05-01' in r.url):
             first.fill('2027-04-01')
             last.fill('2027-04-30')
-        expect(name).to_have_value(re.compile(r'Apr 2027'))
+        expect(name).to_have_value('Rota 1–30 Apr 2027')
 
         # Programmatic input (autofill/paste/extension without trusted typing) is also kept across date changes.
         name.evaluate("""el => {
@@ -219,26 +259,29 @@ def test_new_rota_keeps_a_filled_or_programmatic_name_across_date_changes(browse
         with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url and 'starts_on=2027-05-01' in r.url and 'ends_on=2027-06-01' in r.url):
             first.fill('2027-05-01')
             last.fill('2027-05-31')
+        expect(dialog).to_contain_text('Also being planned for these days: May draft')
         expect(name).to_have_value('Autofilled spring rota')
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         page.get_by_role('button', name='Discard changes', exact=True).click()
         expect(dialog).to_have_count(0)
+    finally:
+        context.close()
 
-        # A programmatic name entered while the overlap answer is held is kept when that answer lands.
-        with holding(page) as held:
-            held.hold(overlaps)
-            with page.expect_request(lambda r: '/api/schedule/overlaps?' in r.url):
-                page.get_by_role('button', name='New rota', exact=True).first.click()
-            dialog = page.get_by_role('dialog', name='New rota', exact=True)
-            name = dialog.get_by_label('Rota name', exact=True)
-            # The generated default is available synchronously, before the overlap answer.
-            expect(name).to_have_value(re.compile(r'^Rota '))
-            name.evaluate("""el => {
-                el.value = 'Early autofilled rota';
-                el.dispatchEvent(new Event('change', {bubbles: true}));
-            }""")
-            with page.expect_response(lambda r: '/api/schedule/overlaps?' in r.url):
-                held.release(overlaps)
-            expect(name).to_have_value('Early autofilled rota')
+
+@pytest.mark.parametrize('entry', ['typed', 'programmatic'])
+def test_new_rota_keeps_a_name_entered_before_overlap_returns(browser, live_server, h, entry):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        with pending_first_week(page, 'home') as (dialog, name):
+            if entry == 'typed':
+                name.fill('Early coverage rota')
+            else:
+                name.evaluate("""el => {
+                    el.value = 'Early coverage rota';
+                    el.dispatchEvent(new Event('change', {bubbles: true}));
+                }""")
+            h.workspace('Competing draft')
+        expect(dialog).to_contain_text('Also being planned for these days: Competing draft')
+        expect(name).to_have_value('Early coverage rota')
     finally:
         context.close()

@@ -68,5 +68,8 @@ def test_recent_agent_calls_page_by_cursor_in_both_directions(browser, live_serv
         check(26, 50, 52)
         assert move(previous) is None
         check(1, 25, 53)
+
+        page.evaluate("async () => (await importBundle('api.js')).clearSessionState()")
+        expect(panel).to_have_count(0)
     finally:
         context.close()

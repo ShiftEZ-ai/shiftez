@@ -197,8 +197,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
             if excused is not None and excused(shift['id'], participant, kept=(
-                    hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1)):
-                continue  # As in the check: a kept booking with a reason is left out of this maximum.
+                    hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
+                    or bool(participant.get('_stays_as_booked')))):
+                continue  # As in the check: a booking kept as booked with a reason is left out of this maximum.
             if rule['metric'] == 'lead_turns':
                 # Leading is its own choice: count this form of the duty only when the person also leads it.
                 lead = (leads or {}).get((shift['id'], pid), int(bool(participant.get('team_lead'))))

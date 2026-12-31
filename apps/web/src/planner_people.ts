@@ -1,9 +1,9 @@
-import {type Legend,bidi,tagChip,rankColour,legend,LEGEND_ORDER,el,icon,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
+import {type Legend,colourOf,bidi,tagChip,rankColour,legend,LEGEND_ORDER,el,icon,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {describePerson,fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
 import {ABSENCE_CODES,addDays,isClosed,isWeekend,findingsNow,outOfDate,checkWords} from './planner_logic.js';
-import {attachMenu,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
+import {attachMenu,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type Band,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
 import {dutyColour,weekView} from './week_state.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
@@ -60,6 +60,19 @@ onSessionReset(()=>{rotationCache=null;});
 
 // Wishes to work (on duty, a wanted duty) and wishes for time off (a day off, a duty to avoid) are marked apart.
 const WISH_TONE=(kind:string)=>['prefer_on','prefer_shift_type'].includes(kind)?'on':'off';
+/** Bands over several days of one row, drawn by the open look (planner_week.ts TableLook): a run of days that say the same is one band, put on
+ *  its first day once the row is whole. `onDuty`: whether it also covers the days with a duty, above it, as a rotation does where a row may grow. */
+function bandsOver(days:string[]){
+  type Day={cell:HTMLElement;day:string;same:string;band:Omit<Band,'days'>;onDuty:boolean};
+  let due:Day[]=[];
+  const run=()=>{const draw=weekView.look?.table?.band,rows=new Map<Element,Map<string,Day[]>>();const list=due;due=[];if(!draw)return;
+    for(const x of list){const row=x.cell.parentElement;if(!row||!x.onDuty&&x.cell.querySelector(':scope>:is(.pg-chip,.pg-more,.wg-duty)'))continue;
+      if(x.onDuty)row.classList.add('lanes');
+      const of=rows.get(row)||new Map<string,Day[]>();rows.set(row,of);of.set(x.same,[...(of.get(x.same)||[]),x]);}
+    for(const of of rows.values())for(const all of of.values()){all.sort((a,b)=>a.day.localeCompare(b.day));
+      for(let i=0;i<all.length;){let n=1;while(i+n<all.length&&days.indexOf(all[i+n].day)===days.indexOf(all[i].day)+n)n++;all[i].cell.append(draw({...all[i].band,days:n}));i+=n;}}};
+  return (x:Day)=>{if(!weekView.look?.table||weekView.forPrint)return;if(!due.length)queueMicrotask(run);due.push(x);};
+}
 /** Leave and wishes on a person × day grid (D80): People × Days (its Layers switch) and the codes/counts grid (the view's
  *  Leave and wishes property). Leave comes from recorded availability, never a private reason, read once per availability
  *  revision; a cell drawn before it arrives is marked when it does (even while the page is still built off-screen; a page
@@ -76,10 +89,12 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
   const awayOn=(away:DatedLeave[],d:string)=>{const on=away.filter(a=>a.first<=d&&d<=a.last);
     return (on.find(a=>a.row.counts_as_unavailable)||on[0])?.row;};
   // Its type shows as far as the department's leave setting allows (findings.ts leaveTypeName).
-  const markLeave=(cell:HTMLElement,a:Row)=>{
+  const over=bandsOver(days);
+  const markLeave=(cell:HTMLElement,a:Row,day:string)=>{
     const block=a.counts_as_unavailable!==false,name=leaveTypeName(a);
     const words=block?'On leave or away'+(name?' · '+name:''):`${name||'Leave'} · does not block duties`;
     cell.classList.add(block?'leave':'leave-soft');cell.setAttribute('data-tip',words);
+    over({cell,day,same:String(a.id),band:{kind:block?'leave':'leave-soft',words:'Away'+(name?' · '+name:''),hue:''},onDuty:false});
     // A rotation is named only on a day with no leave (rotationLayer).
     const rot=cell.querySelector(':scope>.pg-rot');if(rot){const said=cell.getAttribute('aria-label');if(said)cell.setAttribute('aria-label',said.replace(' · '+rot.getAttribute('aria-label'),''));rot.remove();}
     const pt=cell.querySelector<HTMLElement>(':scope>.pg-pt[data-own]');if(pt){pt.setAttribute('aria-label',pt.dataset.own!);pt.dataset.tip=pt.dataset.own!;}  // so PT no longer names it
@@ -97,7 +112,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
       let away=leaveOf.get(row.person_id);if(!away)leaveOf.set(row.person_id,away=[]);
       away.push({row,first:toLocal(row.start,zone).slice(0,10),last:toLocal(new Date(Date.parse(row.end)-1).toISOString(),zone).slice(0,10)});}
     if(r.availability_partial)status.replaceChildren(note(TERMS.leaveIncomplete,'warning'));
-    for(const {cell,pid,day} of cells){const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a);}};
+    for(const {cell,pid,day} of cells){const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a,day);}};
   const read=async():Promise<boolean>=>{
     status.replaceChildren();
     try{
@@ -126,7 +141,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
       cell.append(mark);},
     /** The same person and day can appear in several expanded groups. */
     leave(cell:HTMLElement,pid:string,day:string){if(!on)return;cells.push({cell,pid,day});
-      const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a);},
+      const away=leaveOf.get(pid),a=away&&awayOn(away,day);if(a)markLeave(cell,a,day);},
   };
 }
 
@@ -149,9 +164,9 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   const cacheKey=`${ctx.me.identity_id}|${start}|${end}|${o.input_revision}|${o.availability_revision}`;
   const cells:[HTMLElement,string,string,boolean][]=[];
   let items:Map<string,TimelineItem[]>|null=null;
-  // The new look names a rotation once and lets its line run on, again each week; every day still says it to a screen reader.
-  let run={pid:'',next:'',short:'',n:0};
-  const shortOf=new Map((ctx.catalogues.rotation_types||[]).map(r=>[r.id,r.short_name as string|undefined]));
+  // The new look draws a rotation as one band over its days; every free day still says it to a screen reader.
+  const over=bandsOver(days);
+  const types=new Map((ctx.catalogues.rotation_types||[]).map(r=>[String(r.id),r]));
   const covers=(x:TimelineItem,d:string)=>x.starts_on<=d&&(!x.ends_on||d<x.ends_on);
   const ptKey=()=>el('span',{class:'pg-pt','aria-hidden':'true'},'PT');
   // A cell with a name of its own (the grid of codes) says it there: that name replaces what the cell holds.
@@ -160,12 +175,12 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
     const mine=(items?.get(pid)||[]).filter(x=>covers(x,d));
     const r=mine.find(x=>x.kind==='rotation');
     let rot:HTMLElement|null=null;
+    const type=r&&types.get(String(r.details?.rotation_type_id)),hue=r&&weekView.look?.table&&!weekView.forPrint?colourOf(type,String(type?.id||r.label)):'';
+    if(r&&hue)over({cell,day:d,same:r.id,band:{kind:'rot',words:r.label,hue},onDuty:!oneLine});
     if(r&&!cell.querySelector(':scope>.pg-chip')&&!cell.classList.contains('leave')&&!cell.classList.contains('leave-soft')){
-      const short=shortOf.get(String(r.details?.rotation_type_id))||r.label,words='Rotation · '+r.label;
-      cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot','aria-hidden':'true'},short),short===r.label?'Rotation':words,2));
-      say(cell,words);
-      run={pid,next:addDays(d,1),short,n:run.pid===pid&&run.next===d&&run.short===short?run.n+1:0};
-      if(weekView.look&&!weekView.forPrint)rot.classList.add(run.n%7?'on':'named');}
+      const short=String(type?.short_name||'')||r.label,words='Rotation · '+r.label;
+      cell.prepend(rot=key.mark(el('span',{class:'pg-rot',role:'img','aria-label':words,'data-tip':words},short),'rot:'+short,el('span',{class:'pg-rot'+(hue?' duty-'+hue:''),'aria-hidden':'true'},short),short===r.label?'Rotation':words,2));
+      say(cell,words);if(hue)rot.classList.add('said');}
     if(!mine.some(x=>x.kind==='protected_time'))return;
     const kept=mine.filter(x=>x.kind==='protected_time').map(x=>x.label).filter(x=>x&&x!=='Protected time');
     const words=['Protected time',...new Set(kept)].join(' · ');

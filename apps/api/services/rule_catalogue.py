@@ -2949,29 +2949,27 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b, *, active_ro
 
 
 def _check_window(rule, today):
-    """[first, last) dates covering all lines of `rule`, matching POST /check."""
+    """[first, last) covering the dated lines and a representative day for each open end."""
     from packages.domain.rule_lines import when
-    spans = [when(rule, line) for line in rule.get('lines') or ()]
-    bounds = [bound for span in spans for bound in span if bound]
-    firsts = [start for start, _ in spans if start]
-    lasts = [end for _, end in spans if end]
-    today_str = today.isoformat()
-    first = min(bounds) if bounds else today_str
-    last = max(lasts) if lasts else (date.fromisoformat(str(first)) + timedelta(days=1)).isoformat()
-    if first >= last and bounds:
-        first, last = min(bounds), max(bounds)
-    if any(start is None and (end is None or str(end) > today_str) for start, end in spans) and str(first) > today_str:
-        first = today_str
-    if any(end is not None and str(end) == str(first) and (start is None or str(start) < str(first)) for start, end in spans):
-        first = (date.fromisoformat(str(first)) - timedelta(days=1)).isoformat()
-    if firsts and str(max(firsts)) >= str(last):
-        last = (date.fromisoformat(str(max(firsts))) + timedelta(days=1)).isoformat()
-    if str(last) <= str(first):
-        if firsts:
-            last = (date.fromisoformat(str(first)) + timedelta(days=1)).isoformat()
+    from packages.domain.time import parse_date
+    day = timedelta(days=1)
+    windows = []
+    for line in rule.get('lines') or ():
+        start, end = when(rule, line)
+        first = parse_date(str(start)) if start else today
+        if end is None:
+            # Sample ongoing lines on the queried day and future lines on their first day.
+            first = max(first, today)
+            last = first + day
         else:
-            first = (date.fromisoformat(str(last)) - timedelta(days=1)).isoformat()
-    return date.fromisoformat(str(first)), date.fromisoformat(str(last))
+            last = parse_date(str(end))
+            if not start:
+                first = min(today, last - day)
+        if first < last:  # A quota block can fall entirely outside the line's dates.
+            windows.append((first, last))
+    if not windows:
+        return today, today + day
+    return min(first for first, _ in windows), max(last for _, last in windows)
 
 
 def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, would, a, b, today,

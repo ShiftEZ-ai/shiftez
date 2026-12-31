@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 import secrets
 import time
 import traceback
@@ -5640,9 +5640,10 @@ def create_app(settings: Settings | None = None, engine=None):
             return billing.overview(db, actor_for(request, db))
 
     @app.get("/api/billing/usage", response_model=s.OrganisationUsage)
-    def billing_usage(request: Request, start: date | None = Query(None, alias="from"),
-                      end: date | None = Query(None, alias="to"),
-                      limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
+    def billing_usage(request: Request, start: Annotated[date | None, Query(alias="from")] = None,
+                      end: Annotated[date | None, Query(alias="to")] = None,
+                      limit: Annotated[int, Query(ge=1, le=100)] = 100,
+                      offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0):
         from .services import organisation_usage
         with transaction(engine) as db:
             actor = actor_for(request, db)

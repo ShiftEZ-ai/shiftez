@@ -1,10 +1,12 @@
 """Pure, row-driven entitlement and quota decisions shared by API and workers."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from typing import Mapping
+
+from packages.contracts.schemas import PlanLimitValues
 
 
-RESOURCE_KEYS = ("people", "departments", "solver_jobs", "ai_jobs", "api_jobs")
+RESOURCE_KEYS = frozenset(PlanLimitValues.model_fields)
 JOB_RESOURCES = {
     # Solver and AI jobs have separate plan terms. The remaining durable jobs
     # use the generic API-job term so every known writer is accounted for.
@@ -17,7 +19,7 @@ JOB_RESOURCES = {
 
 @dataclass(frozen=True)
 class Admission:
-    resource: str
+    resource: str | None
     used: int
     requested: int
     limit: int | None
@@ -32,13 +34,10 @@ def resource_for_job(kind: str) -> str | None:
     return JOB_RESOURCES.get(kind)
 
 
-def quota_value(limits: Mapping | None, resource: str) -> int | None:
-    value = (limits or {}).get(resource)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
+def quota_value(limits: Mapping | None, resource: str | None) -> int | None:
+    if resource not in RESOURCE_KEYS:
+        raise ValueError('Unknown quota resource')
+    return getattr(PlanLimitValues.model_validate(limits), resource)
 
 
 def evaluate_admission(resource: str | None, used: int, limit: int | None, requested: int = 1,

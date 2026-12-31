@@ -1,5 +1,5 @@
 """Organisation usage: totals reconcile to each organisation's own jobs and carry no job content."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 
 from apps.api import models as m
@@ -7,9 +7,10 @@ from apps.api.db import transaction
 from apps.api.services.organisation_usage import organisation_usage
 from packages.domain.usage import JobUsage, summarise_usage
 
+from .test_postgres_roles import runtime  # noqa: F401 (runtime role for the PostgreSQL fixture)
 from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 
-CREATED = datetime(2026, 10, 1, 8, tzinfo=timezone.utc)
+CREATED = datetime(2026, 10, 1, 8, tzinfo=UTC)
 SECRET = "synthetic-content-marker"
 
 
@@ -99,12 +100,67 @@ def test_usage_period_uses_organisation_midnight_across_dst(tenants):
         # The first two rows fall inside the local period. The final row is
         # exactly local midnight on 2 April and is excluded by the end bound.
         add_job(db, h.seed["department_id"], admin, "succeeded", 1,
-                created_at=datetime(2026, 3, 28, 23, 30, tzinfo=timezone.utc))
+                created_at=datetime(2026, 3, 28, 23, 30, tzinfo=UTC))
         add_job(db, h.seed["department_id"], admin, "succeeded", 1,
-                created_at=datetime(2026, 4, 1, 21, 59, tzinfo=timezone.utc))
+                created_at=datetime(2026, 4, 1, 21, 59, tzinfo=UTC))
         add_job(db, h.seed["department_id"], admin, "succeeded", 1,
-                created_at=datetime(2026, 4, 1, 22, tzinfo=timezone.utc))
+                created_at=datetime(2026, 4, 1, 22, tzinfo=UTC))
     with transaction(owner) as db:
-        usage = organisation_usage(db, organisation_id, starts=datetime(2026, 3, 29, tzinfo=timezone.utc).date(),
-                                   ends=datetime(2026, 4, 2, tzinfo=timezone.utc).date())
+        usage = organisation_usage(db, organisation_id, starts=datetime(2026, 3, 29, tzinfo=UTC).date(),
+                                   ends=datetime(2026, 4, 2, tzinfo=UTC).date())
     assert usage["jobs"] == 2
+
+
+def test_job_admission_separates_resources_and_rechecks_at_claim(h):
+    from sqlalchemy import select
+    from apps.worker.main import claim_job
+    from .test_billing_plans import choose, save_plan
+
+    first, second = h.workspace(), h.workspace()
+    choose(h, save_plan(h, limits={"solver_jobs": 1}), trial=True)
+
+    def generate(workspace, status=200):
+        return h.command("coordinator", "job.create", {"workspace_id": workspace["id"], "kind": "generation"},
+                         revision=workspace["revision"], status=status)
+
+    job = generate(first)["job"]
+    denied = generate(second, 429)["error"]
+    assert denied["code"] == "ENTITLEMENT_QUOTA_EXCEEDED"
+    assert denied["details"]["resource"] == "solver_jobs"
+    assert denied["details"]["used"] == 1
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.scalar(select(m.OrganisationSubscription))
+        row.terms = {**row.terms, "limits": {"solver_jobs": True}}
+    assert generate(second, 429)["error"]["code"] == "ENTITLEMENT_INVALID"
+    with transaction(h.app.state.engine, write=True) as db:
+        assert claim_job(db, kinds=["generation"]) is None
+        stopped = db.get(m.Job, job["id"])
+        assert (stopped.status, stopped.error_code) == ("failed", "ENTITLEMENT_INVALID")
+    usage = h.get("billing", "/api/billing/usage")
+    assert "generation" not in usage["by_kind_status"]
+    assert h.get("staff", "/api/billing/usage", status=403)["error"]["code"] == "FORBIDDEN"
+
+
+def test_usage_pages_and_quotas_separate_job_kinds(h, monkeypatch):
+    from .clock_support import freeze_clock
+    from .test_billing_plans import choose, save_plan
+    from apps.api.services.organisation_usage import admit_job
+
+    now = freeze_clock(monkeypatch, CREATED)
+    choose(h, save_plan(h, limits={"api_jobs": 1, "solver_jobs": 1, "ai_jobs": 1}), trial=True)
+    with transaction(h.app.state.engine, write=True) as db:
+        def add(kind, delta):
+            add_job(db, h.seed["department_id"], h.seed["identities"]["admin"], "succeeded", 1,
+                    kind=kind, created_at=now + timedelta(microseconds=delta))
+        add("generation", 0)
+        org = h.seed["organisation_id"]
+        assert admit_job(db, org, "validation", when=now).allowed
+        assert not admit_job(db, org, "generation", when=now).allowed
+        add("validation", 1)
+        assert not admit_job(db, org, "feasibility", when=now).allowed
+        assert admit_job(db, org, "score_check", when=now).allowed
+    page = h.get("billing", "/api/billing/usage?limit=1&offset=1")
+    assert page["pagination"] == {"limit": 1, "offset": 1, "total": 2, "has_more": False}
+    assert page["by_kind_status"] == {"validation": {"succeeded": 1}}
+    assert h.get("billing", "/api/billing/usage?from=2026-01-01&to=2025-12-31",
+                 status=422)["error"]["code"] == "USAGE_PERIOD_INVALID"

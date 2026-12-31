@@ -33,7 +33,10 @@ def test_job_resource_mapping_and_invalid_rows_fail_closed():
     assert resource_for_job('score_check') == 'ai_jobs'
     assert resource_for_job('planner_preview') == 'api_jobs'
     assert resource_for_job('unknown') is None
-    assert quota_value({'solver_jobs': True}, 'solver_jobs') is None
+    for bad in (True, '1', 0, -1, 1.5, 2**31):
+        with pytest.raises(ValueError):
+            quota_value({'solver_jobs': bad}, 'solver_jobs')
+    assert quota_value({}, 'solver_jobs') is None
     assert not evaluate_admission('unknown', 0, None).allowed
 
 
@@ -43,12 +46,13 @@ def test_admission_locks_the_tenant_before_counting(monkeypatch):
     calls = []
 
     class FakeDB:
-        def scalar(self, _statement):
-            return None
+        def scalar(self, statement):
+            if statement.column_descriptions[0]['entity'] == organisation_usage.m.Organisation:
+                calls.append(('organisation', 'FOR UPDATE' in str(statement)))
+                return SimpleNamespace(timezone='UTC')
+            return SimpleNamespace(terms={'limits': {'solver_jobs': 2}})
 
     monkeypatch.setattr(organisation_usage, 'bind_organisation', lambda _db, _org: calls.append('bind'))
-    monkeypatch.setattr(organisation_usage, '_organisation',
-                        lambda _db, _org, lock=False: calls.append(('organisation', lock)) or SimpleNamespace(timezone='UTC'))
     monkeypatch.setattr(organisation_usage, '_period',
                         lambda _db, _org, _starts, _ends, when=None: (date(2026, 1, 1), date(2026, 2, 1)))
     monkeypatch.setattr(organisation_usage, '_job_count',

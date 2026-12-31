@@ -48,7 +48,9 @@ def require_job_admission(db, actor, kind):
     """Use the shared entitlement evaluator before creating a durable job."""
     from .organisation_usage import admit_job
     decision = admit_job(db, actor.organisation_id, kind)
-    require(decision.allowed, decision.code, 'This organisation has reached its usage quota', 429,
+    message = ('The organisation usage limits are invalid' if decision.code == 'ENTITLEMENT_INVALID'
+               else 'This organisation has reached its usage quota')
+    require(decision.allowed, decision.code, message, 429,
             {'resource': decision.resource, 'used': decision.used, 'limit': decision.limit,
              'period_start': decision.period_start.isoformat() if decision.period_start else None,
              'period_end': decision.period_end.isoformat() if decision.period_end else None})
@@ -180,9 +182,9 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
                 kind='generation', input_fingerprint=request_token, input_snapshot=snapshot,
                 search_control={'minutes': options.search_minutes, 'stop': False, 'spent_seconds': 0},
                 created_at=generation_created_at(db, workspace.id), supersedes=[])
-    db.add(job)
     if not snapshot.get('_generation_authority_pending'):
         clear_generation_resume(db, workspace_id=workspace.id)
+    db.add(job)
     db.flush()
     if not snapshot.get('_generation_authority_pending'):
         record_supersessions(db, job)
@@ -464,8 +466,8 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
         job = m.Job(**values)
         try:
             # An ended competitor leaves room for one fresh insert without discarding the rota edit.
+            require_job_admission(db, actor, 'validation')
             with db.begin_nested():
-                require_job_admission(db, actor, 'validation')
                 db.add(job)
                 db.flush()
         except IntegrityError as error:

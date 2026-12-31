@@ -173,6 +173,9 @@ def catalogue_forms(start):
                 settings.setdefault(kind, {}).update({field: needs[field] for field in fields})
             if entry['id'] == 'companion_cover':
                 settings.setdefault('minimum_cover', {})['when_conditions'] = {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [uid(8)]}]}
+            if entry['id'] == 'day_pairing_limit':  # each duty of the pair is a condition or a start time, so neither is a fixed need
+                settings['day_pairing_limit'] = {'first_where': {'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [uid(1)]}]},
+                                                 'second_start_time': '12:00', 'second_end_time': '18:00'}
             measure = {'measure': entry['measures'][0], 'period': {'kind': 'calendar_week'}} if entry.get('measures') else {}
             for key, level, amount in product(entry['numbers'], entry['levels'], (1, 2)):
                 own = {**deepcopy(entry['default_line']), 'id': uid(1), 'numbers': {key: {'value': None if key == 'apply' else amount, 'level': level}},

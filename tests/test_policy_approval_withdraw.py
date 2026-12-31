@@ -95,8 +95,20 @@ def test_foreign_department_and_proposer_cannot_withdraw_or_reuse_someone_elses_
         "starts_on": "2020-01-01", **REASON})
     assert withdraw(h, "coordinator", row, status=409)["error"]["code"] == "WORKFLOW_STATE"
     withdraw(h, "approver", row)
-    assert transition(h, "coordinator", "policy.retire", row, status=403)["error"]["code"] == "SELF_APPROVAL"
-    assert transition(h, "second_approver", "policy.retire", row)["approval"]["approvals_received"] == 1
+    # Creator cannot reuse approver's withdrawn vote: their first vote records 1 of 2 and leaves the rule active.
+    creator_vote = transition(h, "coordinator", "policy.retire", row)
+    assert creator_vote["record"] == row
+    assert creator_vote["approval"]["approvals_received"] == 1 and not creator_vote["approval"]["complete"]
+    assert transition(h, "coordinator", "policy.retire", row, status=409)["error"]["code"] == "DUPLICATE_REVIEWER"
+    with transaction(h.app.state.engine) as db:
+        assert not list(db.scalars(select(m.Outbox).where(m.Outbox.kind == "self_approval")))
+    done = transition(h, "second_approver", "policy.retire", row)
+    assert done["approval"]["complete"] and done["record"]["status"] == "retired"
+    # Policy restoration and non-safety retirements still refuse the creator with 403 SELF_APPROVAL.
+    assert transition(h, "coordinator", "policy.restore", done["record"], status=403)["error"]["code"] == "SELF_APPROVAL"
+    advisory = transition(h, "approver", "policy.activate", proposal(h, name="Advisory max duties",
+        definition={"severity": "advisory", "rule": {"kind": "max_duties", "maximum": 5}}))["record"]
+    assert transition(h, "coordinator", "policy.retire", advisory, status=403)["error"]["code"] == "SELF_APPROVAL"
 
 
 def test_withdrawal_binds_current_hash_without_resurrecting_older_effects_votes(approval_harness):

@@ -85,11 +85,13 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
 def compact(db, actor, workspace, *, current=None, review_progress=None, etag_meta=None):
     from apps.api.snapshots import _baseline_hint
     from apps.api.workspace_baselines import attach as attach_baseline, baseline_rows, latest as latest_baseline
-    from .published_changes import older_problems_stop
+    from .published_changes import published_change_settings_for
     from .rota_summary import current_check_from_stored, live_amendment, summary_check
     if live_amendment(workspace):
         current, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current)
-        check = check_projection(workspace, validation, stops=older_problems_stop(workspace))
+        pc_settings = published_change_settings_for(workspace, db)
+        check = check_projection(workspace, validation, stops=pc_settings['older_problems_stop'],
+                                 absence_uncovered=pc_settings['absence_can_publish_uncovered'])
     else:
         check = stored_checks(db, [workspace])[workspace.id]
     if review_progress is None:

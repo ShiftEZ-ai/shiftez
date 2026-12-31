@@ -22,6 +22,8 @@ KIND = 'supervision_continuity'
 # How far before a rota its earlier windows still count. The last window absorbs a remainder, so every window that
 # meets the rota is shorter than two periods and starts inside this limit.
 HISTORY_DAYS = 2 * SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS
+# What a missed usual window costs while the fallback is met, unless the rule says otherwise (percent of the rule).
+PRIMARY_MISS_PERCENT = 50
 
 
 def _parse_date(value):
@@ -52,8 +54,9 @@ def _rotation_chain_key(row):
         return ('rotation_type', row['rotation_type_id'])
     if row.get('programme_id'):
         return ('programme', row['programme_id'])
-    if row.get('service_id'):
-        return ('service', row['service_id'])
+    services = tuple(sorted(row.get('include_service_ids') or (() if not row.get('service_id') else (row['service_id'],))))  # noqa: E501
+    if services:
+        return ('services', services)
     return ('default',)
 
 
@@ -121,6 +124,26 @@ def continuity_windows(span_start, span_end, period_days):
     return windows
 
 
+def cadence_steps(rule):
+    """``(period_days, minimum_pairings, cost percent)`` of each window length, the usual one first.
+
+    With a fallback window, a missed usual window costs its share and a missed fallback the rest. The fallback is a
+    whole number of usual windows and asks for no more pairings, so whoever misses it has missed a usual one too. That
+    needs a whole fallback window: a shorter span has only its usual windows (`checked_continuity_spans`)."""
+    usual = int(rule.get('period_days', 28)), int(rule.get('minimum_pairings', 1))
+    if not rule.get('fallback_period_days'):
+        return [(*usual, 100)]
+    share = int(rule.get('primary_miss_percent') or PRIMARY_MISS_PERCENT)
+    return [(*usual, share), (int(rule['fallback_period_days']), int(rule.get('fallback_minimum_pairings') or 1), 100 - share)]
+
+
+def _spans_by_step(data, policy, pid, rota_start, rota_end):
+    """Each window length with every span it is checked over."""
+    for step in cadence_steps(policy['definition']['rule']):
+        for span in checked_continuity_spans(data, policy, pid, rota_start, rota_end, step[0]):
+            yield step, span
+
+
 def _policy_overlaps_span(policy, span_start, span_end):
     p_start = _parse_date(policy.get('starts_on'))
     p_end = _parse_date(policy.get('ends_on'))
@@ -139,10 +162,13 @@ def _effective_span_clip(policy, span_start, span_end):
     return (lo, hi) if lo < hi else None
 
 
-def checked_continuity_spans(data, policy, pid, rota_start, rota_end):
-    """Yield ``(span_start, span_end, completed_windows)`` checked for ``pid`` against this rota."""
+def checked_continuity_spans(data, policy, pid, rota_start, rota_end, period_days=None):
+    """Yield ``(span_start, span_end, completed_windows)`` checked for ``pid`` against this rota.
+
+    The usual window also judges a span shorter than itself. A longer one (the fallback) needs its whole length."""
     rule = policy['definition']['rule']
-    period_days = int(rule.get('period_days', 28))
+    usual_days = int(rule.get('period_days', 28))
+    period_days = period_days or usual_days
     chain = bool(rule.get('chain_rotations', True))
     spans = continuing_rotation_spans(data, pid, chain_rotations=chain, fallback_span=(rota_start, rota_end))
     for span_start, span_end in spans:
@@ -154,6 +180,8 @@ def checked_continuity_spans(data, policy, pid, rota_start, rota_end):
         if clipped is None:
             continue
         c_start, c_end = clipped
+        if period_days > usual_days and (c_end - c_start).days < period_days:
+            continue
         windows = continuity_windows(c_start, c_end, period_days)
         # Only enforce windows whose deadline has been reached by the end of the evaluated rota, and whose sessions
         # a snapshot of this rota loads (history_needs).
@@ -192,9 +220,10 @@ def history_needs(data, before):
         members = {row['person_id'] for row in data['memberships'] if row['department_id'] == policy['department_id']}
         # Someone without a rotation is judged over this rota alone.
         for pid in sorted(rotations.keys() & (members if named is None else members & named)):
-            for _, _, windows in checked_continuity_spans(view, policy, pid, rota_start, rota_end):
-                if windows[0][0] < before:
-                    needs[pid] = min(needs.get(pid, before), windows[0][0])
+            for period_days, _, _ in cadence_steps(policy['definition']['rule']):
+                for _, _, windows in checked_continuity_spans(view, policy, pid, rota_start, rota_end, period_days):
+                    if windows[0][0] < before:
+                        needs[pid] = min(needs.get(pid, before), windows[0][0])
     return needs
 
 
@@ -292,8 +321,6 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
     for policy in continuity_policies:
         check()
         rule = policy['definition']['rule']
-        minimum = int(rule.get('minimum_pairings', 1))
-        period_days = int(rule.get('period_days', 28))
         same_supervisor = bool(rule.get('same_supervisor', True))
         mandatory = policy['definition']['severity'] == 'mandatory'
         subjects = _continuity_subjects(data, policy, rota_start, rota_end, zone)
@@ -301,7 +328,9 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
 
         for pid in subjects:
             check()
-            for span_start, span_end, windows in checked_continuity_spans(data, policy, pid, rota_start, rota_end):
+            missed = {}  # span -> (cost percent so far, the last finding: a missed fallback says more than the usual window)
+            for (period_days, minimum, percent), (span_start, span_end, windows) in _spans_by_step(
+                    data, policy, pid, rota_start, rota_end):
                 # Track per-window pairing counts per eligible supervisor.
                 counts = [defaultdict(int) for _ in windows]
                 for shift in active_shifts:
@@ -379,9 +408,8 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
                         f'Trainee needs at least {minimum} eligible supervision pairing'
                         f'{"s" if minimum != 1 else ""} every {period_days} days across the continuing rotation'
                     )
-                    add(
-                        'SUPERVISION_CONTINUITY',
-                        msg,
+                    cost = missed.get((span_start, span_end), (0,))[0] + percent
+                    missed[span_start, span_end] = cost, msg, dict(
                         person=pid,
                         a=local_midnight(span_start, zone),
                         b=local_midnight(span_end, zone),
@@ -396,15 +424,21 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
                             'windows': window_details,
                             'missing_windows': len(missing_windows),
                             **({'best_supervisor_id': best_supervisor} if best_supervisor else {}),
+                            **({'penalty_percent': cost, 'fallback_missed': cost == 100}
+                               if rule.get('fallback_period_days') else {}),
                         },
                     )
+            for _, msg, finding in missed.values():
+                add('SUPERVISION_CONTINUITY', msg, **finding)
 
 
 def add_supervision_continuity_constraints(
     model, data, shifts, choices, participants, pairings, focus, editable, penalise,
-    strict_constraints, diagnostic_domains, variable_minima, feasibility_only, check,
+    strict_constraints, diagnostic_domains, variable_minima, feasibility_only, check, step_loss,
 ):
-    """Compile mandatory and advisory ``supervision_continuity`` rules into CP-SAT."""
+    """Compile mandatory and advisory ``supervision_continuity`` rules into CP-SAT.
+
+    ``step_loss(percent expression, policy, person)`` scores a stepped cadence: the same share of the rule as the check."""
     from ortools.sat.python import cp_model  # The API reads this module's windows without loading the solver.
 
     from .validation import effective_type_definition, policy_applies, qualified_supervisor, trainee_intervals
@@ -434,7 +468,6 @@ def add_supervision_continuity_constraints(
     for policy in policies:
         check()
         rule = policy['definition']['rule']
-        minimum = int(rule.get('minimum_pairings', 1))
         same_supervisor = bool(rule.get('same_supervisor', True))
         mandatory = policy['definition']['severity'] == 'mandatory'
         subjects = _continuity_subjects(data, policy, rota_start, rota_end, zone)
@@ -442,7 +475,16 @@ def add_supervision_continuity_constraints(
 
         for pid in subjects:
             check()
-            for span_start, span_end, windows in checked_continuity_spans(data, policy, pid, rota_start, rota_end):
+            stepped = defaultdict(int)
+
+            def advise(breach, percent, span, *, policy=policy, pid=pid, stepped=stepped):
+                if percent == 100:
+                    penalise(breach, policy, subject=pid)
+                else:
+                    stepped[span] += percent * breach
+
+            for (_, minimum, percent), (span_start, span_end, windows) in _spans_by_step(
+                    data, policy, pid, rota_start, rota_end):
                 # Map (sup_id, w_idx) -> list of pairing expressions (bool vars or constant 1s).
                 window_terms = defaultdict(list)
                 candidate_supervisors = set()
@@ -580,7 +622,7 @@ def add_supervision_continuity_constraints(
                             satisfied = model.new_bool_var('advisory_continuity_satisfied')
                             model.add_max_equality(satisfied, anchors)
                             model.add(breach == 1 - satisfied)
-                        penalise(breach, policy, subject=pid)
+                        advise(breach, percent, (span_start, span_end))
                 else:
                     met_windows = []
                     impossible = False
@@ -622,7 +664,7 @@ def add_supervision_continuity_constraints(
                         if impossible:
                             breach = model.new_bool_var('advisory_continuity_breach')
                             model.add(breach == 1)
-                            penalise(breach, policy, subject=pid)
+                            advise(breach, percent, (span_start, span_end))
                         elif met_windows:
                             breach = model.new_bool_var('advisory_continuity_breach')
                             if len(met_windows) == 1:
@@ -631,4 +673,6 @@ def add_supervision_continuity_constraints(
                                 satisfied = model.new_bool_var('advisory_continuity_satisfied')
                                 model.add_min_equality(satisfied, met_windows)
                                 model.add(breach == 1 - satisfied)
-                            penalise(breach, policy, subject=pid)
+                            advise(breach, percent, (span_start, span_end))
+            for percent in stepped.values():
+                step_loss(percent, policy, pid)

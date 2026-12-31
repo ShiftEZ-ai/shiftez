@@ -931,7 +931,7 @@ def count_findings(result):
     result['valid'] = not result['error_count']
 
 
-def defer_complete_check(db, actor, workspace, previous, result, data, change):
+def defer_complete_check(db, actor, workspace, previous, result, data, change, *, deferred_full=False):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
     from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, counted_sessions
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
@@ -984,6 +984,10 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
             merged_quota = scoped_quota
     result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + admitted_coverage,
               **({'quota_report': merged_quota} if merged_quota is not None else {})}
+    if deferred_full:
+        # Structural edits defer the whole-rota check to the worker. Persist the
+        # pending marker so review and publication fail closed until it succeeds.
+        result['display_pending'] = True
     if pending_reply:
         # Undo and Redo can invalidate pending rows without returning new admission coverage.
         invalidated = scope['shifts'] | refreshed
@@ -1227,7 +1231,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             db.info['_command_overlap_flags'] = overlap_result['flags']
         change = _record_change()
         if defer_full_validation:
-            result = defer_complete_check(db, actor, workspace, previous, result, captured[0], change)
+            result = defer_complete_check(db, actor, workspace, previous, result, captured[0], change,
+                                         deferred_full=defer_full_validation)
             validation_job_id = db.info.pop('_edit_validation_job_id', None)
     else:
         require_batch_written(db)
@@ -3009,7 +3014,10 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     else:
         if defer_validation:
             result = None
-            workspace.validation = None
+            # Keep lifecycle operations fail-closed while the initial whole-rota
+            # check is queued. The worker replaces this marker with its complete
+            # validation result when it succeeds.
+            workspace.validation = {'display_pending': True}
             from .jobs import queue_current_validation
             preparation = db.info.get('_planning_preparation')
             if preparation is None or preparation['replay']:
@@ -4833,7 +4841,7 @@ def expand_series(db, actor, command):
     template_data = held.get('data')
     if template_data is None:
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
-    skipped_people, batch, created_ids, left_out = [], {'inputs': {'organisation': organisation}}, [], []
+    skipped_people, batch, created_ids, created_rows, left_out = [], {'inputs': {'organisation': organisation}}, [], [], []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
     series_ids = {r.id for r in series_rows}
@@ -4861,6 +4869,7 @@ def expand_series(db, actor, command):
             row.series_revision, row.occurrence_on = series.revision, day
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             created_ids.append(row.id)
+            created_rows.append(row)
             count += 1
     require_added(count, left_out)
     flush_shift_batch(db, batch)
@@ -4870,15 +4879,26 @@ def expand_series(db, actor, command):
     # New drafts have no existing check to preserve and keep the historical
     # complete reply. Incremental edits on a large draft defer the expensive
     # whole-rota check to the worker.
-    defer_validation = bool(before['shifts']) and len(before['shifts']) + count > 200
+    # Preview trials must run the real validator so their impact receipt includes
+    # complete findings and coverage. Only committed large-draft writes defer.
+    defer_validation = (not db.info.get('_planner_preview') and bool(before['shifts'])
+                        and len(before['shifts']) + count > 200)
     deferred_data = None
     if defer_validation:
-        created_rows = list(db.scalars(select(m.Shift).where(m.Shift.id.in_(created_ids))))
+        # Reuse the flushed ORM rows. Querying all created IDs exceeds SQLite's
+        # 999 bind limit for large expansions.
         deferred_data = {**template_data,
                          'workspace': {**template_data['workspace'], 'revision': workspace.revision,
                                        'content_revision': workspace.content_revision},
                          'shifts': [*template_data['shifts'], *snapshots.shift_records(db, created_rows)],
                          'focus_ids': [*template_data.get('focus_ids', ()), *created_ids]}
+        from packages.domain.input_manifest import manifest
+        post_content_revision = workspace.content_revision + 1
+        deferred_data['workspace'] = {**deferred_data['workspace'],
+                                      'revision': workspace.revision + 1,
+                                      'content_revision': post_content_revision}
+        deferred_data['input_manifest'] = manifest(deferred_data, content_revision=post_content_revision)
+        deferred_data['fingerprint'] = deferred_data['input_manifest']['token']
     # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
                      external_snapshot=template_data, edit_sources=edit_sources,

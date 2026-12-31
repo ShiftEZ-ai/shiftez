@@ -70,11 +70,13 @@ def test_a_waiting_rule_is_approved_and_one_in_force_retired_from_the_sentence(h
 
         navigate(page, 'rules')
         reads_settled(page)
-        expect(main.get_by_text(NAME, exact=True)).to_have_count(1)
+        expect(main.get_by_role('navigation', name='Rules', exact=True).get_by_role(
+            'button', name=re.compile(f'^{re.escape(NAME)},'))).to_have_count(1)
         listed = main.get_by_role('note').filter(has_text='in force: ')
-        expect(listed).to_have_text(f'1 more rule in force: {NAME}.')
+        expect(listed).to_have_count(0)
         shot(page, '4640-list')
-        listed.get_by_role('button', name=NAME).click()
+        main.get_by_role('navigation', name='Rules', exact=True).get_by_role(
+            'button', name=re.compile(f'^{re.escape(NAME)},')).click()
         expect(main.get_by_text('a coordinator proposes changes')).to_be_visible()
         shot(page, '4640-page')
         # What it changes, as the sheet offered it, from the page too.
@@ -96,7 +98,8 @@ def test_a_waiting_rule_is_approved_and_one_in_force_retired_from_the_sentence(h
         navigate(page, 'rules')
         reads_settled(page)
         expect(listed).to_have_count(0, timeout=60000)
-        expect(main.get_by_text(NAME, exact=True)).to_have_count(1)  # the first catalogue's own row is back
+        expect(main.get_by_role('navigation', name='Rules', exact=True).get_by_role(
+            'button', name=re.compile(f'^{re.escape(NAME)},'))).to_have_count(1)  # the first catalogue's own row is back
         # picture 6-retired
     finally:
         context.close()

@@ -34,6 +34,8 @@
       "seed_robustness",
       "stored_person_adjustment"
     ],
+    "kind.spread_evenly.supervisor_conditions": ["session_loads"],
+    "kind.spread_evenly.tie_breaker": ["session_loads"],
     "kind.allocation_preference.first_trainee_places": ["first_trainee_places"],
     "kind.allocation_preference.strict_weekly_group": ["strict_weekly_rounds", "strict_cover_gap", "strict_target"],
     "kind.allocation_preference.count": ["distinct_trainee_reach"],

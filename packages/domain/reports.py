@@ -18,6 +18,7 @@ from .time import (
     timezone_of, week_start_of,
 )
 from .participation import ABSENT_MARK, presence_intervals
+from .session_units import participant_session_units, shift_session_units
 from .date_sets import date_set_markers, prepare_date_sets, resolve_date_sets
 from packages.contracts.schemas import ABSENT_WORD, PWA_DETAIL_LEVELS, TypeDefinition
 
@@ -46,31 +47,6 @@ def format_session_units(value) -> str:
     return str(clean_unit_number(value))
 
 
-def shift_session_units(shift) -> int | float:
-    from .schedule_facts import session_units
-    return clean_unit_number(session_units(shift))
-
-
-def participant_session_units(shift, participant, *, segmented=True, start=None, end=None) -> float:
-    """Per-participant session unit contribution matching workload/quotas calculation."""
-    from .schedule_facts import session_units
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    base = float(session_units(shift))
-    reserved = (aware(participant["start"]), aware(participant["end"]))
-    if start is not None and (reserved[1] <= start or reserved[0] >= end):
-        return 0.0
-    counted = start is None or start <= reserved[0] < end
-    if definition.get("session_unit_basis", "fixed") == "proportional":
-        intervals = presence_intervals(participant) if segmented else [reserved]
-        if start is not None:
-            intervals = [(max(a, start), min(b, end)) for a, b in intervals if a < end and b > start]
-        hours = union_hours(intervals)
-        shift_hours = duration_hours(aware(shift.get("start", participant["start"])),
-                                     aware(shift.get("end", participant["end"])))
-        return base * hours / shift_hours if shift_hours > 0 else 0.0
-    return base if counted else 0.0
-
-
 def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
     version = metric_version(snapshot)
     zone = timezone_of(snapshot)
@@ -78,7 +54,6 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
     # policy says they count.  Keep this decision beside the other schedule
     # readers instead of letting each projection silently drop inactive rows.
     from .recurrence import active_absence_closure_policies, counts_in_workload_targets
-    from .schedule_facts import session_units
     closure_policies = active_absence_closure_policies(snapshot)
     counted_shifts = [
         shift for shift in snapshot["shifts"]
@@ -109,10 +84,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                 reserved = (max(reserved[0], start), min(reserved[1], end))
             hours = union_hours(intervals)
             row["assignments"] += int(counted)
-            units = session_units(shift) if counted else 0.0
-            if definition.get("session_unit_basis", "fixed") == "proportional":
-                shift_hours = duration_hours(aware(shift.get("start", p["start"])), aware(shift.get("end", p["end"])))
-                units = session_units(shift) * hours / shift_hours if shift_hours > 0 else 0.0
+            units = participant_session_units(shift, p, segmented=segmented, start=start, end=end)
             row["session_units"] += units
             row["lead_turns"] += int(counted and bool(p.get("team_lead")) and
                                       (shared_leads is None or (shift['id'], pid) in shared_leads))
@@ -566,7 +538,8 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
         for p in shift["participants"]:
             if person_id and p["person_id"] != person_id:
                 continue
-            intervals = presence_intervals(p) if segmented else [(aware(p["start"]), aware(p["end"]))]
+            intervals = (presence_intervals(p, cache_result=False) if segmented
+                         else [(aware(p["start"]), aware(p["end"]))])
             for index, (start, end) in enumerate(intervals, 1):
                 row = [publication_id, sequence, version, snapshot["workspace"]["status"], zone, shift["id"],
                        shift["type_snapshot"]["name"], snapshot["locations"][shift["location_id"]]["name"],

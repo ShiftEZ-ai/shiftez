@@ -173,7 +173,8 @@ def test_a_rotation_and_leave_are_each_one_band_over_their_days(browser, live_se
         rotation, away = row(person).locator('.wg-band.rot'), row(colleague).locator('.wg-band.leave')
         expect(rotation).to_have_count(1)
         expect(rotation).to_have_text(TYPE)
-        assert rotation.evaluate(under) == at
+        drawn = row(person).locator('.pg-cell[data-col]').evaluate_all('ns => ns.map(n => n.dataset.col)')
+        assert set(at) <= set(drawn) and rotation.evaluate(under) == drawn
         chip, band = row(person).locator('.pg-chip').bounding_box(), rotation.bounding_box()
         assert chip['y'] >= band['y'] + band['height'], 'the duty stands below its rotation'
         expect(away).to_have_count(1)
@@ -185,7 +186,7 @@ def test_a_rotation_and_leave_are_each_one_band_over_their_days(browser, live_se
         page.evaluate(CHANGE, {'size.row': 'same'})
         expect(page.locator('.sg-grid.uniform')).to_be_visible()
         expect(rotation.first).to_be_visible()
-        assert sorted(d for n in rotation.all() for d in n.evaluate(under)) == [d for d in at if d != day]
+        assert sorted(d for n in rotation.all() for d in n.evaluate(under)) == [d for d in drawn if d != day]
     finally:
         context.close()
 

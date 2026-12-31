@@ -14,6 +14,7 @@ from apps.api.commands import command_roles, dispatch
 from apps.api.db import transaction
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
+from .governance_support import identity as add_identity
 from .unit_seed import SqliteScenarioPool, restore_scenario
 
 
@@ -294,6 +295,7 @@ def case(h, kind):
     if kind.startswith(("role.", "identity.")):
         identity = h.seed["identities"]["auditor"]
         if kind.startswith("identity."):
+            add_identity(h, "replacement_auditor", ["auditor"])
             with transaction(h.app.state.engine) as db:
                 row = {"id": identity, "revision": db.get(m.Identity, identity).revision}
             if kind == "identity.enable":

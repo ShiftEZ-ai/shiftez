@@ -3,6 +3,7 @@ import copy
 import json
 from datetime import timedelta
 from operator import itemgetter
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, select
@@ -67,6 +68,13 @@ def test_schema_and_tenancy_are_declared_for_the_durable_record():
     table = m.CapacitySlotAbsenceClosure.__table__
     assert {"organisation_id", "shift_id", "person_id", "capacity_slot_key", "closure_scope",
             "effective_start", "effective_end", "status"} <= set(table.c.keys())
+
+
+def test_shift_id_chunks_postgresql_handles_empty_and_small_inputs():
+    db = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name='postgresql')))
+
+    assert list(snapshots._shift_id_chunks(db, [])) == []
+    assert list(snapshots._shift_id_chunks(db, ['s1', 's2'])) == [['s1', 's2']]
 
 
 def test_persisted_closure_reaches_snapshot_validation_solver_and_export(h):

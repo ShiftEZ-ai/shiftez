@@ -440,8 +440,10 @@ def _sqlite_shift_link_rows(db, ids, *, execution_options=None):
 
 def _shift_id_chunks(db, ids, *, variables_per_id=1, fixed_variables=0):
     """Keep SQLite expanded IN predicates below the connection's variable limit."""
+    if not ids:
+        return
     if db.get_bind().dialect.name != 'sqlite':
-        size = len(ids)
+        size = 1000
     else:
         from sqlite3 import SQLITE_LIMIT_VARIABLE_NUMBER
         limit = db.connection().connection.driver_connection.getlimit(SQLITE_LIMIT_VARIABLE_NUMBER)

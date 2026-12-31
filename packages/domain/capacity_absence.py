@@ -13,7 +13,7 @@ UNFILLED_CAPACITY = "unfilled_capacity"
 
 
 def _slots(shift: Mapping) -> tuple[dict, ...]:
-    explicit = shift.get("capacity_slots") or shift.get("capacity_slot_closures")
+    explicit = shift.get("capacity_slots")
     if explicit:
         result = []
         for raw in explicit:
@@ -24,6 +24,7 @@ def _slots(shift: Mapping) -> tuple[dict, ...]:
                                "person_id": raw.get("person_id"),
                                "required": raw.get("required", True),
                                "closed": bool(raw.get("closed"))})
+        # Durable closure rows are evidence on top of the configured capacity slots.
         return tuple(result)
     people = []
     definition = (shift.get("series_snapshot") or {}).get("definition") or {}
@@ -31,7 +32,15 @@ def _slots(shift: Mapping) -> tuple[dict, ...]:
                 *(row.get("person_id") for row in shift.get("participants", ()) if row.get("person_id"))):
         if pid not in {row.get("person_id") for row in people}:
             people.append({"capacity_slot_key": pid, "person_id": pid, "required": True})
-    return tuple(people)
+    if people:
+        return tuple(people)
+    explicit = shift.get("capacity_slot_closures")
+    if explicit:
+        return tuple({"capacity_slot_key": row.get("capacity_slot_key") or row.get("slot_key"),
+                      "person_id": row.get("person_id"), "required": True,
+                      "closed": bool(row.get("closed"))}
+                     for row in explicit if isinstance(row, Mapping))
+    return ()
 
 
 def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable[str] = (),
@@ -107,10 +116,19 @@ def projection_for_shift(shift: Mapping) -> dict | None:
     absent = {row.get("person_id") for row in shift.get("absence_reports") or () if row.get("person_id")}
     absent.update(row.get("person_id") for row in shift.get("double_booking_conflicts") or ()
                   if row.get("person_id") and row.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"})
-    closed = {row.get("capacity_slot_key") for row in shift.get("capacity_slot_closures") or ()
-              if row.get("capacity_slot_key")}
     covers = {row.get("person_id") for row in shift.get("participants") or ()
               if row.get("person_id") not in absent}
+    active_closures = tuple(row for row in shift.get("capacity_slot_closures") or ()
+                            if row.get("status", "active") == "active")
+    # A durable person-capacity row may identify the person without repeating the
+    # configured slot key. Match both forms so the same evidence closes the slot
+    # in snapshots that use either representation.
+    closed = {value for row in active_closures
+              for value in (row.get("capacity_slot_key"), row.get("slot_key"), row.get("person_id"))
+              if value}
+    if any(row.get("closure_scope") == "whole_session" for row in active_closures):
+        return project_capacity_slot_absence({**shift, "closed": True}, absent_person_ids=absent,
+                                             closed_capacity_slots=closed, valid_cover_person_ids=covers)
     return project_capacity_slot_absence(shift, absent_person_ids=absent,
                                          closed_capacity_slots=closed,
                                          valid_cover_person_ids=covers)

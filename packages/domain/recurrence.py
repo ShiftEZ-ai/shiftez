@@ -124,23 +124,35 @@ def usual_assignee_unavailability(data, shift):
 def series_state(data, shift):
     definition = series_definition(shift)
     usual = usual_assignee_ids(shift)
-    if not usual or not (definition.get('usual_assignees_fixed') or definition.get('close_when_all_usual_unavailable')):
+    capacity_enabled = bool(
+        shift.get('capacity_slots') or shift.get('capacity_slot_closures')
+        or definition.get('capacity_slot_absence_closure')
+    )
+    usual_enabled = bool(usual and (definition.get('usual_assignees_fixed')
+                                    or definition.get('close_when_all_usual_unavailable')))
+    if not usual_enabled and not capacity_enabled:
         return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': [], 'capacity_absence': None}
-    absent = usual_assignee_unavailability(data, shift)
+    absent = usual_assignee_unavailability(data, shift) if usual_enabled else []
     # shortcut: `close_when_all_usual_unavailable` remains in versioned definitions for
     # compatibility, but an absence never removes a required place. Closing is an
     # explicit coordinator action (`shift.action`/`publication.change`), so this
     # derived state is informational only and must stay open.
     from .capacity_absence import project_capacity_slot_absence
     projection = None
-    if shift.get('capacity_slots') or shift.get('capacity_slot_closures'):
+    if capacity_enabled:
+        active_closures = tuple(row for row in shift.get('capacity_slot_closures', ())
+                                if row.get('status', 'active') == 'active')
+        closed_capacity_slots = {value for row in active_closures
+                                 for value in (row.get('capacity_slot_key'), row.get('slot_key'), row.get('person_id'))
+                                 if value}
+        closure_session = any(row.get('closure_scope') == 'whole_session' for row in active_closures)
         projection = project_capacity_slot_absence(
-            shift, absent_person_ids={row['person_id'] for row in absent},
-            closed_capacity_slots={row.get('capacity_slot_key') for row in shift.get('capacity_slot_closures', ())
-                                   if row.get('capacity_slot_key')},
+            {**shift, 'closed': True} if closure_session else shift,
+            absent_person_ids={row['person_id'] for row in absent},
+            closed_capacity_slots=closed_capacity_slots,
             valid_cover_person_ids={row['person_id'] for row in shift.get('participants', ())
                                    if row.get('person_id') not in {item['person_id'] for item in absent}})
-    return {'closed': bool(projection and projection['closed_session']),
+    return {'closed': bool(shift.get('closed') or (projection and projection['closed_session'])),
             'closure_reason': 'all_capacity_slots_unavailable' if projection and projection['closed_session'] else None,
             'usual_assignee_unavailability': absent, 'capacity_absence': projection}
 
@@ -624,6 +636,8 @@ def with_series_state(data, *, cache=False):
         definition = series_definition(shift)
         return not shift.get('series_state_frozen') and (definition.get('usual_assignees_fixed')
                 or definition.get('close_when_all_usual_unavailable')
+                or definition.get('capacity_slot_absence_closure')
+                or shift.get('capacity_slots') or shift.get('capacity_slot_closures')
                 or shift.get('usual_assignee_unavailability') or shift.get('closure_reason') == 'usual_assignees_unavailable')
     previous = data.get('_series_state_cache')
     reuse = cache or previous is not None
@@ -646,7 +660,9 @@ def with_series_state(data, *, cache=False):
             continue
         definition = series_definition(shift)
         key = (shift['start'], shift['end'], shift.get('cancelled', False), tuple(definition.get('default_person_ids', ())),
-               bool(definition.get('usual_assignees_fixed')), bool(definition.get('close_when_all_usual_unavailable')))
+               bool(definition.get('usual_assignees_fixed')), bool(definition.get('close_when_all_usual_unavailable')),
+               bool(definition.get('capacity_slot_absence_closure')),
+               repr(shift.get('capacity_slots')), repr(shift.get('capacity_slot_closures')))
         state = states.get(key)
         if state is None:
             if key not in additions:

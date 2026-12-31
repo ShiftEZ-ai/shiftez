@@ -6802,7 +6802,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return {"session_findings": checked_findings(session_items, data),
                 "person_findings": checked_findings(person_items, data),
                 'coverage': coverage,
-                'capacity_absence': capacity_absence,
+                **({'capacity_absence': capacity_absence} if capacity_absence else {}),
                 **({'counted_windows': counted_windows} if asked_windows else {}),
                 "quota_report": quota_report}
 
@@ -7075,7 +7075,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "valid": not any(f["severity"] == "error" for f in findings),
             "error_count": sum(f["severity"] == "error" for f in findings),
             "warning_count": sum(f["severity"] == "warning" for f in findings),
-            "findings": findings, "coverage": coverage, "capacity_absence": capacity_absence,
+            "findings": findings, "coverage": coverage,
+            **({'capacity_absence': capacity_absence} if capacity_absence else {}),
             **({'counted_windows': counted_windows} if asked_windows else {}),
             **({'_person_parts': personal_parts} if session_parts else {}),
             **({'_session_parts': [index for index, f in enumerate(findings)

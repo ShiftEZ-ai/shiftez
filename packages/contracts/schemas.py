@@ -8039,6 +8039,28 @@ class CapacitySlotAbsenceClosure(Schema):
         return self
 
 
+class CapacitySlotAbsenceClosureInput(Schema):
+    """Write contract for a tenant-scoped capacity-slot closure."""
+    shift_id: ID
+    service_id: ID | None = None
+    person_id: ID | None = None
+    capacity_slot_key: Annotated[str | None, StringConstraints(max_length=160)] = None
+    closure_scope: Literal['whole_session', 'person_capacity']
+    reason: Reason
+    source_leave_id: ID | None = None
+    effective_start: AwareDatetime
+    effective_end: AwareDatetime
+    status: Literal['active', 'ended', 'superseded'] = 'active'
+
+    @model_validator(mode='after')
+    def has_target(self):
+        if self.person_id is None and self.capacity_slot_key is None:
+            raise ValueError('A person or capacity slot is required')
+        if self.effective_end <= self.effective_start:
+            raise ValueError('The effective interval must end after it starts')
+        return self
+
+
 class ShiftAction(Schema):
     workspace_id: ID
     shift_ids: list[ID] = Field(min_length=1, max_length=500)
@@ -9159,6 +9181,7 @@ class SeriesDefinition(Schema):
     usual_assignees_fixed: bool = Field(default=True, json_schema_extra={"bulk": True})
     # Retired by D38/DL-009: kept readable for stored series, no longer bulk-editable; sessions stay open.
     close_when_all_usual_unavailable: bool = Field(default=False)
+    capacity_slot_absence_closure: bool = Field(default=False)
 
     @model_validator(mode="before")
     @classmethod

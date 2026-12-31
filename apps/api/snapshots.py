@@ -501,6 +501,23 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
             shift = record(row)
         shift.update(service_ids=sorted(services[sid]), participants=people[sid])
         result.append(shift)
+    # Capacity-slot absence closures are live, tenant-scoped evidence. Read them
+    # beside the shifts so every snapshot consumer receives the same projection.
+    # Empty lists are omitted to preserve legacy receipt and wire bytes.
+    closures = defaultdict(list)
+    closure_rows = db.scalars(select(m.CapacitySlotAbsenceClosure).join(
+        m.Shift, m.Shift.id == m.CapacitySlotAbsenceClosure.shift_id).where(
+            m.CapacitySlotAbsenceClosure.shift_id.in_(ids),
+            m.CapacitySlotAbsenceClosure.workspace_id.in_(workspaces),
+            m.CapacitySlotAbsenceClosure.status == 'active',
+            m.CapacitySlotAbsenceClosure.effective_start < m.Shift.end,
+            m.CapacitySlotAbsenceClosure.effective_end > m.Shift.start,
+        )).all()
+    for row in closure_rows:
+        closures[row.shift_id].append(record(row))
+    for shift in result:
+        if closures.get(shift['id']):
+            shift['capacity_slot_closures'] = closures[shift['id']]
     return result
 
 

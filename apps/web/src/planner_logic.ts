@@ -119,7 +119,7 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
-export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
+export const isClosed=(s:Row)=>!!(s.cancelled||s.closed||((s.capacity_absence as Row|undefined)?.closed_session));
 export type CapacityAbsenceState='closed_session'|'unavailable_staff'|'closed_person_capacity'|'unfilled_capacity';
 /** Server-computed capacity-slot state. The browser only projects the canonical result. */
 export const capacityAbsenceProjection=(s:Row):{state:CapacityAbsenceState;session_state:string;slots:Row[]}|null=>{

@@ -26384,6 +26384,11 @@
             "title": "Close When All Usual Unavailable",
             "type": "boolean"
           },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
+            "type": "boolean"
+          },
           "time_overrides": {
             "maxProperties": 366,
             "patternProperties": {
@@ -55780,6 +55785,11 @@
             "default": false,
             "title": "Close When All Usual Unavailable",
             "type": "boolean"
+          },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
+            "type": "boolean"
           }
         },
         "required": [
@@ -56829,6 +56839,11 @@
           "close_when_all_usual_unavailable": {
             "default": false,
             "title": "Close When All Usual Unavailable",
+            "type": "boolean"
+          },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           }
         },
@@ -91110,6 +91125,11 @@
           "close_when_all_usual_unavailable": {
             "default": false,
             "title": "Close When All Usual Unavailable",
+            "type": "boolean"
+          },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           },
           "time_overrides": {

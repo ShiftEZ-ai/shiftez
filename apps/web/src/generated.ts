@@ -2255,6 +2255,7 @@ export type DutySeriesDefinition = {
   "default_person_ids"?: Array<string>;
   "usual_assignees_fixed"?: boolean;
   "close_when_all_usual_unavailable"?: boolean;
+  "capacity_slot_absence_closure"?: boolean;
   "time_overrides"?: Record<string, SeriesTimeOverride>;
 };
 
@@ -7943,6 +7944,7 @@ export type SeriesDefinition = {
   "default_person_ids"?: Array<string>;
   "usual_assignees_fixed"?: boolean;
   "close_when_all_usual_unavailable"?: boolean;
+  "capacity_slot_absence_closure"?: boolean;
 };
 
 export type SeriesExpand = {

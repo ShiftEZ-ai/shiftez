@@ -1671,6 +1671,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         control.stage('preparing', prepared_sessions=done, total_sessions=len(shifts))
         sid = shift['id']
         original = {p['person_id']: p for p in shift['participants']}
+        from .capacity_absence import projection_for_shift
+        capacity_projection = projection_for_shift(shift)
+        closed_capacity_people = {
+            str(row['person_id']) for row in (capacity_projection or {}).get('slots', ())
+            if row.get('closed') and row.get('person_id')
+        }
         a, b = shift_times[sid]
         shift_dept = shift_depts[sid]
         shift_svcs = shift_services[sid]
@@ -1712,6 +1718,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         extra_cover = definition.get('extra_cover', False)
         for pid in candidate_people:
             control.check()
+            if str(pid) in closed_capacity_people:
+                continue
             if generating and ((has_population_filter and not allowed_population(shift, pid))
                     or pid not in fixed_people and (sid not in editable
                         or (has_series_filter and not allowed_series(pid)))):
@@ -1777,6 +1785,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                          if has_supervision and role_index is not None else None)
         for pid in candidate_people if is_editable_shift else original:
             control.check()
+            if str(pid) in closed_capacity_people:
+                continue
             if ((has_population_filter and pid not in original and not allowed_population(shift, pid))
                     or (has_series_filter and not allowed_series(pid))):
                 continue

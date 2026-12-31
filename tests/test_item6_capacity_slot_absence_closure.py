@@ -1,6 +1,4 @@
 """Per-person capacity closure projections stay consistent across consumers."""
-from datetime import datetime, timezone
-
 from apps.api import models as m
 from packages.contracts import tenancy
 from packages.domain.capacity_absence import (
@@ -57,3 +55,42 @@ def test_schema_and_tenancy_are_declared_for_the_durable_record():
     table = m.CapacitySlotAbsenceClosure.__table__
     assert {"organisation_id", "shift_id", "person_id", "capacity_slot_key", "closure_scope",
             "effective_start", "effective_end", "status"} <= set(table.c.keys())
+
+
+def test_persisted_closure_reaches_snapshot_validation_solver_and_export(h):
+    from packages.domain import cp_sat, validation
+    from packages.domain.schedule_export import presence_rows
+
+    workspace = h.workspace()
+    created = h.shift(workspace, people=[h.seed['people'][0], h.seed['people'][1]])
+    workspace = created['workspace']
+    shift = h.detail(workspace)['shifts'][0]
+    person_id = h.seed['people'][0]
+    response = h.client('coordinator').post('/api/capacity-slot-absence-closures', json={
+        'shift_id': shift['id'],
+        'person_id': person_id,
+        'capacity_slot_key': person_id,
+        'closure_scope': 'person_capacity',
+        'reason': 'Synthetic absence evidence',
+        'effective_start': shift['start'],
+        'effective_end': shift['end'],
+    })
+    assert response.status_code == 200, response.text
+
+    snapshot = h.snapshot(workspace)
+    saved = next(row for row in snapshot['shifts'] if row['id'] == shift['id'])
+    assert saved['capacity_slot_closures'][0]['person_id'] == person_id
+    assert saved['capacity_absence']['state'] == UNAVAILABLE_STAFF
+    assert not saved['capacity_absence']['closed_session']
+
+    checked = validation.evaluate(snapshot)
+    assert checked['capacity_absence'][shift['id']]['state'] == UNAVAILABLE_STAFF
+    generated = cp_sat.generate(snapshot, time_budget_seconds=1, workers=1, feasibility_only=True)
+    assert generated['status'] in {'candidate_feasible', 'requirements_conflict'}
+    assert all(row['participant']['person_id'] != person_id for row in generated.get('additions', ()))
+
+    exported = list(presence_rows(
+        [saved], {person_id: 'Synthetic person', h.seed['people'][1]: 'Synthetic cover'}, {}, {},
+        snapshot['organisation']['timezone'], validation=checked, snapshot=snapshot,
+    ))
+    assert exported and any('closed_person_capacity' in str(cell) for row in exported for cell in row.cells)

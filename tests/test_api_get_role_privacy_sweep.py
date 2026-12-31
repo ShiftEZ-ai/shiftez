@@ -325,6 +325,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/baseline": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/dependencies": GetSpec(TEAM, params={"limit": "500"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/refresh-preview": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
+    "/api/workspaces/{workspace_id}/capacity-slot-absence-closures": GetSpec(COORD, object_scoped=True),
     "/api/workspaces/{workspace_id}/closure-proposal": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/compare": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/fix-list": GetSpec(TEAM, object_scoped=True),

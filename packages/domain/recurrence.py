@@ -774,18 +774,23 @@ class SeriesResourceUnknown(ValueError):
 
 
 def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
-    """Filter resolved dates before materialisation. Partial openings remain for validation."""
+    """Filter resolved dates before materialisation and apply explicit opening overrides."""
     from .date_sets import prepare_date_sets
-    from .resources import date_set_closes, resource_intervals
+    from .resources import date_set_closes, explicit_override_intervals, resource_intervals
     from .time import configured_duration_matches, within_duty_duration_limit
     from .validation import ancestor_ids, maximum_duration_minutes
 
     owners = [snapshot['services'][sid] for sid in definition.service_ids]
     owners += [snapshot['locations'][lid] for lid in ancestor_ids(snapshot, location_id)]
+    department_calendar_id = (snapshot.get('department') or {}).get('operating_calendar_id')
+    if department_calendar_id:
+        owners.append({'calendar_id': department_calendar_id})
     calendar_ids = {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
     opening_calendars = snapshot.get('operating_calendars', {})
     calendars = [opening_calendars[cid] for cid in calendar_ids
-                 if cid in opening_calendars and opening_calendars[cid]['definition'].get('date_set_rules')]
+                 if cid in opening_calendars and (
+                     opening_calendars[cid]['definition'].get('date_set_rules')
+                     or opening_calendars[cid]['definition'].get('overrides'))]
     type_definition = snapshot['types'][assignment_type_id]['definition']
 
     def closed(occurrence):
@@ -807,6 +812,19 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     for occurrence in occurrences:
         if closed(occurrence):
             continue
+        adjusted = occurrence
+        for calendar in calendars:
+            intervals = explicit_override_intervals(calendar, adjusted['start'], adjusted['end'])
+            if intervals is None:
+                continue
+            if not intervals:
+                adjusted = None
+                break
+            start, end = max(intervals, key=lambda pair: (pair[1] - pair[0], -pair[0].timestamp()))
+            adjusted = {**adjusted, 'start': start, 'end': end}
+        if adjusted is None:
+            continue
+        occurrence = adjusted
         a, b = occurrence['start'], occurrence['end']
         day = occurrence['occurrence_on']
         corrected = isinstance(definition, DutySeriesDefinition) and day.isoformat() in definition.time_overrides

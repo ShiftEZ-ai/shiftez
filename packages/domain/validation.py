@@ -109,7 +109,8 @@ from .request_leave_provenance import effective_status
 # 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
-ENGINE_VERSION = "manual-core-131"
+# 134: preserve mid-run duty history, unify overnight day counting, and group weekend overrides (#4538).
+ENGINE_VERSION = "manual-core-134"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

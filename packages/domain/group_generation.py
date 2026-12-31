@@ -72,6 +72,8 @@ def generate(snapshot, solve, *, control=None):
 
     if not (feasible or witness and diagnostic):
         return without_proposal('needs_more_time' if status in {'candidate_feasible', 'candidate_with_gaps'} else status)
+    if control is not None:
+        control.phase('validation')
     check()
     completion['witness_hash'] = digest({key: result[key] for key in ('additions', 'removals')})
     shifts = {s['id']: s for s in snapshot['shifts']}
@@ -102,6 +104,8 @@ def generate(snapshot, solve, *, control=None):
     check()
     if control is not None:
         control.validated_result = {**proposed, **meta, 'summary': {}, 'score_completed': False}
+        control.phase('summary')
+        control.stage('summarizing')
     summary = summarise(actual, checked, [], set(selected_session_ids(snapshot)))
     scoring = snapshot.get('generation_defaults', snapshot.get('generation_options'))
     # The joint solve starts with the draft's applied passes. The comparison above

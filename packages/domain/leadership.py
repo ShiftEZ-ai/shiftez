@@ -1763,7 +1763,9 @@ def lead_decision_rationale(data, shifts=None, focus=None):
         policy_names.setdefault(reported_rule_id(p), p.get('name'))
 
     decisions = []
+    check = work.get('_check_budget', lambda: None)
     for shift in sorted(live_shifts, key=lambda s: (aware(s['start']), s['id'])):
+        check()
         sid = shift['id']
         if sid not in focus_set:
             continue

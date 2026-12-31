@@ -33,6 +33,18 @@ class StopGraceExpired(TimeLimit):
     pass
 
 
+# Independent wall allowances for live jobs. Preparation includes model construction,
+# validation leaves room for the full result and objective checks, and display work
+# can end early. Native search has its own clock and may receive Add time.
+PHASE_SECONDS = {'preparation': 900, 'validation': 240, 'summary': 90}
+
+
+def generation_ceiling(options):
+    # Reserve both conflict explanation and a possible minima repair, plus finish grace.
+    search = max(options.search_minutes, options.max_search_minutes) * 60
+    return search + sum(PHASE_SECONDS.values()) + 2 * options.diagnostic_seconds + options.generation_stop_grace_seconds
+
+
 class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
 
@@ -48,6 +60,8 @@ class SolverControl:
         self.preparation_reused = False
         self.phase_timings = {'preparation_seconds': 0, 'search_seconds': 0}
         self._phase, self._phase_started = 'preparation', self.started
+        self.phase_deadline = None
+        self.phase_limits = {}
         self.first_solution_seconds = None
         # Conservative admission estimate for optional improvement calls: includes search before the first
         # incumbent, not just fixed native startup. Keep the largest observed search-call sample.
@@ -285,6 +299,13 @@ class SolverControl:
             return 0 if self.stopped or self.time_is_over() else max(0, self.search_budget - self.search_spent - active)
         return float('inf') if self.deadline is None else max(0, self.deadline - time.monotonic() - reserve)
 
+    def limit_phases(self):
+        self.phase_limits = PHASE_SECONDS
+        self.phase_deadline = self.started + self.phase_limits['preparation']
+
+    def summarizing(self):
+        return self._phase == 'summary' and self.phase_deadline is not None
+
     def phase(self, name):
         now = time.monotonic()
         if self._phase:
@@ -294,6 +315,10 @@ class SolverControl:
             else:
                 self.phase_timings[key] = self.phase_timings.get(key, 0) + now - self._phase_started
         self._phase, self._phase_started = name, now
+        # A repeated phase (score completion, diagnostic continuation, coupled
+        # projection) shares its original allowance across all visits.
+        self.phase_deadline = (now + self.phase_limits[name] - self.phase_timings.get(name + '_seconds', 0)
+                               if name in self.phase_limits else None)
 
     def check(self):
         if self.check_budget is not None:
@@ -304,6 +329,8 @@ class SolverControl:
             self.poll()
         if self.stop_deadline is not None:
             self.check_stop_grace()
+        if self.phase_deadline is not None and time.monotonic() >= self.phase_deadline:
+            raise TimeLimit()
         if self.stopped and self.search_budget is None and self._phase == 'preparation':
             raise TimeLimit()
         if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:

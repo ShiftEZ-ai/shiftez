@@ -422,9 +422,11 @@ def test_the_week_grid_follows_the_views_order_ranks_and_empty_groups(browser, l
         chip = grid.locator('button.pchip[data-assignment]').first
         person = chip.get_attribute('data-person')
         chip.click()
-        row = page.locator('.wg-pr.followed')
-        expect(row.first).to_be_in_viewport()
-        expect(row.first).to_have_attribute('data-bench-person', person)
+        row = page.locator('.wg-pr[aria-current=true]')
+        expect(row).to_have_count(1)
+        expect(row).to_be_in_viewport()
+        expect(row).to_have_attribute('data-bench-person', person)
+        expect(row.locator('.wg-ph')).to_have_css('outline-style', 'solid')
     finally:
         context.close()
 

@@ -223,6 +223,48 @@ def test_catalogue_pool_multi_service_op_any_vs_op_all_with_assignment_type():
         entry, rule_all, [line_all], {'line-all': {'p1', 'p2', 'p3'}}, data=data, a=A, b=B) == []
 
 
+def test_catalogue_pool_uses_rotation_grants_and_composite_service_eligibility():
+    data = _typed_data()
+    data['eligibilities'] = []
+    data['rotation_type_service_grants'] = [{
+        'id': 'grant-a', 'department_id': 'dept-1', 'rotation_type_id': 'rotation-a',
+        'service_id': 'clinic_a', 'duty_type_ids': ['type_1'], 'duty_mode': 'any',
+    }]
+    data['rotations'] = [{
+        'id': f'rotation-{pid}', 'person_id': pid, 'department_id': 'dept-1',
+        'rotation_type_id': 'rotation-a', 'starts_on': '2020-01-01', 'ends_on': '2030-01-01',
+        'department_available': True,
+    } for pid in ('p1', 'p2')]
+    line = {
+        'id': 'line-rotation-grant',
+        'where': {'conditions': [
+            {'field': 'service_ids', 'values': ['clinic_a']},
+            {'field': 'assignment_type_ids', 'values': ['type_1']},
+        ]},
+        'numbers': {'min': {'value': 2, 'level': 'mandatory'}},
+        'settings': {},
+    }
+    rule = {'id': 'team_leads', 'catalogue_version': 2, 'settings': {}, 'lines': [line]}
+    assert rule_catalogue._pool_shortfall_warnings(
+        CATALOGUE_BY_ID['team_leads'], rule, [line],
+        {'line-rotation-grant': {'p1', 'p2', 'p3'}}, data=data, a=A, b=B) == []
+
+    data['rotation_type_service_grants'] = []
+    data['rotations'] = []
+    data['eligibilities'] = [{
+        'id': 'composite-a-b', 'person_id': 'p1', 'service_id': 'clinic_a',
+        'scope_service_ids': ['clinic_a', 'clinic_b'], 'starts_on': '2020-01-01',
+    }]
+    line['where'] = {'conditions': [
+        {'field': 'service_ids', 'op': 'all', 'values': ['clinic_a', 'clinic_b']},
+        {'field': 'assignment_type_ids', 'values': ['type_1']},
+    ]}
+    composite_warnings = rule_catalogue._pool_shortfall_warnings(
+        CATALOGUE_BY_ID['team_leads'], rule, [line],
+        {'line-rotation-grant': {'p1', 'p2', 'p3'}}, data=data, a=A, b=B)
+    assert len(composite_warnings) == 1 and composite_warnings[0]['eligible_people'] == 1
+
+
 def test_catalogue_pool_mid_window_eligibility_and_line_date_clipping():
     data = _typed_data()
     data['eligibilities'] = [

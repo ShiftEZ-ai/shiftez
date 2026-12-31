@@ -1,11 +1,13 @@
 """Legacy rotation rows must not crash quota report, validation, or CP-SAT preparation."""
 import copy
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from packages.domain.cp_sat import generate
 from packages.domain.input_manifest import manifest
 from packages.domain.quotas import departmental_dates
+from packages.domain.quotas import _credit_amounts
 from packages.domain.validation import evaluate
 
 from .test_blank_dated import MUST, rule, world
@@ -167,3 +169,19 @@ def test_split_period_overnight_quota_has_no_typeerror_across_all_three_paths(h,
 
     prepared = generate(copy.deepcopy(data), 5, feasibility_only=True)
     assert prepared['status'] != 'invalid_inputs'
+
+
+def test_split_period_session_units_use_only_the_clipped_day_parts(h):
+    start = datetime(2027, 6, 30, 20, tzinfo=timezone.utc)
+    midnight = start + timedelta(hours=4)
+    end = start + timedelta(hours=12)
+    shift = {
+        'start': start.isoformat(), 'end': end.isoformat(),
+        'type_snapshot': {'definition': {'session_units': 12, 'session_unit_basis': 'proportional'}},
+    }
+    participant = {'person_id': 'person-1', 'start': start.isoformat(), 'end': end.isoformat()}
+    result = _credit_amounts(
+        {}, {'metric': 'session_units'}, shift['type_snapshot']['definition'], shift,
+        participant, None, start, end, True, start, end, [(start, midnight)],
+    )
+    assert result['session_units'] == pytest.approx(4)

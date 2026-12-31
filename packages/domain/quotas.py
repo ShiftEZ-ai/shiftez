@@ -1698,8 +1698,10 @@ def _credit_amounts(data, rule, definition, shift, participant, presence, start,
                    for lo, hi in bounds if lo < end and start < hi]
     else:
         windows = [(max(lo, x), min(hi, y)) for lo, hi in bounds for x, y in presence if overlaps(lo, hi, x, y)]
-    units = (participant_session_units(shift, participant, start=a, end=b)
-             if metric == 'session_units' else 0)
+    units = (sum(
+        participant_session_units(shift, participant, start=lo, end=hi)
+        for lo, hi in bounds
+    ) if metric == 'session_units' else 0)
     intervals = ([(lo if lo >= start else start, hi if hi <= end else end)
                   for lo, hi in bounds if lo < end and start < hi]
                  if metric == 'reserved_hours' else windows)

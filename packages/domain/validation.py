@@ -1320,11 +1320,51 @@ def active_eligibilities_for_shift(data, person_id, shift, definition, a, b):
     return rows, composite, legacy
 
 
+def active_rotation_service_grants(data, person_id, shift, a, b, definition=None):
+    """Resolve additive rotation grants for one immutable snapshot interval."""
+    configured = [row for row in (data.get('rotation_type_service_grants') or ())
+                  if row.get('department_id') in (None, type_department(data, shift))]
+    if not configured:
+        return False, frozenset()
+    zone = data['organisation']['timezone']
+    mode = eligibility_mode(shift, definition)
+    duty_type_id = shift.get('assignment_type_id')
+    configured_types = {row.get('rotation_type_id') for row in configured}
+    configured_programmes = {row.get('programme_id') for row in configured if row.get('programme_id')}
+    has_unscoped = any(not row.get('programme_id') for row in configured)
+    memberships = [row for row in person_rows(data, 'programme_memberships', person_id)
+                   if valid_dates(row, a, b, zone)
+                   and (has_unscoped or row.get('programme_id') in configured_programmes)]
+    rotations = [row for row in person_rows(data, 'rotations', person_id)
+                 if row.get('department_available', True)
+                 and row.get('rotation_type_id') in configured_types
+                 and valid_dates(row, a, a + timedelta(microseconds=1), zone)]
+    managed = bool(memberships or rotations)
+    if not managed:
+        return False, frozenset()
+    programme_ids = {row.get('programme_id') for row in memberships}
+    allowed = set()
+    rotation_types = {row.get('rotation_type_id') for row in rotations}
+    for grant in configured:
+        if grant.get('rotation_type_id') not in rotation_types:
+            continue
+        if grant.get('programme_id') and grant.get('programme_id') not in programme_ids:
+            continue
+        if grant.get('duty_type_ids') and duty_type_id not in set(grant['duty_type_ids']):
+            continue
+        if grant.get('duty_mode', 'any') not in {'any', mode}:
+            continue
+        if grant.get('service_id'):
+            allowed.add(grant['service_id'])
+    return True, frozenset(allowed)
+
+
 def has_eligibility_for_shift(data, person_id, shift, definition, a, b):
     """Canonical fail-closed eligibility predicate shared by validation and solver helpers."""
     services = tuple(dict.fromkeys(shift.get('service_ids') or ()))
     rows, composite, legacy = active_eligibilities_for_shift(data, person_id, shift, definition, a, b)
-    return bool(not services or composite or all(service_id in legacy for service_id in services))
+    _, rotation_services = active_rotation_service_grants(data, person_id, shift, a, b, definition)
+    return bool(not services or composite or all(service_id in set(legacy) | set(rotation_services) for service_id in services))
 
 
 def qualification_failures(data, person_id, shift, definition, a, b):
@@ -1379,6 +1419,7 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     included_union = set().union(*included_scopes) if included_scopes else None
     _, active_composites, active_legacy = active_eligibilities_for_shift(
         data, person_id, shift, definition, a, b)
+    _, rotation_services = active_rotation_service_grants(data, person_id, shift, a, b, definition)
     # Keep references to recorded grants even when their dates or duty mode do not
     # cover this duty.  The active lists above decide eligibility, while these IDs
     # explain which existing record needs correction or extension.
@@ -1396,7 +1437,7 @@ def qualification_failures(data, person_id, shift, definition, a, b):
                              "service_id": service_id, "existing_record_ids": list(scope_records),
                              "rotation_scope": scope_reason})
             continue
-        if not composite_grant and service_id not in active_legacy:
+        if not composite_grant and service_id not in active_legacy and service_id not in rotation_services:
             findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                              "service_id": service_id,
                              "existing_record_ids": [e["id"] for e in recorded_eligibilities
@@ -1775,6 +1816,17 @@ class QualifiedPeople:
                 scope = tuple(sorted(row.get('scope_service_ids') or ()))
                 if len(scope) > 1:
                     active_by_scope[scope].append(pid)
+            rotation_grants = data.get('rotation_type_service_grants') or ()
+            if rotation_grants:
+                grant_types = {r.get('rotation_type_id') for r in rotation_grants}
+                grant_programmes = {r.get('programme_id') for r in rotation_grants if r.get('programme_id')}
+                managed = any(r.get('rotation_type_id') in grant_types for r in person_rows(data, 'rotations', pid))
+                managed = managed or any(r.get('programme_id') in grant_programmes
+                                         for r in person_rows(data, 'programme_memberships', pid))
+                if managed:
+                    for grant in rotation_grants:
+                        if grant.get('service_id'):
+                            active_by_service[grant['service_id']].append(pid)
         inactive_by_service = defaultdict(list)
         inactive_by_scope = defaultdict(list)
         for pid in self.inactive:
@@ -1787,6 +1839,17 @@ class QualifiedPeople:
                 scope = tuple(sorted(row.get('scope_service_ids') or ()))
                 if len(scope) > 1:
                     inactive_by_scope[scope].append(pid)
+            rotation_grants = data.get('rotation_type_service_grants') or ()
+            if rotation_grants:
+                grant_types = {r.get('rotation_type_id') for r in rotation_grants}
+                grant_programmes = {r.get('programme_id') for r in rotation_grants if r.get('programme_id')}
+                managed = any(r.get('rotation_type_id') in grant_types for r in person_rows(data, 'rotations', pid))
+                managed = managed or any(r.get('programme_id') in grant_programmes
+                                         for r in person_rows(data, 'programme_memberships', pid))
+                if managed:
+                    for grant in rotation_grants:
+                        if grant.get('service_id'):
+                            inactive_by_service[grant['service_id']].append(pid)
         self.active_by_service = dict(active_by_service)
         self.active_by_scope = dict(active_by_scope)
         self.inactive_by_service = dict(inactive_by_service)
@@ -3122,25 +3185,27 @@ def _validated_type_definition(authored, *, cache=None, canonical=None):
             entry = validated.get(id(canonical))
             if entry is not None and entry[0] is canonical:
                 if entry[2] is not None:
-                    raise entry[2]
+                    raise ValueError(entry[2])
                 return entry[1]
             try:
                 parsed = TypeDefinition.model_validate(canonical)
             except ValueError as exc:
-                validated[id(canonical)] = (canonical, None, exc)
+                # Cache the message string only; retaining a live Pydantic ValidationError keeps its inner
+                # Python ValueError traceback alive through Rust state that CPython's cyclic GC cannot break.
+                validated[id(canonical)] = (canonical, None, str(exc))
                 raise
             validated[id(canonical)] = (canonical, parsed, None)
             return parsed
         entry = validated.get(id(authored))
         if entry is not None and entry[0] is authored:
             if entry[2] is not None:
-                raise entry[2]
+                raise ValueError(entry[2])
             return entry[1]
         try:
             parsed = TypeDefinition.model_validate(authored)
         except ValueError as exc:
             if len(validated) < 4096:
-                validated[id(authored)] = (authored, None, exc)
+                validated[id(authored)] = (authored, None, str(exc))
             raise
         if len(validated) < 4096:
             validated[id(authored)] = (authored, parsed, None)
@@ -3383,7 +3448,7 @@ def coverage_boundary_inputs(data):
 def requirement_window(shift, requirement):
     start = aware(shift['start'])
     stop = requirement.get('to_minute')
-    return (start + timedelta(minutes=requirement['from_minute']),
+    return (start + timedelta(minutes=requirement.get('from_minute', 0)),
             aware(shift['end']) if stop is None else start + timedelta(minutes=stop))
 
 
@@ -4872,6 +4937,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     _scope_matches = bound_fact_cache(data.get("_scope_matches_cache"), cache_source) if has_active_policies else None
     _categories = bound_fact_cache(data.get("_categories_cache"), cache_source) if has_active_policies else None
     _capabilities = bound_fact_cache(data.get("_capabilities_cache"), cache_source) if has_active_policies else None
+    q_failures = (trial_cache.get('qualification_failures')
+                  if trial_cache is not None and incoming_token is not None else None)
+    if q_failures is not None and q_failures[0] == incoming_token:
+        qualification_failures_cache = q_failures[1]
+    else:
+        qualification_failures_cache = {}
+        if trial_cache is not None and incoming_token is not None:
+            trial_cache['qualification_failures'] = (incoming_token, qualification_failures_cache)
     data_payload = {**data, "policies": policies, "_active_policies": policies,
             "_person_rows": (data["_person_rows"]
                              if ("_person_rows" in data and ("_series_state_cache" in data or has_active_policies))
@@ -4893,7 +4966,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_qualification_cache": qualification_cache,
             # Evidence may reuse successful qualification only inside this fresh evaluation.
             "_qualification_evidence_cache": qualification_cache,
-            "_qualification_failures_cache": {},
+            "_qualification_failures_cache": qualification_failures_cache,
             "_participation_cache": {},
             "_series_candidate_cache": {},
             "_coverage_availability_cache": {},
@@ -4905,6 +4978,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_eval_location_authorities": {},
             "_supervision_commitments": sup_commitments}
     data = snapshot_with_token(EvaluationSnapshot, data_payload, incoming_token)
+    if (incoming_token is not None and has_prepared_state
+            and type(data) is EvaluationSnapshot and type(src_data) is EvaluationSnapshot):
+        src_data.share_answers(data)
     if '_date_set_cache' not in data:
         from .date_sets import prepare_date_sets
         data['_date_set_cache'] = prepare_date_sets(data)
@@ -4993,7 +5069,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     checked_sessions = (shifts if partial is None and session_focus is None
                         else [s for s in shifts if (partial is None or s['id'] in partial['shifts'])
                               and (session_focus is None or s['id'] in session_focus)])
-    setup_cache = partial.get('setup_cache') if partial is not None else None
+    setup_cache = (partial.get('setup_cache') if partial is not None else None) or data.get('_setup_cache')
     service_caps = eval_pidx['service_caps']
     service_shifts = defaultdict(list)
     if service_caps:
@@ -5566,7 +5642,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ordered_groups = ()
     if eval_pidx['has_allocation_order'] and (partial is None or complete_partial or partial['shifts']):
         from .fill_priority import mandatory_order_groups
-        cached_order = partial.get('mandatory_order_groups') if partial else None
+        cached_order = (partial.get('mandatory_order_groups') if partial else None) or data.get('_mandatory_order_groups')
         ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
                           else mandatory_order_groups(data, shifts, focus))
     from .generation import assignment_fixed
@@ -6974,6 +7050,18 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         findings = [f for f in findings if f['shift_id'] in checked or f['person_id'] in people
                     or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))
                     or (quota_incomplete and global_quota_error(f))]
+    if (causes is not None and not quota_only and not data.get('skip_coverage')
+            and not data.get('_skip_staffing_quota') and (partial is None or complete_partial)):
+        findings = causes.annotate_open_place_limits(
+            findings,
+            raw_policies=raw_policies,
+            active_policies=policies,
+            counted_policies=counted_policies,
+            ordered_groups=ordered_groups,
+            quota_report=quota_report,
+            data_focus_set=focus,
+            has_amendment_scope='_published_session_checks' in data,
+        )
     from .generation_scope import population_info
     population = population_info(data)
     return {"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "fingerprint": data.get("fingerprint"),

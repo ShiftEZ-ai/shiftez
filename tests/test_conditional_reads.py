@@ -137,8 +137,10 @@ def test_calendar_revalidates_current_rows_and_checks_access_first(request, back
             response, metrics = measure(h, "calendar", lambda: client.get(
                 "/api/calendar", params=params, headers=headers))
         scope.assert_called_once()
-        budget = 9 if response.status_code == 304 else 25
-        assert metrics["sql"]["SELECT"] <= budget + tenant_selects, metrics
+        if response.status_code == 304:
+            assert metrics["sql"]["SELECT"] <= 9 + tenant_selects, metrics
+        else:
+            assert metrics["sql"]["SELECT"] <= 25 + tenant_selects, metrics
         return response
 
     first = read()

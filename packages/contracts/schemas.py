@@ -151,8 +151,8 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
 PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'notification.policy.update': ('admin',),
     'planning.configure': ('admin',),
-    'planning_group.update': ('admin', 'coordinator'),
-    'planning_group.rollback': ('admin', 'coordinator'),
+    'planning_group.update': ('admin',),
+    'planning_group.rollback': ('admin',),
     'planning.read': ('coordinator', 'approver', 'programme_lead', 'auditor'),
     'closure.create': ('admin', 'coordinator'), 'closure.update': ('admin', 'coordinator'),
     'closure.remove': ('admin', 'coordinator'),
@@ -259,6 +259,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'catalogue.programmes': ('admin', 'coordinator', 'programme_lead'),
     'request.withdraw': DEPARTMENT_MEMBER_ROLES,
 }
+PERMISSIONS['planning_group.update'] = PERMISSIONS['planning.configure']
+PERMISSIONS['planning_group.rollback'] = PERMISSIONS['planning.configure']
 PERMISSIONS['programme_membership.withdraw'] = PERMISSIONS['catalogue.programmes']
 PERMISSIONS['rotation.restore'] = PERMISSIONS['rotation.remove']
 for _family in ('membership', 'eligibility', 'programme_membership'):

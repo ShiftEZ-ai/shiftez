@@ -498,19 +498,21 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
-        metrics.observe_request(method=request.method, route=route.path if route else "unmatched", status=status,
-                                duration=time.monotonic() - started,
-                                organisation_id=getattr(request.state, "organisation_id", None))
-        if request.url.path.startswith("/auth/"):
-            metrics.REGISTRY.inc("auth_attempts", labels={"outcome": "success" if status < 400 else "failure"})
+        template = fields["route"]
+        organisation_id = getattr(request.state, "organisation_id", None)
+        metrics.observe_request(method=request.method, route=template, status=status,
+                                duration=time.monotonic() - started, organisation_id=organisation_id)
+        if (request.method, template) in {("POST", "/auth/login"), ("GET", "/auth/callback")}:
+            success = status < 400 and not fields.get("error_code")
+            metrics.REGISTRY.inc("auth_attempts", labels={"outcome": "success" if success else "failure"})
         if status == 429:
-            metrics.REGISTRY.inc("rate_limit_events", labels={"route": route.path if route else "unmatched", "outcome": "rejected"})
-        if request.url.path.rstrip("/") == "/api/system/monitor-events" or request.url.path.startswith("/api/billing/notices/"):
-            metrics.REGISTRY.inc("webhook_events", labels={"route": route.path if route else "unmatched",
-                                                             "outcome": "accepted" if status < 400 else "rejected"})
-        if getattr(request.state, "organisation_id", None) is not None and request.url.path.startswith("/api/"):
-            metrics.REGISTRY.inc("organisation_resource_requests", labels={"organisation_id": request.state.organisation_id,
-                                                                            "route": route.path if route else "unmatched"})
+            metrics.REGISTRY.inc("rate_limit_events", labels={"route": template, "outcome": "rejected"})
+        if request.method == "POST" and template in {"/api/system/monitor-events", "/api/billing/notices/{organisation_id}/{token}"}:
+            metrics.REGISTRY.inc("webhook_events", labels={"route": template,
+                                                           "outcome": "accepted" if status < 400 else "rejected"})
+        if organisation_id and template.startswith("/api/"):
+            metrics.REGISTRY.inc("organisation_resource_requests", labels={"organisation_id": organisation_id,
+                                                                           "route": template})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
         if reason := legacy_web_client(request, path):
@@ -646,15 +648,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/metrics", include_in_schema=False)
     def prometheus_metrics(request: Request):
-        token = settings.metrics_token
-        presented = request.headers.get("authorization", "")
-        valid = metrics.metrics_token_matches(presented, token)
-        if not token:
-            return Response(status_code=404)
-        if not valid:
-            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        metrics.observe_pool(engine)
-        return Response(metrics.REGISTRY.render(), media_type="text/plain; version=0.0.4; charset=utf-8")
+        return metrics.scrape(request, settings.metrics_token, engine)
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config():

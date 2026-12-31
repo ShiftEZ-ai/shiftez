@@ -70,7 +70,8 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
-from apps.api.metrics import record_worker_job, record_worker_queue
+from apps.api import metrics
+from .metrics_server import worker_metrics_server
 from . import organisation_faults
 from .failure_logging import database_was_away, failure_code, job_exception_fields, preparation_input_fields
 from .orderly_stop import HandedOver, OrderlyStop
@@ -1503,12 +1504,10 @@ def enabled_jobs(switched_off):
 def oldest_queued_job(engine):
     switched_off = switched_off_jobs(engine)
     with transaction(engine) as db:
-        query = select(m.Job.id, m.Job.created_at).where(enabled_jobs(switched_off), generation_sequence.ready_to_lease(), m.Job.status == 'queued')
-        job = db.execute(query.order_by(m.Job.created_at, m.Job.id).limit(1)).first()
-        depth = db.scalar(select(func.count()).select_from(m.Job).where(enabled_jobs(switched_off), generation_sequence.ready_to_lease(), m.Job.status == 'queued')) or 0
-        age = max(0, (m.now() - aware(job.created_at)).total_seconds()) if job else 0
-        record_worker_queue(depth, age)
-        return {'job_id': job.id, 'queued_seconds': age} if job else {'job_id': None, 'queued_seconds': 0}
+        job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(switched_off), generation_sequence.ready_to_lease(), m.Job.status == 'queued')
+                         .order_by(m.Job.created_at, m.Job.id).limit(1)).first()
+        return ({'job_id': job.id, 'queued_seconds': max(0, (m.now() - aware(job.created_at)).total_seconds())}
+                if job else {'job_id': None, 'queued_seconds': 0})
 
 
 RECOVERY_PAUSES = 60, 300, 900  # seconds after each failed try to recover a lost job; the last one for all further tries
@@ -4565,8 +4564,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                            **(finish_exception if finish_exception and error is None else {}),
                            **settle_timing,
                            **({'result_persistence_seconds': completed - computed} if generation_timings else {})})
-            record_worker_job(claim["kind"], completed - started, "failed" if final_error else "succeeded",
-                              claim.get("organisation_id"), attempts=claim.get("attempt", 1))
+            metrics.record_worker_job(claim["kind"], completed - started, "failed" if final_error else "succeeded",
+                                      claim["organisation_id"], attempts=claim["attempt"])
         finally:
             # Release both Python graphs and native CP-SAT arenas on success, failure, cancellation, or write timeout.
             stop.drop(held)
@@ -4802,6 +4801,12 @@ def main():
     engine = make_engine(settings.database_url, settings=settings)
     if engine is not None and hasattr(engine, 'execution_options'):
         engine = engine.execution_options(rota_defer_busy_writer=True, rota_write_wait_callback=_touch_alive_file)
+    port = None if args.once or args.push_only else settings.worker_metrics_port or None
+    with worker_metrics_server(settings.metrics_token, engine, WORKER_ID, port=port):
+        run_worker(args, settings, engine, solver_workers)
+
+
+def run_worker(args, settings, engine, solver_workers):
     from .score_check import run_loop
     stopped = threading.Event()
     extraction = threading.Thread(target=run_loop, args=(engine, settings, stopped),

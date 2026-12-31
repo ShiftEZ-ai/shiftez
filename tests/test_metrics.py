@@ -1,6 +1,16 @@
+from dataclasses import replace
+from datetime import timedelta
+from multiprocessing import get_context
+
+import httpx
+import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+from apps.api import metrics, models as m
+from apps.api.db import make_engine, transaction
 from apps.api.main import create_app
 from apps.api.metrics import (
     REGISTRY,
@@ -128,11 +138,118 @@ def test_http_method_metrics_use_other_bucket_without_suppressing_known_methods(
     assert output.count('http_requests_total{') == 2
 
 
-def test_worker_metrics_use_only_kind_outcome_and_organisation_id_labels():
+def test_worker_metrics_use_only_kind_outcome_and_organisation_id_labels(monkeypatch):
+    registry = MetricsRegistry()
+    for name, (kind, labels, buckets) in REGISTRY._definitions.items():
+        registry.register(name, kind, labels, buckets=buckets)
+    monkeypatch.setattr(metrics, "REGISTRY", registry)
     record_worker_queue(3, 4.5)
+    record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001")
     record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001", attempts=2)
-    output = REGISTRY.render()
+    output = registry.render()
     assert 'worker_queue_depth{queue="jobs"} 3' in output
     assert 'worker_queue_age_seconds{queue="jobs"} 4.5' in output
     assert 'worker_job_attempts_total{kind="validation",outcome="succeeded",organisation_id="00000000-0000-4000-8000-000000000001"} 2' in output
+    assert 'worker_retry_events_total{kind="validation",outcome="succeeded",organisation_id="00000000-0000-4000-8000-000000000001"} 1' in output
     assert "customer" not in output
+    record_worker_queue(0, None)
+    assert 'worker_queue_age_seconds{queue="jobs"} 0' in registry.render()
+
+
+def test_series_caps_are_independent_and_preserve_large_counter_precision():
+    registry = MetricsRegistry(max_series=2)
+    for name in ("requests", "retries"):
+        registry.register(name, "counter", ("route",))
+        for index in range(100):
+            registry.inc(name, labels={"route": str(index)})
+        registry.inc(name, 1234566, {"route": "0"})
+        samples = [line for line in registry.render().splitlines() if line.startswith(name)]
+        assert samples == [f'{name}_total{{route="0"}} 1234567', f'{name}_total{{route="1"}} 1']
+
+
+def test_openmetrics_negotiation_and_duplicate_authorization_headers():
+    token = "synthetic-metrics-token-01234567890123456789"
+    settings = Settings(environment="test", database_url="sqlite:///:memory:", metrics_token=token)
+    auth = ("Authorization", f"Bearer {token}")
+    with TestClient(create_app(settings), base_url=settings.public_origin) as client:
+        assert client.get("/metrics", headers=[auth, auth]).status_code == 401
+        response = client.get("/metrics", headers=[auth, ("Accept", "application/openmetrics-text; version=1.0.0")])
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/openmetrics-text; version=1.0.0; charset=utf-8"
+    assert response.text.endswith("# EOF\n")
+    assert "# TYPE http_requests counter\n" in response.text
+    assert "http_requests_total{" in response.text
+
+
+def test_exhausted_pool_records_wait_on_timeout_and_omits_connection_startup(tmp_path, monkeypatch):
+    registry = MetricsRegistry()
+    registry.register("db_pool_checkout_wait_seconds", "histogram", ("pool",))
+    monkeypatch.setattr(metrics, "REGISTRY", registry)
+    settings = Settings(environment="test", db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=1)
+    engine = make_engine("sqlite:///" + str(tmp_path / "pool.db"), settings=settings)
+    try:
+        with engine.connect(), pytest.raises(PoolTimeout):
+            engine.connect()
+        output = registry.render()
+        assert 'db_pool_checkout_wait_seconds_count{pool="default"} 2' in output
+        assert 'db_pool_checkout_wait_seconds_bucket{pool="default",le="0.5"} 1' in output
+    finally:
+        engine.dispose()
+
+
+def _worker_scrape(settings, pipe):
+    from apps.worker import main as worker
+    from apps.worker.metrics_server import worker_metrics_server
+
+    engine = make_engine(settings.database_url, settings=settings)
+    try:
+        worker.heartbeat(engine, ping=False)
+        with worker_metrics_server(settings.metrics_token, engine, worker.WORKER_ID, port=0) as port:
+            pipe.send(port)
+            if pipe.recv() == "process":
+                pipe.send(worker.process_one(engine, settings=settings, kinds={"validation"}))
+                pipe.recv()
+    finally:
+        engine.dispose()
+        pipe.close()
+
+
+def test_separate_worker_scrape_tracks_real_job_and_drained_queue(h):
+    token = "synthetic-metrics-token-01234567890123456789"
+    settings = replace(h.settings, metrics_token=token)
+    draft = h.workspace()
+    job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "validation"},
+                    revision=draft["revision"])["job"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, job["id"]).created_at = m.now() - timedelta(minutes=1)
+    ctx = get_context("spawn")
+    parent, child = ctx.Pipe()
+    process = ctx.Process(target=_worker_scrape, args=(settings, child))
+    process.start()
+    child.close()
+    try:
+        port = parent.recv()
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=10) as client:
+            assert client.get("/metrics").status_code == 401
+            client.headers["Authorization"] = f"Bearer {token}"
+            before = client.get("/metrics").raise_for_status().text
+            assert 'worker_queue_depth{queue="jobs"} 1' in before
+            assert 'worker_queue_age_seconds{queue="jobs"} 0\n' not in before
+            assert "worker_heartbeat_age_seconds " in before and "worker_heartbeat_age_seconds +Inf" not in before
+            parent.send("process")
+            assert parent.recv()
+            after = client.get("/metrics").raise_for_status().text
+            assert 'worker_queue_depth{queue="jobs"} 0' in after
+            assert 'worker_queue_age_seconds{queue="jobs"} 0\n' in after
+            assert 'worker_job_attempts_total{kind="validation",outcome="succeeded"' in after
+            assert 'worker_job_duration_seconds_count{kind="validation"} 1' in after
+            assert job["id"] not in after
+    finally:
+        if process.is_alive():
+            parent.send("stop")
+        parent.close()
+        process.join(10)
+        if process.is_alive():
+            process.terminate()
+            process.join()
+    assert process.exitcode == 0

@@ -328,7 +328,9 @@ def test_year_never_says_that_a_published_day_with_somebody_away_is_well(browser
     key = page.get_by_role('list', name='Key')
     old = page.get_by_role('region', name='Year view')
     try:
-        show_new(page, 'schedule/year/2026-10-04?edit=none')
+        with page.expect_request('**/api/schedule/days?*') as year:
+            show_new(page, 'schedule/year/2026-10-04?edit=none')
+        assert '&include_warnings=false' in year.value.url
         if role == 'staff':
             for n in (4, 6):
                 expect(day(n)).to_have_accessible_name(f'{n} Oct 2026, published, 1 session')

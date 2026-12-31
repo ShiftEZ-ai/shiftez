@@ -3100,6 +3100,13 @@ def _saved_rule_warnings(db, actor, entry, raw_policy, tagged_policy, visible_li
 def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
                              data=None, a=None, b=None):
     from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
+    from packages.domain.conditions import with_tags
+
+    # Period projections can carry the tag table while their person rows still
+    # lack the materialized membership facts used by staffing-pool selectors.
+    # ``with_tags`` mutates its input, so isolate this warning-only view from
+    # the shared catalogue snapshot before materializing it.
+    pool_data = with_tags(copy.deepcopy(data)) if data is not None else None
     found = []
     for n, line in enumerate(lines):
         if active_only is not None and not active_only(line):
@@ -3112,14 +3119,14 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
             continue
         # Union over the line's effective dates is a cheap, conservative upper bound.
         pool_people = set(would.get(line['id'], ()))
-        if data is not None and a is not None and b is not None:
+        if pool_data is not None and a is not None and b is not None:
             from packages.domain.leadership import catalogue_staffing_pool
             from packages.domain.rule_lines import scope_of
             from packages.domain.time import dated_span
-            zone = data['organisation']['timezone']
+            zone = pool_data['organisation']['timezone']
             lo, hi = dated_span(line, a, b, zone)
             pool_people = catalogue_staffing_pool(
-                data, pool_people, scope_of(line), lo, hi, rule=rule, line=line)
+                pool_data, pool_people, scope_of(line), lo, hi, rule=rule, line=line)
         pool = len(pool_people)
         required = 2 if slot['kind'] == 'handover_overlap' else minimum['value']
         if required > pool:

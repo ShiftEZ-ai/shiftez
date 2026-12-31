@@ -1,12 +1,11 @@
 """Public organisation signup state, verification and idempotent promotion."""
 import secrets
 from datetime import timedelta
-from types import SimpleNamespace
 
 from sqlalchemy import delete, select, text
 
 from apps.api import models as m
-from apps.api.auth import digest, login_digest
+from apps.api.auth import Actor, digest, login_digest
 from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -35,29 +34,23 @@ def _lock_email(db, normalized):
                    {"email": normalized})
 
 
-def _prune(db, moment, settings):
-    """Remove expired pending rows after their verification window, retaining the audit row."""
-    stale = list(db.scalars(select(m.OrganisationSignup).where(
-        m.OrganisationSignup.status == "pending", m.OrganisationSignup.token_expires_at <= moment)
-        .with_for_update()))
-    for signup in stale:
-        signup.status, signup.revision = "expired", signup.revision + 1
-        _audit(db, signup, "expired", None, settings)
-
-
 def request(db, value, settings, correlation_id):
     """Create one pending request, returning the raw token only to the delivery boundary."""
     moment = m.now()
     normalized = _email(value.email)
     _lock_email(db, normalized)
-    _prune(db, moment, settings)
     existing = db.scalar(select(m.OrganisationSignup).where(
         m.OrganisationSignup.email_normalized == normalized,
-        m.OrganisationSignup.status == "pending").order_by(m.OrganisationSignup.created_at.desc()).limit(1)
+        m.OrganisationSignup.status == "pending")
         .with_for_update())
-    if existing is not None:
+    if existing is not None and aware(existing.token_expires_at) > moment:
         return {"signup_id": existing.id, "status": "already_pending", "expires_at": aware(existing.token_expires_at),
                 "verification_token": None}
+    if existing is not None:
+        # Release only this address's pending slot. The worker owns global expiry cleanup.
+        existing.status, existing.revision = "expired", existing.revision + 1
+        _audit(db, existing, "expired", correlation_id, settings)
+        db.flush()
     token = secrets.token_urlsafe(32)
     signup = m.OrganisationSignup(email=value.email.strip(), email_normalized=normalized,
         organisation_name=value.organisation_name.strip(), department_name=value.department_name.strip(),
@@ -76,25 +69,25 @@ def request(db, value, settings, correlation_id):
 def _bootstrap_admin(db, signup, department, settings):
     """Create the first managed sign-in using the same one-time link implementation as invitations."""
     username = "signup-" + signup.id.replace("-", "")[:24]
-    identity = m.Identity(issuer=accounts.LOCAL_ISSUER, subject=accounts.PENDING + username,
+    identity = m.Identity(issuer=accounts.LOCAL_ISSUER, subject=username,
                           display_name=signup.display_name)
     db.add(identity)
     db.flush()
     account = m.Account(identity_id=identity.id, username=username, email=signup.email)
     db.add(account)
-    actor = SimpleNamespace(identity_id=identity.id, department_id=department.id,
-                            organisation_id=department.organisation_id,
-                            roles=frozenset({"admin", "installation_admin", "operator"}), person_id=None)
+    # Only the provisioning operation may issue a protected invite. Never grant operator to the account.
+    actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
+                  frozenset({"operator"}), None, "signup")
     from .independence import today
-    for role in ("admin", "installation_admin"):
-        binding = m.RoleBinding(department_id=department.id, identity_id=identity.id, role=role,
-                                starts_on=today(db, department.id))
+    day = today(db, department.id)
+    for role in ("admin", s.INSTALLATION_ADMIN_ROLE):
+        binding = m.RoleBinding(department_id=department.id, identity_id=identity.id, role=role, starts_on=day)
         db.add(binding)
         history(db, actor, "access", binding, "Self-serve organisation signup")
     accounts.issue_link(db, actor, identity.id, "invite", settings)
     link = db.info.pop("one_time_link")
     accounts.written(lambda: accounts.store(settings).create(username, signup.display_name, signup.email))
-    return identity, link
+    return link
 
 
 def _ensure_trial_subscription(db, organisation, department):
@@ -135,8 +128,7 @@ def promote(db, signup, settings, correlation_id):
     organisation, department = provision(db, name=signup.organisation_name, timezone=signup.timezone,
                                          week_start=signup.week_start, department_name=signup.department_name)
     _ensure_trial_subscription(db, organisation, department)
-    bootstrap_result = _bootstrap_admin(db, signup, department, settings)
-    admin_invite_link = bootstrap_result[1] if bootstrap_result is not None else None
+    admin_invite_link = _bootstrap_admin(db, signup, department, settings)
     moment = m.now()
     signup.organisation_id, signup.status, signup.verified_at = organisation.id, "promoted", moment
     signup.revision += 1

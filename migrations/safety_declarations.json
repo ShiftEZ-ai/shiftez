@@ -896,5 +896,10 @@
     "class": "destructive",
     "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
     "sha256": "ad8cc59c643f14281ea4f6e0d47daeb3a3ef03c65a9023224c440b9cd059ea6b"
+  },
+  "0201_organisation_signups": {
+    "class": "additive",
+    "sha256": "b7769514916acff16e7e104d4167445552c399477f29e214d43e0ca782f64c14",
+    "review": "Creates empty platform-owned signup and audit tables with one pending signup per normalized email. No existing rows or tables change."
   }
 }

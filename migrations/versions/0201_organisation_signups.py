@@ -2,8 +2,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0191_organisation_signups"
-down_revision = "0190_org_policy_blueprints"
+revision = "0201_organisation_signups"
+down_revision = "0196_capacity_slot_closures"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 
@@ -36,6 +36,15 @@ def upgrade():
     op.create_index("ix_organisation_signups_email_normalized", "organisation_signups", ["email_normalized"])
     op.create_index("ix_organisation_signups_token_expires_at", "organisation_signups", ["token_expires_at"])
     op.create_index("ix_organisation_signups_email_status", "organisation_signups", ["email_normalized", "status"])
+    signups = sa.table("organisation_signups", sa.column("status", sa.String()))
+    op.create_index(
+        "uq_organisation_signups_pending_email",
+        "organisation_signups",
+        ["email_normalized"],
+        unique=True,
+        sqlite_where=signups.c.status == "pending",
+        postgresql_where=signups.c.status == "pending",
+    )
     op.create_table(
         "organisation_signup_audits",
         sa.Column("id", sa.String(36), primary_key=True),

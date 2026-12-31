@@ -4,8 +4,8 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
 from apps.api.auth import digest, login_digest
@@ -14,6 +14,8 @@ from apps.api.errors import Problem
 from apps.api.services import organisation_signup
 from apps.api.services.organisation_signup import request as request_signup
 from packages.contracts import schemas as s
+from .api_command_cases import DATA_KEY_ATTR
+from .test_accounts import PASSWORD, anonymous, users_file, with_users_file
 
 
 def value(**changes):
@@ -30,13 +32,7 @@ def value(**changes):
     return s.OrganisationSignupInput(**{**data, **changes})
 
 
-@pytest.fixture
-def signup_platform(h):
-    return h
-
-
-def test_duplicate_request_and_replayed_or_expired_token(signup_platform):
-    h = signup_platform
+def test_duplicate_request_and_replayed_or_expired_token(h):
     with transaction(h.app.state.engine, write=True) as db:
         first = request_signup(db, value(), h.settings, "signup-test")
         again = request_signup(
@@ -70,11 +66,23 @@ def test_duplicate_request_and_replayed_or_expired_token(signup_platform):
         assert error.value.code == "SIGNUP_TOKEN_EXPIRED"
 
 
-def test_public_signup_never_returns_verification_token(signup_platform):
-    client = TestClient(
-        signup_platform.app, base_url=signup_platform.settings.public_origin
-    )
-    client.headers["origin"] = signup_platform.settings.public_origin
+def test_only_one_pending_request_per_normalized_email(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        first = request_signup(db, value(), h.settings, "signup-test")
+        other = request_signup(db, value(email="other@example.test"), h.settings, "other-test")
+        row = db.get(m.OrganisationSignup, first["signup_id"])
+        different = db.get(m.OrganisationSignup, other["signup_id"])
+        with pytest.raises(IntegrityError), db.begin_nested():
+            different.email_normalized = row.email_normalized
+            db.flush()
+        row.token_expires_at = different.token_expires_at = m.now() - timedelta(seconds=1)
+        replacement = request_signup(db, value(email="FOUNDER@example.test"), h.settings, "replace-test")
+        assert replacement["signup_id"] != first["signup_id"] and replacement["status"] == "pending"
+        assert row.status == "expired" and different.status == "pending"
+
+
+def test_public_signup_never_returns_verification_token(h):
+    client = anonymous(h)
     response = client.post(
         "/api/signup",
         json=value(email="public-founder@example.test").model_dump(mode="json"),
@@ -83,20 +91,18 @@ def test_public_signup_never_returns_verification_token(signup_platform):
     assert response.json().get("verification_token") in (None, "")
 
 
-def test_promotion_is_idempotent_and_records_consents(signup_platform, monkeypatch):
-    h = signup_platform
+def test_promotion_is_idempotent_and_records_consents(h, tmp_path):
+    with_users_file(h, tmp_path)
     with transaction(h.app.state.engine, write=True) as db:
         signup = request_signup(
             db, value(email="second-founder@example.test"), h.settings, "promotion-test"
         )
         row = db.get(m.OrganisationSignup, signup["signup_id"])
-        calls = []
-        monkeypatch.setattr(
-            organisation_signup, "_bootstrap_admin", lambda *args: calls.append(True)
-        )
         first = organisation_signup.promote(db, row, h.settings, "promotion-test")
         second = organisation_signup.promote(db, row, h.settings, "promotion-retry")
-        assert first == second and first["status"] == "promoted" and len(calls) == 1
+        assert first["status"] == "promoted" and first["admin_invite_link"]
+        assert second == {**first, "admin_invite_link": None}
+        assert len(users_file(h)) == 1
         assert first["organisation_id"] == row.organisation_id
         assert row.terms_version == "terms-v1" and row.privacy_version == "privacy-v1"
         subscription = db.scalar(
@@ -110,32 +116,39 @@ def test_promotion_is_idempotent_and_records_consents(signup_platform, monkeypat
         )
 
 
-def test_promotion_returns_admin_invite_delivery_value(signup_platform, monkeypatch):
-    h = signup_platform
+def test_public_verification_bootstraps_only_first_admin_and_one_time_invite(h, tmp_path):
+    with_users_file(h, tmp_path)
     with transaction(h.app.state.engine, write=True) as db:
-        signup = request_signup(
-            db,
-            value(email="delivery-founder@example.test"),
-            h.settings,
-            "delivery-test",
-        )
-        row = db.get(m.OrganisationSignup, signup["signup_id"])
-        monkeypatch.setattr(
-            organisation_signup,
-            "_bootstrap_admin",
-            lambda *args: (None, "https://app.example.test/invite/synthetic-token"),
-        )
-        result = organisation_signup.promote(db, row, h.settings, "delivery-test")
-        assert (
-            result["admin_invite_link"]
-            == "https://app.example.test/invite/synthetic-token"
-        )
+        signup = request_signup(db, value(), h.settings, "verify-test")
+    client = anonymous(h)
+    payload = {"token": signup["verification_token"]}
+    response = client.post("/api/signup/verify", json=payload)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "promoted"
+    link = result["admin_invite_link"]
+    assert link.startswith(h.settings.public_origin + "/invite/")
+    token = link.rsplit("/", 1)[1]
+    replay = client.post("/api/signup/verify", json=payload)
+    assert replay.status_code == 409 and replay.json()["error"]["code"] == "SIGNUP_TOKEN_USED"
+    with transaction(h.app.state.engine) as db:
+        account = db.scalars(select(m.Account).where(m.Account.email == value().email)).one()
+        username = account.username
+        roles = db.execute(select(m.RoleBinding.department_id, m.RoleBinding.role).where(
+            m.RoleBinding.identity_id == account.identity_id))
+        assert set(roles) == {(result["department_id"], role) for role in ("admin", "installation_admin")}
+        invite = db.scalars(select(m.AccountLink).where(m.AccountLink.identity_id == account.identity_id)).one()
+        assert invite.purpose == "invite" and invite.token_hash == digest(token)
+    assert users_file(h)[username]["disabled"] is True
+    path = f"/api/account-links/{token}"
+    assert client.post(path, json={"password": PASSWORD}).status_code == 200
+    assert users_file(h)[username]["disabled"] is False
+    assert client.post(path, json={"password": PASSWORD}).status_code == 404
 
 
 def test_prune_removes_pending_and_already_expired_rows_but_keeps_promoted(
-    signup_platform,
+    h,
 ):
-    h = signup_platform
     with transaction(h.app.state.engine, write=True) as db:
         selected = request_signup(
             db, value(email="prune-selected@example.test"), h.settings, "prune-test"
@@ -175,5 +188,5 @@ def test_prune_removes_pending_and_already_expired_rows_but_keeps_promoted(
         )
         assert audits[0].email_hash != login_digest(
             "signup-email:prune-selected@example.test",
-            replace(h.settings, fmuc_data_key="01" * 32),
+            replace(h.settings, **{DATA_KEY_ATTR: "01" * 32}),
         )

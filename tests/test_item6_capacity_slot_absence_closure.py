@@ -146,7 +146,7 @@ def test_a_rota_without_closures_costs_no_other_statement(backend):
     h = backend
     workspace, shift = staffed(h)
     for participants in (True, False):
-        def read(db):
+        def read(db, participants=participants):
             row = db.get(m.Shift, shift['id'])
             return snapshots.shift_records(db, [row], include_participants=participants)
         (record,), statements = selects(h, read)

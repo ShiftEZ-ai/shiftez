@@ -66,7 +66,7 @@ def _add_columns(table: str, *, availability: bool) -> None:
         )
         batch.create_check_constraint(
             f"ck_{table}_unresolved_status",
-            "unresolved = 0 OR status = 'unresolved'",
+            "NOT unresolved OR status = 'unresolved'",
         )
 
 

@@ -66,6 +66,37 @@ def test_unresolved_period_is_explicit_in_preflight_blocker_message():
     assert any("Unresolved" in message for _, message, _, _ in blockers)
 
 
+def test_unresolved_availability_with_false_count_is_kept_and_blocks_generation(h):
+    """Snapshot projection must keep unresolved leave even when its count flag is false."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from packages.domain.cp_sat import generate
+    from packages.domain.validation import evaluate
+    from packages.domain.time import aware
+
+    people = [h.seed['people'][0]]
+    workspace = h.shift(h.workspace(), people=people)['workspace']
+    start, end = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Availability(
+            department_id=h.seed['department_id'], person_id=person, start=start, end=end,
+            kind='recorded_leave', counts_as_unavailable=False, private_reason='Synthetic unresolved leave',
+            source_ref='test:unresolved-false-count',
+            recorded_by=h.seed['identities']['coordinator'], status='unresolved', unresolved=True,
+        ) for person in h.seed['people'])
+        organisation = db.get(m.Organisation, h.seed['organisation_id'])
+        organisation.availability_revision += 1
+
+    snapshot = h.snapshot(workspace)
+    rows = [row for row in snapshot['availability'] if row.get('source_ref') == 'test:unresolved-false-count']
+    assert {row['person_id'] for row in rows} == set(h.seed['people'])
+    assert all(not row['counts_as_unavailable'] for row in rows)
+    evaluation = evaluate(snapshot, explain_findings=False)
+    assert any(row['code'] == 'UNAVAILABLE' for row in evaluation['findings'])
+    result = generate(snapshot, 5, workers=1, deterministic=True)
+    assert not result['additions']
+
+
 @pytest.mark.parametrize("bad", [-1, "1"])
 def test_import_row_number_is_rejected(bad):
     with pytest.raises(ValueError):

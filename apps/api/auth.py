@@ -60,6 +60,10 @@ _PASSWORD_SESSION_REFUSALS = {
     "UNPROVISIONED_IDENTITY": (403, NO_DEPARTMENT_ACCESS),
     "FORBIDDEN": (403, "No access to this department"),
     ORGANISATION_PAUSED: (403, ORGANISATION_PAUSED_MESSAGE),
+    "MFA_REQUIRED": (401, "Enter an authenticator or recovery code."),
+    "MFA_INVALID": (401, "The code is invalid or already used. Try a new code."),
+    "MFA_NOT_ENROLLED": (403, "Your organisation requires an authenticator. Contact your administrator."),
+    "MFA_UNAVAILABLE": (503, "Authenticator data cannot be opened. Contact your administrator."),
 }
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
 log = logging.getLogger("rota.auth")
@@ -578,7 +582,7 @@ def allowed_departments(db, identity: Identity):
 
 
 def issue_session(db, identity: Identity, department_id: str | None, settings, *, user_agent=None, peer=None,
-                  correlation_id=None, id_token=None, method="oidc", remember_me=False):
+                  correlation_id=None, id_token=None, method="oidc", remember_me=False, proof=None, flow=None):
     allowed = allowed_departments(db, identity)
     if department_id is None:
         names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
@@ -586,8 +590,12 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                 {"departments": [{"id": d, "name": names[d]} for d in allowed]})
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
+    from .services import mfa
+    department = db.get(Department, department_id)
+    require(department is not None, "FORBIDDEN", "No access to this department", 403)
+    mfa.verify_login(db, department, identity.id, settings, proof, flow)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
-    idle, hours = session_limits(db.get(Department, department_id), settings)
+    idle, hours = session_limits(department, settings)
     if remember_me:
         from .services.auth_configuration import current
         idle, hours = None, current(db, settings).remember_me_days * 24
@@ -1172,7 +1180,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         if current:
             try:
                 values = issue_session(db, current_identity, data.department_id, settings, user_agent=user_agent, peer=peer,
-                                       correlation_id=correlation_id, method="password", remember_me=data.remember_me)
+                                       correlation_id=correlation_id, method="password", remember_me=data.remember_me, proof=data)
             except Problem as exc:
                 refusal = _PASSWORD_SESSION_REFUSALS.get(exc.code)
                 if refusal is not None:
@@ -1180,6 +1188,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     details = ({"departments": [{"id": d["id"], "name": d["name"]} for d in exc.details["departments"]]}
                                if exc.code == "DEPARTMENT_REQUIRED" and isinstance(exc.details, dict)
                                and isinstance(exc.details.get("departments"), list) else None)
+                    if exc.code == "MFA_REQUIRED":
+                        details = {"challenge": exc.details["challenge"]}
                     problem = Problem(status, exc.code, message, details)
             else:
                 if previous_token:
@@ -1188,7 +1198,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                         revoke_session(previous)
                         prior_identity = db.get(Identity, previous.identity_id)
                         session_event(db, previous, prior_identity.person_id, "auth.session_revoke", correlation_id=correlation_id)
-        if values is not None or problem.code != "INVALID_LOGIN":
+        if values is not None or problem.code not in {"INVALID_LOGIN", "MFA_INVALID"}:
             _release_failure_reservation(db)
         login_event(db, keys, "success" if values else problem.code, correlation_id, values["session_id"] if values else None,
                     window=window, known_identity=bool(current_account or current_identity))

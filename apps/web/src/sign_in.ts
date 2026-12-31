@@ -4,7 +4,7 @@
 import {signedOutCard,el,field,select,check,button,note,iconButton,type Field,readFailed,avatar} from './dom.js';
 import {rememberedAccount,forgetAccount,signingInAs} from './account_memory.js';
 import {providerRecoveryLink,providerRecoveryStart,providerRecoveryTab,rememberProviderRecovery,providerRecoveryChannel,finishProviderRecovery,type ProviderRecoveryResult} from './signin_recovery.js';
-import {oidcDepartments,oidcChoose,oidcCancel,get,login,ApiError,sessionKey,identify,SIGN_IN_UNCHECKED} from './api.js';
+import {oidcDepartments,oidcChoose,oidcCancel,get,login,ApiError,sessionKey,identify,SIGN_IN_UNCHECKED,type LoginMfa} from './api.js';
 import {brand,documentTitle} from './brand.js';
 import {busy,stillLoading,working} from './loading.js';
 import {coverPage} from './signin_cover.js';
@@ -57,6 +57,24 @@ function takeSigninError(){
  *  as the app loads and held only here (never stored or logged) until it is redeemed, cancelled or refused. */
 let signinChoice=(()=>{const url=new URL(location.href),value=url.searchParams.get('signin_choice');if(value===null)return '';
   url.searchParams.delete('signin_choice');writeAddress(url.pathname+url.search+url.hash);return value;})();
+function verificationStep(submit:HTMLButtonElement){
+  const code=field('Verification code','text','',{autocomplete:'one-time-code',autocapitalize:'none',spellcheck:false,maxLength:32});
+  const block=el('div',{},el('h2',{},'Additional verification required'),code.wrap,
+    el('small',{class:'hint'},'Use your authenticator app or a recovery code.'));
+  let challenge='';
+  return {
+    proof:():LoginMfa=>challenge?{mfa_challenge:challenge,mfa_code:code.input.value.trim()}:{},
+    reset:()=>{if(challenge){block.remove();code.input.value='';challenge='';submit.textContent='Sign in';}},
+    prompt:(err:unknown)=>{
+      if(!(err instanceof ApiError))return false;
+      if(err.code==='MFA_INVALID'){code.input.select();return false;}
+      const next=(err.details as {challenge?:unknown}|null)?.challenge;
+      if(err.code!=='MFA_REQUIRED'||typeof next!=='string'||!next)return false;
+      challenge=next;code.input.required=true;code.input.value='';submit.before(block);
+      submit.textContent='Verify and continue';code.input.focus();return true;
+    }
+  };
+}
 /** The department step of institutional sign-in: the server's allowed departments only; Continue redeems the choice (the
  *  server checks the account's current access then sets the session), Cancel ends it. A refusal (expired, changed
  *  settings, re-authentication, no access) is said with "Sign in again", which starts a fresh institutional sign-in. */
@@ -73,15 +91,22 @@ async function chooseDepartment(continuation:string,restart:string,recovered?:(r
   if(!choices.departments.length){refused(new Error('No department is available for this account.'));return;}
   const department=select('Department',choices.departments.map(d=>({value:d.id,label:d.name})));
   const submit=el('button',{type:'submit',class:'button primary'},'Continue');
-  const form=el('form',{},department.wrap,submit);
+  const form=el('form',{},department.wrap,submit),verification=verificationStep(submit);
+  if(choices.departments.length===1)department.input.value=choices.departments[0].id;
   form.addEventListener('submit',async e=>{e.preventDefault();if(submit.getAttribute('aria-busy')||submit.disabled)return;
     error.replaceChildren();const done=busy(submit,'Signing in…');
-    try{const session=await oidcChoose(continuation,department.input.value);
+    department.input.disabled=true;
+    try{const session=await oidcChoose(continuation,department.input.value,verification.proof());
       if(recovered){recovered(true);return;}
       // Back where sign-in started, on this site only; then the app starts as after any sign-in.
       const to=new URL(session.return_to,location.origin);writeAddress(to.origin===location.origin?to.pathname+to.search+to.hash:'/');
       await done();await boot(root.querySelector<HTMLElement>('.login-layout'));}
-    catch(err){await done();if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){error.replaceChildren(note(err.message,'error',err));submit.focus();return;}form.remove();refused(err);}});
+    catch(err){await done();
+      if(verification.prompt(err))return;
+      if(err instanceof ApiError&&['MFA_INVALID','SCHEMA_INVALID','SIGNIN_UNAVAILABLE'].includes(err.code)){
+        department.input.disabled=!!verification.proof().mfa_challenge;
+        error.replaceChildren(note(err.message,'error',err));return;}
+      form.remove();refused(err);}});
   wrap.insertBefore(form,actions);department.input.focus();
 }
 /** D15 (B7 signin): a sign-in from another address than the server's own is refused (ORIGIN_REJECTED). With the configured
@@ -257,7 +282,8 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
       whoRow.hidden=!on||onChip;who.textContent=username.input.value.trim();submit.textContent=on?'Sign in':'Continue';};
     const form=el('form',{}),error=el('div',{id:'login-error','aria-live':'assertive'}),step=el('p',{class:'sr-only','aria-live':'polite'});form.append(whoRow,username.wrap,password.wrap,error,remember.wrap,submit);
     let department:Field<HTMLSelectElement>|null=null;
-    const forgetDepartment=()=>{department?.wrap.remove();department=null;};
+    const verification=verificationStep(submit);
+    const forgetDepartment=()=>{verification.reset();department?.wrap.remove();department=null;};
     showPassword(false);
     username.input.addEventListener('input',forgetDepartment);pw.input.addEventListener('input',forgetDepartment);
     // Too many attempts: a calm countdown with the button unavailable until it ends; what was typed and Remember me stay.
@@ -297,14 +323,17 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
           await release();showPassword(true);pw.input.focus();}
         catch(err){await release();refused(err);(onChip?submit:username.input).focus();}
         return;}
-      try{signingInAs(username.input.value);await login(username.input.value,pw.input.value,department?.input.value,remember.input.checked);if(resume){await resumeAs(resume);return;}}
+      try{signingInAs(username.input.value);await login(username.input.value,pw.input.value,department?.input.value,remember.input.checked,verification.proof());if(resume){await resumeAs(resume);return;}}
       catch(err){await release();
         const departments=err instanceof ApiError&&err.code==='DEPARTMENT_REQUIRED'?(err.details as {departments?:{id:string;name:string}[]}|undefined)?.departments:null;
         if(Array.isArray(departments)&&departments.length&&departments.every(d=>d&&typeof d.id==='string'&&typeof d.name==='string')){
           forgetDepartment();department=select('Department',departments.map(d=>({value:d.id,label:d.name})));
+          department.input.addEventListener('change',verification.reset);
           form.insertBefore(department.wrap,remember.wrap);step.textContent='Choose a department to continue.';department.input.focus();return;
         }
+        if(verification.prompt(err))return;
         refused(err);
+        if(verification.proof().mfa_challenge)return;
         if(err instanceof ApiError&&err.code==='FORBIDDEN'){department?.input.focus();return;}
         if(err instanceof ApiError&&err.code==='UNPROVISIONED_IDENTITY')return;
         if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){submit.focus();return;}

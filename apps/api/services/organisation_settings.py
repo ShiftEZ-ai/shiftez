@@ -74,6 +74,10 @@ def change(db, actor, command):
     organisation = db.get(m.Organisation, actor.organisation_id)
     expected(organisation, command.expected_revision)
     details = {name: given for name in DETAILS if (given := getattr(value, name)) is not None}
+    if value.settings.get("mfa_required"):
+        from .mfa import factor_for
+        require(factor_for(db, actor.organisation_id, actor.identity_id) is not None,
+                "MFA_NOT_ENROLLED", "Set up your authenticator in the Account menu first.", 409)
     previous = {name: getattr(organisation, DETAILS[name]) for name in details}
     row = _row(db, organisation.id)
     stored = dict(row.values) if row else {}

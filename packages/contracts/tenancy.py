@@ -179,6 +179,7 @@ TABLES = {
     "mailbox_connections": Table(DEPARTMENT),
     "mailbox_oauth_flows": Table(DEPARTMENT),
     "memberships": Table(DEPARTMENT),
+    "mfa_factors": Table(DIRECT, "recovery_hashes"),
     "mentorships": Table(DEPARTMENT, "assignment_type_ids service_ids"),
     "monitor_incidents": Table(DEPARTMENT, "raw_payload"),
     "monitor_integrations": Table(DEPARTMENT),

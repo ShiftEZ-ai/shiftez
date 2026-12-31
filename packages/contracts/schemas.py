@@ -9897,6 +9897,7 @@ class OrganisationSettings(Schema):
     """What an organisation decides for all its departments, with the default of each. Only what differs from the
     default is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.
     A setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule."""
+    mfa_required: bool = Field(default=False, strict=True)
     invitation_days: int = Field(default=3, ge=1, le=30, strict=True)
     password_reset_hours: int = Field(default=24, ge=1, le=72, strict=True)
     # Whole addresses are matched by their exact domain; an empty list allows any.
@@ -12894,7 +12895,21 @@ class OIDCContinuation(Schema):
     continuation: str = Field(min_length=1, max_length=500)
 
 
-class OIDCDepartmentChoice(OIDCContinuation):
+MfaCode = Annotated[str, StringConstraints(min_length=6, max_length=32, pattern=r"^[a-zA-Z0-9]+$")]
+
+
+class MfaEnrollment(Schema):
+    ticket: str = Field(min_length=1, max_length=512)
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    current_code: MfaCode | None = None
+
+
+class MfaProof(Schema):
+    mfa_code: MfaCode | None = None
+    mfa_challenge: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class OIDCDepartmentChoice(OIDCContinuation, MfaProof):
     department_id: ID
 
 
@@ -12912,7 +12927,7 @@ class OIDCDepartmentSession(LoginResponse):
     return_to: str
 
 
-class LoginInput(Schema):
+class LoginInput(MfaProof):
     username: str = Field(min_length=1, max_length=255)
     password: Annotated[str, StringConstraints(min_length=1, max_length=500, strip_whitespace=False)]
     department_id: ID | None = None

@@ -934,6 +934,24 @@ def create_app(settings: Settings | None = None, engine=None):
         liveness_write(engine, operation, context={"route": "auth.account_link"})
         return outcome
 
+    @app.post("/api/me/mfa/totp/enroll")
+    def enroll_totp(request: Request):
+        return setup_authenticator(request)
+
+    @app.post("/api/me/mfa/totp/verify")
+    def confirm_totp(request: Request, data: s.MfaEnrollment):
+        return setup_authenticator(request, data)
+
+    def setup_authenticator(request, data=None):
+        from .services import mfa
+        request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        identity_id = session_identity(engine, request.cookies.get(cookie_name))
+        enforce(engine, "mfa-setup", [identity_id or peer_key(request)], 10, 300,
+                "Too many setup attempts. Try again later.")
+        return liveness_write(engine, lambda db: mfa.enroll(db, actor_for(request, db, write=True), settings, data),
+                              context={"route": "auth.mfa_setup"})
+
     @app.post("/api/account/password")
     def change_password(data: s.PasswordChange, request: Request):
         request.state.database.write_intent = True
@@ -1092,7 +1110,7 @@ def create_app(settings: Settings | None = None, engine=None):
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
             return oidc.choose_department(db, configured, data.continuation, request.cookies.get(oidc_browser_cookie),
-                data.department_id, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
+                data.department_id, proof=data, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
                 user_agent=request.headers.get('user-agent'), peer=peer(request),
                 correlation_id=request.state.correlation_id)
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})

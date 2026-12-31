@@ -1013,3 +1013,74 @@ def test_wrong_password_error_sits_between_password_field_and_remember_me(browse
         assert err_box["y"] + err_box["height"] <= rem_box["y"] + 1, (err_box, rem_box)
     finally:
         context.close()
+
+
+@pytest.fixture
+def mfa_key(h):
+    h.server_env = {**getattr(h, "server_env", {}), "ROTA_DATA_KEY": "ab" * 32}
+
+
+def test_password_mfa_required_continues_without_restarting_signin(mfa_key, browser, live_server):
+    """Set up an authenticator, then complete a real password challenge with one of its recovery codes."""
+    from apps.api import models as m
+    from apps.api.services.mfa import _totp
+
+    context, page = sign_in_with_form(browser, live_server, "staff")
+    try:
+        menu = page.get_by_role("button", name=re.compile(r"^Account menu, "))
+        menu.click()
+        page.get_by_role("menuitem", name="Set up authenticator").click()
+        secret = page.get_by_label("Setup key", exact=True).input_value()
+        page.get_by_label("New authenticator code").fill(_totp(secret, int(m.now().timestamp()) // 30))
+        page.get_by_role("button", name="Verify authenticator").click()
+        dialog = page.get_by_role("dialog", name="Save your recovery codes")
+        expect(dialog.locator("code")).to_have_count(10)
+        recovery = dialog.locator("code").first.inner_text()
+        dialog.get_by_role("button", name="Done").click()
+        menu.click()
+        page.get_by_role("menuitem", name="Sign out", exact=True).click()
+        form = page.locator(".login-form")
+        form.get_by_role("button", name="Continue", exact=True).click()
+        form.get_by_label("Password", exact=True).fill(TEST_PASSWORD)
+        form.get_by_label("Remember me").check()
+        with page.expect_response("**/auth/login") as refused:
+            form.get_by_role("button", name="Sign in", exact=True).click()
+        challenge = refused.value.json()["error"]["details"]["challenge"]
+        expect(form.get_by_role("heading", name="Additional verification required")).to_be_visible()
+        form.get_by_label("Verification code", exact=True).fill(recovery)
+        with page.expect_request("**/auth/login") as sent:
+            form.get_by_role("button", name="Verify and continue").click()
+        assert sent.value.post_data_json == {"username": "staff", "password": TEST_PASSWORD,
+                                             "remember_me": True, "mfa_code": recovery, "mfa_challenge": challenge}
+        expect(menu).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_oidc_mfa_required_redeems_the_same_department_continuation(browser, live_server):
+    context = new_context(browser)
+    routed(context)
+    calls = choice_routes(context, live_server)
+    challenge = "a" * 64
+
+    def challenge_once(route):
+        route.fulfill(status=401, json={"error": {"code": "MFA_REQUIRED", "message": "Verification required",
+                                                  "details": {"challenge": challenge}}})
+
+    context.route("**/auth/oidc/department", challenge_once, times=1)
+    try:
+        page = context.new_page()
+        page.goto(live_server + "/?signin_choice=" + CHOICE)
+        selected = DEPARTMENTS[1]["id"]
+        page.get_by_label("Department", exact=True).select_option(selected)
+        with page.expect_request("**/auth/oidc/department") as first:
+            page.get_by_role("button", name="Continue", exact=True).click()
+        assert first.value.post_data_json == {"continuation": CHOICE, "department_id": selected}
+        expect(page.get_by_role("heading", name="Additional verification required")).to_be_visible()
+        page.get_by_label("Verification code", exact=True).fill("123456")
+        page.get_by_role("button", name="Verify and continue", exact=True).click()
+        expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
+        assert calls["choose"] == [({**first.value.post_data_json, "mfa_code": "123456", "mfa_challenge": challenge}, live_server)]
+        assert not calls["cancel"] and not calls["start"]
+    finally:
+        context.close()

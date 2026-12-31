@@ -45,7 +45,7 @@ def test_only_observed_tables_expose_query_only_insertion_order(both):
         observed = set(db.scalars(text(query)))
         ordered = {mapper.local_table.name for mapper in m.Base.registry.mappers
                    if issubclass(mapper.class_, m.InsertionOrdered)}
-        assert ordered == observed and len(ordered) == 45
+        assert ordered == observed and len(ordered) == 47
         for mapper in m.Base.registry.mappers:
             if mapper.class_ is m.RecordInsertion:
                 continue

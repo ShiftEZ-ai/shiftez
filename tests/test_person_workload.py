@@ -31,6 +31,41 @@ def periods(result):
     return {row['key']: row for row in result['periods']}
 
 
+def test_workload_endpoint_accepts_duties_per_period_clinic_weekday_scope(h):
+    """A fixed duties-per-period maximum with a clinic and weekday scope must stay readable on a person record."""
+    from packages.domain.time import now
+
+    clinic = h.seed['services'][0]
+    first = now().astimezone().date().replace(day=1)
+    until = first.replace(year=first.year + 1).isoformat()
+    quota = {
+        'starts_on': first.isoformat(), 'ends_on': until, 'metric': 'duties',
+        'assignment_type_ids': [], 'participation': [], 'overtime': 'exclude',
+        'window_days': 28, 'window_alignment': 'fixed', 'prorate_department_days': False,
+        'reference_days': 28, 'rounding': 'nearest',
+    }
+    from .test_browser_rule_catalogue import catalogue_rule, line
+    rule = catalogue_rule(h, 'duties_per_period', [line(
+        {'max': {'value': 2, 'level': 'mandatory'}}, weekdays=[4, 5],
+        where={'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+        settings={'block_quota': quota}, starts_on=first.isoformat(), ends_on=until,
+    )])
+    from .test_browser_person_profile import related
+    related(h)
+    pubs = h.get('coordinator', '/api/publications')['publications']
+    starts_on = max(pubs, key=lambda p: p['starts_on'])['starts_on']
+    card = h.get('coordinator', f"/api/people/{h.seed['people'][0]}/card")
+    assert card['workload']
+    result = h.get('coordinator', f"/api/people/{h.seed['people'][0]}/workload?on={starts_on}")
+
+    assert result['person_id'] == h.seed['people'][0]
+    quota_rows = [row for period in result['periods'] for row in period['quotas']
+                  if row['policy_name'] == 'Duties per period']
+    assert quota_rows
+    assert all(row['scope']['service_ids'] == [clinic] and row['scope']['weekdays'] == [4, 5]
+               for row in quota_rows)
+
+
 def test_workload_keeps_unaffected_colleague_limit_when_another_person_changes_rank():
     general = synthetic_policy('rank workload', {'kind': 'max_hours', 'hours': 40, 'window': 'week'},
                                {'conditions': {'match': 'all', 'conditions': [

@@ -1,12 +1,17 @@
 """Regression coverage for period catalogue staffing-pool tag materialization."""
 import copy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import combinations
+from random import Random
 from uuid import uuid4
+
+import pytest
 
 from apps.api.services import rule_catalogue
 from apps.api.services import people as people_service
 from packages.contracts.rule_catalogue import CATALOGUE_BY_ID
 from packages.domain import leadership
+from packages.domain.validation import qualified
 
 
 A = datetime(2027, 1, 1, 0, tzinfo=UTC)
@@ -197,3 +202,214 @@ def test_catalogue_get_period_pool_keeps_rotation_grants_and_setup_where(h):
     shown = next(entry for entry in body['entries'] if entry['id'] == 'team_leads')
     assert shown['reach'][line_id] == 2
     assert not [warning for warning in shown['warnings'] if warning['kind'] == 'pool_shortfall']
+
+
+CLINICS = ('a', 'b', 'c', 'x')
+
+
+def _clinic_data(*, types=('duty',), eligibilities=(), grants=(), rotations=()):
+    data = _data()
+    data.update(
+        services={sid: {'id': sid, 'department_id': 'dept-1', 'starts_on': '2020-01-01'} for sid in CLINICS},
+        types={tid: {'id': tid, 'department_id': 'dept-1', 'starts_on': '2020-01-01', 'definition': {
+            'allowed_category_ids': [], 'allow_shared_services': True}} for tid in types},
+        eligibilities=list(eligibilities), rotation_type_service_grants=list(grants), rotations=list(rotations),
+        programme_memberships=[], grants=[], policies=[], tags={})
+    return data
+
+
+def _permission(pid, clinics, **more):
+    return {'id': f'{pid}-{"".join(clinics)}', 'person_id': pid, 'service_id': clinics[0], 'starts_on': '2020-01-01',
+            'scope_service_ids': list(clinics) if len(clinics) > 1 else [], **more}
+
+
+def _rotation(pid, kind='placement', **more):
+    return {'id': f'{pid}-{kind}', 'person_id': pid, 'department_id': 'dept-1', 'rotation_type_id': kind,
+            'starts_on': '2020-01-01', 'department_available': True, **more}
+
+
+def _grant(clinic, *types, kind='placement', **more):
+    return {'id': f'{kind}-{clinic}', 'department_id': 'dept-1', 'rotation_type_id': kind, 'service_id': clinic,
+            'duty_type_ids': list(types), 'duty_mode': 'any', **more}
+
+
+def _where(clinics=(), types=(), *, op='any'):
+    return {'conditions': [
+        *([{'field': 'service_ids', 'op': op, 'values': list(clinics)}] if clinics else []),
+        *([{'field': 'assignment_type_ids', 'op': 'any', 'values': list(types)}] if types else [])]}
+
+
+def _pool(data, where, people=('p1', 'p2', 'p3'), a=A, b=B):
+    before = copy.deepcopy(data)
+    pool = leadership.catalogue_staffing_pool(data, set(people), where, a, b)
+    assert data == before  # the caller's snapshot is read, never written
+    return pool
+
+
+SHARED = {'eligibilities': [_permission('p1', 'ab')]}
+SHARED_AND_X = {'eligibilities': [_permission('p1', 'ab'), _permission('p1', 'x')]}
+SHARED_AND_A = {'eligibilities': [_permission('p1', 'bc'), _permission('p1', 'a')]}
+GRANTED = {'grants': [_grant('a', 'duty')], 'rotations': [_rotation('p1')]}
+
+
+@pytest.mark.parametrize(('clinics', 'types', 'held'), [
+    ('a', (), SHARED),
+    ('bx', ('duty',), SHARED_AND_X),
+    ('ab', ('duty',), SHARED_AND_A),  # the clinic that passes alone sorts before the shared-only one here
+    ('a', (), GRANTED),
+    ('a', ('duty',), SHARED),
+    ('a', ('duty',), GRANTED),
+], ids=['shared', 'shared-or-x-typed', 'shared-or-a-typed', 'granted', 'shared-typed', 'granted-typed'])
+def test_pool_counts_every_way_a_person_may_work_a_clinic(clinics, types, held):
+    data = _clinic_data(**held)
+    assert _pool(data, _where(clinics, types)) == {'p1'}
+    line = {**_line(), 'where': _where(clinics, types), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}}
+    rule = {'id': 'team_leads', 'catalogue_version': 2, 'settings': {}, 'lines': [line]}
+
+    def warnings(snapshot):
+        return rule_catalogue._pool_shortfall_warnings(
+            CATALOGUE_BY_ID['team_leads'], rule, [line], {'lead-line': {'p1', 'p2', 'p3'}}, data=snapshot, a=A, b=B)
+    assert warnings(data) == []
+    [nobody] = warnings(_clinic_data())
+    assert (nobody['kind'], nobody['required'], nobody['eligible_people']) == ('pool_shortfall', 1, 0)
+
+
+def test_pool_refuses_a_person_when_every_duty_in_the_line_refuses_them():
+    # A shared permission holds for its exact clinics: never for more of them, nor beside a clinic the line leaves out.
+    shared = _clinic_data(**SHARED)
+    assert _pool(shared, _where('abc', op='all')) == set()
+    assert _pool(shared, {'conditions': [*_where('a')['conditions'], *_where('b', op='none')['conditions']]}) == set()
+    # A grant for another duty type does not reach the line's own.
+    granted = _clinic_data(types=('duty', 'other'), grants=[_grant('a', 'other')], rotations=[_rotation('p1')])
+    assert _pool(granted, _where('a', ('duty',))) == set()
+    assert _pool(granted, _where('a')) == {'p1'}
+    # Without a duty type on the line, some valid duty type must still accept the person's rank.
+    ranked = _clinic_data(eligibilities=[_permission('p1', 'a'), _permission('p3', 'a')])
+    ranked['types']['duty']['definition']['allowed_category_ids'] = ['senior']
+    assert _pool(ranked, _where('a')) == {'p1'}
+    ranked['types']['closed'] = {**ranked['types']['duty'], 'id': 'closed', 'ends_on': '2026-01-01',
+                                 'definition': {'allowed_category_ids': []}}
+    assert _pool(ranked, _where('a')) == {'p1'}
+
+
+def _random_case(rng):
+    """A small department over three days, with every kind of permission and dates that change inside the days."""
+    def dates():
+        return rng.choice(({}, {}, {'ends_on': '2027-01-02'}, {'starts_on': '2027-01-02'},
+                           {'starts_on': '2027-01-03'}, {'starts_on': '2027-01-02', 'ends_on': '2027-01-03'}))
+
+    def some(values, low=1, high=2):
+        return rng.sample(values, rng.randint(low, high))
+
+    def mode():
+        return rng.choice(('any', 'any', 'regular', 'overtime'))
+    types = ('t1', 't2', 't3')[:rng.randint(1, 3)]
+    data = _clinic_data(types=types)
+    for typ in data['types'].values():
+        typ.update(dates())
+        typ['definition'].update(allowed_category_ids=rng.choice(([], [], ['senior'], ['junior'])),
+                                 extra_cover=rng.random() < .2, programme_required=rng.random() < .15)
+    for service in data['services'].values():
+        if rng.random() < .2:
+            service.update(dates())
+    data['programme_memberships'] = [{'id': f'pm-{pid}', 'person_id': pid, 'department_id': 'dept-1',
+                                      'programme_id': 'prog', 'starts_on': '2020-01-01'}
+                                     for pid in data['people'] if rng.random() < .5]
+    for pid in data['people']:
+        data['eligibilities'] += [
+            _permission(pid, tuple(some(CLINICS, 1, 3)), duty_mode=mode(), **dates()) for _ in range(rng.randint(0, 2))]
+        if rng.random() < .6:
+            data['rotations'].append(_rotation(pid, rng.choice(('placement', 'elective')), **{
+                **dates(), **rng.choice(({}, {}, {'exclude_service_ids': some(CLINICS, 1, 1)},
+                                         {'include_service_ids': some(CLINICS, 2, 3)}))}))
+    data['rotation_type_service_grants'] = [
+        _grant(rng.choice(CLINICS), *some(types, 0, 1), kind=rng.choice(('placement', 'elective')), duty_mode=mode())
+        for _ in range(rng.randint(0, 3))]
+    leaves = [(rng.choice(('any', 'any', 'any', 'all', 'none')), frozenset(some(CLINICS)))
+              for _ in range(rng.choice((1, 1, 2)))]
+    named = tuple(some(types, 1, 1)) if rng.random() < .5 else ()
+    return data, leaves, named
+
+
+def _brute_force(data, leaves, named):
+    """Ask `qualified` about every duty type, every set of clinics and every day: no shortcut to share with the pool."""
+    holds = {'any': lambda clinics, values: clinics & values, 'all': lambda clinics, values: values <= clinics,
+             'none': lambda clinics, values: not clinics & values}
+    sets = [clinics for size in range(len(CLINICS) + 1) for clinics in map(frozenset, combinations(CLINICS, size))
+            if all(holds[op](clinics, values) for op, values in leaves)]
+    found = set()
+    for day in range(3):
+        lo = A + timedelta(days=day)
+        hi, today = lo + timedelta(days=1), lo.date().isoformat()
+
+        def valid(row):
+            return row.get('starts_on', '') <= today and today < row.get('ends_on', '9999')
+        for tid in named or data['types']:
+            typ = data['types'][tid]
+            for clinics in sets if valid(typ) else ():
+                if all(valid(data['services'][sid]) for sid in clinics):
+                    shift = {'assignment_type_id': tid, 'service_ids': sorted(clinics), 'location_id': None,
+                             'start': lo, 'end': hi}
+                    found.update(pid for pid in data['people'] if pid not in found
+                                 and qualified(data, pid, shift, typ['definition'], lo, hi))
+    return found
+
+
+def test_pool_equals_the_canonical_check_over_every_duty_in_the_line():
+    rng = Random(5955)
+    seen = {(typed, admitted): 0 for typed in (True, False) for admitted in (True, False)}
+    for number in range(600):
+        data, leaves, named = _random_case(rng)
+        where = {'conditions': [
+            *({'field': 'service_ids', 'op': op, 'values': sorted(values)} for op, values in leaves),
+            *_where(types=named)['conditions']]}
+        pool, expected = _pool(data, where, b=A + timedelta(days=3)), _brute_force(data, leaves, named)
+        assert pool == expected, (number, where, {'dropped': expected - pool, 'admitted': pool - expected}, data)
+        for pid in data['people']:
+            seen[bool(named), pid in expected] += 1
+    assert min(seen.values()) >= 100, seen  # both answers are really asked, with and without a duty type
+
+
+def test_catalogue_get_warns_only_when_nobody_may_work_the_line(h):
+    def clinic(name, code):
+        return h.configure('services', {'name': f'Synthetic {name}', 'short_code': code,
+                                        'starts_on': '2020-01-01'})['record']['id']
+    first, second, alone, granted, empty = (
+        clinic(name, code) for name, code in (('shared one', 'SHA'), ('shared two', 'SHB'), ('single', 'SGX'),
+                                              ('granted', 'GRG'), ('nobody', 'NOB')))
+    duty, other = (h.configure('assignment_types', {'name': f'Synthetic {name}', 'starts_on': '2020-01-01',
+                                                    'definition': {'allow_shared_services': True,
+                                                                   'shared_duty_reason': 'Synthetic joint clinic'}})[
+                                                                       'record']['id'] for name in ('joint', 'other'))
+    kind = h.configure('rotation_types', {'name': 'Synthetic placement', 'starts_on': '2020-01-01'})['record']['id']
+    programme = h.configure('programmes', {'name': 'Synthetic programme', 'starts_on': '2020-01-01'})['record']['id']
+    cohort = h.configure('cohorts', {'name': 'Synthetic cohort', 'programme_id': programme,
+                                     'starts_on': '2020-01-01', 'ends_on': '2030-01-01'})['record']['id']
+    h.configure('rotation_type_service_grants', {
+        'rotation_type_id': kind, 'service_id': granted, 'duty_type_ids': [duty], 'duty_mode': 'any'})
+    for pid in h.seed['people'][:2]:
+        for clinics in ([first, second], [alone]):
+            h.command('credentialer', 'eligibility.create', {
+                'person_id': pid, 'service_id': clinics[0], 'starts_on': '2020-01-01',
+                'scope_service_ids': clinics if len(clinics) > 1 else []})
+        h.configure('programme_memberships', {'person_id': pid, 'programme_id': programme,
+                                              'starts_on': '2026-12-01', 'ends_on': '2027-02-01'})
+        h.configure('rotations', {'person_id': pid, 'cohort_id': cohort, 'rotation_type_id': kind,
+                                  'service_id': alone, 'starts_on': '2026-12-01', 'ends_on': '2027-02-01'})
+
+    staffed = [_where([first]), _where([second, alone], [duty]), _where([granted]),
+               _where([first], [duty]), _where([granted], [duty])]
+    nobody = [_where([empty]), _where([empty], [duty]), _where([granted], [other])]
+    lines = [{'id': str(uuid4()), 'where': where, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}
+             for where in (*staffed, *nobody)]
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'team_leads', 'catalogue_version': 2, 'lines': lines,
+        'reason': 'Synthetic P0 HF-01 shared and granted clinics'})['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic regression review'},
+              proposal['id'], proposal['revision'])
+
+    body = h.get('coordinator', '/api/rules/catalogue?day=2027-01-01')
+    shown = next(entry for entry in body['entries'] if entry['id'] == 'team_leads')
+    assert [shown['reach'][line['id']] for line in lines] == [2] * len(staffed) + [0] * len(nobody)
+    assert {warning['line_id']: warning['eligible_people'] for warning in shown['warnings']
+            if warning['kind'] == 'pool_shortfall'} == {line['id']: 0 for line in lines[len(staffed):]}

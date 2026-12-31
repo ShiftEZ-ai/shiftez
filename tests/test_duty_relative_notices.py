@@ -53,6 +53,10 @@ BODIES = {
                          {'mode': 'rest_after_series', 'from_type_ids': [DAY], 'series_length': 1, 'rest_days': 3}],
     'together_apart': [{'mode': 'apart', 'person_ids': [FIRST, SECOND]}], 'duty_alternation': [{}],
     'staffing_combinations': [{'groups': [PARTNER], 'combinations': [[2]]}],
+    'weekday_rotation': [{}], 'slot_fairness': [{}],
+    'day_pairing_limit': [{'maximum': 1, 'window_weeks': 2,
+                           'first_where': {'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [DAY]}]},
+                           'second_where': {'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [NIGHT]}]}}],
     'balance_goal': [GOAL, {**GOAL, 'aim': 'target', 'amount': 9}, {**GOAL, 'aim': 'max_min'}, {**GOAL, 'metric': 'hours'},
                      {**GOAL, 'metric': 'workload', 'aim': 'workload_spread'}, {**GOAL, 'distribution': 'period_spread'},
                      {**GOAL, 'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 9, 'partners': PARTNER},
@@ -60,7 +64,7 @@ BODIES = {
                      SHARE, {**SHARE, 'share_bound': 'maximum'}]}
 # These need trainees with supervisors, a second room, a second weekend or a long gap: the wide rota has them.
 WIDE = {'handover_overlap', 'supervision_limit', 'spread_evenly', 'max_consecutive_weekends', 'travel_buffer', 'team_lead_requirement',
-        'rest_after_duty_run', 'run_length', 'days_off_run', 'weekend_shape'}
+        'rest_after_duty_run', 'run_length', 'days_off_run', 'weekend_shape', 'weekday_rotation'}
 # These report no finding: the solver and the closure screen ask them directly, and so does `outcome`. That shows whether
 # they apply; their strength has no visible sign, so only the rules in force can be compared for it.
 ASKED = {'absence_closure', 'allocation_preference', 'allocation_overtime'}

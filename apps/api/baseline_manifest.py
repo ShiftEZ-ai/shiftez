@@ -301,6 +301,7 @@ DEPARTMENT_KINDS = {spec.key: spec.model for spec in snapshot_input_specs() if s
     "capabilities", "catalogue_conversions", "categories", "closures", "cohorts", "date_sets", "eligibilities", "exceptions",
     "grants", "location_types", "locations", "memberships", "mentorships", "operating_calendars", "policies",
     "policy_seed_lines", "programme_memberships", "programmes", "recurring_series", "resource_pools", "rotation_types",
+    "rotation_type_service_grants",
     "rotations", "scheduling_facts", "services", "source_bindings", "tags", "type_lead_ownership", "types"}}
 # The caller's own organisation and department, and the people the caller may see.
 OTHER_KINDS = frozenset({"organisation", "departments", "people"})

@@ -1,4 +1,5 @@
-import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames,toLocal} from './dom.js';
+import {shiftDay} from './date_picker.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -270,14 +271,23 @@ export function alsoShort(f:Row):string{
   const derived=((((f.detail||{}) as Row).derived_findings||[]) as Row[]).map(x=>DERIVED[x.code]?.(x.detail||{},x)).filter(Boolean);
   return derived.length?'Also '+derived.join(' · '):'';
 }
+/** ", also over 40": what is broken beside the number just said. */
+export const alsoOver=(amounts:readonly unknown[],word='over')=>amounts.length?`, also ${word} ${amounts.map(num).join(' and ')}`:'';
+const PAST:Record<string,string>={QUOTA_ABOVE_MAXIMUM:'over',QUOTA_ABOVE_TARGET:'over',QUOTA_BELOW_MINIMUM:'under',QUOTA_BELOW_TARGET:'under'};
+/** The rule's other numbers broken by the same count (validation.py keeps them inside the one issue): accepting the number
+ *  said first leaves these. Another count, an accepted one or the same amount is not said here. */
+function alsoBroken(f:Row,d:Row):string{
+  const word=PAST[f.code],same=((d.derived_findings||[]) as Row[]).filter(x=>word&&PAST[x.code]===word&&!x.detail?.override_applied&&x.detail?.metric===d.metric&&num(x.detail?.actual)===num(d.actual)&&x.detail?.amount!==d.amount);
+  return alsoOver([...new Set(same.map(x=>Number(x.detail.amount)))].sort((a,b)=>word==='over'?a-b:b-a),word);
+}
 function counted(f:Row):string{
   const d=(f.detail||{}) as Row,also=alsoShort(f);
   if(also)return also;
   if(d.required_hours!=null&&d.actual_hours!=null&&Number(d.actual_hours)<0)return `overlaps another duty (needs ${num(d.required_hours)} h between)`;
   if(d.required_hours!=null&&d.actual_hours!=null)return `${num(d.actual_hours)} h ${f.code==='TRAVEL_BUFFER'?'between duties':'rest'} (needs ${num(d.required_hours)} h)`;
-  if(d.proration&&d.actual!=null&&d.amount!=null)return `${num(d.actual)} of ${num(d.amount)}${prorated(d.proration)}`;
+  if(d.proration&&d.actual!=null&&d.amount!=null)return `${num(d.actual)} of ${num(d.amount)}${prorated(d.proration)}${alsoBroken(f,d)}`;
   // A count over a period that was not prorated: the server's own "3 of 4" (quotas.py display), never worked out here.
-  if(typeof d.display==='string'&&d.display)return d.display;
+  if(typeof d.display==='string'&&d.display)return d.display+alsoBroken(f,d);
   const n=d.actual??d.days??d.weekends;
   return d.maximum!=null&&n!=null?`would be ${num(n)}${COUNTED[f.code]?' '+COUNTED[f.code]:''} (max ${num(d.maximum)})`:'';
 }
@@ -301,6 +311,24 @@ function otherDuty(f:Row):string{
 /** A finding's numbers, its rule window when that reaches outside the rota, and the other rota's duty: shown beside every
  *  issue's details. */
 export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f),otherDuty(f)].filter(Boolean).join(' · ');
+/** Compact, privacy-safe lead-gap evidence.  The server sends only dimension codes and counts. */
+const LEAD_DIMENSION_WORDS:Record<string,string>={
+  availability:'unavailable',rotation:'away on rotation',restriction:'restricted',rank:'rank eligibility',
+  membership:'department membership',service_eligibility:'service eligibility',programme:'programme eligibility',
+  capability:'capability',eligibility:'eligibility',inactive:'inactive',lead_qualification:'lead qualification',
+  continuity:'whole-duty continuity',priority_tier:'priority tier',rest:'rest',conflicting_duty:'conflicting duty',
+};
+export const leadRejectionText=(f:Row):string=>{
+  if(f.code!=='LEAD_GAP')return '';
+  const d=(f.detail||{}) as Row;
+  const dimensions=(f.lead_rejection_dimensions?.length?f.lead_rejection_dimensions:d.lead_rejection_dimensions||[]) as Row[];
+  if(!dimensions.length)return '';
+  const words=dimensions.map(x=>`${x.count} ${LEAD_DIMENSION_WORDS[String(x.code)]||String(x.code).replaceAll('_',' ')}`);
+  const tiers=(f.lead_tier_summary?.length?f.lead_tier_summary:d.lead_tier_summary||[]) as Row[];
+  const priority=dimensions.some(x=>x.code==='priority_tier');
+  const tierWords=tiers.length?` · ${tiers.map(x=>`tier ${x.tier}: ${x.candidate_count} candidate${x.candidate_count===1?'':'s'}${x.selected?(priority?' first tier':' selected'):' eligible'}`).join(', ')}`:'';
+  return `Rejected lead eligibility: ${words.join(', ')}${tierWords}`;
+};
 
 // ---- Why a breach happened (server: packages/domain/finding_causes.py), said once for every screen ----------------
 /** Names of configured records (clinics, duty types, places), given once by the app so every screen words causes alike. */
@@ -424,6 +452,13 @@ export const issueKey=(f:Row)=>[...['code','rule_id','shift_id','person_id','sta
 export const acceptedIn=(w:Row|null|undefined)=>{const keys=new Set(((w?.accepted_issues||[]) as Row[]).map(a=>a.key));
   return (f:Row):boolean=>keys.has(issueKey(f))||!!f.detail?.stood_on&&keys.has(issueKey({...f,shift_id:f.detail.stood_on}));};
 // A shared session can carry independent transfers. Keep other run cards grouped by person and session.
+/** The days a finding is about, in the rota's time zone: its whole week, month or run, or those of its session. `until`:
+ *  the first day after them. An exception or a relaxed limit for fewer days leaves the finding as it is. */
+export function findingDays(f:Partial<Row>,zone:string,session?:Partial<Row>):{day:string;until:string}|null{
+  const w=(f.window||{}) as Row,from=w.start||f.start||session?.start,to=w.end||f.end||(f.start?null:session?.end)||from;if(!from)return null;
+  const day=(at:number)=>toLocal(new Date(at).toISOString(),zone).slice(0,10),a=Date.parse(from);
+  return {day:day(a),until:shiftDay(day(Math.max(a,Date.parse(to)-1)),1)};
+}
 export const runIssueKey=(f:Row)=>f.detail?.transfer_id?issueKey(f):f.shift_id||f.person_id?
   `${f.shift_id}|${f.person_id}`:`${f.code}|${f.start}|${f.message}`;
 /** Whether a proposal's problem is already in the draft: 'draft' (the same issue with the same numbers), 'changed' (the

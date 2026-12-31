@@ -25,9 +25,9 @@ def test_staging_candidate_uses_the_invariant_check_before_dispatch():
     assert jobs["plan-release"]["outputs"]["checkout_sha"] == "${{ steps.plan.outputs.checkout_sha }}"
     checkout, verify = job["steps"][:2]
     assert checkout["uses"].startswith("actions/checkout@")
-    candidate = "${{ needs.plan-release.outputs.checkout_sha }}"
-    assert checkout["with"] == {"ref": candidate, "persist-credentials": False}
-    assert verify["env"] == {"CANDIDATE_SHA": candidate}
+    # Use the event commit. Plan outputs may verify HEAD but must never select the code that runs.
+    assert checkout["with"] == {"persist-credentials": False}
+    assert verify["env"] == {"CANDIDATE_SHA": "${{ needs.plan-release.outputs.checkout_sha }}"}
     assert "if" not in verify and "continue-on-error" not in verify
     test = "tests/test_agent_access_check.py"
     assert (ROOT / test).is_file()

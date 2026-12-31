@@ -198,6 +198,7 @@ export const perPersonEditor=rulesCode.on('perPersonEditor');
 export const spreadFields=rulesCode.on('spreadFields');
 
 export const configCode=lazy(()=>import('./config_pages.js'));
+const orgGovernanceCode=lazy(()=>import('./org_governance.js'));
 const brandingCode=lazy(()=>import('./branding_settings.js'));
 const autoscheduleSettingsCode=lazy(()=>import('./autoschedule_settings.js'));
 const schedulingGroupsCode=lazy(()=>import('./scheduling_groups.js'));
@@ -209,6 +210,7 @@ export const departmentSection=configCode.here('departmentSection');
 export const organisationSection=configCode.here('organisationSection');
 export const displaySection=configCode.here('displaySection');
 export const sessionsSection=configCode.here('sessionsSection');
+export const organisationGovernance=orgGovernanceCode.here('organisationGovernance');
 export const historyButton=configCode.on('historyButton');
 export const brandingSection=brandingCode.here('brandingSection');
 export const autoscheduleSection=autoscheduleSettingsCode.here('autoscheduleSection');

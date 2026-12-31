@@ -214,19 +214,36 @@ def prorate_accounting_window(
         raise ValueError("base_min cannot exceed base_max")
     quantum = compute_duty_unit_gcd(duty_unit_increments)
     day_set = set(days)
-    bounds = tuple(event for event in events if event.kind in {"rotation_bounds", "employment_bounds"} and _event_overlaps(event, day_set))
+    bounds_by_kind = {
+        kind: tuple(
+            event
+            for event in events
+            if event.kind == kind and _event_overlaps(event, day_set)
+        )
+        for kind in ("rotation_bounds", "employment_bounds")
+    }
     factors: list[Decimal] = []
     for current in days:
-        if any(not (event.starts_on <= current < event.ends_on) for event in bounds):
+        fte_ratios = {
+            event.fte_ratio
+            for event in events
+            if event.kind == "fte_change" and event.starts_on <= current < event.ends_on
+        }
+        if len(fte_ratios) > 1:
+            raise ValueError(f"conflicting fte_change ratios overlap on {current.isoformat()}")
+        if any(
+            kind_events
+            and not any(event.starts_on <= current < event.ends_on for event in kind_events)
+            for kind_events in bounds_by_kind.values()
+        ):
             factors.append(Decimal(0))
             continue
         if any(event.kind == "approved_leave" and event.starts_on <= current < event.ends_on for event in events):
             factors.append(Decimal(0))
             continue
         factor = Decimal(1)
-        for event in events:
-            if event.kind == "fte_change" and event.starts_on <= current < event.ends_on:
-                factor *= event.fte_ratio
+        if fte_ratios:
+            factor *= next(iter(fte_ratios))
         factors.append(factor)
     effective_ratio = sum(factors, Decimal(0)) / Decimal(len(days))
     changed_events = tuple(
@@ -244,9 +261,16 @@ def prorate_accounting_window(
         changed_events = ()
     scaled_min = _as_decimal(base_min) * effective_ratio if base_min is not None else None
     scaled_max = _as_decimal(base_max) * effective_ratio if base_max is not None else None
+    # Both bounds must remain realizable and ordered.  Flooring the minimum is
+    # deliberate because a ceil/floor pair can otherwise make a valid base
+    # interval empty after scaling (for example, 0.75..0.75 at quantum 1).
+    prorated_min = quantize_to_gcd(scaled_min, quantum, "down") if scaled_min is not None else None
+    prorated_max = quantize_to_gcd(scaled_max, quantum, "down") if scaled_max is not None else None
+    if prorated_min is not None and prorated_max is not None and prorated_min > prorated_max:
+        raise ValueError("prorated quota minimum cannot exceed maximum")
     return ProratedQuotaBounds(
-        quantize_to_gcd(scaled_min, quantum, "up") if scaled_min is not None else None,
-        quantize_to_gcd(scaled_max, quantum, "down") if scaled_max is not None else None,
+        prorated_min,
+        prorated_max,
         effective_ratio,
         quantum,
         applied,
@@ -290,6 +314,8 @@ def evaluate_open_window_quota(
         if open_window_min_mode == "open_window_carryover":
             return OpenWindowQuotaEvaluation("ok_carryover", True, max(Decimal(0), minimum - earned))
         pacing_min = quantize_to_gcd(minimum * Decimal(planned_working_days) / Decimal(full_window_working_days), prorated_bounds.quantum, "up")
+        if maximum is not None and pacing_min > maximum:
+            raise ValueError("eager pacing minimum cannot exceed prorated maximum")
         if earned < pacing_min:
             diagnostic = QuotaDiagnostic("PREFIX_PACING_NOT_MET", True, "earned quota is below the proportional prefix target", pacing_min - earned, capacity)
             return OpenWindowQuotaEvaluation("pacing_not_met", True, max(Decimal(0), minimum - earned), (diagnostic,), pacing_min)

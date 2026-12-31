@@ -85,6 +85,92 @@ def test_real_events_scale_and_report_leave_rotation_and_fte_sources():
     assert result.prorated_max == Decimal("8")
 
 
+@pytest.mark.parametrize("kind", ["rotation_bounds", "employment_bounds"])
+def test_sequential_availability_segments_union_within_event_kind(kind):
+    window = WindowRange(date(2027, 1, 1), date(2027, 1, 5))
+    result = prorate_accounting_window(
+        window,
+        window.days,
+        (
+            HumanAvailabilityEvent(kind, date(2027, 1, 1), date(2027, 1, 3)),
+            HumanAvailabilityEvent(kind, date(2027, 1, 3), date(2027, 1, 5)),
+        ),
+        1,
+        1,
+        (1,),
+    )
+    assert result.effective_ratio == Decimal("1")
+
+
+def test_rotation_segment_gap_reduces_effective_ratio():
+    window = WindowRange(date(2027, 1, 1), date(2027, 1, 5))
+    result = prorate_accounting_window(
+        window,
+        window.days,
+        (
+            HumanAvailabilityEvent("rotation_bounds", date(2027, 1, 1), date(2027, 1, 2)),
+            HumanAvailabilityEvent("rotation_bounds", date(2027, 1, 3), date(2027, 1, 5)),
+        ),
+        1,
+        1,
+        (1,),
+    )
+    assert result.effective_ratio == Decimal("0.75")
+
+
+def test_overlapping_conflicting_fte_changes_fail_closed():
+    window = WindowRange(date(2027, 1, 1), date(2027, 1, 3))
+    with pytest.raises(ValueError, match="conflicting fte_change ratios"):
+        prorate_accounting_window(
+            window,
+            window.days,
+            (
+                HumanAvailabilityEvent("fte_change", date(2027, 1, 1), date(2027, 1, 3), Decimal("0.5")),
+                HumanAvailabilityEvent("fte_change", date(2027, 1, 2), date(2027, 1, 3), Decimal("0.75")),
+            ),
+            1,
+            1,
+            (1,),
+        )
+
+
+def test_quantized_prorated_bounds_never_invert():
+    window = WindowRange(date(2027, 1, 1), date(2027, 1, 3))
+    result = prorate_accounting_window(
+        window,
+        window.days,
+        (HumanAvailabilityEvent("fte_change", date(2027, 1, 2), date(2027, 1, 3), Decimal("0.5")),),
+        1,
+        1,
+        (1,),
+    )
+    assert result.effective_ratio == Decimal("0.75")
+    assert result.prorated_min <= result.prorated_max
+
+
+def test_eager_pacing_minimum_never_exceeds_prorated_maximum():
+    account = WindowRange(date(2027, 1, 1), date(2027, 1, 3))
+    result = prorate_accounting_window(
+        account,
+        account.days,
+        (HumanAvailabilityEvent("fte_change", date(2027, 1, 2), date(2027, 1, 3), Decimal("0.5")),),
+        4,
+        4,
+        (1,),
+    )
+    evaluation = evaluate_open_window_quota(
+        account,
+        WindowRange(date(2027, 1, 1), date(2027, 1, 2)),
+        result,
+        0,
+        4,
+        1,
+        2,
+        "eager_proportional_pacing",
+    )
+    assert evaluation.pacing_min <= result.prorated_max
+
+
 def test_carryover_checks_tail_headroom_and_hard_maximum_first():
     account = WindowRange(date(2027, 1, 1), date(2027, 1, 29))
     planning = WindowRange(date(2027, 1, 1), date(2027, 1, 22))

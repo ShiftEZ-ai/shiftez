@@ -2,7 +2,7 @@
  *  already read. A field that is switched off, or that this reader may not see, is never put in; nothing is hidden
  *  later, because the file leaves the app for good. Rows point at each other by place in their list, never by a record's id. */
 import type {PrintData,PrintParticipant,PrintSession} from './schedule_print.js';
-import {EXTERNAL_MARK,legendMark,plural,toLocal} from './dom.js';
+import {plural,toLocal} from './dom.js';
 import {filteredLine,filteredWords,type LeftOut} from './export_filtered.js';
 import {fullNameOf} from './person_label.js';
 import type {Row} from './types.js';
@@ -29,7 +29,6 @@ export interface PageSource{
   /** Read with their own permission; absent where this reader has none. Away says that alone, never why. */
   away?:ReadonlyMap<string,ReadonlySet<string>>;rotations?:readonly {person_id:string;first:string;last:string;name:string;hue:string}[];
   targets?:readonly {person_id:string;have:number;amount:number;period:string}[];
-  /** Every rank in the department's own order; only those of people on the page go in. */ranks?:readonly string[];
   /** Said on the page: what was asked for and could not be read whole. */
   note?:string;
 }
@@ -43,10 +42,8 @@ export interface PageSpan{a:string;b:string;f?:number;e?:number;z?:1}
 export interface PageSeat{p:number;v?:PageSpan[];h?:number;i?:0|1;m?:string;s?:number;n?:string}
 export interface PageSession extends Partial<PageSpan>{d:number;k?:number;s?:number;l?:number;h?:number;w?:PageSeat[];more?:number;kept?:1;o?:number;/** Everyone needed is there, but not a team lead or a skill; `gs`: its people's own words say so. */g?:string;gs?:1;/** On published paper: how many fill no place, for no name says it. */u?:number;q?:[number,number];x?:'closed'|'published'|'none'}
 /** `zone`: whose clock says which day is today. `store`: a one-way mark of the department, so a view saved in one department's page never shows in another's. */
-/** `marks`: each mark drawn, by its letter in a seat: its short sign and its words, as the department has them. */
-export interface PageData{v:1;marks?:Record<string,[string,string]>;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;/** What is left out, in the line every file says it in. */left?:string;note?:string;
+export interface PageData{v:1;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;/** What is left out, in the line every file says it in. */left?:string;note?:string;
   /** The draft's own name, and what the check of a draft or of published cover is worth where that is not current. */plan?:string;check?:string;
-  /** The ranks on the page in the department's own order; where its afternoon begins, when that is not 12:00. */ranks?:string[];noon?:string;
   zone:string;days:string[];weekend:number[];week:number;kinds:PageKind[];services:{n:string;h:string}[];places:string[];people:PagePerson[];sessions:PageSession[];
   away?:[number,number,number][];rot?:[number,number,number,string,string][];goal?:[number,number,number,string][]}
 
@@ -66,8 +63,6 @@ function spanOf(s:PrintSession,x:{start:string;end:string},zone:string):PageSpan
   const t=timeParts(x.start,x.end,zone),f=Math.round((Date.parse(toLocal(x.start,zone).slice(0,10))-Date.parse(s.day))/864e5),e=f+t.days;
   return {a:t.from,b:t.to,...(f?{f}:{}),...(e?{e}:{}),...(t.long?{z:1 as const}:{})};}
 const rounded=(h:number)=>Math.round(h*100)/100;
-/** The letters a seat's marks travel as, and the app's one registry of what they look like and mean. */
-const MARKS={L:'lead',O:'ot',S:'sup',T:'tr'} as const;
 
 export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):PageData{
   const on=pageParts(chosen,team),has=(k:PagePart)=>on.has(k),data=src.schedule,zone=data.timezone;
@@ -76,10 +71,8 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   const person=(p:PrintParticipant)=>people.of(p.person_id,()=>{const tags=has('tags')?data.people[p.person_id]?.tags||[]:[];
     return {n:src.name(p.person_id),...(has('rank')&&p.dims?.rank?.length?{r:p.dims.rank.join(' + ')}:{}),...(has('programme')&&p.dims?.programme?.length?{g:p.dims.programme.join(' + ')}:{}),
       ...(tags.length?{t:tags.map((t):[string,string]=>[t.name,t.colour])}:{})};});
-  // A mark the department has switched off is not drawn in the app, so it is not in the file.
-  const drawnMark=(k:keyof typeof MARKS)=>legendMark(MARKS[k]).on;
-  const marks=(p:PrintParticipant,context:boolean)=>[!context&&has('lead')&&p.team_lead&&drawnMark('L')?'L':'',!context&&has('overtime')&&p.overtime&&drawnMark('O')?'O':'',p.external?'E':'',
-    !context&&has('supervisor')&&p.participation==='supervisor'&&drawnMark('S')?'S':'',!context&&has('supervisor')&&p.participation==='trainee'&&drawnMark('T')?'T':'',p.absent?'A':''].join('');
+  const marks=(p:PrintParticipant,context:boolean)=>[!context&&has('lead')&&p.team_lead?'L':'',!context&&has('overtime')&&p.overtime?'O':'',p.external?'E':'',
+    !context&&has('supervisor')&&p.participation==='supervisor'?'S':'',!context&&has('supervisor')&&p.participation==='trainee'?'T':'',p.absent?'A':''].join('');
   const sessions:PageSession[]=[];
   // By day and time, so every list made from them is in that order.
   for(const s of [...data.sessions].sort((a,b)=>a.day.localeCompare(b.day)||Date.parse(a.start)-Date.parse(b.start)||Date.parse(a.end)-Date.parse(b.end))){
@@ -121,12 +114,9 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   if(has('targets'))for(const t of src.targets||[]){const n=people.at.get(t.person_id);if(n!==undefined)goal.push([n,t.have,t.amount,t.period]);}
   // The page draws every session kept and who is on it, whatever rows the view on screen has; its days are its headings.
   const left=filteredWords([{filters:src.filters||[],left:src.left,schedule:data,layout:{kind:'grid',rows:'person',columns:'day',closed:true,coverage:has('places')}}],[...on]);
-  const used=new Set(sessions.flatMap(s=>(s.w||[]).flatMap(w=>[...(w.m||'')]))),drawn=[...Object.entries(MARKS).map(([k,key])=>[k,legendMark(key)] as const),['E',EXTERNAL_MARK] as const].filter(([k])=>used.has(k)).map(([k,m]):[string,[string,string]]=>[k,[m.short,m.label]]);
-  const held=new Set(people.rows.flatMap(p=>p.r?.split(' + ')||[])),ranks=(src.ranks||[]).filter(r=>held.has(r));
-  const noon=timed?[...new Set(data.sessions.map(s=>s.part?.start||''))].filter(x=>x>='11:00'&&x<='14:00').sort()[0]:undefined;
-  return {v:1,...(drawn.length?{marks:Object.fromEntries(drawn)}:{}),draft:src.draft,...(src.check?{check:src.check}:{}),...(src.draft&&src.plan&&has('status')?{plan:src.plan}:{}),made:src.made,...(src.revision===null?{}:{rev:src.revision}),
+  return {v:1,draft:src.draft,...(src.check?{check:src.check}:{}),...(src.draft&&src.plan&&has('status')?{plan:src.plan}:{}),made:src.made,...(src.revision===null?{}:{rev:src.revision}),
     ...(has('title')?{title:src.title,dept:src.department}:{}),...(has('period')?{period:src.period}:{}),...(has('status')?{status:src.status}:{}),...(has('printed_by')?{by:src.by}:{}),...(left?{left:filteredLine(left)}:{}),...(src.note?{note:src.note}:{}),
-    ...(ranks.length>1?{ranks}:{}),...(noon&&noon!=='12:00'?{noon}:{}),zone,days:[...data.days],weekend:[...data.weekend_days],week:data.week_start,kinds:kinds.rows,services:services.rows,places:places.rows,people:people.rows,sessions,
+    zone,days:[...data.days],weekend:[...data.weekend_days],week:data.week_start,kinds:kinds.rows,services:services.rows,places:places.rows,people:people.rows,sessions,
     ...(away.length?{away}:{}),...(rot.length?{rot}:{}),...(goal.length?{goal}:{})};
 }
 /** A person's full name, told apart where two would read the same; without a record, the screen's words for one, never an

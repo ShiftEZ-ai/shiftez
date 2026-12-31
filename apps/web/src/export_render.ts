@@ -2,7 +2,7 @@
  *  file. Names and words wrap or widen their column, never cut; every mark is stamped into the one key (dom.ts legend).
  *  Also the HTML file itself: the drawn table, the app's own rules for what it draws, and nothing else (no script, no
  *  link, no request). */
-import {bidi,collator,el,EXTERNAL_MARK,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
+import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
 import {PRINT_DIMENSIONS} from './generated.js';
 import {filteredLine} from './export_filtered.js';
 import {NC,OVER_KEY,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY,type RoleGap} from './planner_logic.js';
@@ -10,7 +10,8 @@ import {PROBLEM_KEY} from './team_view.js';
 import {axisName,barColumns,countWords,coverOfCell,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lackWords,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
   type Bar,type Column,type Cover,type FieldKey,type Group,type Item,type LayoutModel,type Line,type Person} from './export_layout.js';
 
-const markItem=(k:Person['marks'][number]):LegendItem=>k==='ext'?EXTERNAL_MARK:legendMark(k);
+const EXTERNAL:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
+const markItem=(k:Person['marks'][number]):LegendItem=>k==='ext'?EXTERNAL:legendMark(k);
 /** A person's mark in words, for the CSV and accessible names. */
 export const markWords=(k:Person['marks'][number])=>markItem(k).on===false?'':markItem(k).label;
 
@@ -86,11 +87,9 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const codeTimes=new Map<string,Set<string>>();
   const each=(f:(i:Item)=>void)=>{for(const g of m.groups)for(const line of g.lines){for(const x of line.cells.values())x.forEach(f);for(const b of line.bars)f(b.item);}};
   if(field.has('code'))each(i=>{const k=i.code+'|'+i.typeName;codeTimes.set(k,(codeTimes.get(k)||new Set()).add(timeWords(i.start,i.end,m.zone)));});
-  // The codes stand in the key by their letters, so one is found without reading them all.
-  const codeAt=new Map([...codeTimes.keys()].sort(collator.compare).map((k,i)=>[k,LEGEND_ORDER.code+(i+1)/1e4]));
   const typeTimes=new Map<string,Set<string>>();if(bars&&field.has('time'))each(i=>typeTimes.set(i.colourKey,(typeTimes.get(i.colourKey)||new Set()).add(timeWords(i.start,i.end,m.zone))));
   function codeMark<T extends Element>(n:T,i:Item):T{const k=i.code+'|'+i.typeName,times=[...codeTimes.get(k)||[]];
-    return key.mark(n,entry('code',k),chip(i.code,l.colour_by==='type'&&!bars?i.hue:'slate'),i.typeName+(field.has('time')&&times.length===1?' · '+times[0]:''),codeAt.get(k)??LEGEND_ORDER.code);}
+    return key.mark(n,entry('code',k),chip(i.code,l.colour_by==='type'&&!bars?i.hue:'slate'),i.typeName+(field.has('time')&&times.length===1?' · '+times[0]:''),LEGEND_ORDER.code);}
   /** A compact cell leaves its times to the key, unless one code has several or there is no key. */
   const timeKeyed=(i:Item)=>l.compact&&!bars&&!without.key&&field.has('code')&&!!i.code&&codeTimes.get(i.code+'|'+i.typeName)?.size===1;
   const code=(i:Item)=>codeMark(chip(i.code,i.state==='closed'||i.context||l.colour_by!=='type'?'slate':i.hue),i);

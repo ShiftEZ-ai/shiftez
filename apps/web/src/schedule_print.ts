@@ -2,7 +2,7 @@
  *  structured `PrintData` without cloning interactive screen DOM. Renders softly tinted service blocks with
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
-import {colourOf,el,EXTERNAL_MARK,icon,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {colourOf,el,icon,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
 import {breakable} from './export_render.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
@@ -189,6 +189,7 @@ const dayName=(day:string)=>WEEKDAY_FMT.format(new Date(day+'T12:00:00Z'));
 const monthShort=(day:string)=>MONTH_FMT.format(new Date(day+'T12:00:00Z'));
 const dayDow=(day:string)=>new Date(day+'T12:00:00Z').getUTCDay();
 const ROW_FACTS=['time','location','service','hours'] as const;
+const EXTERNAL_MARK:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
 const WORD_JOINER='\u2060';
 
 export function formatSessionUnits(value:number):string{

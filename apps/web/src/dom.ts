@@ -355,8 +355,6 @@ const DEFAULT_LEGEND_MARKS=[
   {kind:'mark',key:'ot',short:'OT',label:'Overtime',colour:'amber',on:true,order:3},
 ] as const satisfies readonly LegendMarkItem[];
 export type MarkKey=typeof DEFAULT_LEGEND_MARKS[number]['key'];
-/** Someone from outside, as every sheet and the saved page mark them; no department changes this one. */
-export const EXTERNAL_MARK:LegendItem=Object.freeze({kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4});
 /** Immutable defaults for the shared legend mark registry (one source for marks and legends). */
 export const LEGEND_MARK_DEFAULTS:readonly Readonly<LegendMarkItem>[]=Object.freeze(DEFAULT_LEGEND_MARKS.map(m=>Object.freeze({...m})));
 const DEFAULT_MARK_BY_KEY=new Map<string,Readonly<LegendMarkItem>>(LEGEND_MARK_DEFAULTS.map(m=>[m.key,m]));

@@ -8,6 +8,7 @@ import {bidi,type Child,keepSections,el,icon,button,iconButton,withIcon,note,una
 import {ApiError,onSessionReset,ownChange,readOutcome,outcomeData,sessionChanged} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
+import {replacementWords} from './replacement_words.js';
 import {candidateList} from './planner_week.js';
 import {addDays} from './planner_logic.js';
 import {skeleton,working} from './loading.js';
@@ -161,9 +162,19 @@ const awayOn=(s:Row)=>new Map([...((s.absence_reports||[]) as Row[]).map(r=>[Str
 /** G-02: who reported they can't make this session (staff "Can't make it", BE absence_reports), in words. */
 const reportedOn=(s:Row,name:(id:string)=>string,changed:Set<unknown>)=>((s.absence_reports||[]) as Row[]).filter(r=>!changed.has(String(r.assignment_id))).map(r=>
   `${name(String(r.person_id))} reported absent · ${r.status==='approved'?'needs cover':'waiting for approval'}`);
-/** SX-18: the reason an away person is replaced for, from what was recorded (never asked again). */
-const recordedReason=(label:string):AbsenceCategory=>REASONS.find(c=>c===label.trim().toLowerCase())??(/sick/i.test(label)?'sick':/leave|annual/i.test(label)?'leave':'other');
+/** A withheld category must never turn a recorded absence into a handover. */
+export function replacementSummary(c:Pick<PublishedChange,'absence_reason'|'records_absence'>,lang?:string){
+  const words=replacementWords(lang);
+  if(c.records_absence===false)return words.no;
+  const category=REASONS.find(r=>r===c.absence_reason?.toLowerCase());
+  const reason=category?words.categories[category].toLowerCase():c.absence_reason;
+  return reason?words.yes+' · '+reason:c.records_absence?words.yes:'';
+}
 /** A change's absence reason as the server disclosed it to this reader, " · sick", or nothing (no dangling "·"). */
+const replacementNote=(c:Pick<PublishedChange,'absence_reason'|'records_absence'>)=>{
+  const text=replacementSummary(c);
+  return text?el('span',{class:'muted'},' · ',bidi(text)):'';
+};
 const absentWhy=(c:{absence_reason?:string})=>{const why=absenceWords(c.absence_reason);return why&&!/^absent$/i.test(why)?` · ${why.toLowerCase()}`:'';};
 /** The new person's role, " · Trainee", when it is not ordinary staff: the server decided it, so it is read before sending. */
 export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'|'overtime_left'>&{supervisor_open?:boolean}|undefined,name:(id:string)=>string)=>
@@ -385,7 +396,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
         withIcon(button('Add a person',()=>pick(),'secondary small'),'plus'),el('span',{class:'grow'}),button('Close the session…',()=>cancel(),'ghost danger small')])));
   }
   const wasNow=(c:PublishedChange)=>{const old=personOf(s,c.assignment_id);
-    return c.kind==='replace'&&old&&c.person_id?el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},hooks.name(old),absentWhy(c)?el('span',{class:'muted'},absentWhy(c)):'')),
+    return c.kind==='replace'&&old&&c.person_id?el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},bidi(hooks.name(old)),replacementNote(c))),
       el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},hooks.name(c.person_id)))):'';};
 
   /** Replace (with `leaving`) or Add a person: the reason, then who can take the place, from the draft's own list.
@@ -395,19 +406,29 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const old=leaving?hooks.name(leaving.person_id):'';
     setHead(leaving?`Replace ${old}`:absent?`Replace ${hooks.name(absent.person_id)}`:fill?'Fill the open place':'Add a person',stepSub,back);
     const recorded=leaving?awayOn(s).get(String(leaving.person_id)):undefined;
-    let reason:AbsenceCategory=recorded!==undefined?recordedReason(recorded):REASONS[0];
-    const seg=segmented('Reason',REASONS.map(r=>[r,absenceCategoryWord(r)]),reason,r=>{reason=r as AbsenceCategory;},{labelledBy:'pc-why'});
+    const words=replacementWords(),ask=!!leaving&&recorded===undefined;
+    type Choice=AbsenceCategory|'none';
+    let choice:Choice|null=null,redraw:(()=>void)|undefined;
+    const blocked=()=>ask&&choice===null?words.choose:'';
+    const options:[Choice,string][]=REASONS.map(r=>[r,words.categories[r]]);
+    options.push(['none',words.none]);
+    const question=ask?el('div',{class:'field'},el('span',{class:'field-label',id:'pc-why'},words.choose),
+      segmented<Choice>(words.choose,options,null,v=>{choice=v;redraw?.();},{labelledBy:'pc-why'})):null;
     const search=panelSearch('Find a person','Person or code',undefined,'wk-search');
     const list=el('div',{class:'wk-cands'},working('Checking who can take this place…'));
     // An absence already recorded (approved leave or Can't make it) is not asked again: its reason is said.
-    show(el('div',{class:'pc-step'},leaving?recorded!==undefined?el('p',{class:'muted'},`Away · ${recorded||reason}`):el('div',{class:'field'},el('span',{class:'field-label',id:'pc-why'},'Reason'),seg):'',search,list));
-    search.focus({preventScroll:true});
+    show(el('div',{class:'pc-step'},recorded!==undefined?el('p',{class:'muted'},words.away+' · ',bidi(recorded||words.reported)):question,search,list));
+    (question?.querySelector('button')||search).focus({preventScroll:true});
     const read=()=>{const base=set();step(pub,hooks,()=>replaceOptions(pub,s,leaving,base)).then(({result,set:ready})=>{keep(pub,ready);if(!list.isConnected)return;
       // A published change never breaks a rule on purpose (maintenance has no override): a blocked person is not offered.
-      candidateList({result,list,search,code:id=>hooks.name(id),replace:!!leaving,breakable:()=>false,supervisorPick:chooseSupervisor,
-        assign:c=>void review({kind:leaving?'replace':'add',shift_id:s.id,...(leaving?{assignment_id:leaving.id,absence_reason:reason,handover:handoverCommand(c)}:{}),person_id:c.person_id,
+      redraw=candidateList({result,list,search,code:id=>hooks.name(id),replace:!!leaving,assignBlockedBy:blocked,breakable:()=>false,supervisorPick:chooseSupervisor,
+        assign:c=>{
+          if(blocked())return;
+          void review({kind:leaving?'replace':'add',shift_id:s.id,person_id:c.person_id,
+          ...(leaving?{assignment_id:leaving.id,handover:handoverCommand(c)}:{}),
+          ...(choice&&choice!=='none'?{absence_reason:choice}:{}),
           supervisor_person_id:(c.supervision as StaffingSupervisionPlan|null|undefined)?.proposal?.supervisor_person_id??null,
-          reason:leaving?`${c.display_name} replaces ${old}`:absent?`${c.display_name} covers ${hooks.name(absent.person_id)}`:`${c.display_name} added`} as ChangeCommand,c,leaving,absent)});
+          reason:leaving?`${c.display_name} replaces ${old}`:absent?`${c.display_name} covers ${hooks.name(absent.person_id)}`:`${c.display_name} added`} as ChangeCommand,c,leaving,absent);}});
     }).catch(e=>{list.replaceChildren(note((e as Error).message,'error',e),...(movedOn(e)?news(base):[]),
       button('Try again',()=>{list.replaceChildren(working('Checking who can take this place…'));read();},'secondary small'));});};
     read();
@@ -455,7 +476,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const approval=approvalChoice(route,urgency,u=>{urgency=u;paint();});
     const told=el('p',{class:'pc-told muted'},toldWords([c.person_id,leaving?.person_id,cmd.supervisor_person_id,cmd.handover?.team_lead_person_id,...(cmd.handover?.supervisors||[]).flatMap(t=>[t.trainee_person_id,t.supervisor_person_id])],id=>id===c.person_id?joining:hooks.name(id)));
     const discard=button('Discard',async()=>{if(reply){const id=reply.change.id;after(await step(pub,hooks,()=>undoChange(pub,id,set())));}session();},'ghost small');
-    show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
+    show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?bidi(old):gone?`${gone} · absent`:'Open place',leaving?replacementNote({records_absence:!!cmd.absence_reason,absence_reason:cmd.absence_reason}):'')),
       el('p',{},el('span',{class:'change-label'},'Now'),el('span',{},el('strong',{},joining),el('span',{class:'muted'},roleWords(reply?.change,hooks.name)))),...handoverWords(cmd.handover,hooks.name,ledBy(s,leaving?.id)).map(t=>el('p',{},el('span',{class:'change-label'}),el('span',{},t)))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
     paint();readReach();
     const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){base=set();try{reply=await step(pub,hooks,()=>makeChange(pub,cmd,base));made();after(reply);readReach();}catch(e){if(!offline(e)){if(alive(body))refused(e);else reportError(e);return;}}}paint();};
@@ -556,7 +577,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
 /** maintenance `change_diff`: each changed session before and after (null: added or removed), and the week to open. */
 export type ChangeDiff={base_publication_id?:string|null;first_changed_date?:string|null;review_week_start?:string|null;
   /** `changes`: the change(s) behind the session (ME-26), with the coordinator's reason (Sick, Leave…). */
-  sessions?:{before?:Row|null;after?:Row|null;changes?:{kind:string;absence_reason?:string;session_changed?:boolean}[];
+  sessions?:{before?:Row|null;after?:Row|null;changes?:Pick<PublishedChange,'kind'|'absence_reason'|'records_absence'|'session_changed'>[];
     /** Of an archived rota that is changed before it comes back: people have worked this day already. */worked?:boolean}[]};
 /** ME-26: the sessions an amendment changes, ringed on its grid: whoever joins them, or the open place they leave. */
 export function markDiff(root:HTMLElement,diff:ChangeDiff|null|undefined){
@@ -575,7 +596,8 @@ export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;na
   const LIMIT=20;
   // SX-17: counted as changes, as Home counts them (one session may carry an absence and its cover).
   const n=rows.reduce((k,r)=>k+Math.max(1,(r.changes||[]).length),0);
-  return el('section',{class:'span-2 pc-diff','aria-label':'What changes'},el('div',{class:'decide-head'},el('h3',{},'What changes'),badge(n===rows.length?plural(n,'change'):`${plural(n,'change')} · ${plural(rows.length,'session')}`,'neutral')),
+  const title=replacementWords().changes;
+  return el('section',{class:'span-2 pc-diff','aria-label':title},el('div',{class:'decide-head'},el('h3',{},title),badge(n===rows.length?plural(n,'change'):`${plural(n,'change')} · ${plural(rows.length,'session')}`,'neutral')),
     allRows(rows.map(({before,after,changes,worked})=>()=>{const s=(after||before)!;
       const was=people(before),now=people(after),gone=was.filter(x=>!now.includes(x)),came=now.filter(x=>!was.includes(x));
       // Who leads, when that changed: the approver decides it too.
@@ -587,7 +609,7 @@ export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;na
           ?[bidi(h.name(id)),': supervised by ',bidi(h.name(now)),...(had.get(id)?[', was ',bidi(h.name(had.get(id)!))]:[])]:[bidi(h.name(id)),': no named supervisor, was ',bidi(h.name(had.get(id)!))]):[];
       const what:Child[]=!before?['Added session']:!after||after.cancelled||after.closed&&!before.closed?['Closes the session']:gone.length||came.length?[...names(gone,'Open place'),' → ',...names(came,'open place')]:[links.length?'Supervision changed':leads.length?'Team lead changed':'Changed'];
       // Why, as the coordinator gave it (Sick, Leave…), beside who left, as the change list says it.
-      const why=[...new Set((changes||[]).map(c=>absenceWords(c.absence_reason)).filter(Boolean))].join(', ').toLowerCase();
+      const why=[...new Set((changes||[]).map(c=>c.kind==='replace'?replacementSummary(c):absenceWords(c.absence_reason).toLowerCase()).filter(Boolean))].join(', ');
       return el('li',{},needText([...what,why?el('span',{class:'muted'},` · ${why}`):'',leads.length?el('span',{class:'muted'},...leads):'',...links.map(words=>el('span',{class:'muted'},' · ',...words)),...(worked?[' ',badge('Already worked','warn')]:[])],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`),(changes||[]).some(c=>c.session_changed)?changedSince():'');}),LIMIT,'home-needs-list pc-changes'));
 }
 /** On a change that went on after another one of this rota was published: for its planner before sending, for the approver
@@ -698,7 +720,7 @@ export function openChanges(pub:string,hooks:PublishedHooks){
         const fix=s&&(onlySupervisor(c)||(!must.length&&supervisionOpenOn(c)))?button('Choose supervisor',()=>hooks.open(s),'secondary small')
           :(must.length||openPts.length)&&s&&(c.kind==='absence'||c.kind==='move')?button('Find someone',()=>{fillFirst=String(s.id);hooks.open(s);},'secondary small'):'';
         return el('li',{},el('span',{class:'role-chip duty-slate home-kind'},el('span',{class:'chip-text'},KIND[c.kind]||c.kind)),
-          needText(what.shown,where),closes?badge('Nobody left','warn'):'',c.session_changed?changedSince():'',state,fix,
+          needText(c.kind==='replace'?[...what.shown,replacementNote(c)]:what.shown,where),closes?badge('Nobody left','warn'):'',c.session_changed?changedSince():'',state,fix,
           c.status==='draft'?iconButton(`Undo this change: ${what.said}`,'undo',async()=>{after(await step(pub,hooks,()=>undoChange(pub,c.id,set())));draw();},{class:'bare',once:true}):el('span',{class:'pc-undo-gap','aria-hidden':'true'}));};
       const blocked=fixes.length?(places?'Fill the open place to send':fixes.every(onlySupervisor)?'Choose a supervisor to send':`Fix ${plural(fixes.length,'change')} with a must fix to send`):errors?`Fix ${plural(errors,'must-fix finding')} to send`:'';
       const why=el('span',{class:'muted',id:'pc-list-why'},!navigator.onLine?'Offline. Send when the connection is back.':blocked||(listOpenPoints.length?'Approver confirms each open point':''));

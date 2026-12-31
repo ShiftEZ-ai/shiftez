@@ -15,6 +15,14 @@ def test_the_send_button_is_named_after_its_step(client_modules):
         ['Send for urgent approval', 'Send for approval', 'Send 3 changes for approval']
 
 
+def test_replacement_summary_distinguishes_hidden_reasons_from_handovers(client_modules):
+    assert run(client_modules, """[{}, {records_absence:false}, {records_absence:true},
+        {records_absence:true, absence_reason:'leave'}].map(c=>m.replacementSummary(c,'en'))""") == [
+        '', 'No new absence will be recorded', 'Absence will be recorded', 'Absence will be recorded · leave']
+    assert run(client_modules, "m.replacementSummary({records_absence:true, absence_reason:'leave'},'ar-SA')") == (
+        'سيُسجّل الغياب · إجازة')
+
+
 def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_modules):
     assert run(client_modules, "['trainee','supervisor','staff',null].map(role=>m.roleWords({role},id=>id)).concat(m.roleWords(undefined,id=>id))") == \
         [' · Trainee', ' · Supervisor', '', '', '']
@@ -311,6 +319,8 @@ for(const [count,must,stops] of [[0,[],false],[1,[problem],true],[undefined,[pro
   root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Change Staff A on this session').click();await settle();
   document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent==='Replace…').click();
   await until(()=>root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C'));
+  assert.equal(root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C').disabled,true);
+  root.querySelectorAll('button').find(b=>b.getAttribute('role')==='radio'&&b.textContent==='Not absent').click();
   root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C').click();await until(()=>sends(root));
   assert.match(root.textContent,/Rest is too short/);
   assert.equal(sends(root).disabled,stops,`the dialog with ${count}`);

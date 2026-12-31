@@ -646,3 +646,40 @@ def test_a_long_list_reads_no_more_of_its_history(rota, monkeypatch, before):
     new, published = versions(lambda: step(h, draft, 'publish')['publication_id'])
     assert (first, withdrawn, again, approved, published) == (0, 2, 4, 6, 7)
     assert schedule(h, new) == KEPT
+
+
+@pytest.mark.parametrize('uncovered', [True, False])
+@pytest.mark.parametrize('kind', ['replace', 'sick'])
+def test_only_the_kept_replacement_can_record_and_notify_an_absence(rota, kind, uncovered):
+    from .test_older_problems_stop import switch_older_problems
+
+    h, pub = rota
+    switch_older_problems(h, False, absence_can_publish_uncovered=uncovered)
+    undo(h, pub, change(h, pub, 'sick' if kind == 'replace' else 'replace'))
+    change(h, pub, kind)
+    records = kind == 'sick'
+    expected = {'kind': 'replace', 'records_absence': records, **KINDS[kind]}
+    draft = pending(h, pub)
+    assert draft['absence_can_publish_uncovered'] is uncovered
+    [kept] = [row for row in draft['changes'] if row['status'] == 'draft']
+    assert kept['records_absence'] is records
+    assert kept.get('absence_reason') == KINDS[kind].get('absence_reason')
+    assert 'reason' not in kept
+    candidate = send(h, pub)
+    [session] = h.get('approver', '/api/workspaces/' + candidate['id'])['change_diff']['sessions']
+    assert session['changes'] == [expected]
+    review = next(row for row in h.get('approver', '/api/home')['attention'] if row['key'] == 'reviews')
+    assert review['amendment'] == {'changes': 1, 'reasons': ['sick'] if records else []}
+    assert told(h) == (set(), set())
+    step(h, candidate, 'approve', 'approver')
+    assert told(h) == (set(), {('absence_approved', 'P0')} if records else set())
+    new = step(h, candidate, 'publish')['publication_id']
+    assert schedule(h, new) == [('P2',), *PUBLISHED[1:]]
+    who = h.seed['people'][0]
+    with transaction(h.app.state.engine) as db:
+        stored = db.execute(select(m.Availability.person_id, m.Availability.private_reason).where(
+            m.Availability.kind == 'actual_absence')).all()
+        assert stored == ([(who, 'sick')] if records else [])
+        notices = db.scalars(select(m.Outbox).where(m.Outbox.kind.in_(['absence_approved', 'availability'])))
+        assert sorted((o.kind, o.payload['person_id'], len(o.payload['spans'])) for o in notices) == (
+            [('absence_approved', who, 1), ('availability', who, 1)] if records else [])

@@ -23,7 +23,7 @@ def sent(h):
 def test_each_changed_session_names_its_change_and_reason_for_the_approver(h):
     result = sent(h)
     review = h.get('approver', '/api/workspaces/' + result['workspace']['id'])['change_diff']
-    assert [row['changes'] for row in review['sessions']] == [[{'kind': 'replace', 'absence_reason': 'sick'}]]
+    assert [row['changes'] for row in review['sessions']] == [[{'kind': 'replace', 'records_absence': True, 'absence_reason': 'sick'}]]
     # The coordinator's hidden list (not yet sent) names its own unsent change the same way.
     assert all('changes' in row for row in result['change_diff']['sessions'])
 

@@ -7602,10 +7602,10 @@ p.score-line .muted{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* B7 signin: the way to the usual address fills the card. */
 .login-go{width:100%;justify-content:center}
 /* FE-B H end */
-/* FE-B P begin: changes to a published rota (B1 Replace on a published session, B2 the change list) */
+/* FE-B P begin: published rota changes */
 .pc-step{display:flex;flex-direction:column;gap:var(--space-3-5);min-width:0}
 .pc-step>.wk-search{flex:none;width:100%}
-.pc-step .segmented{width:100%}
+.pc-step .segmented{width:100%;flex-wrap:wrap}
 .pc-step>.field{display:flex;flex-direction:column;gap:var(--space-1-5)}
 .pc-step .wk-flash .icon-button{margin-left:auto;color:inherit}
 .pc-route{border:0;margin:0;padding:0;min-width:0}

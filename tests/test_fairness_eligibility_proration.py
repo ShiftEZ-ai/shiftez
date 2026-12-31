@@ -625,3 +625,49 @@ def test_person_dates_cache_isolates_narrowed_focus_views():
         (date(2026, 10, 1), date(2026, 10, 29))]
     assert f.eligibility_intervals(skill_view, pol, B, date(2026, 10, 1), date(2026, 10, 29)) == [
         (date(2026, 10, 15), date(2026, 10, 29))]
+
+
+def test_weekday_and_leave_buffer_restrictions_do_not_collapse_standing_eligibility():
+    """Single-weekday and leave-buffer restrictions preserve eligibility when other duty profiles remain open."""
+    # Days: Oct 5 (Mon=0), Oct 7 (Wed=2), Oct 8 (Thu=3).
+    data = _world(mode='clinic', b_start='2020-01-01', days=(5, 7, 8))
+    data['policies'].extend([
+        {
+            'id': _uid(71), 'name': 'No Thursdays for B', 'department_id': DEPT, 'status': 'active',
+            'revision': 1, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': PolicyDefinition.model_validate({
+                'severity': 'mandatory',
+                'scope': {'person_id': B},
+                'rule': {'kind': 'restriction', 'weekdays': [3], 'start_time': '00:00', 'end_time': '24:00'},
+            }, context={'historical': True}).model_dump(mode='json'),
+        },
+        {
+            'id': _uid(72), 'name': 'Leave buffer', 'department_id': DEPT, 'status': 'active',
+            'revision': 1, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': PolicyDefinition.model_validate({
+                'severity': 'mandatory',
+                'scope': {},
+                'rule': {'kind': 'restriction', 'weekdays': list(range(7)),
+                         'start_time': '00:00', 'end_time': '24:00', 'leave_buffer_days': 1},
+            }, context={'historical': True}).model_dump(mode='json'),
+        },
+    ])
+    pol = data['policies'][0]
+    assert f.eligibility_intervals(data, pol, A, date(2026, 10, 1), date(2026, 10, 29)) == [
+        (date(2026, 10, 1), date(2026, 10, 29))]
+    assert f.eligibility_intervals(data, pol, B, date(2026, 10, 1), date(2026, 10, 29)) == [
+        (date(2026, 10, 1), date(2026, 10, 29))]
+
+
+def test_lead_turns_eligibility_evaluates_intervals_outside_shift_timestamps():
+    """Lead-turn eligibility spans evaluate cleanly before or after representative shift dates."""
+    data = _world(mode='lead', b_start='2026-10-15', days=(2, 5, 9),
+                  rule_overrides={'metric': 'lead_turns', 'period': 'rolling', 'period_days': 60})
+    pol = data['policies'][0]
+    # Prior gap before all shifts: A is eligible all September; B is not yet Senior.
+    assert f.eligibility_intervals(data, pol, A, date(2026, 9, 1), date(2026, 10, 1)) == [
+        (date(2026, 9, 1), date(2026, 10, 1))]
+    assert f.eligibility_intervals(data, pol, B, date(2026, 9, 1), date(2026, 10, 1)) == []
+    # Mid-period promotion after all shifts (shifts only on Oct 2, 5, 9): B is still eligible Oct 15..29.
+    assert f.eligibility_intervals(data, pol, B, date(2026, 10, 1), date(2026, 10, 29)) == [
+        (date(2026, 10, 15), date(2026, 10, 29))]

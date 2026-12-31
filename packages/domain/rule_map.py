@@ -25,7 +25,8 @@ NUMBERS = {'handover_overlap': ('minutes', 'minutes', None), 'min_rest': ('hours
            'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
            'maximum_participants': ('maximum', 'people', None), 'travel_buffer': ('minutes', 'minutes', 'higher'),
            'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower'),
-           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher')}
+           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher'),
+           'day_pairing_limit': ('maximum', 'days', 'lower')}
 NUMBERS = {kind: (field, unit, {'min': 'lower', 'max': 'higher'}.get(safety_direction(kind, field), direction))
            for kind, (field, unit, direction) in NUMBERS.items()}
 NUMERIC_LIMITS = {'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
@@ -813,8 +814,17 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 # Clinic-dependent absence cannot be inferred from the union of a person's grants.
                 projected_views[key] = {**view, '_project_clinic_skills': project, '_line_index_cache': {}}
             view = projected_views[key]
+        fixed_people = None
+        rule = copy.get('definition', {}).get('rule') or {}
+        if (copy.get('exclude_fixed_schedule') or
+                (rule.get('kind') == 'block_quota' and
+                 rule.get('exclude_fixed_schedule'))):
+            from .recurrence import fixed_schedule_people
+            fixed_people = fixed_schedule_people(data)
         out = {}
         for pid in (people if listed is None else [p for p in people if p in listed]):
+            if fixed_people is not None and pid in fixed_people:
+                continue
             if (skey, pid) not in person_cache:
                 person_cache[(skey, pid)] = sum(span(lo, hi) for lo, hi, matched in
                     scope_segments(view, who, pid, None, A, min(B, active_ends[pid]), extra_points=cuts) if matched)
@@ -1076,7 +1086,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for p, own in zip(policies, own_rows, strict=True):
         entry, definition = entries[p['id']], p['definition']
         if definition['rule']['kind'] == 'catalogue':
-            _narrower_markers(own, entry, copies, person_masks, dated, marker)
+            _narrower_markers(data, own, entry, copies, person_masks, dated, marker)
             continue
         number = entry['number']
         for r in entry['lines']:
@@ -1170,7 +1180,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
                                   if n in display_index or n in shown] for pid, spans in line_people.get(p['id'], {}).items()}}
 
 
-def _narrower_markers(p, entry, copies, person_masks, dated, marker):
+def _narrower_markers(data, p, entry, copies, person_masks, dated, marker):
     """Where a catalogue line a more specific line outranks no longer applies: a marker per winning line, for its people."""
     from .rule_lines import outranking, source_key, source_lines
     lines = p['definition']['rule'].get('lines') or []
@@ -1181,6 +1191,10 @@ def _narrower_markers(p, entry, copies, person_masks, dated, marker):
         if copy is None or not dated(lines[w]):
             continue
         held, _ = person_masks(copy, copies)
+        if copy.get('exclude_fixed_schedule'):
+            from .recurrence import fixed_schedule_people
+            fixed_people = fixed_schedule_people(data)
+            held = {pid: mask for pid, mask in held.items() if pid not in fixed_people}
         people = [pid for pid, m in held.items() if m & dated(lines[w])]
         if people:
             marker('narrower_line', p['id'], f"A narrower line of “{p['name']}” replaces its broader line here", p.get('approved_by'),
@@ -1452,12 +1466,28 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             from .rule_lines import tier
             row['specificity'] = tier(source)
         unobserved = _reach_unobserved(rule, a, b) if not loaded and not copy.get('_unlimited') else []
+        count_sig = None
+        if loaded and not copy.get('_unlimited') and rule['kind'] in {
+                'max_duties', 'max_hours', 'max_consecutive_days', 'max_consecutive_weekends',
+                'run_length', 'days_off_run', 'min_rest', 'travel_buffer'}:
+            count_sig = json.dumps([
+                rule,
+                copy['definition'].get('severity'),
+                copy.get('_counted_scope'),
+                copy.get('_own_scope'),
+                copy.get('_lines_together'),
+                copy.get('_current_safety_scope'),
+                copy.get('_outrank_whole_window'),
+                [(other['id'], other.get('starts_on'), other.get('ends_on'),
+                  other.get('template_line'), other['definition'])
+                 for other in copy.get('_others') or ()],
+            ], sort_keys=True, default=str)
         for pid, paths in sorted(scope_people[key].items()):
             counts = []
             if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]
             elif rule['kind'] in {'max_duties', 'max_hours'}:
-                metric_key = (key, pid, copy['department_id'], json.dumps([rule, copy.get('_counted_scope')], sort_keys=True))
+                metric_key = (key, pid, copy['department_id'], copy['id'], count_sig)
                 if metric_key not in count_cache:
                     selected, unknown = workload_selected(view, copy, pid, duties.get(pid, ()))
                     decide = deciding(view, copy, pid, duties.get(pid, ()))
@@ -1496,7 +1526,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     if count['status'] == 'unresolved':
                         count['actual'] = None
             elif rule['kind'] in {'max_consecutive_days', 'max_consecutive_weekends', 'run_length', 'days_off_run', 'min_rest', 'travel_buffer'}:
-                metric_key = (key, pid, json.dumps([rule, copy.get('_counted_scope')], sort_keys=True))
+                metric_key = (key, pid, copy['id'], count_sig)
                 if metric_key not in count_cache:
                     count_cache[metric_key] = _reach_workload_observations(view, copy, pid, duties.get(pid, ()), a, b)
                 counts = count_cache[metric_key]
@@ -1635,7 +1665,8 @@ def _reach_unobserved(rule, a, b, *, status=None):
     """The configured bounds without inventing a count when there is no loaded/observed comparison."""
     kind = rule['kind']
     bounds = []
-    if kind in {'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'maximum_participants', 'supervision_limit'}:
+    if kind in {'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'maximum_participants', 'supervision_limit',
+                'day_pairing_limit'}:
         if rule.get('maximum') is not None:
             bounds.append(('maximum', rule['maximum']))
     elif kind == 'max_hours':
@@ -1677,7 +1708,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
         names = pair_scope(data, policy, pid)
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
-        for observation in workload_gaps(data, rule, selected, focus, names):
+        for observation in workload_gaps(data, rule, selected, focus, names, policy=policy, pid=pid):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
                          'actual': None if observation['unknown_location'] else round(observation['actual_hours'] * factor, 4),
                          'limit': observation['required_hours'] * factor, 'comparison': 'minimum',

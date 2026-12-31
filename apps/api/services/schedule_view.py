@@ -21,6 +21,7 @@ from apps.api.services.date_sets import data as date_set_data
 from apps.api.services.leave_disclosure import leave_setting
 from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
+from packages.domain.capacity_absence import projection_for_shift
 from packages.domain import conditions
 from packages.domain.assignment_override import REASON_ALLOWED_AVAILABILITY, has_override_reason
 from packages.domain.date_sets import resolve_date_sets
@@ -964,9 +965,30 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
     by_workspace = {}
     for r in rows:
         by_workspace.setdefault(r['workspace_id'], []).append(r)
-    frozen = {r['id']: r for p in pubs for r in frozen_series_states(by_workspace.get(p.workspace_id, []), p)}
+    frozen = {r['id']: with_closure_state(r) for p in pubs
+              for r in frozen_series_states(by_workspace.get(p.workspace_id, []), p)}
     return [{**schedule.still_running(owner[r["workspace_id"]], frozen[r['id']]), "publication_id": owner[r["workspace_id"]].id} for r in rows
             if person_id is None or not inactive(frozen[r['id']])]
+
+
+def with_closure_state(shift):
+    """A published session with what its closures mean, without the records, which are the planners' own."""
+    if 'capacity_slot_closures' not in shift:
+        return shift
+    # A closure recorded after publication counts too, so the issued projection is not reused.
+    row = {key: value for key, value in shift.items() if key not in ('capacity_absence', 'capacity_slot_closures')}
+    state = projection_for_shift({**row, 'capacity_slot_closures': shift['capacity_slot_closures']})
+    if state is None:  # closures of only part of the session close nothing
+        return row
+    return {**row, 'capacity_absence': state, 'closed': bool(shift.get('closed') or state['closed_session'])}
+
+
+def staff_capacity(state, person_ids):
+    """Whether the session runs, and the places of the people shown. That another place is closed is not theirs to see."""
+    slots = [row for row in state['slots'] if row['person_id'] in person_ids]
+    if not state['closed_session'] and not any(row['closed'] for row in slots):
+        return None
+    return {**{key: state[key] for key in ('state', 'session_state', 'closed_session')}, 'slots': slots}
 
 
 def staff_shift(shift, person_id):
@@ -981,6 +1003,10 @@ def staff_shift(shift, person_id):
     # Template provenance includes planner-only attributes and other usual people's identities.
     result.pop('series_snapshot', None)
     result.pop('template_skipped', None)
+    result.pop('capacity_slot_closures', None)
+    if (state := result.pop('capacity_absence', None)) is not None:
+        if (shown := staff_capacity(state, {participant['person_id'] for participant in participants})) is not None:
+            result['capacity_absence'] = shown
     if 'usual_assignee_unavailability' in result:
         visible = {participant['person_id'] for participant in participants}
         result['usual_assignee_unavailability'] = [row for row in result['usual_assignee_unavailability']
@@ -1156,6 +1182,8 @@ _STAFF_SAFE_PERIOD_CODES = frozenset({
     'SHIFT_SUCCESSION',
     'SUPERVISION_CONTINUITY',
     'DUTY_TURNS',
+    'WEEKDAY_REPEATED',
+    'DAY_PAIRING_LIMIT',
 })
 # One staff kind stands for every finding about the order of turns: same words, the whole day, no session.
 STAFF_DUTY_TURNS = 'DUTY_TURNS'
@@ -1210,6 +1238,9 @@ _STAFF_WORDS = {
     'SHIFT_SUCCESSION': ('One of your duties follows another sooner than preferred', (), ''),
     'SUPERVISION_CONTINUITY': ('Your supervision in this rotation is less regular than the rule asks for',
                                ('minimum_pairings', 'period_days'), 'at least {} every {} days'),
+    'WEEKDAY_REPEATED': ('Your duty falls on the same weekday two weeks in a row', (), ''),
+    'DAY_PAIRING_LIMIT': ('You work both of two paired duties on more days than the rule allows',
+                          ('pairs', 'maximum', 'window_weeks'), '{} days, limit {} in {} weeks'),
     STAFF_DUTY_TURNS: ('Your duty on this day is outside its planned order of turns', (), ''),
 }
 

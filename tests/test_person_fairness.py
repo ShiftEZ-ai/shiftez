@@ -639,18 +639,20 @@ def test_history_batches_thousand_goals_and_preserves_scalar_weekend_pair_window
         # Independent ledger readers check scalar totals; empty attendance has no pair exposure.
         for policy in policies[:4]:
             rule = policy['definition']['rule']
-            values, pairs = {}, defaultdict(dict)
+            values, pairs, eligible_days = {}, defaultdict(dict), {}
             for pid, (start, end) in f.history_windows(data, policy).items():
                 keys = f.keys_for(rule)
                 if rule['metric'] == 'pair_exposure':
                     pairs[pid] = {}  # Preserve the eligible audience without inventing pair exposure.
+                    eligible_days[pid] = float((end - start).days)
                     continue
                 else:
                     amounts = (fairness.weekends(db, h.seed['department_id'], keys, start, end, [pid], rule)
                                if rule['metric'] == 'weekends' else fairness.sums(db, h.seed['department_id'], keys, start, end, [pid]))
                     available = fairness.sums(db, h.seed['department_id'], [f.AVAILABLE], start, end, [pid])
                     values[pid] = {'value': amounts.get(pid, 0.0), 'available': available.get(pid, 0.0)}
-            expected[rule['metric']] = {'people': values, 'pairs': dict(pairs)}
+            expected[rule['metric']] = {'people': values, 'pairs': dict(pairs),
+                                        **({'eligible_days': eligible_days} if eligible_days else {})}
         queries = []
 
         def count(_connection, _cursor, statement, _parameters, _context, _many):

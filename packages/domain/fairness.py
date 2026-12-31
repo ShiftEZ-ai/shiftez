@@ -24,6 +24,7 @@ from .time import (
     week_start_of, zone_info,
 )
 from .score_normalization import goal_cost, share_satisfaction
+from .session_units import participant_session_units
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
@@ -148,7 +149,7 @@ def measurement_context(data):
 def _contributions(shift, participant):
     hours = duration_hours(participant['start'], participant['end'])
     overtime = bool(participant.get('overtime'))
-    return {'duties': 1, 'hours': hours, 'session_units': shift['type_snapshot']['definition'].get('session_units', 1),
+    return {'duties': 1, 'hours': hours, 'session_units': participant_session_units(shift, participant),
             'overtime_duties': int(overtime), 'overtime_hours': hours if overtime else 0,
             'lead_turns': int(bool(participant.get('team_lead'))), 'days_worked': 1}
 
@@ -730,6 +731,20 @@ def _shifts_cache_identity(data, shifts):
     return token, (data_shifts, history_shifts)
 
 
+def _shift_type_definition(data, shift):
+    if 'definition' not in (shift.get('type_snapshot') or {}):
+        return {}
+    from .validation import _effective_type_definition_view
+    return _effective_type_definition_view(data, shift)
+
+
+def _rule_every_day_all_day(rule):
+    weekdays = rule.get('weekdays')
+    return ((weekdays is None or set(weekdays) == set(range(7)))
+            and rule.get('start_time', '00:00') == '00:00'
+            and rule.get('end_time', '24:00') == '24:00')
+
+
 def _active_mandatory_restrictions(data):
     department = data['workspace']['department_id']
     return tuple(
@@ -738,13 +753,52 @@ def _active_mandatory_restrictions(data):
         and policy['definition']['rule']['kind'] == 'restriction'
         and policy['definition'].get('severity') == 'mandatory'
         and policy.get('department_id') == department
+        and not policy['definition']['rule'].get('leave_buffer_days')
+        and not policy.get('_protected_interval')
     )
+
+
+def _lead_profile_key(lead_summary):
+    if not lead_summary:
+        return None
+    reqs = lead_summary.get('_requirements')
+    if not reqs:
+        return freeze_key(lead_summary)
+    return tuple(
+        ('legacy', freeze_key(r['legacy'])) if 'legacy' in r
+        else ('policy', r['policy']['id'], r['policy'].get('revision'),
+              r['policy'].get('starts_on'), r['policy'].get('ends_on'))
+        for r in reqs
+    )
+
+
+def _lead_qualified_on_interval(lead_data, pid, shift_rep, lead_summary, lo, hi, zone):
+    from .conditions import _CLOCK_KEYS, scope_matches_throughout
+    from .validation import lead_qualified, within_dates
+
+    reqs = lead_summary.get('_requirements')
+    if not reqs:
+        return lead_qualified(lead_data, pid, shift_rep, lead_summary, lo, hi)
+    for req in reqs:
+        if 'legacy' in req:
+            if not lead_qualified(lead_data, pid, shift_rep, req['legacy'], lo, hi):
+                return False
+        else:
+            pol = req['policy']
+            if not within_dates(pol, lo, hi, zone):
+                return False
+            scope = pol['definition']['scope']
+            if any(k in scope for k in _CLOCK_KEYS):
+                scope = {k: v for k, v in scope.items() if k not in _CLOCK_KEYS}
+            if not scope_matches_throughout(lead_data, scope, pid, shift_rep, lo, hi):
+                return False
+    return True
 
 
 def _matching_duty_profiles(data, policy, *, shifts=None):
     """Deduplicated duty qualification profiles for one source goal (cached per immutable read when opted in)."""
     from .conditions import is_universal_scope, resolved_rule_context
-    from .validation import _effective_type_definition_view, _programme_key, every_day_all_day, session_matches
+    from .validation import _programme_key, every_day_all_day, session_matches
 
     if shifts is not None and not isinstance(shifts, (list, tuple)):
         shifts = tuple(shifts)
@@ -776,7 +830,10 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
                or (counts(rule, s) and (univ or session_matches(measured_view, scope, s)))]
 
     restrictions = _active_mandatory_restrictions(ctx)
-    has_clock_restriction = any(not every_day_all_day(p['definition']['scope']) for p in restrictions)
+    has_clock_restriction = any(
+        not every_day_all_day(p['definition']['scope']) or not _rule_every_day_all_day(p['definition']['rule'])
+        for p in restrictions
+    )
     if not matched:
         static_services = tuple(rule.get('service_ids') or ())
         types_map = ctx.get('types') or {}
@@ -791,7 +848,7 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
         zone = zone_info(ctx['organisation']['timezone'])
         profiles = {}
         for shift in matched:
-            definition = _effective_type_definition_view(ctx, shift)
+            definition = _shift_type_definition(ctx, shift)
             req_caps, any_caps = _duty_required_capabilities(definition)
             lead_summary = leadership.summary(lead_data, shift) if metric == 'lead_turns' else None
             supervision = definition.get('supervision') if metric == 'supervision' else None
@@ -810,7 +867,7 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
                 _programme_key(definition, shift),
                 req_caps,
                 any_caps,
-                freeze_key(lead_summary) if lead_summary else None,
+                _lead_profile_key(lead_summary),
                 (supervision['capability_id'], tuple(sorted(supervision.get('trainee_category_ids') or ()))) if supervision else None,
                 clock_key,
             )
@@ -823,7 +880,7 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
     return result
 
 
-def _eligibility_change_points(data, pid, a, b, restrictions):
+def _eligibility_change_points(data, pid, a, b, restrictions, extra_policies=()):
     """Local midnights inside [a, b) where `pid`'s duty eligibility can change."""
     zone = data['organisation']['timezone']
     points = set(change_points(data, pid, a, b))
@@ -832,10 +889,10 @@ def _eligibility_change_points(data, pid, a, b, restrictions):
         cutoff = local_midnight(str(person['inactive_from'])[:10], zone)
         if a < cutoff < b:
             points.add(cutoff)
-    for restriction in restrictions:
+    for pol in (*restrictions, *extra_policies):
         for field in ('starts_on', 'ends_on'):
-            if restriction.get(field):
-                point = local_midnight(str(restriction[field]), zone)
+            if pol.get(field):
+                point = local_midnight(str(pol[field]), zone)
                 if a < point < b:
                     points.add(point)
     return sorted(points)
@@ -843,8 +900,10 @@ def _eligibility_change_points(data, pid, a, b, restrictions):
 
 def _blocked_by_restriction(data, restriction, pid, shift_rep, lo, hi, zone):
     from datetime import datetime
+    from .conditions import _CLOCK_KEYS
     from .time import UTC
-    from .validation import every_day_all_day, named_people, policy_applies, within_dates
+    from .validation import (every_day_all_day, named_people, policy_applies,
+                             restricted_intervals, scope_intervals, within_dates)
 
     scope = restriction['definition']['scope']
     named = named_people(scope)
@@ -852,7 +911,15 @@ def _blocked_by_restriction(data, restriction, pid, shift_rep, lo, hi, zone):
         return False
     if not within_dates(restriction, lo, hi, zone):
         return False
-    if every_day_all_day(scope) or not (shift_rep.get('start') and shift_rep.get('end')):
+    rule = restriction['definition']['rule']
+    has_times = bool(shift_rep.get('start') and shift_rep.get('end'))
+    if not _rule_every_day_all_day(rule):
+        if not has_times:
+            return False
+        unbounded = {**restriction, 'starts_on': None, 'ends_on': None}
+        if not restricted_intervals(data, unbounded, aware(shift_rep['start']), aware(shift_rep['end']), pid):
+            return False
+    if every_day_all_day(scope) or not has_times:
         return policy_applies(data, restriction, pid, shift_rep, lo, hi)
     tz = zone_info(zone)
     s_local = aware(shift_rep['start']).astimezone(tz)
@@ -860,18 +927,24 @@ def _blocked_by_restriction(data, restriction, pid, shift_rep, lo, hi, zone):
     first_day, last_day = local_day(lo, zone), local_day(hi, zone)
     span_days = (last_day - first_day).days
     offset = (s_local.weekday() - first_day.weekday()) % 7
-    sample_day = first_day + timedelta(days=offset) if offset < span_days else first_day
-    ta = max(lo, datetime.combine(sample_day, s_local.time(), tz).astimezone(UTC))
-    tb = min(hi, ta + dur)
-    if tb <= ta:
-        ta, tb = lo, min(hi, lo + timedelta(minutes=1))
-    return policy_applies(data, restriction, pid, shift_rep, ta, tb)
+    if offset < span_days:
+        sample_day = first_day + timedelta(days=offset)
+        ta = max(lo, datetime.combine(sample_day, s_local.time(), tz).astimezone(UTC))
+        tb = min(hi, ta + dur)
+        if tb > ta:
+            return policy_applies(data, restriction, pid, shift_rep, ta, tb)
+    clock_scope = {k: scope[k] for k in _CLOCK_KEYS if k in scope}
+    if not scope_intervals(data, clock_scope, pid, aware(shift_rep['start']), aware(shift_rep['end'])):
+        return False
+    any_time_scope = {k: v for k, v in scope.items() if k not in _CLOCK_KEYS}
+    unclocked = {**restriction, 'definition': {**restriction['definition'], 'scope': any_time_scope}}
+    return policy_applies(data, unclocked, pid, shift_rep, lo, hi)
 
 
 def _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
     """Whether `pid` is eligible for at least one matching duty profile throughout constant-fact [lo, hi)."""
     from .recurrence import series_placement_allowed
-    from .validation import (capabilities_for, is_trainee, lead_qualified, person_active_for_interval,
+    from .validation import (capabilities_for, is_trainee, person_active_for_interval,
                              person_rows, qualified, valid_dates)
 
     if not person_active_for_interval(data, pid, lo, hi):
@@ -924,7 +997,7 @@ def _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
             if not (req_caps <= caps and all(group & caps for group in any_caps)):
                 continue
         if metric == 'lead_turns':
-            if not lead_summary or not lead_qualified(lead_data, pid, shift_rep, lead_summary, lo, hi):
+            if not lead_summary or not _lead_qualified_on_interval(lead_data, pid, shift_rep, lead_summary, lo, hi, zone):
                 continue
         if metric == 'supervision':
             if not supervision:
@@ -971,12 +1044,15 @@ def _eligibility_intervals(data, policy, pid, first, last, *, shifts=None):
         return intervals
     profile_spec = _matching_duty_profiles(data, policy, shifts=shifts)
     restrictions = profile_spec[3]
+    lead_policies = (tuple(req['policy'] for entry in profile_spec[1]
+                           for req in ((entry[4] or {}).get('_requirements') or ()) if 'policy' in req)
+                     if profile_spec[0] == 'profiles' else ())
     zone = data['organisation']['timezone']
     result = []
     for iv_lo, iv_hi in intervals:
         a, b = local_midnight(iv_lo, zone), local_midnight(iv_hi, zone)
-        points = _eligibility_change_points(data, pid, a, b, restrictions)
-        for lo, hi in zip(points, points[1:] + [b], strict=True):
+        points = _eligibility_change_points(data, pid, a, b, restrictions, lead_policies)
+        for lo, hi in zip(points, points[1:] + [b], strict=False):
             if lo >= hi:
                 continue
             if _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
@@ -1430,8 +1506,8 @@ def eligible_people(data, policy, people):
                 cache[key] = candidate_eligible(eligibility_contexts[context_key], pid, shift)
             if cache[key]:
                 if pid not in focused_participants.get(sid, ()):
-                    from .validation import _effective_type_definition_view, capabilities_for
-                    req_caps, any_caps = _duty_required_capabilities(_effective_type_definition_view(context, shift))
+                    from .validation import capabilities_for
+                    req_caps, any_caps = _duty_required_capabilities(_shift_type_definition(context, shift))
                     if req_caps or any_caps:
                         caps = capabilities_for(context, pid, shift, a, b)
                         if not (req_caps <= caps and all(group & caps for group in any_caps)):

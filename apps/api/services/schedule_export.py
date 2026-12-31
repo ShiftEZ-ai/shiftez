@@ -340,10 +340,20 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
 
     from .people import duty_ranks
     shifts = duty_ranks(db, actor.department_id, shifts, zone, roles=actor.permits(*s.PERMISSIONS['schedule.read_team']))
+    closure_snapshot = None
+    from packages.domain.recurrence import inactive
+    if any(inactive(shift) for shift in shifts):
+        from apps.api.snapshots import domain_snapshot, publication_closure_context
+        if draft:
+            closure_snapshot = domain_snapshot(db, workspace, own_shifts=shifts)
+        else:
+            closure_snapshot = publication_closure_context(
+                db, publication, {**schedule.in_force_snapshot(db, publication), "shifts": shifts, "timezone": zone},
+            )
     labels = _labels(db, actor, shifts, person_id)
     rows = list(islice(files.presence_rows(
         shifts, *labels, zone, person_id, validation=validation,
-        include_coverage=include_coverage), MAX_ROWS + 1))
+        include_coverage=include_coverage, snapshot=closure_snapshot), MAX_ROWS + 1))
     require(len(rows) <= MAX_ROWS, "EXPORT_LIMIT", TOO_LARGE)
     export_findings = None
     if value.include_findings:

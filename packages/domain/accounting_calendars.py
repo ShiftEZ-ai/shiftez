@@ -118,17 +118,22 @@ class AccountingCalendar:
 
     def window_for_day(self, on: date | str) -> AccountingWindow:
         day = _day(on)
-        if self.kind == "fixed_cycle":
-            offset = (day - self.anchor_on).days  # type: ignore[operator]
-            starts = self.anchor_on + timedelta(days=(offset // self.cycle_days) * self.cycle_days)  # type: ignore[operator]
-        elif self.kind == "calendar_month":
-            starts = day.replace(day=1)
-        else:
-            starts = day - timedelta(days=(day.weekday() - self.week_start) % 7)
-        if self.kind == "calendar_month":
-            ends = (starts.replace(day=28) + timedelta(days=4)).replace(day=1)
-        else:
-            ends = starts + timedelta(days=self.cycle_days if self.kind == "fixed_cycle" else 7)
+        try:
+            if self.kind == "fixed_cycle":
+                offset = (day - self.anchor_on).days  # type: ignore[operator]
+                starts = self.anchor_on + timedelta(days=(offset // self.cycle_days) * self.cycle_days)  # type: ignore[operator]
+            elif self.kind == "calendar_month":
+                starts = day.replace(day=1)
+            else:
+                starts = day - timedelta(days=(day.weekday() - self.week_start) % 7)
+            if self.kind == "calendar_month":
+                ends = (starts.replace(day=28) + timedelta(days=4)).replace(day=1)
+            else:
+                ends = starts + timedelta(days=self.cycle_days if self.kind == "fixed_cycle" else 7)
+        except OverflowError as error:
+            raise ValueError(
+                f"Accounting window for {day.isoformat()} exceeds the supported date range (years 1-9999)"
+            ) from error
         return AccountingWindow(starts, ends)
 
 
@@ -336,6 +341,7 @@ class CalendarFactResolver:
         if isinstance(facts, Sequence) and not isinstance(facts, (str, bytes)):
             return frozenset(row["set_id"] for row in facts if isinstance(row, Mapping)
                              and row.get("first_day") is not None and row.get("last_day") is not None
+                             and (not names or row.get("name") in names)
                              and _day(row["first_day"]) <= day <= _day(row["last_day"]))
         if isinstance(facts, Mapping) and facts and "date_sets" not in facts:
             memberships = set()

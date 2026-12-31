@@ -61,6 +61,18 @@ def test_accounting_windows_are_exact_half_open_windows(kind, week_start, on, ex
     assert actual == AccountingWindow(*(date.fromisoformat(item) for item in expected))
 
 
+@pytest.mark.parametrize(("kind", "week_start", "on", "match"), [
+    ("calendar_month", 0, "9999-12-31", "9999-12-31"),
+    ("fixed_cycle", 0, "9999-12-31", "9999-12-31"),
+    ("weekly", "sunday", "0001-01-01", "0001-01-01"),
+])
+def test_accounting_windows_fail_closed_at_date_boundaries(kind, week_start, on, match):
+    calendar = row("boundary", kind=kind, week_start=week_start,
+                   anchor_on="9999-12-31" if kind == "fixed_cycle" else None)
+    with pytest.raises(ValueError, match=match):
+        calendar.window_for_day(on)
+
+
 def test_range_decomposition_keeps_full_windows_and_transitions():
     resolver = CadenceResolver([row("a", end="2027-02-01"), row("b", start="2027-02-01", kind="calendar_month")])
     assert resolver.accounting_windows_in_range("org-1", None, "payroll", "2027-01-20", "2027-02-20") == (
@@ -85,6 +97,20 @@ def test_one_date_set_drives_opening_intersection_and_rule_predicates():
     assert resolver.rule_applies_on_day("2027-01-04", ["special_coverage_week_1"])
     assert not resolver.rule_applies_on_day("2027-01-04", exclude_date_set_ids=["special_coverage_week_1"])
     assert not resolver.rule_applies_on_day("2027-01-09", include_date_set_ids=["special_coverage_week_1"])
+
+
+def test_prepared_sequence_facts_honor_entry_name_filters():
+    prepared = [{"set_id": "special_coverage_week_1", "name": "Synthetic week",
+                 "first_day": "2027-01-04", "last_day": "2027-01-08"}]
+    resolver = CalendarFactResolver(prepared)
+    calendar = {"definition": {"date_set_rules": [{
+        "date_set_id": "special_coverage_week_1", "entry_names": ["Other entry"],
+        "windows": [{"start_time": "09:00", "end_time": "15:00"}],
+    }]}}
+    assert resolver.operating_windows_for_day("2027-01-04", calendar) == ()
+    calendar["definition"]["date_set_rules"][0]["entry_names"] = ["Synthetic week"]
+    assert resolver.operating_windows_for_day("2027-01-04", calendar) == (
+        {"start_time": "09:00", "end_time": "15:00"},)
 
 
 def test_unknown_date_set_references_fail_closed_and_adapters_do_not_mutate():

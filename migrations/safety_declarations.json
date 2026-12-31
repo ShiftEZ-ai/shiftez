@@ -882,9 +882,14 @@
     "sha256": "4f09cef711a69b57ebbbdca14ca4b51ad0d9d7d2ac4f4ac18c6e13916e61a460",
     "review": "Creates an empty tenant-bound rotation service grant table, adds lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation."
   },
-  "0194_request_leave_provenance": {
+  "0194_bulk_jobs": {
     "class": "destructive",
-    "sha256": "a387315d93f8fddb221a0d46fff3a634fc318b1e8a194f3067c27cb9b4a5b649",
+    "sha256": "eed8ed1ac925cfc3ee30b175fe5432277d2de369acd3f2648a28fe26600b0692",
+    "review": "Creates one empty organisation/department-owned durable bulk job table with a composite department FK, its indexes, insertion-order trigger and RLS policy. No existing table, column, row or retained evidence changes."
+  },
+  "0195_request_leave_provenance": {
+    "class": "destructive",
+    "sha256": "3a1a2b71274284a65c97bcd0d310f0f2b5beaf9c505763c565d4167a6897f82f",
     "review": "Adds nullable/defaulted provenance and lifecycle columns, status checks, lookup indexes, and a composite department/import-batch foreign key. Existing request and availability rows remain unchanged. SQLite batch recreation restores insertion-order triggers and PostgreSQL keeps tenant-scoped referential integrity."
   }
 }

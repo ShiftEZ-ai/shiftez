@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0194_request_leave_provenance"
-down_revision = "0193_rotation_service_grants"
+revision = "0195_request_leave_provenance"
+down_revision = "0194_bulk_jobs"
 branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"
 DESTRUCTIVE_REVIEWED = (

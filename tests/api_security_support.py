@@ -657,6 +657,15 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         },
     })["staged"]
     ids["staged_id"] = staged_row["id"]
+    with transaction(owner, write=True) as db:
+        bulk_job = m.BulkJob(
+            organisation_id=h.seed["organisation_id"], department_id=dept_id,
+            requested_by=h.seed["identities"]["coordinator"], idempotency_key="synthetic-security-bulk-job",
+            total_items=1, chunk_size=1, total_chunks=1, request_payload={"items": []},
+            expires_at=m.now() + timedelta(days=1), result_summary={"chunks": []})
+        db.add(bulk_job)
+        db.flush()
+        ids["bulk_job_id"] = bulk_job.id
     ids["organisation_id"] = h.seed["organisation_id"]
     ids["grant_id"], ids["decision"] = m.uid(), "approve"  # no support request exists: a known route, an unknown record
 

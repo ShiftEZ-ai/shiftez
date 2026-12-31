@@ -33,7 +33,7 @@ def test_primary_overlap_conflict_and_what_if_freedom():
     assert "demote_overlapping_primary" in caught.value.allowed_resolutions
     clone = plan_clone_period(b)
     assert clone.lane == "what_if"
-    validate_primary_non_overlap(clone.__class__("w", "org", "d1", clone.starts_on, clone.ends_on, "primary", "draft", 1, "w"), [])
+    validate_primary_non_overlap(clone, [a])
 
 
 def test_adjacent_half_open_periods_are_valid():
@@ -52,7 +52,8 @@ def test_published_overlap_is_immutable_and_promotion_demotes_only_drafts():
     tail = period("sandbox", "2026-01-01", "2026-02-01", lane="what_if", fp="same")
     plan = plan_promote_to_primary(tail, [published, draft])
     assert plan.promoted_period.starts_on == D(2026, 1, 15)
-    assert plan.demoted_periods == (draft,)
+    assert plan.demoted_periods[0].period_id == "draft"
+    assert plan.demoted_periods[0].lane == "what_if"
 
 
 def test_continuity_emits_missing_middle_gap_and_excludes_what_if():

@@ -146,6 +146,8 @@ def validate_primary_non_overlap(candidate: SchedulePeriodRef,
     Half-open adjacency is valid.  Published periods are immutable and are never offered
     as a demotion resolution.
     """
+    if candidate.lane == "what_if":
+        return
     if candidate.lane != "primary":
         raise ValueError("candidate must use the primary lane")
     conflicts = tuple(p for p in existing_periods
@@ -208,7 +210,9 @@ def plan_promote_to_primary(what_if_period: SchedulePeriodRef,
                                and p.period_id != candidate.period_id and p.starts_on >= promoted.ends_on
                                and p.status in {"draft", "published"}),
                               key=lambda p: (p.starts_on, p.period_id)))
-    return AtomicPromotionPlan(promoted, unpublished, downstream)
+    demoted = tuple(replace(p, lane="what_if", status="draft", revision=p.revision + 1)
+                    for p in unpublished)
+    return AtomicPromotionPlan(promoted, demoted, downstream)
 
 
 def _field(value: Any, key: str, default: Any = None) -> Any:

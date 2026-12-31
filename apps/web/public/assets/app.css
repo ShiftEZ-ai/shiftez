@@ -3133,9 +3133,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .note-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r);background:var(--duty-bg);color:var(--duty-ink)}
 .note-icon svg{width:16px;height:16px}
 .note-main{display:flex;flex-direction:column;gap:var(--space-0-5);min-width:0;border:0;background:transparent;padding:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
-.note-top{display:flex;align-items:baseline;gap:var(--space-2);flex-wrap:wrap}
-.note-top strong{font-size:calc((var(--text-sm) + var(--text-base)) / 2);min-width:0;overflow-wrap:anywhere}
-.note-top small{overflow-wrap:anywhere}
+.note-top{display:flex;align-items:baseline;gap:var(--space-2);flex-wrap:wrap;overflow-wrap:anywhere}
+.note-top strong{font-size:calc((var(--text-sm) + var(--text-base)) / 2);min-width:0}
 .note-item.read .note-top strong{font-weight:500;color:var(--ink-2)}
 .note-msg{font-size:var(--text-sm);color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .note-item:is(.owed,.open) .note-msg{display:block}
@@ -4924,7 +4923,6 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 .request-title small{font-size:var(--text-xs)}
 .request-when{white-space:nowrap}
 .requests .dt-table td[data-col=person]{white-space:normal}  /* a long name wraps rather than squeezing the status */
-.requests .dt-table td[data-col=status]>.badge{white-space:nowrap}  /* the status pill stays one line */
 .request-detail{display:block;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2)}
 .request-impact{display:inline-flex;align-items:center;gap:var(--space-1-5);color:var(--muted)}
 .request-impact svg{width:14px;height:14px;flex:none}
@@ -4969,10 +4967,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
   .dt-toolbar.has-wish-summary .dt-tool:not(.dt-saved){padding:0 var(--space-2)}
   .dt-toolbar>.request-wishes meter{width:96px}
 }
-/* On phones, Wish points and Wish calendar stay in their actions slot after View settings (matching DOM/Tab order, no CSS
-   `order:` overrides). When summary points are shown, the group takes a full row below the tools with flex-wrap:nowrap
-   so the calendar icon stays beside the wish summary (never orphaned alone on its own row); without summary points,
-   the Wish calendar icon sits beside View settings. */
+/* Keep Wish calendar beside its summary, after View settings in tab order. */
 @media(max-width:720px){
   .dt-toolbar>.request-wishes{flex:0 1 auto;font-size:var(--text-xs)}
   .dt-toolbar>.request-wishes:has(>.request-wish-summary:not([hidden])){flex:1 1 100%;flex-wrap:nowrap}
@@ -4981,7 +4976,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
   .dt-toolbar>.request-wishes meter{flex:1 1 36px;min-width:36px;max-width:140px}
   .dt-toolbar>.request-wishes .request-wish-words{flex:0 1 auto;text-wrap:balance}  /* balanced only when a row of its own is too narrow */
 }
-/* Equal tiles in even columns (C19): a kind never sits alone on a short row of uneven pills. */
+/* Request kind picker */
 .request-kinds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-1-5);border:0;margin:0;padding:0;grid-column:1/-1}
 .request-kinds legend{margin-bottom:var(--space-2);font-weight:600;color:var(--ink)}
 .request-kind{position:relative;display:flex;align-items:center;gap:var(--space-2);min-height:40px;padding:var(--space-1-5) var(--space-2-5) var(--space-1-5) var(--space-2);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);cursor:pointer}
@@ -5022,14 +5017,13 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 .request-history-why{margin:var(--space-0-5) 0 0;color:var(--ink-2);overflow-wrap:anywhere}
 @media (max-width:720px){
   .request-kinds{grid-template-columns:repeat(2,minmax(0,1fr))}
-  /* Chosen: only that kind and Change stay above the fields (they start at the top of a phone). */
+  /* Keep the chosen kind and Change on one row. */
   .request-kinds:has(input:checked):not(.choosing)>.request-kind:not(:has(input:checked)){display:none}
   .request-kinds:has(input:checked):not(.choosing)>.request-kind-change{display:inline-flex}
   .request-detail{max-width:none;white-space:normal}
   .request-when{white-space:normal}
 }
 @media (max-width:420px){
-  /* Stack the choices, keeping the selected kind and Change together on one row. */
   .request-kinds:is(.choosing,:not(:has(input:checked))){grid-template-columns:minmax(0,1fr)}
   .request-kind{min-height:48px;padding-block:var(--space-2)}
 }

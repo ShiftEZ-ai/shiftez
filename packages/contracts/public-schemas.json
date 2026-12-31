@@ -2921,6 +2921,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -5328,6 +5331,102 @@
             "default": false,
             "title": "Exclude Fixed Schedule",
             "type": "boolean"
+          },
+          "adjust_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "offset",
+                  "zero",
+                  "skip"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust Mode"
+          },
+          "adjust_by": {
+            "anyOf": [
+              {
+                "maximum": 100000,
+                "minimum": -100000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust By"
+          },
+          "adjust_when": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "adjust_weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust Weekdays"
+          },
+          "adjust_start_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust Start Time"
+          },
+          "adjust_end_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust End Time"
           }
         },
         "required": [
@@ -5726,6 +5825,126 @@
           "kind"
         ],
         "title": "ConsecutiveWeekends",
+        "type": "object"
+      },
+      "DayPairingLimit": {
+        "additionalProperties": false,
+        "description": "At most `maximum` days in any `window_weeks` weeks in a row on which one person works both a first and a second\nduty. Each selector is a set of session conditions, a window for the local start time, or both.",
+        "properties": {
+          "kind": {
+            "const": "day_pairing_limit",
+            "title": "Kind",
+            "type": "string"
+          },
+          "maximum": {
+            "default": 1,
+            "maximum": 28,
+            "minimum": 0,
+            "title": "Maximum",
+            "type": "integer"
+          },
+          "window_weeks": {
+            "default": 2,
+            "maximum": 4,
+            "minimum": 1,
+            "title": "Window Weeks",
+            "type": "integer"
+          },
+          "first_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "first_start_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "First Start Time"
+          },
+          "first_end_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "First End Time"
+          },
+          "second_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "second_start_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Second Start Time"
+          },
+          "second_end_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Second End Time"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DayPairingLimit",
         "type": "object"
       },
       "DaysOffRun": {
@@ -7105,6 +7324,7 @@
                 "balance_goal": "#/$defs/BalanceGoal",
                 "block_quota": "#/$defs/BlockQuota",
                 "catalogue": "#/$defs/CatalogueRule",
+                "day_pairing_limit": "#/$defs/DayPairingLimit",
                 "days_off_run": "#/$defs/DaysOffRun",
                 "duty_alternation": "#/$defs/DutyAlternation",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
@@ -7121,6 +7341,7 @@
                 "restriction": "#/$defs/Restriction",
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
+                "slot_fairness": "#/$defs/SlotFairness",
                 "spread_evenly": "#/$defs/SpreadEvenly",
                 "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_continuity": "#/$defs/SupervisionContinuity",
@@ -7128,6 +7349,7 @@
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
                 "travel_buffer": "#/$defs/TravelBuffer",
+                "weekday_rotation": "#/$defs/WeekdayRotation",
                 "weekend_shape": "#/$defs/WeekendShape"
               },
               "propertyName": "kind"
@@ -7213,6 +7435,15 @@
               },
               {
                 "$ref": "#/$defs/DutyAlternation"
+              },
+              {
+                "$ref": "#/$defs/WeekdayRotation"
+              },
+              {
+                "$ref": "#/$defs/SlotFairness"
+              },
+              {
+                "$ref": "#/$defs/DayPairingLimit"
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
@@ -8033,6 +8264,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -8607,6 +8841,34 @@
         "title": "ShiftSuccession",
         "type": "object"
       },
+      "SlotFairness": {
+        "additionalProperties": false,
+        "description": "The line's Who, Where, weekdays and hours are one slot: people take it in turn, not week after week, and evenly.",
+        "properties": {
+          "kind": {
+            "const": "slot_fairness",
+            "title": "Kind",
+            "type": "string"
+          },
+          "avoid_consecutive_weeks": {
+            "default": true,
+            "title": "Avoid Consecutive Weeks",
+            "type": "boolean"
+          },
+          "tolerance_units": {
+            "default": 1,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Tolerance Units",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SlotFairness",
+        "type": "object"
+      },
       "SpreadEvenly": {
         "additionalProperties": false,
         "description": "A bounded distribution rule; supervision is the first supported holder kind.",
@@ -8816,6 +9078,48 @@
               }
             ],
             "default": null
+          },
+          "fallback_period_days": {
+            "anyOf": [
+              {
+                "maximum": 366,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fallback Period Days"
+          },
+          "fallback_minimum_pairings": {
+            "anyOf": [
+              {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fallback Minimum Pairings"
+          },
+          "primary_miss_percent": {
+            "anyOf": [
+              {
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Primary Miss Percent"
           }
         },
         "required": [
@@ -9063,6 +9367,22 @@
           "minutes"
         ],
         "title": "TravelBuffer",
+        "type": "object"
+      },
+      "WeekdayRotation": {
+        "additionalProperties": false,
+        "description": "A matching duty falls on a different weekday than in the week before.",
+        "properties": {
+          "kind": {
+            "const": "weekday_rotation",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "WeekdayRotation",
         "type": "object"
       },
       "WeekendShape": {
@@ -22919,6 +23239,102 @@
             "default": false,
             "title": "Exclude Fixed Schedule",
             "type": "boolean"
+          },
+          "adjust_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "offset",
+                  "zero",
+                  "skip"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust Mode"
+          },
+          "adjust_by": {
+            "anyOf": [
+              {
+                "maximum": 100000,
+                "minimum": -100000,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust By"
+          },
+          "adjust_when": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "adjust_weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust Weekdays"
+          },
+          "adjust_start_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust Start Time"
+          },
+          "adjust_end_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjust End Time"
           }
         },
         "required": [
@@ -23317,6 +23733,126 @@
           "kind"
         ],
         "title": "ConsecutiveWeekends",
+        "type": "object"
+      },
+      "DayPairingLimit": {
+        "additionalProperties": false,
+        "description": "At most `maximum` days in any `window_weeks` weeks in a row on which one person works both a first and a second\nduty. Each selector is a set of session conditions, a window for the local start time, or both.",
+        "properties": {
+          "kind": {
+            "const": "day_pairing_limit",
+            "title": "Kind",
+            "type": "string"
+          },
+          "maximum": {
+            "default": 1,
+            "maximum": 28,
+            "minimum": 0,
+            "title": "Maximum",
+            "type": "integer"
+          },
+          "window_weeks": {
+            "default": 2,
+            "maximum": 4,
+            "minimum": 1,
+            "title": "Window Weeks",
+            "type": "integer"
+          },
+          "first_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "first_start_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "First Start Time"
+          },
+          "first_end_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "First End Time"
+          },
+          "second_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "second_start_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Second Start Time"
+          },
+          "second_end_time": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Second End Time"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DayPairingLimit",
         "type": "object"
       },
       "DaysOffRun": {
@@ -24442,6 +24978,7 @@
                 "balance_goal": "#/$defs/BalanceGoal",
                 "block_quota": "#/$defs/BlockQuota",
                 "catalogue": "#/$defs/CatalogueRule",
+                "day_pairing_limit": "#/$defs/DayPairingLimit",
                 "days_off_run": "#/$defs/DaysOffRun",
                 "duty_alternation": "#/$defs/DutyAlternation",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
@@ -24458,6 +24995,7 @@
                 "restriction": "#/$defs/Restriction",
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
+                "slot_fairness": "#/$defs/SlotFairness",
                 "spread_evenly": "#/$defs/SpreadEvenly",
                 "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_continuity": "#/$defs/SupervisionContinuity",
@@ -24465,6 +25003,7 @@
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
                 "travel_buffer": "#/$defs/TravelBuffer",
+                "weekday_rotation": "#/$defs/WeekdayRotation",
                 "weekend_shape": "#/$defs/WeekendShape"
               },
               "propertyName": "kind"
@@ -24550,6 +25089,15 @@
               },
               {
                 "$ref": "#/$defs/DutyAlternation"
+              },
+              {
+                "$ref": "#/$defs/WeekdayRotation"
+              },
+              {
+                "$ref": "#/$defs/SlotFairness"
+              },
+              {
+                "$ref": "#/$defs/DayPairingLimit"
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
@@ -25277,6 +25825,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -25702,6 +26253,34 @@
         "title": "ShiftSuccession",
         "type": "object"
       },
+      "SlotFairness": {
+        "additionalProperties": false,
+        "description": "The line's Who, Where, weekdays and hours are one slot: people take it in turn, not week after week, and evenly.",
+        "properties": {
+          "kind": {
+            "const": "slot_fairness",
+            "title": "Kind",
+            "type": "string"
+          },
+          "avoid_consecutive_weeks": {
+            "default": true,
+            "title": "Avoid Consecutive Weeks",
+            "type": "boolean"
+          },
+          "tolerance_units": {
+            "default": 1,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Tolerance Units",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SlotFairness",
+        "type": "object"
+      },
       "SpreadEvenly": {
         "additionalProperties": false,
         "description": "A bounded distribution rule; supervision is the first supported holder kind.",
@@ -25876,6 +26455,48 @@
               }
             ],
             "default": null
+          },
+          "fallback_period_days": {
+            "anyOf": [
+              {
+                "maximum": 366,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fallback Period Days"
+          },
+          "fallback_minimum_pairings": {
+            "anyOf": [
+              {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fallback Minimum Pairings"
+          },
+          "primary_miss_percent": {
+            "anyOf": [
+              {
+                "maximum": 99,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Primary Miss Percent"
           }
         },
         "required": [
@@ -26087,6 +26708,22 @@
           "minutes"
         ],
         "title": "TravelBuffer",
+        "type": "object"
+      },
+      "WeekdayRotation": {
+        "additionalProperties": false,
+        "description": "A matching duty falls on a different weekday than in the week before.",
+        "properties": {
+          "kind": {
+            "const": "weekday_rotation",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "WeekdayRotation",
         "type": "object"
       },
       "WeekendShape": {
@@ -26382,6 +27019,11 @@
           "close_when_all_usual_unavailable": {
             "default": false,
             "title": "Close When All Usual Unavailable",
+            "type": "boolean"
+          },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           },
           "time_overrides": {
@@ -27776,6 +28418,19 @@
         },
         "title": "Usual Assignee Unavailability",
         "type": "array"
+      },
+      "capacity_absence": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Capacity Absence"
       },
       "double_booking_conflicts": {
         "items": {
@@ -29703,6 +30358,100 @@
         "minLength": 3,
         "title": "Private Reason",
         "type": "string"
+      },
+      "source_kind": {
+        "default": "manual",
+        "enum": [
+          "manual",
+          "import",
+          "roster_feed",
+          "api",
+          "unresolved_source"
+        ],
+        "title": "Source Kind",
+        "type": "string"
+      },
+      "source_ref": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source Ref"
+      },
+      "import_batch_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Batch Id"
+      },
+      "import_row_no": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Row No"
+      },
+      "category": {
+        "default": "leave",
+        "enum": [
+          "request",
+          "leave",
+          "break",
+          "absence",
+          "availability"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "effective_from": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective From"
+      },
+      "effective_until": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective Until"
+      },
+      "unresolved": {
+        "default": false,
+        "title": "Unresolved",
+        "type": "boolean"
       }
     },
     "required": [
@@ -41367,6 +42116,100 @@
         ],
         "title": "Kind",
         "type": "string"
+      },
+      "source_kind": {
+        "default": "manual",
+        "enum": [
+          "manual",
+          "import",
+          "roster_feed",
+          "api",
+          "unresolved_source"
+        ],
+        "title": "Source Kind",
+        "type": "string"
+      },
+      "source_ref": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source Ref"
+      },
+      "import_batch_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Batch Id"
+      },
+      "import_row_no": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Import Row No"
+      },
+      "category": {
+        "default": "request",
+        "enum": [
+          "request",
+          "leave",
+          "break",
+          "absence",
+          "availability"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "effective_from": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective From"
+      },
+      "effective_until": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effective Until"
+      },
+      "unresolved": {
+        "default": false,
+        "title": "Unresolved",
+        "type": "boolean"
       }
     },
     "required": [
@@ -43589,6 +44432,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -46217,6 +47063,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -49605,6 +50454,87 @@
       "AvailabilityListItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Id",
@@ -49687,6 +50617,16 @@
           },
           "leave_type_name": {
             "title": "Leave Type Name",
+            "type": "string"
+          },
+          "status": {
+            "default": "approved",
+            "enum": [
+              "approved",
+              "unresolved",
+              "retired"
+            ],
+            "title": "Status",
             "type": "string"
           }
         },
@@ -55780,6 +56720,11 @@
             "default": false,
             "title": "Close When All Usual Unavailable",
             "type": "boolean"
+          },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
+            "type": "boolean"
           }
         },
         "required": [
@@ -56829,6 +57774,11 @@
           "close_when_all_usual_unavailable": {
             "default": false,
             "title": "Close When All Usual Unavailable",
+            "type": "boolean"
+          },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           }
         },
@@ -58289,6 +59239,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -58407,6 +59362,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -58513,6 +59473,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -58689,6 +59654,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -58756,6 +59723,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -59316,6 +60285,11 @@
               "catalogue.update",
               "catalogue.bulk_update",
               "tag.members",
+              "closure.create",
+              "closure.update",
+              "closure.remove",
+              "planning_group.update",
+              "planning_group.rollback",
               "membership.create",
               "membership.bulk_create",
               "membership.end",
@@ -59625,6 +60599,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -59911,6 +60890,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -60115,6 +61099,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -60221,6 +61210,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -60397,6 +61391,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -60459,6 +61455,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -60669,6 +61670,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -60855,6 +61861,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -62367,6 +63375,11 @@
             "catalogue.update",
             "catalogue.bulk_update",
             "tag.members",
+            "closure.create",
+            "closure.update",
+            "closure.remove",
+            "planning_group.update",
+            "planning_group.rollback",
             "membership.create",
             "membership.bulk_create",
             "membership.end",
@@ -62772,6 +63785,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -62890,6 +63908,11 @@
               "catalogue.update",
               "catalogue.bulk_update",
               "tag.members",
+              "closure.create",
+              "closure.update",
+              "closure.remove",
+              "planning_group.update",
+              "planning_group.rollback",
               "membership.create",
               "membership.bulk_create",
               "membership.end",
@@ -62996,6 +64019,11 @@
               "catalogue.update",
               "catalogue.bulk_update",
               "tag.members",
+              "closure.create",
+              "closure.update",
+              "closure.remove",
+              "planning_group.update",
+              "planning_group.rollback",
               "membership.create",
               "membership.bulk_create",
               "membership.end",
@@ -63195,6 +64223,11 @@
               "catalogue.update",
               "catalogue.bulk_update",
               "tag.members",
+              "closure.create",
+              "closure.update",
+              "closure.remove",
+              "planning_group.update",
+              "planning_group.rollback",
               "membership.create",
               "membership.bulk_create",
               "membership.end",
@@ -63394,6 +64427,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -63461,6 +64496,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -64164,6 +65201,8 @@
             "roles",
             "identities",
             "issues",
+            "closures",
+            "planning_groups",
             "swaps",
             "feedback",
             "inbox",
@@ -64311,6 +65350,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -64521,6 +65565,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -65333,6 +66382,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -65400,6 +66451,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -66214,6 +67267,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -66500,6 +67558,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -66618,6 +67681,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -66724,6 +67792,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -66900,6 +67973,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -66967,6 +68042,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -67611,6 +68688,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -67897,6 +68979,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -68015,6 +69102,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -68121,6 +69213,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -68297,6 +69394,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -68364,6 +69463,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -69075,6 +70176,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -69361,6 +70467,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -69479,6 +70590,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -69585,6 +70701,11 @@
                   "catalogue.update",
                   "catalogue.bulk_update",
                   "tag.members",
+                  "closure.create",
+                  "closure.update",
+                  "closure.remove",
+                  "planning_group.update",
+                  "planning_group.rollback",
                   "membership.create",
                   "membership.bulk_create",
                   "membership.end",
@@ -69761,6 +70882,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -69828,6 +70951,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -71193,6 +72318,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -72534,6 +73662,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -82131,6 +83262,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -84528,6 +85661,8 @@
               "roles",
               "identities",
               "issues",
+              "closures",
+              "planning_groups",
               "swaps",
               "feedback",
               "inbox",
@@ -87568,49 +88703,10 @@
             "title": "Department Id",
             "type": "string"
           },
-          "organisation_id": {
-            "anyOf": [
-              {
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Organisation Id"
-          },
           "actor_id": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Actor Id",
             "type": "string"
-          },
-          "impersonator_id": {
-            "anyOf": [
-              {
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Impersonator Id"
-          },
-          "support_grant_id": {
-            "anyOf": [
-              {
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Support Grant Id"
           },
           "action": {
             "title": "Action",
@@ -87657,54 +88753,6 @@
             "default": null,
             "title": "Outcome"
           },
-          "ip_address": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Ip Address"
-          },
-          "user_agent": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "User Agent"
-          },
-          "request_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Request Id"
-          },
-          "trace_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Trace Id"
-          },
           "schema_version": {
             "anyOf": [
               {
@@ -87716,32 +88764,6 @@
             ],
             "default": null,
             "title": "Schema Version"
-          },
-          "before_summary": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Before Summary"
-          },
-          "after_summary": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "After Summary"
           },
           "reason": {
             "title": "Reason",
@@ -91264,6 +92286,11 @@
           "close_when_all_usual_unavailable": {
             "default": false,
             "title": "Close When All Usual Unavailable",
+            "type": "boolean"
+          },
+          "capacity_slot_absence_closure": {
+            "default": false,
+            "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           },
           "time_overrides": {
@@ -112161,6 +113188,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -113565,6 +114595,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -124861,6 +125894,87 @@
       "PersonRequestItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -124894,7 +126008,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -125228,6 +126343,87 @@
       "RecordedAvailabilityItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -125261,7 +126457,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -125308,6 +126505,16 @@
           "source": {
             "const": "availability",
             "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "default": "approved",
+            "enum": [
+              "approved",
+              "unresolved",
+              "retired"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "type": {
@@ -126113,7 +127320,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -126514,7 +127722,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -126687,7 +127896,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -127224,6 +128434,87 @@
       "PersonRequestItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -127257,7 +128548,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -127591,6 +128883,87 @@
       "RecordedAvailabilityItem": {
         "additionalProperties": false,
         "properties": {
+          "source_kind": {
+            "default": "manual",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "import_batch_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Batch Id"
+          },
+          "import_row_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Import Row No"
+          },
+          "category": {
+            "default": "leave",
+            "title": "Category",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective From"
+          },
+          "effective_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Until"
+          },
+          "unresolved": {
+            "default": false,
+            "title": "Unresolved",
+            "type": "boolean"
+          },
+          "effective_status": {
+            "default": "approved",
+            "title": "Effective Status",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -127624,7 +128997,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -127671,6 +129045,16 @@
           "source": {
             "const": "availability",
             "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "default": "approved",
+            "enum": [
+              "approved",
+              "unresolved",
+              "retired"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "type": {
@@ -128467,7 +129851,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -128868,7 +130253,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -129041,7 +130427,8 @@
               "approved",
               "declined",
               "withdrawn",
-              "expired"
+              "expired",
+              "unresolved"
             ],
             "title": "Stage",
             "type": "string"
@@ -134874,6 +136261,9 @@
               "shift_succession",
               "together_apart",
               "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
               "balance_goal",
               "staffing_combinations"
             ],

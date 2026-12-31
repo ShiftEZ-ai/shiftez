@@ -891,6 +891,12 @@ def bound_input_changes(events, *, limit=AUDIT_INPUT_CHANGES_PAGE_LIMIT):
     return events
 
 
+def public_event(event):
+    """Only non-sensitive envelope fields belong on the audit page and its detail view."""
+    return {**record(event), 'target_type': event.target_type, 'outcome': event.outcome,
+            'schema_version': event.schema_version}
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -933,7 +939,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     rows = list(db.execute(page.limit(limit + 1)))
     events = []
     for event, name, person_id, count, first, last, oldest_id, visible_reason in rows[:limit]:
-        events.append({**record(event), 'reason': visible_reason,
+        events.append({**public_event(event), 'reason': visible_reason,
             'kind': event.action.split('.', 1)[0], 'actor_display_name': name, 'actor_person_id': person_id,
             'count': count, 'first_at': aware(first).isoformat(), 'last_at': aware(last).isoformat(),
             'first_id': oldest_id, 'last_id': event.id,

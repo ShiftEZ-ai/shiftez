@@ -18,7 +18,7 @@ export interface RulesDesk{view:()=>RulesView;list:()=>RuleList;
 const RULE_ICONS:Record<string,WbIcon>={people_per_session:'users',team_leads:'crown',handover_overlap:'arrow-left-right',absence_closure:'door-closed',companion_cover:'user-plus',
   supervision:'graduation-cap',spread_evenly:'split',supervision_continuity:'repeat',days_off_together:'coffee',weekends_in_a_row:'calendar-range',weekend_shape:'calendar-check',
   shift_order:'list-ordered',consecutive_duty_days:'layers',rest_after_duty_run:'bed',rest_after_series:'moon-star',travel_between_places:'car',workload_limit:'gauge',days_in_a_row:'calendar-days',
-  duty_spacing:'hourglass',duty_alternation:'shuffle',together_apart:'link-2-off',allocation_order:'arrow-down-wide-narrow',preferences:'star',fair_share:'scale'};
+  duty_spacing:'hourglass',duty_alternation:'shuffle',weekday_rotation:'calendar-days',slot_fairness:'shuffle',day_pairing_limit:'layers',together_apart:'link-2-off',allocation_order:'arrow-down-wide-narrow',preferences:'star',fair_share:'scale'};
 export const ruleIcon=(id:string,size:14|16|18|20=16)=>wbIcon(RULE_ICONS[id]||'list',size);
 /** A button with one of the new icons; named by its tooltip when it shows no words. */
 export function wbButton(icon:WbIcon,label:string,run:(b:HTMLButtonElement)=>void,o:{words?:boolean;cls?:string;pressed?:boolean}={}):HTMLButtonElement{

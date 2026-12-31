@@ -321,7 +321,10 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
       return `${aim} across ${rule.holder||'the supported holders'} ${period}.`;}
     case 'supervision_continuity':{
       const who=rule.same_supervisor===false?'an eligible supervisor':'the same eligible supervisor';
-      return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}.`;}
+      return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}${rule.fallback_period_days?`, or at least ${rule.fallback_minimum_pairings||1} every ${plural(rule.fallback_period_days,'day')}`:''}.`;}
+    case 'weekday_rotation':return 'A different weekday than the week before.';
+    case 'slot_fairness':return `${rule.avoid_consecutive_weeks===false?'Taken':'Taken in turn, not two weeks in a row, and'} about equally often.`;
+    case 'day_pairing_limit':return `${isZero(rule.maximum)?'No day':`At most ${plural(rule.maximum,'day')}`} with both duties in ${rule.window_weeks===1?'a week':`any ${rule.window_weeks??2} weeks in a row`}.`;
     case 'handover_overlap':return `At least ${plural(rule.minutes,'minute')} together for handover at ${name('services',rule.service_id)} from ${types([rule.from_type_id])} ${rule.from_start}${rule.from_days_before?` (${plural(rule.from_days_before,'day')} earlier)`:''} to ${types([rule.to_type_id])} ${rule.to_start}.`;
     case 'forbidden_transition':return `No ${types(rule.to_type_ids)} the day after ${types(rule.from_type_ids)}.`;
     case 'restriction':{const days=daysWords(rule.weekdays);return `No duties${at} ${days==='every day'?days:'on '+days}, ${rule.start_time}–${rule.end_time}.`;}

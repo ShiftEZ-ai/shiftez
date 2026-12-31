@@ -7,8 +7,11 @@ export function RouterProvider({ session, children }: { session?: Session; child
   useEffect(() => { const update = () => setAddress(routePath()); window.addEventListener('popstate', update); window.addEventListener('hashchange', update); return () => { window.removeEventListener('popstate', update); window.removeEventListener('hashchange', update) } }, [])
   const resolved = useMemo(() => resolveRoute(address, { phone: !!session?.phone, capabilities: session?.capabilities }), [address, session])
   if (children) return <>{children}</>
-  if (resolved.refusal?.kind === 'desktop') return <DesktopNotice>{resolved.refusal.message}</DesktopNotice>
-  if (!resolved.route) return <p role="alert">{resolved.refusal?.message}</p>
+  if (resolved.refusal) {
+    if (resolved.refusal.kind === 'desktop') return <DesktopNotice>{resolved.refusal.message}</DesktopNotice>
+    return <p role="alert">{resolved.refusal.message}</p>
+  }
+  if (!resolved.route) return <p role="alert">Page not found</p>
   const Page = resolved.route.component
   return <Suspense fallback={<p role="status">Loading…</p>}><Page /></Suspense>
 }

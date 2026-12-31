@@ -401,9 +401,10 @@ def test_immutable_setting_2_snapshot_across_send_approve_and_projection_invalid
 
 def test_release_notes_and_client_settings_state_both_defaults(client_modules):
     bundle = json.loads((Path(__file__).resolve().parents[1] / 'packages/contracts/release_notes.json').read_text(encoding='utf-8'))
-    latest_text = ' '.join(item['text'] for item in bundle['releases'][0]['items'])
-    assert 'older problems stop a change defaults to No' in latest_text
-    assert 'absence can be published before cover defaults to Yes' in latest_text
+    release = next(r for r in bundle['releases'] if r['version'] == '0.1.9')
+    release_text = ' '.join(item['text'] for item in release['items'])
+    assert 'older problems stop a change defaults to No' in release_text
+    assert 'absence can be published before cover defaults to Yes' in release_text
 
     from tests.test_client_settings_sections import run_section
     out = run_section(client_modules, 'changes', """

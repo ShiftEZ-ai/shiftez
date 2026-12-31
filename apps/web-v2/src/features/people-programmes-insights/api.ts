@@ -25,15 +25,21 @@ export async function readTimeline(signal?: AbortSignal) {
   return data.people ?? []
 }
 export async function readProgrammes(signal?: AbortSignal) {
-  const data = await request<{ catalogues?: { programmes?: Programme[] }; programmes?: Programme[]; rows?: Programme[] }>(lane3Paths.catalogues, { signal })
-  return data.programmes ?? data.catalogues?.programmes ?? data.rows ?? []
+  const data = await request<{ catalogues?: { programmes?: Programme[] }; programmes?: Programme[]; rows?: Programme[] }>(lane3Paths.catalogues, { signal }) ?? {}
+  const candidates = [data.programmes, data.catalogues?.programmes, data.rows]
+  return candidates.find(Array.isArray) ?? []
 }
 export async function readRotationBoard(start?: string, end?: string, signal?: AbortSignal) {
   const query = new URLSearchParams()
   if (start) query.set('start', start)
   if (end) query.set('end', end)
   const suffix = query.size ? `?${query}` : ''
-  return request<BoardData>(`${lane3Paths.board}${suffix}`, { signal })
+  const data = await request<Partial<BoardData>>(`${lane3Paths.board}${suffix}`, { signal })
+  const blocks = Array.isArray(data.blocks) ? data.blocks : []
+  const rows = Array.isArray(data.rows)
+    ? data.rows.map(row => ({ ...row, cells: row.cells && typeof row.cells === 'object' ? row.cells : {} }))
+    : []
+  return { blocks, rows }
 }
 function pointsFromResponse(data: unknown): InsightPoint[] {
   if (!data || typeof data !== 'object') return []

@@ -33,8 +33,12 @@ FIELDS = {
     'programme_memberships': ('id', 'department_id', 'person_id', 'programme_id', 'starts_on', 'ends_on', 'external', 'home_programme'),
     'mentorships': ('id', 'department_id', 'person_id', 'mentor_id', 'programme_id', 'starts_on', 'ends_on',
                     'assignment_type_ids', 'service_ids', 'strength'),
-    'availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'retracted'),
-    'rotation_leave_availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'leave_type_id', 'retracted'),
+    'availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'retracted', 'source_kind',
+                     'import_batch_id', 'import_row_no', 'category', 'effective_from', 'effective_until',
+                     'status', 'unresolved'),
+    'rotation_leave_availability': ('id', 'person_id', 'kind', 'start', 'end', 'counts_as_unavailable', 'leave_type_id',
+                                   'retracted', 'source_kind', 'import_batch_id', 'import_row_no',
+                                   'category', 'effective_from', 'effective_until', 'status', 'unresolved'),
     'closures': ('id', 'location_id', 'start', 'end'),
     'locations': ('id', 'department_id', 'location_type_id', 'parent_id', 'calendar_id', 'capacity', 'tags', 'active', 'starts_on', 'ends_on'),
     'services': ('id', 'department_id', 'mode', 'calendar_id', 'tags', 'active', 'starts_on', 'ends_on'),
@@ -65,7 +69,8 @@ FIELDS = {
 }
 SHIFT_FIELDS = ('id', 'lineage_id', 'revision', 'workspace_id', 'assignment_type_id', 'type_revision', 'location_id', 'start', 'end', 'cancelled',
                 'locked', 'attributes', 'service_ids', 'series_id', 'series_revision', 'series_snapshot', 'occurrence_on',
-                'series_modified', 'template_skipped', 'closed', 'usual_assignee_unavailability', 'series_state_frozen')
+                'series_modified', 'template_skipped', 'closed', 'usual_assignee_unavailability', 'series_state_frozen',
+                'capacity_slots', 'capacity_slot_closures', 'capacity_absence')
 PARTICIPANT_FIELDS = ('id', 'person_id', 'start', 'end', 'participation', 'overtime', 'fixed', 'supervisor_person_id',
                       'team_lead', 'segments')
 
@@ -695,6 +700,9 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         if row['id'] in versioned:
             # Concurrent versions can share a line and slot. Neither may overwrite the other.
             key += ':' + str(row.get('revision', 1))
+        if by_rank := row.get('_by_rank'):
+            # The two readings for people whose rank changes keep distinct manifest entries.
+            key += ':' + by_rank
         registry = row.get('_catalogue_sources')
         if registry is not None and id(registry) not in registries:
             registries.add(id(registry))

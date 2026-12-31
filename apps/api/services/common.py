@@ -9,7 +9,7 @@ from weakref import WeakKeyDictionary
 from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import TYPED_LEAVE_TEXT, record
 from packages.domain.time import local_midnight
 
 
@@ -306,7 +306,7 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
 
 
 def _history_snapshot(row):
-    return record(row, exclude=("private_reason",) if isinstance(row, m.Availability) else ())
+    return record(row, exclude=TYPED_LEAVE_TEXT if isinstance(row, m.Availability) else ())
 
 
 def history_version(db, actor, kind, object_id, revision=None):

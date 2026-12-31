@@ -31,3 +31,22 @@ def test_shared_ui_regressions_are_wired():
     assert 'Select all rows' in read('ui/shared/DataTable.tsx')
     assert 'useToasts' in read('ui/primitives/ToastTray.tsx')
     assert (V2 / 'ui' / 'shared' / 'DetailsHost.tsx').exists()
+
+def test_generated_contracts_are_current():
+    import subprocess
+    result = subprocess.run(
+        ['python', 'scripts/generate_web_v2_contracts.py', '--check'],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_route_capabilities_are_server_permissions():
+    import re
+    from packages.contracts.schemas import PERMISSIONS
+    manifest = read('routes/manifest.tsx')
+    capabilities = re.findall(r"(?:true|false), '([a-z][a-z0-9_]*\.[a-z0-9_.]+)'", manifest)
+    assert capabilities
+    assert set(capabilities) <= set(PERMISSIONS)

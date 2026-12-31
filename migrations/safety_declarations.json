@@ -882,9 +882,24 @@
     "sha256": "4f09cef711a69b57ebbbdca14ca4b51ad0d9d7d2ac4f4ac18c6e13916e61a460",
     "review": "Creates an empty tenant-bound rotation service grant table, adds lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation."
   },
-  "0194_standardized_audit_envelope": {
+  "0194_bulk_jobs": {
+    "class": "destructive",
+    "sha256": "eed8ed1ac925cfc3ee30b175fe5432277d2de369acd3f2648a28fe26600b0692",
+    "review": "Creates one empty organisation/department-owned durable bulk job table with a composite department FK, its indexes, insertion-order trigger and RLS policy. No existing table, column, row or retained evidence changes."
+  },
+  "0195_request_leave_provenance": {
+    "class": "destructive",
+    "sha256": "22a62992a6251d48f2d6212bd34b103f5df04f4dbd93fc8ef0754f4ffe936144",
+    "review": "Adds nullable/defaulted provenance and lifecycle columns, status checks, lookup indexes, and a composite department/import-batch foreign key, and widens the request status check to the two new states. Existing request and availability rows remain unchanged. SQLite batch recreation restores insertion-order triggers and PostgreSQL keeps tenant-scoped referential integrity."
+  },
+  "0196_capacity_slot_closures": {
+    "class": "destructive",
+    "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
+    "sha256": "ad8cc59c643f14281ea4f6e0d47daeb3a3ef03c65a9023224c440b9cd059ea6b"
+  },
+  "0197_audit_envelope": {
     "class": "additive",
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
-    "sha256": "0a26ab964ad3e230b47e0b8c7a32efc035c70218c11cb6741065477cfc1a3a18"
+    "sha256": "b8b55a4ba26c28b2345f1ad6fd4621f85b98ef7d8707ba592285daec337da52d"
   }
 }

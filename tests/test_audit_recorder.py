@@ -201,6 +201,35 @@ def test_standard_audit_envelope_support_and_outcomes(h):
         reset_request_context(token)
 
 
+def test_transport_metadata_stays_in_storage_across_audit_readers(h):
+    from apps.api.request_context import RequestContext, reset_request_context, set_request_context
+    from apps.api.serialization import records_many
+
+    context = RequestContext('synthetic-request', 'synthetic-trace', '203.0.113.42', 'SyntheticAuditAgent')
+    token = set_request_context(context)
+    try:
+        with transaction(h.app.state.engine, write=True) as db:
+            row = audit_log.record_event(db, actor(h), 'catalogue.create', reason='Synthetic audit change',
+                                         correlation_id='public-correlation')
+            db.flush()
+            ident = row.id
+    finally:
+        reset_request_context(token)
+
+    private = {'ip_address', 'user_agent', 'request_id', 'trace_id'}
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.AuditEvent, ident)
+        assert all(getattr(stored, key) == getattr(context, key) for key in private)
+        [projected] = records_many(db, {'events': (m.AuditEvent, m.AuditEvent.id == ident)})['events']
+        assert private.isdisjoint(projected)
+    for path in ('/api/audit', '/api/audit?fold=true', '/api/home', f'/api/audit/{ident}',
+                 '/api/audit.jsonl', '/api/audit.csv'):
+        response = h.client('operator').get(path)
+        assert response.status_code == 200 and 'public-correlation' in response.text, path
+        for key in private:
+            assert key not in response.text and getattr(context, key) not in response.text, path
+
+
 def test_command_event_enrichment_does_not_flush_a_pending_legacy_writer(h):
     flushes = []
 

@@ -1,4 +1,4 @@
-import {el,icon,popover,menuItem,handOver,refocusItem,announce,type Child} from './dom.js';
+import {el,icon,popover,menuItem,handOver,refocusItem,announce,deferPopoverRefresh,type Child} from './dom.js';
 import {observeSize} from './loading.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -180,14 +180,26 @@ export function columnHeader(m:ColumnMenu):HTMLButtonElement{
   };
   fills.set(b,fill);
   const open=()=>{let pane:HTMLElement|null=null,shut=()=>{};
+    const applyColRefresh=(next:HTMLElement)=>{
+      const again=fills.get(next);if(!pane||!again)return false;
+      if(pane.dataset.colView==='filter')return true;
+      const at=pane.contains(document.activeElement)?document.activeElement!.textContent:null;
+      pane.replaceChildren();again(pane,shut);refocusItem(pane,at);return true;
+    };
+    const flushColRefresh=()=>{
+      if(!pane||!pane.isConnected||!m.keep)return false;
+      const next=document.querySelector<HTMLElement>(m.keep);
+      if(!next||!applyColRefresh(next)){shut();return false;}
+      return true;
+    };
     popover(b,(panel,close)=>{pane=panel;shut=close;panel.classList.add('dt-col-pop');fill(panel,close);},{label:`${m.label} column`,placement:'below',
       // D-057: a redraw replacing this heading hands the open menu to the same column's new heading, its items those of
       // the column as it is now and the focus on the same item; no such heading, it closes.
       keep:m.keep?()=>{
         const next=document.querySelector<HTMLElement>(m.keep!),again=next&&fills.get(next);if(!pane||!again)return null;
         if(pane.dataset.colView==='filter')return next;
-        const at=pane.contains(document.activeElement)?document.activeElement!.textContent:null;
-        pane.replaceChildren();again(pane,shut);refocusItem(pane,at);return next;}:undefined});};
+        if(deferPopoverRefresh(pane,flushColRefresh))return next;
+        return applyColRefresh(next)?next:null;}:undefined});};
   b.addEventListener('click',e=>{if(m.compact)e.stopPropagation();open();});
   b.addEventListener('contextmenu',e=>{e.preventDefault();if(m.compact)e.stopPropagation();if(b.getAttribute('aria-expanded')!=='true')open();});
   if(m.compact)b.addEventListener('keydown',e=>e.stopPropagation());

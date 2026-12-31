@@ -1,6 +1,6 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from datetime import date, timedelta, timezone
+from datetime import date, timedelta, timezone, UTC
 from zoneinfo import ZoneInfo
 import base64
 import hashlib
@@ -26,7 +26,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import defer, load_only, undefer
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
@@ -65,7 +65,13 @@ from .services.leave_disclosure import disclose_leave, leave_setting, with_leave
 from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
-from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
+from packages.web_assets import (
+    WEB,
+    WEB_V2,
+    asset_url,
+    available_bundle_version,
+    is_bundle_id,
+)
 from .schema import accepts_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
@@ -74,6 +80,7 @@ from .services.access import SWAP_AUTOMATION_ISSUER
 from .services.schedule import in_force_snapshot, publication_zone
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
+from .services.feature_flags import is_feature_enabled
 from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
@@ -208,6 +215,19 @@ def legacy_web_client(request, route):
     if not sent:
         return "missing"
     return None if len(sent) == 1 and is_bundle_id(sent[0]) else "malformed"
+
+
+
+class UiPreferenceInput(BaseModel):
+    ui: Literal["v1", "v2", "auto"]
+
+
+V2_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'none'; "
+    "object-src 'none'; form-action 'self'"
+)
 
 
 def create_app(settings: Settings | None = None, engine=None):
@@ -430,9 +450,17 @@ def create_app(settings: Settings | None = None, engine=None):
         # Server time (application and database) only on replies to a signed-in session, so a slow call can be split from
         # its network path. Never on identity routes or any unauthenticated reply: separate timings there would sharpen
         # account probing (OWASP information exposure).
-        if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
-                and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
+        if (
+            getattr(request.state, "session_authenticated", False)
+            and request.url.path.startswith("/api/")
+            and not request.url.path.startswith(
+                ("/api/account-links/", "/api/account/password")
+            )
+        ):
+            response.headers["Server-Timing"] = (
+                f"app;dur={(time.monotonic() - started) * 1000:.1f}, "
+                f"db;dur={db_work.ms:.1f}"
+            )
             response.headers["X-Server-Time"] = m.now().isoformat()
         # This is deliberately the redacted release name only. It lets operators bind a response to the
         # immutable application release without exposing deployment URLs, credentials, or customer data.
@@ -442,7 +470,21 @@ def create_app(settings: Settings | None = None, engine=None):
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
                                  "X-Permitted-Cross-Domain-Policies": "none",
                                  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-                                 "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"})
+                                 "Content-Security-Policy": (
+                                     V2_CSP
+                                     if (
+                                         request.url.path == "/v2"
+                                         or request.url.path.startswith("/v2/")
+                                         or getattr(request.state, "v2_shell", False)
+                                     )
+                                     else (
+                                         "default-src 'self'; script-src 'self'; "
+                                         "style-src 'self'; img-src 'self' data:; "
+                                         "connect-src 'self'; frame-ancestors 'none'; "
+                                         "base-uri 'none'; object-src 'none'; "
+                                         "form-action 'self'"
+                                     )
+                                 )})
         if secure:
             response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         status = response.status_code
@@ -2620,6 +2662,48 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return score_review.read(db, actor_for(request, db), workspace_id)
 
+    @app.get('/api/workspaces/{workspace_id}/capacity-slot-absence-closures')
+    def capacity_slot_absence_closures(workspace_id: s.ID, request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'admin', 'coordinator')
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            rows = db.scalars(select(m.CapacitySlotAbsenceClosure).where(
+                m.CapacitySlotAbsenceClosure.workspace_id == workspace.id,
+                m.CapacitySlotAbsenceClosure.department_id == actor.department_id,
+                m.CapacitySlotAbsenceClosure.organisation_id == actor.organisation_id,
+            ).order_by(m.CapacitySlotAbsenceClosure.effective_start, m.CapacitySlotAbsenceClosure.id))
+            return {'closures': [record(row) for row in rows]}
+
+    @app.post('/api/capacity-slot-absence-closures')
+    def capacity_slot_absence_closure_create(value: s.CapacitySlotAbsenceClosureInput, request: Request):
+        from .services import capacity_slot_closures
+        admit_before_writer(request, csrf=True)
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, 'coordinator')
+            return capacity_slot_closures.create(db, actor, value.model_dump(mode='json'))
+
+    @app.patch('/api/capacity-slot-absence-closures/{closure_id}')
+    def capacity_slot_absence_closure_update(closure_id: s.ID, value: s.CapacitySlotAbsenceClosureInput,
+                                             request: Request, expected_revision: int | None = Query(None, ge=1)):
+        from .services import capacity_slot_closures
+        admit_before_writer(request, csrf=True)
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, 'coordinator')
+            return capacity_slot_closures.update(db, actor, closure_id, value.model_dump(mode='json'), expected_revision)
+
+    @app.delete('/api/capacity-slot-absence-closures/{closure_id}')
+    def capacity_slot_absence_closure_remove(closure_id: s.ID, request: Request,
+                                             expected_revision: int | None = Query(None, ge=1)):
+        from .services import capacity_slot_closures
+        admit_before_writer(request, csrf=True)
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, 'coordinator')
+            return capacity_slot_closures.remove(db, actor, closure_id, expected_revision)
+
     @app.get('/api/workspaces/{workspace_id}/publication-audience', response_model=s.PublicationAudiencePreview)
     def workspace_publication_audience(workspace_id: s.ID, request: Request):
         from types import SimpleNamespace
@@ -4148,20 +4232,47 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/calendar/{token}.ics")
     def calendar_subscription(token: str, request: Request):
         """Read by calendar apps, which cannot sign in: the private link itself is the permission."""
-        from .services.calendar_feeds import feed_calendar
+        from .services.calendar_feeds import (
+            authorize_feed,
+            feed_calendar,
+            record_feed_use,
+        )
         message = "This calendar link is being refreshed too often; your calendar app will retry later"
         # Address first: guessed tokens from one address stop before each adds its own counter row.
-        enforce(engine, "feed-address", [peer_key(request)], settings.rate_feed_address_per_hour, 3600, message)
-        enforce(engine, "feed", [digest(token)], settings.rate_feed_per_hour, 3600, message)
-        with transaction(engine, write=True) as db:
-            body = feed_calendar(db, token).encode("utf-8")
-        # Hash the actual representation, including the calendar name and stable publication timestamps.
+        enforce(
+            engine, "feed-address", [peer_key(request)],
+            settings.rate_feed_address_per_hour, 3600, message,
+        )
+        enforce(
+            engine, "feed", [digest(token)], settings.rate_feed_per_hour,
+            3600, message,
+        )
+        with transaction(engine, snapshot=True) as db:
+            feed, department, organisation = authorize_feed(db, token)
+            body = feed_calendar(
+                db, feed, department=department, organisation=organisation
+            ).encode("utf-8")
+        # Hash the actual representation, including the calendar name and
+        # stable publication timestamps.
         tag = '"' + hashlib.sha256(body).hexdigest() + '"'
         headers = {"ETag": tag, "Cache-Control": "private, no-cache"}
         known = ",".join(request.headers.getlist("if-none-match"))
-        if known.strip() == "*" or any(value.strip().removeprefix("W/") == tag for value in known.split(",")):
-            return Response(status_code=304, headers=headers)
-        return Response(body, media_type="text/calendar", headers=headers)
+        if known.strip() == "*" or any(
+            value.strip().removeprefix("W/") == tag for value in known.split(",")
+        ):
+            response = Response(status_code=304, headers=headers)
+        else:
+            response = Response(
+                body, media_type="text/calendar", headers=headers,
+            )
+        request.state.database.after_response(
+            record_feed_use,
+            engine,
+            feed.id,
+            organisation.id,
+            observed_last_used_at=feed.last_used_at,
+        )
+        return response
 
     @app.get("/api/requests/overtime-eligibility")
     def overtime_eligibility(request: Request, starts_on: date, ends_on: date, person_id: s.ID | None = None):
@@ -4170,14 +4281,14 @@ def create_app(settings: Settings | None = None, engine=None):
             return overtime_availability.eligibility(db, actor_for(request, db), starts_on, ends_on, person_id)
 
     @app.get("/api/requests")
-    def requests_list(request: Request, status: str | None = Query(None, pattern="^(submitted|approved|rejected|withdrawn)$")):
+    def requests_list(request: Request, status: str | None = Query(None, pattern="^(submitted|approved|rejected|withdrawn|unresolved|retired)$")):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return availability.list_requests(db, actor, status)
 
     @app.get("/api/requests/all", response_model=s.RequestListPage | s.RequestListDetail)
     def requests_all(request: Request, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
-                     status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired))*$"),
+                     status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved))*$"),
                      person_id: str | None = None, id: str | None = None,
                      limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
                      q: str | None = Query(None, max_length=200), person_ids: str | None = Query(None, max_length=20000),
@@ -5976,9 +6087,9 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
         if f["start"]:
-            query = query.where(e.created_at >= datetime.combine(f["start"], clock(), zone).astimezone(timezone.utc))
+            query = query.where(e.created_at >= datetime.combine(f["start"], clock(), zone).astimezone(UTC))
         if f["end"]:
-            query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
+            query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(UTC))
         if f["actor_id"]:
             query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
@@ -6039,7 +6150,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 ids = audit_log.expand(ids, run_id)
             if before_at is not None:
                 from packages.domain.time import aware
-                instant = aware(before_at).astimezone(timezone.utc)
+                instant = aware(before_at).astimezone(UTC)
                 ids = ids.where(audit_log._older(ids, instant, before_id))
             if fold:
                 if whole:
@@ -6053,7 +6164,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 position = {ident: index for index, ident in enumerate(chosen)}
                 events = sorted(db.execute(query.add_columns(reason)), key=lambda row: position[row[0].id]) if chosen else []
                 last = events[limit - 1][0] if len(events) > limit else None
-                page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
+                page = {"events": [{**audit_log.public_event(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
                                     "actor_display_name": display_name, "actor_person_id": actor_pid}
                                    for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
@@ -6222,7 +6333,7 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = list(db.execute(query.add_columns(reason)))
             require(len(rows) == 1, "NOT_FOUND", "Audit event not found", 404)
             event, display_name, actor_pid, visible_reason = rows[0]
-            projected = [{**record(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
+            projected = [{**audit_log.public_event(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
                           "actor_display_name": display_name, "actor_person_id": actor_pid}]
             audit_log.mask_balance_details(db, actor, projected)
             audit_log.mask_absence_category(db, actor, projected)
@@ -6438,6 +6549,31 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"settings": effective, "limits": bulk_settings.guardrails(effective),
                     "department_revision": db.get(m.Department, actor.department_id).revision}
 
+    @app.get("/api/bulk/jobs")
+    def bulk_jobs_list(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
+        from .services import bulk_jobs
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, *bulk_jobs.BULK_JOB_ROLES)
+            return bulk_jobs.list_jobs(db, actor, offset=offset, limit=limit)
+
+    @app.get("/api/bulk/jobs/{job_id}")
+    def bulk_job_detail(job_id: s.ID, request: Request):
+        from .services import bulk_jobs
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, *bulk_jobs.BULK_JOB_ROLES)
+            return bulk_jobs.get_job(db, actor, job_id)
+
+    @app.post("/api/bulk/jobs/{job_id}/cancel")
+    def bulk_job_cancel(job_id: s.ID, request: Request):
+        from .services import bulk_jobs
+        def operation(db):
+            actor = actor_for(request, db, write=True)
+            require_role(actor, *bulk_jobs.BULK_JOB_ROLES)
+            return bulk_jobs.cancel(db, actor, job_id)
+        return retry_write(engine, operation)
+
     @app.get("/api/bulk/staged")
     def bulk_staged_list(request: Request, offset: int = Query(0, ge=0, le=s.BULK_RESOLVE_MAX),
                          limit: int | None = Query(None, ge=1, le=5_000)):
@@ -6491,25 +6627,44 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services.bulk_selection import collection_readers
         with transaction(engine) as db:
             actor_for(request, db)
-        types = [s.AssignmentTypeInput, s.PolicyInput, s.SeriesInput, s.ShiftInput, s.Command, s.MembershipInput, s.GrantInput, s.ReviewRouteInput, s.ReviewDelegationInput,
-                 s.ReviewDecisionInput, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PlannerViewInput,
+        types = [
+                 s.AssignmentTypeInput, s.PolicyInput, s.SeriesInput, s.ShiftInput,
+                 s.Command, s.MembershipInput, s.GrantInput, s.ReviewRouteInput,
+                 s.ReviewDelegationInput,
+                 s.ReviewDecisionInput, s.SwapOfferInput, s.SwapCounterofferInput,
+                 s.SwapPrepareInput, s.PlannerViewInput,
                  s.FeedbackCreate, s.FeedbackUpdate, s.FeedbackUndo, s.FeedbackExport,
-                 s.DateSetInput, s.DateSetDeleteInput, s.DateSetEntryWriteInput, s.DateSetEntryDeleteInput,
-                 s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput, s.ResolvedDateSetEntry,
-                 s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
+                 s.DateSetInput, s.DateSetDeleteInput, s.DateSetEntryWriteInput,
+                 s.DateSetEntryDeleteInput,
+                 s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput,
+                 s.ResolvedDateSetEntry,
+                 s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput,
+                 s.RotationCopyInput, s.RotationRemoveInput,
                  s.RotationChangeInput, s.TraineeNoteInput, s.TraineeNoteEdit,
-                 s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect, s.GithubTest,
+                 s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect,
+                 s.GithubTest,
                  s.BulkApply, s.BulkApplyResult, s.BulkPreview, s.BulkSelection, s.BulkResolved,
                  s.BulkRowsInput, s.BulkRows, s.BulkStageInput, s.BulkStagedRow, s.BulkStagedList,
                  s.BulkSettings, s.BulkSettingsInput, s.AvailabilityUpdate, s.AvailabilityUndoUpdate,
-                  s.AvailabilityUndoCreate, s.DraftMove, s.ShiftAction, s.PolicyVersionApproval, s.ExceptionApproval,
-                 s.RelationshipUpdateDates, s.ConditionResolveInput, s.ConditionResolution,
-                 s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.ConditionDateParseInput, s.ConditionDateParseResult]
-        return {"schema_version": 1, "schemas": {c.__name__: c.model_json_schema() for c in types},
-                "condition_fields": s.CONDITION_FIELDS,
-                "table_condition_definitions": s.table_condition_registry(),
-                "condition_field_definitions": s.CONDITION_FIELD_DEFINITIONS, "generator": MANIFEST,
-                "bulk_item_kinds": s.BULK_ITEM_KINDS, "bulk_collections": s.bulk_collection_registry(command_roles, collection_readers)}
+                 s.AvailabilityUndoCreate, s.DraftMove, s.ShiftAction,
+                 s.PolicyVersionApproval, s.ExceptionApproval,
+                 s.RelationshipUpdateDates, s.ConditionResolveInput,
+                 s.ConditionResolution,
+                 s.ConditionResolveBatchInput, s.ConditionResolveBatchResult,
+                 s.ConditionDateParseInput, s.ConditionDateParseResult,
+                 ]
+        return {
+            "schema_version": 1,
+            "schemas": {c.__name__: c.model_json_schema() for c in types},
+            "condition_fields": s.CONDITION_FIELDS,
+            "table_condition_definitions": s.table_condition_registry(),
+            "condition_field_definitions": s.CONDITION_FIELD_DEFINITIONS,
+            "generator": MANIFEST,
+            "bulk_item_kinds": s.BULK_ITEM_KINDS,
+            "bulk_collections": s.bulk_collection_registry(
+                command_roles, collection_readers
+            ),
+        }
 
     @app.get("/api/openapi.json")
     def openapi(request: Request):
@@ -6518,27 +6673,147 @@ def create_app(settings: Settings | None = None, engine=None):
         return app.openapi()
 
     web = WEB
+    web_v2 = WEB_V2
     if (web / "assets").is_dir():
-        app.mount("/assets", IndependentStaticFiles(directory=web / "assets",
-            cache_seconds=settings.static_cache_seconds, precompressed=settings.static_precompressed), name="assets")
+        app.mount(
+            "/assets",
+            IndependentStaticFiles(
+                directory=web / "assets",
+                cache_seconds=settings.static_cache_seconds,
+                precompressed=settings.static_precompressed,
+            ),
+            name="assets",
+        )
+    if (web_v2 / "assets-v2").is_dir():
+        app.mount(
+            "/assets-v2",
+            IndependentStaticFiles(
+                directory=web_v2 / "assets-v2",
+                cache_seconds=settings.static_cache_seconds,
+                precompressed=settings.static_precompressed,
+            ),
+            name="assets-v2",
+        )
+    else:
+        @app.get("/assets-v2")
+        @app.get("/assets-v2/{asset_path:path}")
+        async def missing_v2_asset(asset_path: str = ""):
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "WEB_V2_NOT_BUILT",
+                        "message": "The v2 web bundle is not built",
+                    }
+                },
+                status_code=404,
+            )
 
     @app.get("/sw.js")
     async def service_worker():
-        """The installable app's worker (served from the root so it covers the whole app; it never stores API data)."""
-        require(await background_io((web / "sw.js").is_file), "WEB_NOT_BUILT", "Run the frontend build script", 503)
-        return IndependentFileResponse(web / "sw.js", media_type="text/javascript", headers={'Cache-Control': 'no-cache'})
+        """Serve the installable worker from the root so it covers the whole app."""
+        require(
+            await background_io((web / "sw.js").is_file),
+            "WEB_NOT_BUILT",
+            "Run the frontend build script",
+            503,
+        )
+        return IndependentFileResponse(
+            web / "sw.js",
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-cache"},
+        )
 
-    # While a deployment's tabs move off the previous bundle, the page also reads and writes that bundle's browser storage
-    # names (storage_names.ts). The prefix is a validated attribute value (Settings.check), so no inline script is needed.
-    legacy_prefix_meta = (f'<meta name="rota-legacy-client-prefix" content="{settings.legacy_client_prefix}">'
-                          if settings.legacy_client_prefix else "")
+    async def v2_index():
+        require(
+            await background_io((web_v2 / "index.html").is_file),
+            "WEB_V2_NOT_BUILT",
+            "Run the v2 frontend build script before opening the application",
+            404,
+        )
+        return IndependentFileResponse(
+            web_v2 / "index.html", headers={"Cache-Control": "no-store"}
+        )
 
-    async def index():
-        require(await background_io((web / "index.html").is_file), "WEB_NOT_BUILT", "Run the frontend build script before opening the application", 503)
+    @app.get("/v2")
+    @app.get("/v2/{rest:path}")
+    async def v2_page():
+        return await v2_index()
+
+    # While tabs move off the previous bundle, the page also reads and writes
+    # that bundle's browser storage names. The prefix is a validated setting.
+    legacy_prefix_meta = (
+        f'<meta name="rota-legacy-client-prefix" '
+        f'content="{settings.legacy_client_prefix}">'
+        if settings.legacy_client_prefix
+        else ""
+    )
+
+    async def index(request: Request | None = None):
+        selected_v2 = False
+        dynamic_selection = False
+        if (
+            request is not None
+            and (web_v2 / "index.html").is_file()
+            and request.cookies.get(cookie_name)
+        ):
+            try:
+                with transaction(engine) as db:
+                    actor = authenticate(
+                        db,
+                        request.cookies.get(cookie_name),
+                        None,
+                        False,
+                        settings=settings,
+                    )
+                    preference = request.cookies.get(
+                        "__Host-rota_ui" if secure else "rota_ui"
+                    )
+                    dynamic_selection = True
+                    production_environment = settings.environment not in {
+                        "dev",
+                        "development",
+                        "test",
+                        "staging",
+                    }
+                    selected_v2 = preference != "v1" and (
+                        (
+                            preference == "v2"
+                            and (
+                                not production_environment
+                                or is_feature_enabled(
+                                    db, actor.organisation_id, "web_v2"
+                                )
+                            )
+                        )
+                        or (
+                            preference not in {"v1", "v2"}
+                            and is_feature_enabled(db, actor.organisation_id, "web_v2")
+                        )
+                    )
+                    request.state.session_authenticated = True
+                    request.state.v2_shell = selected_v2
+                response = await v2_index() if selected_v2 else None
+                if response is not None:
+                    response.headers["Cache-Control"] = "no-store"
+                    response.headers["Vary"] = "Cookie"
+                    return response
+            except Problem:
+                # Invalid, expired, or tenant-unbound cookies never select a shell.
+                request.state.session_authenticated = False
+        require(await background_io((web / "index.html").is_file), "WEB_NOT_BUILT",
+                "Run the frontend build script before opening the application", 503)
         if not legacy_prefix_meta:
-            return IndependentFileResponse(web / "index.html")
-        page = await background_io((web / "index.html").read_text, "utf-8")
-        return Response(page.replace("</head>", legacy_prefix_meta + "</head>", 1), media_type="text/html")
+            response = IndependentFileResponse(web / "index.html")
+        else:
+            page = await background_io((web / "index.html").read_text, "utf-8")
+            response = Response(
+                page.replace("</head>", legacy_prefix_meta + "</head>", 1),
+                media_type="text/html",
+            )
+        if dynamic_selection:
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Vary"] = "Cookie"
+        return response
 
     @app.get("/")
     async def sign_in_page(request: Request, state: str = ""):
@@ -6549,16 +6824,33 @@ def create_app(settings: Settings | None = None, engine=None):
             response = RedirectResponse("/", status_code=303)
             response.delete_cookie(oidc_logout_cookie, path="/", secure=secure, httponly=True, samesite="lax")
             return response
-        return await index()
-
-    agent_transport.register(app)
+        return await index(request)
 
     @app.get("/n/{token}")
     @app.get("/invite/{token}")
     @app.get("/reset/{token}")
-    async def account_link_page(token: str):
-        return await index()  # the app reads the token from the address and asks the API about it
+    async def account_link_page(token: str, request: Request):
+        # The app reads the token from the address and asks the API about it.
+        return await index(request)
 
+    @app.post("/api/ui-preference")
+    def ui_preference(value: UiPreferenceInput, request: Request):
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor_for(request, db, write=True)
+        response = JSONResponse({"ui": value.ui})
+        name = "__Host-rota_ui" if secure else "rota_ui"
+        options = {"secure": secure, "httponly": True, "samesite": "lax", "path": "/"}
+        if value.ui == "auto":
+            response.delete_cookie(name, **options)
+        elif value.ui == "v1":
+            response.set_cookie(name, "v1", **options)
+        else:
+            response.set_cookie(name, "v2", **options)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    agent_transport.register(app)
     agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     return app
 

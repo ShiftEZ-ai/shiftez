@@ -100,7 +100,7 @@ def test_a_refused_command_from_support_records_the_grant(inside):
         "/api/commands",
         json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"},
                                                           "reason": REASON}},
-        headers={"idempotency-key": "support-refusal-regression"},
+        headers={"idempotency-key": "support-refusal-regression", "user-agent": "SyntheticSupportAgent"},
     )
     assert response.status_code == 403 and response.json()["error"]["code"] == "SUPPORT_READ_ONLY"
     correlation_id = response.json()["correlation_id"]
@@ -109,7 +109,11 @@ def test_a_refused_command_from_support_records_the_grant(inside):
             m.AuditEvent.correlation_id == correlation_id, m.AuditEvent.action == "command.refused"))
         assert event is not None
         assert event.support_grant_id == grant["id"]
-        assert event.outcome == "denied"
+        assert event.outcome == "denied" and event.user_agent == "SyntheticSupportAgent"
+        event_id = event.id
+    projected = client.get(f"/api/audit/{event_id}")
+    assert projected.status_code == 200 and projected.json()["outcome"] == "denied"
+    assert {"support_grant_id", "ip_address", "user_agent", "trace_id", "request_id"}.isdisjoint(projected.json())
 
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):

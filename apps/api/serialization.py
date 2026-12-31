@@ -315,6 +315,11 @@ def compact_reply(result):
 
 
 _RECORD_EXCLUSIONS = {
+    # Home, personal sign-in activity and audit readers share these projections. The durable
+    # envelope is private unless the audit view explicitly selects a public field.
+    'audit_events': ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
+                     'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
+                     'before_summary', 'after_summary'),
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
     'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
@@ -370,6 +375,11 @@ def _record_plan(cls, exclude):
         plan = (table, tuple(specs))
         _RECORD_PLAN[key] = plan
     return plan
+
+
+# Words typed about a person's leave or request. They live only on the record's own row, where removing a leaver's details
+# clears them, never in stores that cannot be rewritten: command receipts, definition history and saved rota inputs.
+TYPED_LEAVE_TEXT = ('private_reason', 'source_ref')
 
 
 def record(row, exclude=(), *, replaced=()):
@@ -490,21 +500,34 @@ def records_many(db, sources, *, exclude=None, order_by=None, execution_options=
     return result
 
 
+def active_closure_links(linked):
+    """`linked`: which sessions. The status is a constant, so PostgreSQL still binds one session array for the whole read."""
+    from sqlalchemy import literal_column
+    from .models import CapacitySlotAbsenceClosure as Closure
+    return linked & (Closure.status == literal_column("'active'"))
+
+
 def shift_link_rows(db, ids, *, include_participants, execution_options=None):
-    """Read clinics and public assignment records in one typed statement."""
+    """Read clinics and public assignment records in one typed statement.
+
+    Yields (session, clinic, None), (session, None, assignment), and (session, None, None) for a session with
+    capacity-slot closures, so that only a session that has some is read again for them."""
     from sqlalchemy import Date, DateTime, any_, bindparam, null, union_all
     from sqlalchemy.dialects.postgresql import ARRAY
-    from .models import Assignment, ShiftService
+    from .models import Assignment, CapacitySlotAbsenceClosure as Closure, ShiftService
 
     if db.get_bind().dialect.name == 'postgresql':
         shift_ids = bindparam('shift_ids', ids, type_=ARRAY(ShiftService.shift_id.type))
         links = ShiftService.shift_id == any_(shift_ids)
         participant_links = Assignment.shift_id == any_(shift_ids)
+        closure_links = active_closure_links(Closure.shift_id == any_(shift_ids))
     else:
         links = ShiftService.shift_id.in_(ids)
         participant_links = Assignment.shift_id.in_(ids)
+        closure_links = active_closure_links(Closure.shift_id.in_(ids))
     if not include_participants:
-        query = select(ShiftService.shift_id, ShiftService.service_id).where(links)
+        query = union_all(select(ShiftService.shift_id, ShiftService.service_id).where(links),
+                          select(Closure.shift_id, null()).where(closure_links))
         for shift_id, service_id in db.execute(query.execution_options(**(execution_options or {}))):
             yield shift_id, service_id, None
         return
@@ -521,16 +544,18 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
         shift_index = keys.index('shift_id')
         assign_cols = tuple(getattr(Assignment, key) for key in keys)
         service_cols = tuple(ShiftService.shift_id if key == 'shift_id' else null() for key in keys)
-        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols)
+        closure_cols = tuple(Closure.shift_id if key == 'shift_id' else null() for key in keys)
+        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols, closure_cols)
         _SHIFT_LINK_PLAN['assignment'] = plan
-    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols = plan
-    assignments = select(*assign_cols, null()).where(participant_links)
+    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols, closure_cols = plan
+    assignments = select(*assign_cols, null(), null()).where(participant_links)
     # Keep the assignment columns first in the UNION so results use their SQLAlchemy types.
-    services = select(*service_cols, ShiftService.service_id).where(links)
-    rows = db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))).all()
+    services = select(*service_cols, ShiftService.service_id, null()).where(links)
+    closures = select(*closure_cols, null(), Closure.id).where(closure_links)
+    rows = db.execute(union_all(assignments, services, closures).execution_options(**(execution_options or {}))).all()
     for row in rows:
-        shift_id, service_id = row[shift_index], row[-1]
-        if service_id is not None:
+        shift_id, service_id, closure_id = row[shift_index], row[-2], row[-1]
+        if service_id is not None or closure_id is not None:
             yield shift_id, service_id, None
             continue
         value = dict(zip(keys, row))

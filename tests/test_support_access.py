@@ -2,10 +2,11 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.auth import digest
 from packages.contracts import schemas as s
 from .test_accounts import PASSWORD, sign_in
@@ -156,6 +157,62 @@ def test_approval_rejects_a_persisted_duration_below_the_minimum(harbour):
     assert decide(admin, grant, status=409) == "SUPPORT_DURATION"
 
 
+@pytest.mark.parametrize("invalid, error", [
+    ({"ticket": None, "duration_minutes": None}, "SUPPORT_DURATION"),
+    ({"ticket": "   "}, "SUPPORT_EVIDENCE"),
+    ({"scoped_actions": ["write"]}, "SUPPORT_SCOPE"),
+])
+def test_legacy_or_unsafe_grant_cannot_be_approved_opened_or_used(harbour, invalid, error):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    row = update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+    valid = {"ticket": grant["ticket"], "duration_minutes": grant["duration_minutes"], "scoped_actions": []}
+    change(h, organisation, row.values(**invalid))
+    assert decide(admin, grant, status=409) == error
+    change(h, organisation, row.values(**valid))
+    decide(admin, grant)
+    change(h, organisation, row.values(**invalid))
+    assert code(h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 409) == error
+    assert h.get("operator", "/api/me")["support"] is None
+    change(h, organisation, row.values(**valid))
+    client = enter(h, organisation, grant)
+    change(h, organisation, row.values(**invalid))
+    assert code(client.get("/api/me"), 401) == "SUPPORT_ENDED"
+
+
+def test_reduced_deployment_limit_applies_to_every_step(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert h.get("operator", f"{PATH}/{organisation}/support")["max_minutes"] == 17
+    assert decide(admin, grant, status=409) == "SUPPORT_DURATION"
+    object.__setattr__(h.settings, "support_max_minutes", 30)
+    decide(admin, grant)
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert code(h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 409) == "SUPPORT_DURATION"
+    object.__setattr__(h.settings, "support_max_minutes", 30)
+    client = enter(h, organisation, grant)
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert code(client.get("/api/me"), 401) == "SUPPORT_ENDED"
+    assert decide(admin, grant, "end")["state"] == "ended"
+
+
+def test_deployment_limit_bounds_new_requests(harbour):
+    h, organisation, _ = harbour
+    object.__setattr__(h.settings, "support_max_minutes", 17)
+    assert ask(h, organisation, minutes=18, status=422) == "SUPPORT_DURATION"
+    assert ask(h, organisation, minutes=17)["duration_minutes"] == 17
+
+
+def test_sql_cannot_rewrite_or_remove_support_evidence(harbour):
+    h, organisation, _ = harbour
+    grant = ask(h, organisation)
+    evidence = m.SupportAuditEvent
+    for statement in (update(evidence).values(justification="Replaced"), delete(evidence)):
+        with pytest.raises(DBAPIError, match="immutable support audit evidence"):
+            change(h, organisation, statement.where(evidence.support_grant_id == grant["id"]))
+
+
 def test_only_that_organisations_administrators_decide(harbour):
     h, organisation, admin = harbour
     grant = ask(h, organisation)
@@ -203,8 +260,9 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
     assert sorted(row["action"] for row in events) == ["support." + verb for verb in ("approve", "end", "leave", "open", "request")]
     assert not [row for row in h.get("auditor", "/api/audit?group=organisation")["events"] if row["action"].startswith("support.")]
     with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
         evidence = db.scalars(select(m.SupportAuditEvent).where(
-            m.SupportAuditEvent.support_grant_id == grant["id"]).order_by(m.SupportAuditEvent.created_at)).all()
+            m.SupportAuditEvent.support_grant_id == grant["id"]).order_by(m.SupportAuditEvent.seq)).all()
     assert [row.action for row in evidence] == ["request", "approve", "open", "leave", "revoke"]
     assert all(row.operator_id and row.requester == h.seed["identities"]["operator"]
                and row.target_org_id == organisation and row.ticket == "CASE-SYNTHETIC-3659"

@@ -58,13 +58,17 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
 
         support = panel()
         support.get_by_role("button", name="Request access", exact=True).click()
-        # The request form defaults to the canonical bounded support ceiling. Keep this
-        # assertion tied to the contract so the UI cannot drift from server validation.
-        expect(page.get_by_role("dialog").get_by_label("For", exact=True)).to_have_value(
-            str(SUPPORT_LIMITS["minutes"])
-        )
+        dialog = page.get_by_role("dialog").last
+        duration = dialog.get_by_label("For", exact=True)
+        expect(duration).to_have_value(str(SUPPORT_LIMITS["minutes"]))
+        minutes = SUPPORT_LIMITS["minimum_minutes"]
+        duration.select_option(str(minutes))
+        ticket = "CASE-SYNTHETIC-3659"
+        dialog.get_by_label("Ticket or case reference", exact=True).fill(ticket)
+        dialog.get_by_label("Justification", exact=True).fill(REASON)
         shot(page, "support-request")
-        confirm(page, "Send request")
+        dialog.get_by_role("button", name="Send request", exact=True).click()
+        expect(support).to_contain_text(ticket)
         expect(support).to_contain_text("Waiting for an answer")
         expect(support.get_by_role("button", name="Open", exact=True)).to_have_count(0)
 
@@ -72,7 +76,9 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
         as_harbour_admin(admin, live_server)
         navigate(admin, "access/support")
         row = admin.get_by_role("row").filter(has_text="Night warehouse (test)")
+        expect(row).to_contain_text(ticket)
         expect(row).to_contain_text(REASON)
+        expect(row).to_contain_text(f"{minutes} minutes")
         shot(admin, "support-organisation-pending")
         row.get_by_role("button", name="Approve", exact=True).click()
         # Whoever approves is told how much an auditor reads.

@@ -519,16 +519,18 @@ def test_postgres_production_live_head_migration_rehearsal():
                 with engine.begin() as db:
                     db.execute(text("UPDATE support_grants SET write_enabled = true WHERE id = :id"),
                                {"id": grant_id})
+            # The migration connection may bypass RLS. Roll back a temporary restricted role
+            # with this transaction, even if an assertion fails.
             with engine.connect() as db:
-                with db.begin():
-                    db.execute(text("SELECT set_config('rota.organisation_id', :org_id, true)"),
-                               {"org_id": ids["org_paused_id"]})
+                role = "support_test_" + uuid.uuid4().hex
+                db.exec_driver_sql("CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOBYPASSRLS")
+                db.exec_driver_sql("GRANT SELECT, INSERT ON support_audit_events TO " + role)
+                db.exec_driver_sql("SET LOCAL ROLE " + role)
+                for org_id, expected in ((ids["org_active_id"], 1), (ids["org_paused_id"], 0)):
+                    db.execute(text("SELECT set_config('rota.organisation_id', :org_id, true)"), {"org_id": org_id})
                     assert db.scalar(text("SELECT count(*) FROM support_audit_events WHERE id = :id"),
-                                     {"id": audit_id}) == 0
-            with pytest.raises(DBAPIError):
-                with engine.begin() as db:
-                    db.execute(text("SELECT set_config('rota.organisation_id', :org_id, true)"),
-                               {"org_id": ids["org_paused_id"]})
+                                     {"id": audit_id}) == expected
+                with pytest.raises(DBAPIError, match="row-level security"):
                     db.execute(text(
                         "INSERT INTO support_audit_events "
                         "(id, department_id, support_grant_id, action, operator_id, target_org_id, requester, ticket, "
@@ -536,7 +538,7 @@ def test_postgres_production_live_head_migration_rehearsal():
                         "(:id, :department_id, :grant_id, 'request', :identity_id, :org_id, :identity_id, "
                         "'CASE-CROSS-TENANT', 'read_only', 'Cross-tenant attempt', :created_at)"
                     ), {"id": str(uuid.uuid4()), "department_id": ids["dept_active_id"], "grant_id": grant_id,
-                        "identity_id": ids["admin_identity_id"], "org_id": ids["org_paused_id"],
+                        "identity_id": ids["admin_identity_id"], "org_id": ids["org_active_id"],
                         "created_at": SEED_MOMENT})
         finally:
             engine.dispose()

@@ -152,6 +152,27 @@ def test_relation_effective_numbers_include_all_applicable_lines():
     assert relation['both_apply'] and relation['effective_numbers']['max'] == 3
 
 
+def test_advisory_people_session_targets_have_no_pairwise_overlap():
+    rule = made('people_per_session', None, [
+        {'who': tag(), 'numbers': {'target': {'value': n, 'level': 'medium'}}}
+        for n in range(1, 6)
+    ])
+    assert both_apply(rule) == []
+
+
+def test_mandatory_people_per_session_minimums_and_caps_still_overlap():
+    minimums = made('people_per_session', None, [
+        {'who': who, 'numbers': {'min': {'value': n, 'level': 'mandatory'}}}
+        for who, n in ((rank(), 1), (tag(), 2))
+    ])
+    caps = made('people_per_session', None, [
+        {'who': who, 'numbers': {'max': {'value': n, 'level': 'mandatory'}}}
+        for who, n in ((rank(), 3), (tag(), 4))
+    ])
+    assert both_apply(minimums) == [(0, 1)]
+    assert both_apply(caps) == [(0, 1)]
+
+
 def test_relations_exclude_a_line_whose_dated_population_does_not_reach_the_person():
     rule = made('duties_per_week', None, [
         {'who': rank(), 'numbers': most(5)},

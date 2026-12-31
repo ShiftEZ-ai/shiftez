@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
 from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
-                                        SESSION_IDLE_MINUTES_MIN,
+                                        SESSION_IDLE_MINUTES_MIN, SUPPORT_LIMITS,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
                                         valid_feedback_github_repo)
 from packages.domain.time import DEFAULT_TIME_ZONE
@@ -315,7 +315,7 @@ class Settings:
     session_hours: int = 8  # legacy fallback for existing NULL departments; new departments use explicit 480/24
     session_idle_minutes: int = 60  # preserve inherited values; see new_department_session_limits
     # Support grants are deliberately short lived. The deployment may choose only a ceiling in this safety range.
-    support_max_minutes: int = 30
+    support_max_minutes: int = SUPPORT_LIMITS['minutes']
     identity_users_file: str = ""  # Rota-managed password file; compatible with existing Authelia volumes.
     common_passwords_file: str = field(default="", repr=False)
     password_login_enabled: bool = False  # Deprecated deployment flag; runtime selection lives in the environment DB.
@@ -540,7 +540,7 @@ class Settings:
             raise RuntimeError('ROTA_FEASIBILITY_SECOND_PASS_SECONDS must be from 1 to 600')
         if not 1 <= self.proposal_subset_search_percent <= 99:
             raise RuntimeError('ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT must be from 1 to 99')
-        if not 15 <= self.support_max_minutes <= 30:
+        if not SUPPORT_LIMITS['minimum_minutes'] <= self.support_max_minutes <= SUPPORT_LIMITS['minutes']:
             raise RuntimeError('ROTA_SUPPORT_MAX_MINUTES must be from 15 to 30')
         if not 1 <= self.worker_poll_seconds <= self.worker_idle_max_seconds <= WORKER_IDLE_MAX_SECONDS:
             raise RuntimeError('Worker polling must be positive and leave margin below the container liveness window')

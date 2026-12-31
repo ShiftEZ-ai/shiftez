@@ -45,10 +45,11 @@ def into_support(engine, seed):
     with transaction(engine, write=True) as db:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text("SELECT set_config('rota.organisation_id', :id, true)"), {"id": seed["organisation_id"]})
+        approved_at = m.now()
         grant = m.SupportGrant(department_id=seed["department_id"], requested_by=who, reason="Synthetic support", hours=1,
                                duration_minutes=30, ticket="CASE-SYNTHETIC-3659", scope="read_only", scoped_actions=[],
-                               write_enabled=False, decided_by=seed["identities"]["admin"], decided_at=m.now(),
-                               expires_at=m.now() + timedelta(minutes=30))
+                               write_enabled=False, decided_by=seed["identities"]["admin"], decided_at=approved_at,
+                               expires_at=approved_at + timedelta(minutes=30))
         db.add(grant)
         db.flush()
         sessions = db.scalars(select(m.Session).where(m.Session.identity_id == who, m.Session.revoked.is_(False))).all()

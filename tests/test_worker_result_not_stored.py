@@ -686,3 +686,33 @@ def test_an_email_that_fails_before_it_is_sent_is_put_off_and_holds_up_no_other(
     broken[0] = False
     worker.process_one(h.app.state.engine)
     assert sent == [second, first]
+
+
+def test_direct_email_dispatch_clears_accepted_marker_on_commit(h, monkeypatch):
+    configuration(h)
+    sent = sends(monkeypatch)
+    _, parent = source(h)
+    assert queued(h, parent) == 1
+    with transaction(h.app.state.engine, write=True) as db:
+        assert email_delivery.dispatch(db, h.settings) == {h.seed['department_id']}
+        assert len(email_delivery._ACCEPTED) == 1
+    assert email_delivery._ACCEPTED == set()
+    assert len(sent) == 1 and [(state, error, box) for state, error, box, _ in evidence(h)] == [('sent', None, 'sent')]
+
+
+def test_direct_email_dispatch_keeps_accepted_marker_on_rollback_until_committed(h, monkeypatch):
+    configuration(h)
+    sent = sends(monkeypatch)
+    _, parent = source(h)
+    assert queued(h, parent) == 1
+    with pytest.raises(RuntimeError, match=PRIVATE), transaction(h.app.state.engine, write=True) as db:
+        email_delivery.dispatch(db, h.settings)
+        raise RuntimeError(PRIVATE)
+    assert len(sent) == 1
+    assert [state for _, _, state, _ in evidence(h)] == ['queued']
+    assert len(email_delivery._ACCEPTED) == 1
+    with transaction(h.app.state.engine, write=True) as db:
+        assert email_delivery.dispatch(db, h.settings) == {h.seed['department_id']}
+    assert len(sent) == 1
+    assert [(state, error, box) for state, error, box, _ in evidence(h)] == [('sent', None, 'sent')]
+    assert email_delivery._ACCEPTED == set()

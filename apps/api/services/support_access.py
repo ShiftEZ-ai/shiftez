@@ -10,13 +10,12 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import aliased
 
 from apps.api import live, models as m
-from apps.api.auth import SUPPORT_ENDED_MESSAGE, operator_home, replace_session, require_permission, revoke_session
+from apps.api.auth import SUPPORT_ENDED_MESSAGE, operator_home, replace_session, require_permission, revoke_session, support_grant_error
 from apps.api.db import bind_organisation
 from apps.api.errors import require
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
 from packages.domain.time import aware
-from apps.api.settings import Settings
 from .audit_log import record_event
 from . import independence
 from .platform_organisations import PERMISSION, _acting_in, _found, _write
@@ -60,14 +59,14 @@ def _in_organisation(organisation_id):
     return G.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id))
 
 
-def platform_view(db, actor, organisation_id):
+def platform_view(db, actor, organisation_id, settings):
     """The operator's side. The caller has checked the operator; this transaction is bound to the organisation."""
     require_permission(actor, PERMISSION)
     bind_organisation(db, organisation_id)
     _found(db, organisation_id)
     departments = db.execute(select(m.Department.id, m.Department.name).where(
         m.Department.organisation_id == organisation_id).order_by(m.Department.name, m.Department.id))
-    return {'departments': [dict(row._mapping) for row in departments],
+    return {'max_minutes': settings.support_max_minutes, 'departments': [dict(row._mapping) for row in departments],
             'grants': _views(db, actor, _in_organisation(organisation_id))}
 
 
@@ -134,8 +133,7 @@ def _finish(db, actor, grant, reason, correlation_id):
     live.signal(db, grant.department_id, scope='access')  # an open page of that session checks itself at once
 
 
-def request(engine, authorise, organisation_id, value, correlation_id, settings=None):
-    settings = settings or Settings.from_env()
+def request(engine, authorise, organisation_id, value, correlation_id, settings):
     def operation(db, actor):
         require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
                 'This is your own organisation. Ask an administrator there for a role instead', 409)
@@ -169,13 +167,17 @@ def end_as_operator(engine, authorise, organisation_id, grant_id, reason, correl
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 
+def _require_safe_grant(grant, settings, *, approved):
+    if error := support_grant_error(grant, settings, approved=approved):
+        require(False, error, 'This support request is no longer valid. Ask for access again', 409)
+
+
 def open_session(engine, authorise, organisation_id, grant_id, settings, correlation_id):
     """The operator's session ends here and goes on, read only, in the department that approved it."""
     def operation(db, actor):
         grant = _locked(db, G.id == grant_id, _in_organisation(organisation_id), G.requested_by == actor.identity_id)
         _require_state(grant, 'active')
-        require(grant.scope == 'read_only' and not grant.write_enabled and not grant.scoped_actions,
-                'SUPPORT_SCOPE', 'Support grant scope is invalid', 409)
+        _require_safe_grant(grant, settings, approved=True)
         require(_found(db, organisation_id).paused_at is None, 'ORGANISATION_STATE',
                 'This organisation is paused. Reactivate it first', 409)
         grant.opened_by = actor.identity_id
@@ -202,7 +204,7 @@ def leave(db, actor, settings, correlation_id):
     return values
 
 
-def decide(db, actor, grant_id, decision, reason, correlation_id):
+def decide(db, actor, grant_id, decision, reason, correlation_id, settings):
     """An administrator of the organisation approves, declines or ends a request."""
     require_permission(actor, 'support.decide')
     grant = _locked(db, G.id == grant_id, _reachable(actor))
@@ -215,10 +217,8 @@ def decide(db, actor, grant_id, decision, reason, correlation_id):
         moment = m.now()
         grant.decided_by, grant.decided_at, grant.revision = actor.identity_id, moment, grant.revision + 1
         if decision == 'approve':
-            minutes = grant.duration_minutes
-            require(minutes is not None and s.SUPPORT_LIMITS['minimum_minutes'] <= minutes <= s.SUPPORT_LIMITS['minutes'],
-                    'SUPPORT_DURATION', 'Support grant duration is invalid', 409)
-            grant.expires_at = moment + timedelta(minutes=minutes)
+            _require_safe_grant(grant, settings, approved=False)
+            grant.expires_at = moment + timedelta(minutes=grant.duration_minutes)
         _record(db, actor, grant, decision, reason, correlation_id)
         _record_support_audit(db, actor, grant, decision)
     db.flush()

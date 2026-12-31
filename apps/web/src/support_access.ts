@@ -23,8 +23,9 @@ export async function platformSupport(organisation:{id:string;name:string},zone:
   const load=async()=>draw(await get<PlatformSupport>(path));
   const ask=(data:PlatformSupport)=>formDialog('Request support access',`An administrator of ${organisation.name} must approve it. You can then read one department, and change nothing.`,form=>{
     const department=select('Department',data.departments.map(d=>({value:d.id,label:d.name})));
-    const duration=select('For',SUPPORT_MINUTES.map(n=>({value:String(n),label:length(n)})),
-      String(SUPPORT_MINUTES[SUPPORT_MINUTES.length-1]));
+    const minutes=[...SUPPORT_MINUTES.filter(n=>n<data.max_minutes),data.max_minutes];
+    const duration=select('For',minutes.map(n=>({value:String(n),label:length(n)})),
+      String(data.max_minutes));
     const ticket=field('Ticket or case reference'),justification=area('Justification');
     ticket.input.required=true;ticket.input.minLength=3;ticket.input.maxLength=160;
     justification.input.required=true;justification.input.minLength=3;justification.input.maxLength=500;
@@ -36,7 +37,7 @@ export async function platformSupport(organisation:{id:string;name:string},zone:
   const draw=(data:PlatformSupport)=>root.replaceChildren(el('h3',{},'Support access'),
     ...(data.grants.length?[el('ul',{class:'history-list'},...data.grants.map(g=>{
       const open=g.state==='active'&&g.mine?button('Open',async()=>{await send(`${path}/${encodeURIComponent(g.id)}/open`);moved();},'primary'):null;
-      const end=g.state==='active'||g.state==='pending'?formButton(g.state==='active'?'End access':'Withdraw',()=>confirmAction(g.state==='active'?'End this support access?':'Withdraw this request?',
+      const end=g.mine&&(g.state==='active'||g.state==='pending')?formButton(g.state==='active'?'End access':'Withdraw',()=>confirmAction(g.state==='active'?'End this support access?':'Withdraw this request?',
         g.state==='active'?'It closes at once. Reading again needs a new request.':'',async reason=>{await send(`${path}/${encodeURIComponent(g.id)}/end`,{reason});await load();},g.state==='active'?'End access':'Withdraw'),'secondary'):null;
       return el('li',{},el('strong',{},g.department,' ',stateBadge(g)),el('span',{},g.justification),el('small',{},g.requested_by,' · ',g.ticket,' · ',time(g,zone)),
         open||end?el('div',{class:'actions'},open,end):null);}))]:[]),
@@ -56,7 +57,8 @@ export async function supportAccessPage(target:HTMLElement,zone:string,refresh:(
       {key:'who',label:'Asked by',text:g=>g.requested_by,cell:g=>g.requested_by},
       {key:'department',label:'Department',text:g=>g.department,facet:g=>g.department,cell:g=>g.department},
       {key:'state',label:'Status',text:g=>STATES[g.state][0],facet:g=>STATES[g.state][0],cell:stateBadge},
-      {key:'reason',label:'Reason',text:g=>g.reason,cell:g=>g.reason},
+      {key:'ticket',label:'Ticket',text:g=>g.ticket,cell:g=>g.ticket},
+      {key:'reason',label:'Justification',text:g=>g.justification,cell:g=>g.justification},
       {key:'time',label:'Time',sort:g=>g.expires_at||g.created_at,cell:g=>time(g,zone)},
       {key:'asked',label:'Asked on',sort:g=>g.created_at,cell:g=>when(g.created_at,zone)},
       {key:'decided',label:'Answered by',text:g=>g.decided_by||'',cell:g=>g.decided_by||''},

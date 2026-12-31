@@ -702,6 +702,7 @@ def lean_fix_list(value):
             'attribution': attribution(cause),
             'acknowledgement': cause.get('acknowledgement'),
             **{key: True for key in ('already_published', 'from_absence') if cause.get(key)},
+            **({'absence_open': cause['absence_open']} if cause.get('absence_open') else {}),
         }
 
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},

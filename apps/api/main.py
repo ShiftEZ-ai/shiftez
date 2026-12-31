@@ -91,6 +91,7 @@ from .services import home as home_service, read_projection_warming, workspace_d
 from .services.catalogue_version import department_version
 from . import live as live_updates
 from . import stream_leases
+from . import metrics
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
@@ -341,6 +342,7 @@ def create_app(settings: Settings | None = None, engine=None):
             raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
+        request.state.organisation_id = actor.organisation_id
         request.state.session_authenticated = True
         return actor
 
@@ -496,6 +498,19 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
+        metrics.observe_request(method=request.method, route=route.path if route else "unmatched", status=status,
+                                duration=time.monotonic() - started,
+                                organisation_id=getattr(request.state, "organisation_id", None))
+        if request.url.path.startswith("/auth/"):
+            metrics.REGISTRY.inc("auth_attempts", labels={"outcome": "success" if status < 400 else "failure"})
+        if status == 429:
+            metrics.REGISTRY.inc("rate_limit_events", labels={"route": route.path if route else "unmatched", "outcome": "rejected"})
+        if request.url.path.rstrip("/") == "/api/system/monitor-events" or request.url.path.startswith("/api/billing/notices/"):
+            metrics.REGISTRY.inc("webhook_events", labels={"route": route.path if route else "unmatched",
+                                                             "outcome": "accepted" if status < 400 else "rejected"})
+        if getattr(request.state, "organisation_id", None) is not None and request.url.path.startswith("/api/"):
+            metrics.REGISTRY.inc("organisation_resource_requests", labels={"organisation_id": request.state.organisation_id,
+                                                                            "route": route.path if route else "unmatched"})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
         if reason := legacy_web_client(request, path):
@@ -628,6 +643,18 @@ def create_app(settings: Settings | None = None, engine=None):
         if live_updates.is_draining():
             return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness, True)
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics(request: Request):
+        token = settings.metrics_token
+        presented = request.headers.get("authorization", "")
+        valid = metrics.metrics_token_matches(presented, token)
+        if not token:
+            return Response(status_code=404)
+        if not valid:
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        metrics.observe_pool(engine)
+        return Response(metrics.REGISTRY.render(), media_type="text/plain; version=0.0.4; charset=utf-8")
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config():

@@ -1455,6 +1455,7 @@ class _DeadlineQueuePool(QueuePool):
             getattr(self.dispatch, name).for_modify(self.dispatch)._exec_once_mutex = _DeadlineMutex()
 
     def connect(self):
+        started = time.monotonic()
         if (deadline := _checkout_deadline.get()) is not None:
             _remaining(deadline)  # no checkout starts after the deadline, so no pooled connection is discarded
         scope = _checkout_in_progress.set(deadline)
@@ -1462,6 +1463,12 @@ class _DeadlineQueuePool(QueuePool):
             return super().connect()
         finally:
             _checkout_in_progress.reset(scope)
+            # Metrics are optional and imported lazily to keep this low-level module cycle-free.
+            try:
+                from .metrics import REGISTRY
+                REGISTRY.observe("db_pool_checkout_wait_seconds", time.monotonic() - started, {"pool": "default"})
+            except (ImportError, KeyError, TypeError, ValueError):
+                pass
 
 
 def _postgres_command(dbapi_connection, command: bytes):

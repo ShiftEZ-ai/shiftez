@@ -18,6 +18,18 @@ from .time import aware, duration_hours, merge_intervals, week_start_of
 _EXCLUSION_CODES = {'UNAVAILABLE', 'RESTRICTION', 'CAPABILITY_NOT_GRANTED', 'LEAD_NOT_QUALIFIED'}
 
 
+def _fixed_by_touched_day(rows, zone):
+    """Index fixed reservations on every local day their interval touches (for daily hour budgets)."""
+    days = defaultdict(list)
+    for row in rows:
+        day = row[2].astimezone(zone).date()
+        last = (row[3] - timedelta(microseconds=1)).astimezone(zone).date()
+        while day <= last:
+            days[day].append(row)
+            day += timedelta(days=1)
+    return days
+
+
 def quota_lookup_context(data):
     """Share immutable records and indexes, but never populate another evaluation's lookup tables."""
     # A mapping without the caller's sidecar also gives rule resolution a private read-quality store.
@@ -42,7 +54,7 @@ class DutyCapacity:
     def __init__(self, data, *, candidates=None):
         from packages.contracts.schemas import GenerationOptions
         from .generation import generation_protection
-        from .validation import named_people, workload_day_groups
+        from .validation import named_people
         from .weekly_rounds import strict_rules
 
         data = self.data = quota_lookup_context(data)
@@ -76,7 +88,7 @@ class DutyCapacity:
                     fixed[pid].append((shift, p, aware(p['start']), aware(p['end'])))
         self.fixed = fixed
         self.reserved = {pid: merge_intervals((a, b) for _, _, a, b in rows) for pid, rows in fixed.items()}
-        self.fixed_days = {pid: workload_day_groups(rows, self.zone.key) for pid, rows in fixed.items()}
+        self.fixed_days = {pid: _fixed_by_touched_day(rows, self.zone) for pid, rows in fixed.items()}
         self.policies = policies
         self.limits = defaultdict(list)
         for policy in policies:

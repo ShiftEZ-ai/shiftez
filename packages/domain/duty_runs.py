@@ -53,12 +53,40 @@ def external_duties(data, pid):
             for row in person_rows(data, 'availability', pid) if row['kind'] == 'external_commitment']
 
 
-def checks(data, policy, pid, duties):
+def _effective_checks(required, effective, *, symbolic=False):
+    """Require at least one duty inside the rule's effective window while preserving run history."""
+    if any(all(index in effective for index in group) for group in required):
+        yield required
+        return
+    if not symbolic:
+        if any(index in effective for group in required for index in group):
+            yield required
+        return
+    for position, group in enumerate(required):
+        active = tuple(index for index in group if index in effective)
+        if active:
+            yield (*required[:position], active, *required[position + 1:])
+
+
+def _counted_policy(data, policy):
+    if not (policy.get('starts_on') or policy.get('ends_on')):
+        return policy
+    cache = data.get('_policy_applies_cache')
+    entry = cache.get(('duty_run_counted', id(policy))) if cache is not None else None
+    if entry is None or entry[0] is not policy:
+        entry = policy, {**policy, 'starts_on': None, 'ends_on': None}
+        if cache is not None:
+            cache['duty_run_counted', id(policy)] = entry
+    return entry[1]
+
+
+def checks(data, policy, pid, duties, *, symbolic=False, counted=None):
     """Each violation needs one chosen duty per required group and none in blockers.
 
-    A run counts each local participation start date once. Who/where and validity
-    are evaluated on each qualifying duty. Rest starts at the latest reserved end
-    on the last run day, and work of any type can use up that rest.
+    A run counts each local participation start date once. Qualifying history
+    outside the rule's effective dates is preserved when the run or its
+    following work overlaps the effective period. Rest starts at the latest
+    reserved end on the last run day, and work of any type can use up that rest.
     """
     from .validation import policy_applies
 
@@ -67,12 +95,20 @@ def checks(data, policy, pid, duties):
     width = rule['maximum'] + 1 if cap else rule['run_days']
     zone = ZoneInfo(data['organisation']['timezone'])
     types = set(rule['assignment_type_ids'])
+    dated = bool(policy.get('starts_on') or policy.get('ends_on'))
+    if counted is None:
+        counted = _counted_policy(data, policy)
     by_day = defaultdict(list)
+    effective = set()
     for index, duty in enumerate(duties):
-        if (duty.shift is not None and duty.shift['assignment_type_id'] in types
-                and policy_applies(data, policy, pid, duty.shift, duty.start, duty.end)):
+        if duty.shift is None or duty.shift['assignment_type_id'] not in types:
+            continue
+        applies = policy_applies(data, policy, pid, duty.shift, duty.start, duty.end)
+        if applies or (dated and policy_applies(data, counted, pid, duty.shift, duty.start, duty.end)):
             by_day[duty.start.astimezone(zone).date()].append(index)
-    if len(by_day) < width:
+            if applies:
+                effective.add(index)
+    if len(by_day) < width or (cap and dated and not effective):
         return
     by_day = {day: tuple(group) for day, group in by_day.items()}
     by_start = sorted(range(len(duties)), key=lambda index: duties[index].start) if not cap else []
@@ -89,7 +125,12 @@ def checks(data, policy, pid, duties):
         if len(recent) < width:
             continue
         if cap:
-            yield tuple(recent), (), None
+            required = tuple(recent)
+            if not dated:
+                yield required, (), None
+            else:
+                for active_required in _effective_checks(required, effective, symbolic=symbolic):
+                    yield active_required, (), None
             continue
 
         # A continuing run has no rest obligation yet. On the final day only
@@ -111,7 +152,22 @@ def checks(data, policy, pid, duties):
                 if index not in continuing:
                     work.append(index)
             if work:
-                yield (*earlier_days, tuple(last), tuple(work)), later, end
+                required = (*earlier_days, tuple(last), tuple(work))
+                if not dated:
+                    yield required, later, end
+                else:
+                    effective_ids = effective
+                    if not any(all(index in effective for index in grp) for grp in (*earlier_days, tuple(last))):
+                        work_effective = {
+                            index for index in work
+                            if duties[index].shift is not None
+                            and policy_applies(data, policy, pid, duties[index].shift,
+                                               duties[index].start, duties[index].end)
+                        }
+                        if work_effective:
+                            effective_ids = effective | work_effective
+                    for active_required in _effective_checks(required, effective_ids, symbolic=symbolic):
+                        yield active_required, later, end
 
 
 def rest_reaches_workspace(data, last, work):
@@ -174,6 +230,7 @@ def add_duty_run_constraints(model, data, choices, participants, decisions, *, s
     check_budget = data.get('_check_budget', lambda: None)
     for policy in policies:
         named = named_people(policy['definition']['scope'])
+        counted = _counted_policy(data, policy)
         for pid, assigned in people.items():
             check_budget()
             if named is not None and pid not in named:
@@ -195,7 +252,7 @@ def add_duty_run_constraints(model, data, choices, participants, decisions, *, s
                         groups[group] = selected
                 return groups[group]
 
-            for required, blockers, rest_start in checks(data, policy, pid, duties):
+            for required, blockers, rest_start in checks(data, policy, pid, duties, symbolic=True, counted=counted):
                 # A fixed continuation always postpones rest. Keep unchanged
                 # fixed breaches visible through protected-work validation.
                 if any(index not in editable for index in blockers):

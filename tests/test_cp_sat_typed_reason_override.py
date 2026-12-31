@@ -288,3 +288,36 @@ def test_the_shared_test_of_a_kept_reason():
     for kind in sorted(NEVER_OVERRIDDEN):
         safety = forged({'kind': kind})
         assert limit_excuse({'policies': [safety]}, safety, 'MAX_DUTIES')('d0', mine) is False, kind
+
+
+def test_weekend_override_groups_by_actual_weekend_days_not_iso_week():
+    """Issue #4538: weekday work in the same ISO week does not cancel a weekend override, and custom weekends stay unified."""
+    # 1. Sat-Sun weekend: kept Sat1, kept Wed2 (weekday!), reasoned Sat2 -> Wed2 must NOT block Sat2's override.
+    sat_sun = {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 5, 'weekend_days': 2}
+    # MONDAY = 2027-06-14 (Mon): day 5 = Sat 19, day 9 = Wed 23 (same ISO week as Sat 26), day 12 = Sat 26, day 19 = Sat 3 Jul.
+    data_weekday = rota('KKRO', [(5, 8), (9, 8), (12, 8), (19, 8)], [limit(sat_sun, scope={'person_id': P0})])
+    both_agree(data_weekday, possible=True)
+
+    # 2. Custom Sun-Mon weekend (weekend_start=6, weekend_days=2) spans two ISO weeks (Sun is week W, Mon is week W+1).
+    # Kept Sun1 (day 6), reasoned Sun2 (day 13), kept Mon2 (day 14) -> weekend 2 still has unreasoned Mon2, so NOT excused!
+    sun_mon = {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 6, 'weekend_days': 2}
+    data_split_err = rota('KRK', [(6, 8), (13, 8), (14, 8)], [limit(sun_mon, scope={'person_id': P0})])
+    assert errors(data_split_err) == ['CONSECUTIVE_WEEKENDS']
+
+    # Adding an open shift on Mon2 beside reasoned Sun2 ends the weekend 2 override, so Sun1 + Sun2(R) + Mon2(O) is blocked.
+    data_split_open = rota('KRO', [(6, 8), (13, 8), (14, 8)], [limit(sun_mon, scope={'person_id': P0})])
+    both_agree(data_split_open, possible=False)
+
+    # When both Sun2 and Mon2 are reasoned, weekend 2 IS excused and Sun3 (day 20) can be filled.
+    data_both_reasoned = rota('KRRO', [(6, 8), (13, 8), (14, 8), (20, 8)], [limit(sun_mon, scope={'person_id': P0})])
+    both_agree(data_both_reasoned, possible=True)
+
+    # 3. Overnight shift starting Friday 20:00 -> Saturday 08:00 works Sat-Sun weekend; overriding it excuses that weekend
+    # even when a regular Wednesday shift is in the same ISO week.
+    data_overnight = rota('KKR', [(5, 8), (9, 8), (11, 20)], [limit(sat_sun, scope={'person_id': P0})])
+    overnight = data_overnight['shifts'][2]
+    overnight_start = MONDAY + timedelta(days=11, hours=20)
+    overnight_end = overnight_start + timedelta(hours=12)
+    overnight.update(start=overnight_start.isoformat(), end=overnight_end.isoformat())
+    overnight['participants'][0].update(start=overnight_start.isoformat(), end=overnight_end.isoformat())
+    assert errors(data_overnight) == []

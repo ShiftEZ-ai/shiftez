@@ -153,3 +153,65 @@ def test_solver_rests_after_a_series(h):
     worked, result = solve(h, empty_plan([4], late, PM) + empty_plan([5], early, AM))
     assert not [f for f in result['validation']['findings'] if f['code'] == 'REST_AFTER_SERIES'], worked
     assert len(worked) == 2  # the late person does not take the next morning
+
+
+def test_overnight_day_counting_is_unified_across_validation_patterns_and_solver():
+    """Issue #4538: overnight duties count on their local start day in both max_consecutive_days and run_length."""
+    from packages.domain.quota_capacity import DutyCapacity
+    from packages.domain.time import local_midnight
+    from tests.rota_strategies import participant, policy as make_policy, snapshot
+
+    def nights_snapshot(spans, *, assigned=True):
+        data = snapshot({'zone': 'Africa/Cairo', 'first': '2026-10-04', 'people': 1,
+                         'duties': [[i, 'day'] for i in range(len(spans))],
+                         'rules': [], 'leave': [], 'cover': {'day': [1, 1]}, 'placed': []})
+        data['workspace']['ends_on'] = '2026-10-10'
+        person = next(iter(data['people']))
+        for shift, (start, end) in zip(data['shifts'], spans, strict=True):
+            shift.update(start=start, end=end,
+                         participants=[participant(shift['id'], person, start, end)] if assigned else [])
+        cap = make_policy('Max consecutive days', {'kind': 'max_consecutive_days', 'maximum': 2}, {'person_id': person})
+        shape = make_policy('Run length', {'kind': 'run_length', 'maximum': 2}, {'person_id': person}, severity='advisory')
+        daily_hours = make_policy('Daily hours', {'kind': 'max_hours', 'hours': 12, 'window': 'day'}, {'person_id': person})
+        data['policies'] = [cap, shape, daily_hours]
+        return data, person, cap, shape, daily_hours
+
+    two_nights = [
+        ('2026-10-04T20:00:00+03:00', '2026-10-05T08:00:00+03:00'),
+        ('2026-10-05T20:00:00+03:00', '2026-10-06T08:00:00+03:00'),
+    ]
+    three_nights = [*two_nights, ('2026-10-06T20:00:00+03:00', '2026-10-07T08:00:00+03:00')]
+
+    # Two consecutive nights are 2 days, not 3: neither max_consecutive_days nor run_length fires.
+    data, person, cap, shape, daily_hours = nights_snapshot(two_nights)
+    checked = evaluate(data)
+    assert codes(checked, cap['id']) == []
+    assert codes(checked, shape['id']) == []
+
+    # Daily max_hours budget in DutyCapacity still deducts post-midnight hours of the previous night.
+    zone = data['organisation']['timezone']
+    capacity = DutyCapacity(data)
+    hours_policy = next(p for p in capacity.policies if p['id'] == daily_hours['id'])
+    # On Oct 6 (00:00..24:00), the Oct 5 20:00->Oct 6 08:00 night already spends 8h of the 12h daily ceiling.
+    remaining_us = capacity._budget(hours_policy, person, local_midnight('2026-10-06', zone), local_midnight('2026-10-07', zone))
+    assert abs(remaining_us / 3_600_000_000 - 4.0) < 1e-6
+
+    # Adding a third consecutive night triggers BOTH max_consecutive_days (3) and run_length (3).
+    data3, _, cap3, shape3, _ = nights_snapshot(three_nights)
+    checked3 = evaluate(data3)
+    assert codes(checked3, cap3['id']) == ['CONSECUTIVE_DAYS']
+    assert codes(checked3, shape3['id']) == ['RUN_TOO_LONG']
+    cap_finding = next(f for f in checked3['findings'] if f['rule_id'] == cap3['id'])
+    assert cap_finding['detail']['days'] == 3
+
+    # CP-SAT agrees: two open nights fit under max_consecutive_days=2, while three do not.
+    data2_open, _, cap2_open, _, _ = nights_snapshot(two_nights, assigned=False)
+    data2_open['policies'] = [cap2_open]
+    solved2 = generate(data2_open, 5, workers=1, deterministic=True, feasibility_only=True)
+    assert solved2['solver_status'] in {'OPTIMAL', 'FEASIBLE'} and solved2['status'] == 'candidate_feasible', solved2
+    assert len(solved2['additions']) == 2, solved2
+
+    data3_open, _, cap3_open, _, _ = nights_snapshot(three_nights, assigned=False)
+    data3_open['policies'] = [cap3_open]
+    solved3 = generate(data3_open, 5, workers=1, deterministic=True, feasibility_only=True)
+    assert solved3['solver_status'] == 'INFEASIBLE', solved3

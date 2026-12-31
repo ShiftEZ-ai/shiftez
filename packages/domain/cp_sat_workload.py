@@ -283,28 +283,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             )
         )
 
-    span_days_cache = {}
     start_date_cache = {}
     start_weekday_cache = {}
-
-    def span_days(a, b):
-        key = (a, b)
-        res = span_days_cache.get(key)
-        if res is None:
-            day = a.astimezone(tz).date()
-            last = (b - _ONE_US).astimezone(tz).date()
-            if day == last:
-                res = (day,)
-            elif day > last:
-                res = ()
-            else:
-                out = []
-                while day <= last:
-                    out.append(day)
-                    day += _ONE_DAY
-                res = tuple(out)
-            span_days_cache[key] = res
-        return res
 
     def start_date(a):
         res = start_date_cache.get(a)
@@ -410,25 +390,30 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             return expr.domain.min()
         return None
 
-    def excused_only_groups(rows, group_of, is_excused):
-        """Groups (days or weeks) that can hold only excused work, as in the check: each maps to an expression
+    def _excused_only_buckets(buckets, is_excused):
+        """Grouped buckets that can hold only excused work, as in the check: each maps to an expression
         equal to 1 iff at least one excused row is chosen and zero unexcused rows are chosen."""
-        exc_vars, unexc_vars = defaultdict(list), defaultdict(list)
-        fixed_exc, fixed_unexc = set(), set()
-        for row in rows:
-            group = group_of(start_date(row[2]))
-            if is_excused(row):
-                exc_vars[group].append(row[4])
-                if fixed(row):
-                    fixed_exc.add(group)
-            else:
-                unexc_vars[group].append(row[4])
-                if fixed(row):
-                    fixed_unexc.add(group)
         only_excused = {}
-        for group in sorted(exc_vars.keys() - fixed_unexc):
-            has_exc = 1 if group in fixed_exc else either(exc_vars[group])
-            has_unexc = either(unexc_vars[group]) if group in unexc_vars else 0
+        fixed_exc_only = set()
+        for group, rows in sorted(buckets.items()):
+            exc_vars, unexc_vars = [], []
+            has_fixed_exc = False
+            has_fixed_unexc = False
+            for row in rows:
+                if is_excused(row):
+                    exc_vars.append(row[4])
+                    if fixed(row):
+                        has_fixed_exc = True
+                else:
+                    unexc_vars.append(row[4])
+                    if fixed(row):
+                        has_fixed_unexc = True
+            if not exc_vars or has_fixed_unexc:
+                continue
+            if has_fixed_exc:
+                fixed_exc_only.add(group)
+            has_exc = 1 if has_fixed_exc else either(exc_vars)
+            has_unexc = either(unexc_vars) if unexc_vars else 0
             exc_c, unexc_c = const_val(has_exc), const_val(has_unexc)
             if exc_c == 0 or unexc_c == 1:
                 continue
@@ -443,7 +428,15 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 model.add_bool_and([has_exc, has_unexc.Not()]).only_enforce_if(flag)
                 model.add_bool_or([has_exc.Not(), has_unexc]).only_enforce_if(flag.Not())
                 only_excused[group] = flag
-        return only_excused, fixed_exc - fixed_unexc
+        return only_excused, fixed_exc_only
+
+    def excused_only_groups(rows, group_of, is_excused):
+        """Groups (days or weeks) that can hold only excused work, as in the check: each maps to an expression
+        equal to 1 iff at least one excused row is chosen and zero unexcused rows are chosen."""
+        buckets = defaultdict(list)
+        for row in rows:
+            buckets[group_of(start_date(row[2]))].append(row)
+        return _excused_only_buckets(buckets, is_excused)
 
     # Pre-scan by_person, external commitments, and exceptions once (read-only).
     sorted_people = sorted(by_person.items())
@@ -1351,7 +1344,6 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             )
                             penalise(violation, policy)
                 continue
-
             all_selected_focal = (
                 not added_external
                 and len(focal) == len(selected)
@@ -1423,7 +1415,6 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     window = [last - timedelta(weeks=i) for i in range(w_max, -1, -1)]
                     if not all(day in worked for day in window):
                         continue
-                    span = None
                     if p_has_approved_exc:
                         span = (
                             local_midnight(window[0], zone),
@@ -1458,16 +1449,10 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             if p_has_fc
                             else w_max
                         )
-                        # A week excuses the window only while all its chosen work is excused.
+                        # An actual worked weekend excuses the window only while all its chosen work is excused.
                         if p_has_reason:
-                            if span is None:
-                                span = (
-                                    local_midnight(window[0], zone),
-                                    local_midnight(last + timedelta(days=w_days), zone),
-                                )
-                            only_excused, fixed_excused_weeks = excused_only_groups(
-                                [row for row in selected if overlaps(*span, row[2], row[3])],
-                                lambda day: day - timedelta(days=day.weekday()),
+                            only_excused, fixed_excused_weeks = _excused_only_buckets(
+                                {day: weekend_groups[day] for day in window},
                                 excused,
                             )
                             if only_excused:
@@ -1493,8 +1478,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 )
                 groups = defaultdict(list)
                 for row in selected:
-                    for day in span_days(row[2], row[3]):
-                        groups[day].append(row)
+                    groups[start_date(row[2])].append(row)
                 day_terms = {
                     day: [row[4] for row in rows] for day, rows in groups.items()
                 }
@@ -1503,8 +1487,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 else:
                     focus_groups = defaultdict(list)
                     for row in focal:
-                        for day in span_days(row[2], row[3]):
-                            focus_groups[day].append(row)
+                        focus_groups[start_date(row[2])].append(row)
                     focal_terms = {
                         day: [row[4] for row in focus_groups.get(day, ())]
                         for day in groups
@@ -1514,8 +1497,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 else:
                     decisive_map = defaultdict(list)
                     for row in decide:
-                        for day in span_days(row[2], row[3]):
-                            decisive_map[day].append(row[4])
+                        decisive_map[start_date(row[2])].append(row[4])
                     decisive = dict(decisive_map)
                 days = sorted(day_terms)
                 worked = {day: either(day_terms[day]) for day in days}

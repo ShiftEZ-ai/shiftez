@@ -131,6 +131,47 @@ def test_agenda_compute_and_format_normal_tight_and_streak_without_mutation(clie
     assert got['isolatedSwapText'] == 'No adjacent duties · 1 day'
 
 
+def test_agenda_compute_counts_overnight_duty_on_local_start_day_only(client_modules):
+    body = """
+    const duties = [
+      {id: 'd1', start: '2026-10-05T08:00:00+02:00', end: '2026-10-05T16:00:00+02:00'},
+      {id: 'd2', start: '2026-10-06T08:00:00+02:00', end: '2026-10-06T20:00:00+02:00'},
+      {id: 'd3', start: '2026-10-07T07:30:00+02:00', end: '2026-10-07T15:30:00+02:00'},
+      {id: 'd4', start: '2026-10-09T20:00:00+02:00', end: '2026-10-10T08:00:00+02:00'},
+    ];
+    const base = agenda.computeDutyTurnarounds(duties, 'Europe/Berlin', 12);
+    const bridged = agenda.computeDutyTurnarounds([
+      ...duties,
+      {id: 'bridge', start: '2026-10-08T08:00:00+02:00', end: '2026-10-08T16:00:00+02:00'},
+    ], 'Europe/Berlin', 12);
+    const separated = agenda.computeDutyTurnarounds([
+      duties[3],
+      {id: 'd5', start: '2026-10-11T08:00:00+02:00', end: '2026-10-11T16:00:00+02:00'},
+    ], 'Europe/Berlin', 12);
+    return {
+      d4: base.get('d4'),
+      bridge: bridged.get('bridge'),
+      sepD4: separated.get('d4'),
+      sepD5: separated.get('d5'),
+    };
+    """
+    got = run_node(client_modules, body)
+    assert got['d4'] == {
+        'rest_before_hours': 52.5,
+        'rest_after_hours': None,
+        'consecutive_duty_days': 1,
+        'tight_turnaround': False,
+    }
+    assert got['bridge'] == {
+        'rest_before_hours': 16.5,
+        'rest_after_hours': 28,
+        'consecutive_duty_days': 5,
+        'tight_turnaround': False,
+    }
+    assert got['sepD4']['consecutive_duty_days'] == 1
+    assert got['sepD5']['consecutive_duty_days'] == 1
+
+
 def test_upcoming_preserves_server_turnaround_and_computes_fallback_across_same_day_and_lookahead(client_modules):
     body = """
     const now = Date.now();

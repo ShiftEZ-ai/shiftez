@@ -42,15 +42,14 @@ export function computeDutyTurnarounds<T extends DutySpan>(
   }
   const after=new Map<string,number>();
   for(let i=0;i<rows.length-1;i++)after.set(rows[i].key,roundHours((rows[i+1].startMs-rows[i].endMs)/36e5));
-  const touchedDays=new Set<string>();
+  const startDays=new Set<string>();
   const startDayByKey=new Map<string,string>();
   for(const row of rows){
     const first=toLocal(new Date(row.startMs).toISOString(),zone).slice(0,10);
-    const last=toLocal(new Date(Math.max(row.startMs,row.endMs-1)).toISOString(),zone).slice(0,10);
     startDayByKey.set(row.key,first);
-    for(let d=first;d<=last;d=addDays(d,1))touchedDays.add(d);
+    startDays.add(first);
   }
-  const sortedDays=[...touchedDays].sort();
+  const sortedDays=[...startDays].sort();
   const dayStreak=new Map<string,number>();
   let run:string[]=[];
   const flush=()=>{for(const d of run)dayStreak.set(d,run.length);};

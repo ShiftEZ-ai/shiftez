@@ -447,7 +447,7 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.ForbiddenTransition):
         for type_id in definition.rule.from_type_ids + definition.rule.to_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
-    for attr in ('from_where', 'to_where'):
+    for attr in ('from_where', 'to_where', 'adjust_when', 'first_where', 'second_where'):
         condition_references(db, actor, getattr(definition.rule, attr, None), reference_rows=reference_rows)
     # Keep the complete reference union alive while scoped() applies the usual
     # organisation/department checks in each line's original order.

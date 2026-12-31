@@ -4,8 +4,14 @@ import copy
 import pytest
 
 from packages.domain.cp_sat import generate
+from packages.domain.input_manifest import manifest
 from packages.domain.quotas import departmental_dates
 from packages.domain.validation import evaluate
+
+from .test_blank_dated import MUST, rule, world
+
+THU = 17
+NIGHT = 'night'
 
 
 def _open_ended_rotation_data(h):
@@ -100,3 +106,64 @@ def test_quotas_export_route_survives_open_ended_legacy_rotation(h, monkeypatch)
         f"/api/workspaces/{data['workspace']['id']}/quotas?format=json",
     )
     assert response['complete']
+
+
+def _split_period_snapshot(h):
+    """A normal, fully dated rotation with a weekly quota line changing at local midnight."""
+    workspace = h.workspace('P0 split-period overnight', start='2027-06-28', end='2027-07-05')
+    data = world([16], duty=NIGHT)
+    data['workspace'].update(id=workspace['id'], revision=workspace['revision'],
+                             department_id=workspace['department_id'])
+    for membership in data['memberships']:
+        membership['department_id'] = workspace['department_id']
+    for shift in data['shifts']:
+        shift['workspace_id'] = workspace['id']
+    for duty_type in data['types'].values():
+        duty_type['department_id'] = workspace['department_id']
+    person_id = data['memberships'][0]['person_id']
+    quota = rule('a quota each calendar week', [(1, 1, MUST, None, None), (3, 5, MUST, THU, None)], hours=True)
+    quota['department_id'] = data['workspace']['department_id']
+    data['policies'] = [quota]
+    data['quota_context'] = {
+        'complete': True, 'start': '2027-06-01T00:00:00+00:00',
+        'end': '2027-08-01T00:00:00+00:00', 'publications': [],
+    }
+    # Keep the production shape that triggered the crash. Rotation dates are normal and
+    # no service scope fields are present.
+    data['rotations'] = [{
+        'id': 'normal-dated-rotation', 'person_id': person_id,
+        'department_id': data['workspace']['department_id'],
+        'starts_on': '2027-01-01', 'ends_on': '2027-12-31',
+        'department_available': True,
+    }]
+    data['input_manifest'] = manifest(data)
+    return data
+
+
+def test_split_period_overnight_quota_has_no_typeerror_across_all_three_paths(h, monkeypatch):
+    """The normal non-null rotation shape stays safe in report export, validate, and preparing."""
+    data = _split_period_snapshot(h)
+    checked = evaluate(copy.deepcopy(data))
+    assert checked['quota_report']['complete']
+
+    from apps.api import snapshots
+    from apps.api.services import planning
+
+    monkeypatch.setattr(snapshots, 'domain_snapshot', lambda *args, **kwargs: copy.deepcopy(data))
+    monkeypatch.setattr(planning, 'domain_snapshot', lambda *args, **kwargs: copy.deepcopy(data))
+    monkeypatch.setattr(
+        planning, 'command_evaluate',
+        lambda _db, snapshot, **_kwargs: evaluate(snapshot),
+    )
+    path = f"/api/workspaces/{data['workspace']['id']}/quotas?format=json"
+    exported = h.get('coordinator', path)
+    assert exported['complete']
+
+    validated = h.command(
+        'coordinator', 'workspace.validate', {'reason': 'Check split-period overnight quota'},
+        data['workspace']['id'], data['workspace']['revision'], hydrate_validation=False,
+    )
+    assert validated['validation']['valid'] is not None
+
+    prepared = generate(copy.deepcopy(data), 5, feasibility_only=True)
+    assert prepared['status'] != 'invalid_inputs'

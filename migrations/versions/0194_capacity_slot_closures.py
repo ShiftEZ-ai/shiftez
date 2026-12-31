@@ -3,15 +3,17 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0193_capacity_slot_closures"
-down_revision = "0192_eligibility_composite_scope"
+revision = "0194_capacity_slot_closures"
+down_revision = "0193_rotation_service_grants"
 branch_labels = depends_on = None
-SAFETY_CLASS = "additive"
+SAFETY_CLASS = "destructive"
+DESTRUCTIVE_REVIEWED = ("Creates an empty organisation-owned capacity-slot absence closure table, adds tenant-bound lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation.")
 
 
 def upgrade():
     # Composite tenant keys make cross-organisation references impossible even
     # when a caller supplies a valid UUID from another tenant.
+    op.create_index("uq_workspaces_department_id_id", "workspaces", ["department_id", "id"], unique=True)
     op.create_index("uq_shifts_workspace_id_id", "shifts", ["workspace_id", "id"], unique=True)
     op.create_table(
         "capacity_slot_absence_closures",
@@ -32,13 +34,26 @@ def upgrade():
         sa.Column("status", sa.String(16), nullable=False, server_default="active"),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id"],
+                                name="fk_capacity_slot_closures_organisation"),
         sa.ForeignKeyConstraint(["workspace_id"], ["workspaces.id"],
                                 name="fk_capacity_slot_closures_workspace"),
+        sa.ForeignKeyConstraint(["department_id", "workspace_id"],
+                                ["workspaces.department_id", "workspaces.id"],
+                                name="fk_capacity_slot_closures_workspace_department"),
         sa.ForeignKeyConstraint(["organisation_id", "department_id"],
                                 ["departments.organisation_id", "departments.id"],
                                 name="fk_capacity_slot_closures_department"),
         sa.ForeignKeyConstraint(["shift_id"], ["shifts.id"],
                                 name="fk_capacity_slot_closures_shift"),
+        sa.ForeignKeyConstraint(["workspace_id", "shift_id"],
+                                ["shifts.workspace_id", "shifts.id"],
+                                name="fk_capacity_slot_closures_shift_workspace"),
+        sa.ForeignKeyConstraint(["service_id"], ["services.id"],
+                                name="fk_capacity_slot_closures_service"),
+        sa.ForeignKeyConstraint(["department_id", "service_id"],
+                                ["services.department_id", "services.id"],
+                                name="fk_capacity_slot_closures_service_department"),
         sa.ForeignKeyConstraint(["organisation_id", "person_id"],
                                 ["people.organisation_id", "people.id"],
                                 name="fk_capacity_slot_closures_person"),

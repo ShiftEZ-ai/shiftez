@@ -1457,6 +1457,7 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     # in force only until then (Publication.effective_until).
     replaces_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id", use_alter=True))
     __table_args__ = (Index("ix_workspaces_archived_id", "archived_at", "id"),
+                     Index("uq_workspaces_department_id_id", "department_id", "id", unique=True),
                      CheckConstraint("ends_on > starts_on"),
                      CheckConstraint("origin IN ('planner','auto','import')", name="ck_workspaces_origin"),
                      CheckConstraint("status IN ('draft','submitted','approved','published','superseded')"))
@@ -1744,6 +1745,15 @@ class CapacitySlotAbsenceClosure(Record, Base):
     __table_args__ = (
         ForeignKeyConstraint(["organisation_id", "department_id"],
                              ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["department_id", "workspace_id"],
+                             ["workspaces.department_id", "workspaces.id"],
+                             name="fk_capacity_slot_closures_workspace_department"),
+        ForeignKeyConstraint(["workspace_id", "shift_id"],
+                             ["shifts.workspace_id", "shifts.id"],
+                             name="fk_capacity_slot_closures_shift_workspace"),
+        ForeignKeyConstraint(["department_id", "service_id"],
+                             ["services.department_id", "services.id"],
+                             name="fk_capacity_slot_closures_service_department"),
         ForeignKeyConstraint(["organisation_id", "person_id"],
                              ["people.organisation_id", "people.id"]),
         CheckConstraint("closure_scope IN ('whole_session','person_capacity')"),

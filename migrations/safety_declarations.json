@@ -881,5 +881,10 @@
     "class": "destructive",
     "sha256": "4f09cef711a69b57ebbbdca14ca4b51ad0d9d7d2ac4f4ac18c6e13916e61a460",
     "review": "Creates an empty tenant-bound rotation service grant table, adds lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation."
+  },
+  "0194_capacity_slot_closures": {
+    "class": "destructive",
+    "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
+    "sha256": "d0039253232366f2cfc5f65496462abb083ebb66a39ea223d23bbac733807721"
   }
 }

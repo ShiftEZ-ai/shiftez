@@ -127,7 +127,7 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
     ]};
   },
   async changes(_,v){
-    const {limits,failed}=await bulkLimits(),direct=numberControl(defOf('changes','bulk_direct_max'),limits?.bulk_direct_max??'',{min:BULK_SETTING_FIELDS.bulk_direct_max.minimum,max:BULK_SETTING_FIELDS.bulk_direct_max.maximum,disabled:!limits,required:!!limits});
+    const {limits,failed}=await bulkLimits(),direct=numberControl(defOf('changes','bulk_direct_max'),limits?.bulk_direct_max??'',{min:BULK_SETTING_FIELDS.bulk_direct_max.minimum,max:BULK_SETTING_FIELDS.bulk_direct_max.maximum,disabled:!limits,required:!!limits}),maxItems=numberControl(defOf('changes','bulk_max_items'),limits?.bulk_max_items??'',{min:BULK_SETTING_FIELDS.bulk_max_items.minimum,max:BULK_SETTING_FIELDS.bulk_max_items.maximum,disabled:!limits,required:!!limits});
     const keys=Object.keys(BULK_SETTING_FIELDS) as (keyof typeof BULK_SETTING_FIELDS)[];
     return {limits,
       // Unread limits are shown read only and never sent with a save.
@@ -137,9 +137,12 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
         ['older_problems_stop',switchControl(defOf('changes','older_problems_stop'),v.older_problems_stop,{labels:['Yes','No']})],
         ['absence_can_publish_uncovered',switchControl(defOf('changes','absence_can_publish_uncovered'),v.absence_can_publish_uncovered,{labels:['Yes','No']})],
         ...keys.map((k):SettingEntry=>{const f=BULK_SETTING_FIELDS[k];
-          return [k,k==='bulk_direct_max'?direct:numberControl(defOf('changes',k),limits?.[k]??'',{min:f.minimum,max:f.maximum,disabled:!limits,required:!!limits}),limits?{}:{fallback:undefined}];})],
-      // Most applied directly can never be more than most items per change (the schema's rule, said on the field).
-      check:now=>(direct.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_direct_max)>Number(now.bulk_max_items)?`At most ${BULK_SETTING_FIELDS.bulk_max_items.label.toLowerCase()} (${now.bulk_max_items}).`:limits&&Number(now.bulk_max_items)>Number(now.bulk_resolve_max)?`At most ${BULK_SETTING_FIELDS.bulk_resolve_max.label.toLowerCase()} (${now.bulk_resolve_max}).`:'')};
+          return [k,k==='bulk_direct_max'?direct:k==='bulk_max_items'?maxItems:numberControl(defOf('changes',k),limits?.[k]??'',{min:f.minimum,max:f.maximum,disabled:!limits,required:!!limits}),limits?{}:{fallback:undefined}];})],
+      // The resolved-row guard belongs to Most items per change, so the browser reports it beside that input.
+      check:now=>{
+        (direct.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_direct_max)>Number(now.bulk_max_items)?`At most the items per change limit (${now.bulk_max_items}).`:'');
+        (maxItems.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_max_items)>Number(now.bulk_resolve_max)?`At most the resolved rows limit (${now.bulk_resolve_max}).`:'');
+      }};
   },
   reminders(_,v){
     const d=(k:string)=>defOf('reminders',k);

@@ -3548,6 +3548,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         add_supervision_continuity_constraints(
             model, data, shifts, choices, participants, pairings, focus, editable, penalise,
             strict_constraints, diagnostic_domains, variable_minima, feasibility_only, control.check,
+            lambda percent, policy, pid: combination_losses[rule_copy_key(policy), pid].append(
+                SCORE_SCALE // 100 * percent),
         )
 
     control.check()
@@ -3558,6 +3560,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_generation_editable'] = editable
     add_workload_limits(model, data, by_person, pairings, penalise,
                         **({'allowance': allowance} if allowance is not None and ('MAX_DUTIES' in breaches or 'MAX_HOURS' in breaches) else {}))
+    from .day_pairing import add_day_pairing_limits
+    add_day_pairing_limits(model, data, by_person, penalise)
     # Sessions where a mandatory rule may need an extra place keep no staffing cap.
     # A handover may need a qualified person beyond the requested staffing on either side.
     place_demand = set(handover_sessions)

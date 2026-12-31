@@ -1560,12 +1560,36 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)
         if conversion:
             sources, targets, converted_fact_ids = conversion
+            converted_facts = [fact for fact in current.get("scheduling_facts", ())
+                              if fact.get("id") in converted_fact_ids]
+            row_indexes = {}
+            for fact in converted_facts:
+                line = (fact.get("data") or {}).get("line") or {}
+                bindings = line.get("source_bindings") or {}
+                for binding in bindings.values() if isinstance(bindings, dict) else ():
+                    source_id = binding.get("policy_id")
+                    line_index = binding.get("line_index")
+                    if isinstance(source_id, str) and isinstance(line_index, int) and line_index >= 0:
+                        row_indexes.setdefault(source_id, set()).add(line_index)
+
+            def source_view(source):
+                indexes = row_indexes.get(source["id"])
+                if not indexes:
+                    return source
+                definition = source.get("definition") or {}
+                rows = definition.get("per_person")
+                if not isinstance(rows, list):
+                    return source
+                return {**source, "definition": {**definition,
+                        "per_person": [row for index, row in enumerate(rows) if index not in indexes]}}
+
+            source_views = [source_view(source) for source in sources]
             # The captured rows already bind. Keep them in current_policies so list-change safety scopes
             # and zero-limit overlays evaluate the exact captured obligation once, never its converted copy.
             unconverted = {p["id"] for p in sources}
             replaced = targets | unconverted
-            current_policies = [p for p in current_policies if p["id"] not in replaced] + sources
-            live_rows = sources + [p for p in live_rows if p["id"] not in replaced]
+            current_policies = [p for p in current_policies if p["id"] not in replaced] + source_views
+            live_rows = source_views + [p for p in live_rows if p["id"] not in replaced]
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
     current_safety_ids = {policy["id"] for policy in active_current_policies
@@ -1689,7 +1713,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     facts = (current.get("scheduling_facts", result.get("scheduling_facts", []))
              if prospective_facts is None else prospective_facts)
     if converted_fact_ids:
-        facts = [fact for fact in facts if fact.get("id") not in converted_fact_ids]
+        def retained_converted_fact(fact):
+            if fact.get("id") not in converted_fact_ids:
+                return True
+            bindings = ((fact.get("data") or {}).get("line") or {}).get("source_bindings")
+            return isinstance(bindings, dict) and any(
+                isinstance(binding, dict) and isinstance(binding.get("line_index"), int)
+                and binding["line_index"] >= 0 for binding in bindings.values())
+
+        facts = [fact for fact in facts if retained_converted_fact(fact)]
     protection = [fact for fact in facts if fact["kind"] == "protected_time"
                   and fact.get("status", "active") == "active" and fact.get("on", True)]
     lists = result["_todays_lists"] = _changed_lists(frozen, current, workspace.department_id)

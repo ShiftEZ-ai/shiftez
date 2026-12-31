@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
+from .day_pairing import KIND as DAY_PAIRING, evaluate_day_pairing
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
 from .time import (
     DEFAULT_WEEK_START, aware, configured_duration_matches, duration_hours,
@@ -106,7 +107,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 127: both duties of an overlap count against limit excuses (#5283).
 # 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
-ENGINE_VERSION = "manual-core-130"
+# 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
+ENGINE_VERSION = "manual-core-131"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2504,13 +2506,19 @@ def rotation_leave_findings(data, *, people=None):
     return materialize_finding_keys(findings)
 
 
-def exception_for(data, policy, person_id, a, b):
+def approved_exceptions(data, policy, person_id):
+    """The approved exceptions of one person to this revision of a rule, whatever their dates."""
     if safety_rule(policy['definition']) or not policy["definition"].get("exception_allowed"):
-        return None
+        return
     for exc in data["exceptions"]:
         if (exc["status"] == "approved" and exc["policy_id"] == policy["id"]
-                and exc["policy_revision"] == policy["revision"] and exc["person_id"] == person_id
-                and valid_dates(exc, a, b, data["organisation"]["timezone"])):
+                and exc["policy_revision"] == policy["revision"] and exc["person_id"] == person_id):
+            yield exc
+
+
+def exception_for(data, policy, person_id, a, b):
+    for exc in approved_exceptions(data, policy, person_id):
+        if valid_dates(exc, a, b, data["organisation"]["timezone"]):
             return exc
     return None
 
@@ -5366,10 +5374,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     # Full envelopes remain the authority for conflicts, rest and reserved-hours
     # rules. Only qualified continuous coverage uses explicit presence segments.
-    _PURE_SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession'})
+    _PURE_SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'weekday_rotation'})
     _PURE_SHAPE_CODES = frozenset({'RUN_TOO_SHORT', 'RUN_TOO_LONG', 'DAYS_OFF_SHORT', 'WEEKENDS_TOO_LONG',
                                    'WEEKEND_SPLIT', 'WEEKEND_TYPES_DIFFER', 'SHIFT_ORDER', 'SHIFT_SUCCESSION',
-                                   'REST_AFTER_SERIES'})
+                                   'REST_AFTER_SERIES', 'WEEKDAY_REPEATED'})
     shape_policies = eval_pidx['shape_policies']
     complete_assignment_partial = complete_partial and bool(partial.get('assignment_only'))
     can_inc_overlaps = (complete_assignment_partial and person_shifts is None and overlap_witness is None
@@ -6491,6 +6499,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          severity=severity, defer_limit=defer_limit):
             if kind in DUTY_RUN_CODES:
                 evaluate_duty_run(data, policy, pid, entries, focus, add)
+                return
+            if kind == DAY_PAIRING:
+                evaluate_day_pairing(data, policy, pid, entries, focus, add)
                 return
             # Applicability is anchored in the policy's department, but a person's
             # unscoped total/rest limit counts all their institutional commitments.

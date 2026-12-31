@@ -1324,7 +1324,14 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     zone = data['organisation']['timezone']
     loaded = 'workspace' in data and 'shifts' in data
     counted = counting_views(data, copies)
-    view = {**data, '_person_rows': index_person_rows(data), '_staffing_selection_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
+    view = {
+        **data,
+        '_person_rows': index_person_rows(data),
+        '_line_index_cache': {},
+        '_staffing_selection_cache': {},
+        '_scope_interval_cache': {},
+        '_bucket_keys_cache': {},
+    }
     active_ends = {pid: end for pid, person in data['people'].items()
                    if (end := person_active_end(person, b, zone)) is not None and a < end}
     memberships = {}

@@ -10,9 +10,10 @@ from datetime import datetime
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
-from packages.domain.rule_map import reach
+from packages.domain.rule_map import reach, reach_details
 from packages.domain.validation import (
     EvaluationSnapshot,
     evaluate,
@@ -859,3 +860,58 @@ def test_expired_clinic_grant_reach_details_matches_reach_summary():
                 (c['actual'], c['amount'], c['status'])
                 for c in line0['people'][0]['counts']
             ] == [(8.0, 6.0, 'above_maximum')]
+
+
+def test_reach_details_direct_call_initializes_private_line_index_cache():
+    """Direct reach_details() works without _line_index_cache and never mutates caller caches."""
+    base = {
+        'comparison': 'maximum',
+        'metric': 'scheduled_hours',
+        'window_alignment': 'calendar_week',
+        'starts_on': '2026-10-05',
+        'ends_on': '2026-10-12',
+    }
+    policies = _catalogue_quota(base, [
+        {'max': 6},
+        {
+            'max': None,
+            'who': WHO['person'],
+            'starts_on': '2026-10-07',
+            'ends_on': '2026-10-10',
+        },
+    ])
+    a = datetime.fromisoformat('2026-10-05T00:00:00+00:00')
+    b = datetime.fromisoformat('2026-10-12T00:00:00+00:00')
+    pid = policies[0]['id']
+
+    # 1. Direct caller without '_line_index_cache' on the snapshot.
+    plain = _rota(policies, placed=True)
+    assert '_line_index_cache' not in plain
+    plain_before = copy.deepcopy(plain)
+    copies = active_rules(policies, context=plain, counting=False)
+    details_plain = reach_details(plain, copies, a, b)
+    line0_plain = next(row for row in details_plain[pid]['lines'] if row['line'] == 0)
+    assert [
+        (c['actual'], c['amount'], c['status'])
+        for p in line0_plain['people']
+        if p['person_id'] == P0
+        for c in p['counts']
+    ] == [(8.0, 6.0, 'above_maximum')]
+    assert '_line_index_cache' not in plain
+    assert plain == plain_before
+
+    # 2. Direct caller with an existing '_line_index_cache' dict on the snapshot.
+    existing_cache = {'sentinel': 'untouched'}
+    with_cache = {**copy.deepcopy(plain), '_line_index_cache': existing_cache}
+    with_cache_before = copy.deepcopy(with_cache)
+    copies_cached = active_rules(policies, context=with_cache, counting=False)
+    details_cached = reach_details(with_cache, copies_cached, a, b)
+    line0_cached = next(row for row in details_cached[pid]['lines'] if row['line'] == 0)
+    assert [
+        (c['actual'], c['amount'], c['status'])
+        for p in line0_cached['people']
+        if p['person_id'] == P0
+        for c in p['counts']
+    ] == [(8.0, 6.0, 'above_maximum')]
+    assert existing_cache == {'sentinel': 'untouched'}
+    assert with_cache == with_cache_before

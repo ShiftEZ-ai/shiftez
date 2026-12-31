@@ -223,7 +223,19 @@ describe('Lane 2 rendered behaviour', () => {
 
   it('opens a catalogue record with its existing values and saves updates', async () => {
     const fetchMock = laneFetch({
-      locations: [{ id: 'location-1', name: 'Clinic' }],
+      locations: [
+        {
+          id: 'location-1',
+          revision: 3,
+          created_at: '2026-01-01T00:00:00Z',
+          department_id: 'department-1',
+          code: 'LOC-1',
+          name: 'Clinic',
+          description: 'Read-only projection text',
+          starts_on: '2026-01-01',
+          location_type_id: 'location-type-1',
+        },
+      ],
     });
     const descriptor = {
       ...FALLBACK_DESCRIPTORS.locations,
@@ -254,6 +266,26 @@ describe('Lane 2 rendered behaviour', () => {
     );
     expect(JSON.parse(String(commandCall?.[1]?.body)).kind).toBe(
       'catalogue.update',
+    );
+    expect(JSON.parse(String(commandCall?.[1]?.body)).target_id).toBe(
+      'location-1',
+    );
+    expect(JSON.parse(String(commandCall?.[1]?.body)).expected_revision).toBe(3);
+    expect(JSON.parse(String(commandCall?.[1]?.body)).payload.value).toMatchObject(
+      {
+        starts_on: '2026-01-01',
+        location_type_id: 'location-type-1',
+      },
+    );
+    expect(JSON.parse(String(commandCall?.[1]?.body)).payload.value).not.toEqual(
+      expect.objectContaining({
+        id: 'location-1',
+        revision: 3,
+        created_at: '2026-01-01T00:00:00Z',
+        department_id: 'department-1',
+        code: 'LOC-1',
+        description: 'Read-only projection text',
+      }),
     );
   });
 

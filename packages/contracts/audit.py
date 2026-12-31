@@ -24,7 +24,8 @@ _KINDS = {
     'catalogue': ('setting', 'settings', 'config', 'warn', 'create update bulk_update undo_create'),
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
-    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
+    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate export restore'),
+    'organisation.export': ('organisation export', 'organisation exports', 'organisation', 'neutral', 'read'),
     'organisation.compliance_floor': ('organisation compliance floor', 'organisation compliance floors', 'organisation', 'warn', 'propose activate retire restore'),
     'organisation.policy_blueprint': ('organisation policy blueprint', 'organisation policy blueprints', 'organisation', 'warn', 'create update publish archive adopt resync'),
     'support': ('support access', 'support access', 'organisation', 'warn', 'request approve decline end open leave'),
@@ -175,7 +176,7 @@ for _action in ('department.create', 'auth.config.update', 'auth.config.undo', '
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
 # The plans on offer belong to the installation, not to the organisation whose log holds the entry.
 AUDIT_ACTION_CATALOGUE['billing.plan.save']['group'] = 'system'
-for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate'):
+for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate', 'organisation.export', 'organisation.restore'):
     AUDIT_ACTION_CATALOGUE[_action] |= {'noun': 'organisation', 'plural': 'organisations'}
 _INVALID_AUDIT_TONES = {
     action: meta['colour'] for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['colour'] not in AUDIT_TONES

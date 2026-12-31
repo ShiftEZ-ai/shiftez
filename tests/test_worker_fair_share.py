@@ -137,6 +137,14 @@ def test_claim_fairness_persists_across_fresh_option_engines_for_two_organisatio
     with worker._CLAIM_FAIRNESS_LOCK:
         worker._HEAVY_FAIRNESS.pop(engine, None)
     try:
+        if engine.dialect.name == 'postgresql':
+            # One cold tenant per poll. A fresh option engine must reuse the first tenant's policy.
+            settings = replace(h.settings, worker_batch_size=1)
+            expected = {}
+            for org in (h.seed['organisation_id'], other['organisation_id']):
+                expected[org] = DEFAULT_WORKER_FAIR_SHARE
+                limited = engine.execution_options(rota_write_settings=settings)
+                assert worker._prepare_worker_policies(limited, {'merge_preview'}, ()) == expected
         claimed_organisations = []
         for _ in range(5):
             claim_engine = engine.execution_options(rota_defer_busy_writer=False)
@@ -247,7 +255,9 @@ def test_concurrent_claims_recheck_the_running_cap_after_locking_distinct_jobs(p
 
     monkeypatch.setattr(worker, 'bind_organisation', bind_after_both_selected)
 
-    policies = worker._prepare_worker_policies(engine, {'merge_preview'}, ())
+    # Leave just one connection available for discovery and the tenant-bound policy read.
+    with engine.connect():
+        policies = worker._prepare_worker_policies(engine, {'merge_preview'}, ())
     assert policies == {pg.seed['organisation_id']: DEFAULT_WORKER_FAIR_SHARE}
     both_connected = Barrier(2)
 

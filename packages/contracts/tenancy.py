@@ -436,6 +436,8 @@ CACHES = {
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
              platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
+    "worker/main:_HEAVY_POLICIES": scoped("organisations"),
+    "worker/main:_HEAVY_FAIRNESS": platform("Worker heavy-job fair-share state"),
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
     "worker/main:_BENCHMARK_JOBS": scoped("jobs"),
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),

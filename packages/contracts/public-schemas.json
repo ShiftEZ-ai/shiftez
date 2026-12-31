@@ -133559,6 +133559,37 @@
     "type": "object"
   },
   "OrganisationSettings": {
+    "$defs": {
+      "WorkerFairSharePolicy": {
+        "additionalProperties": false,
+        "description": "Per-organisation admission for long-running worker jobs.\n\nThe sparse organisation settings row stores only values that differ from these defaults. Caps are deliberately\nbounded so a malformed or accidental setting cannot turn one tenant into an unbounded worker consumer.",
+        "properties": {
+          "heavy_running_cap": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Heavy Running Cap",
+            "type": "integer"
+          },
+          "heavy_queued_cap": {
+            "default": 20,
+            "maximum": 10000,
+            "minimum": 1,
+            "title": "Heavy Queued Cap",
+            "type": "integer"
+          },
+          "weight": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "title": "WorkerFairSharePolicy",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
     "properties": {
@@ -133588,6 +133619,9 @@
         "default": true,
         "title": "Clear Leaver Absence Notes",
         "type": "boolean"
+      },
+      "worker_fair_share": {
+        "$ref": "#/$defs/WorkerFairSharePolicy"
       }
     },
     "title": "OrganisationSettings",
@@ -133734,9 +133768,41 @@
             "default": true,
             "title": "Clear Leaver Absence Notes",
             "type": "boolean"
+          },
+          "worker_fair_share": {
+            "$ref": "#/$defs/WorkerFairSharePolicy"
           }
         },
         "title": "OrganisationSettings",
+        "type": "object"
+      },
+      "WorkerFairSharePolicy": {
+        "additionalProperties": false,
+        "description": "Per-organisation admission for long-running worker jobs.\n\nThe sparse organisation settings row stores only values that differ from these defaults. Caps are deliberately\nbounded so a malformed or accidental setting cannot turn one tenant into an unbounded worker consumer.",
+        "properties": {
+          "heavy_running_cap": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Heavy Running Cap",
+            "type": "integer"
+          },
+          "heavy_queued_cap": {
+            "default": 20,
+            "maximum": 10000,
+            "minimum": 1,
+            "title": "Heavy Queued Cap",
+            "type": "integer"
+          },
+          "weight": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "title": "WorkerFairSharePolicy",
         "type": "object"
       }
     },

@@ -488,6 +488,51 @@ def test_merge_requests_queue_without_snapshot_and_worker_keeps_final_authority(
     assert h.detail(w)['shifts'][0]['participants'][0]['person_id'] == h.seed['people'][0]
 
 
+def _fill_heavy_queue_cap(h, workspace):
+    with transaction(h.app.state.engine, write=True) as db:
+        settings = db.scalar(select(m.OrganisationSettings).where(
+            m.OrganisationSettings.organisation_id == h.seed['organisation_id']))
+        values = dict(settings.values) if settings else {}
+        values['worker_fair_share'] = {'heavy_queued_cap': 1, 'heavy_running_cap': 1, 'weight': 1}
+        if settings is None:
+            db.add(m.OrganisationSettings(organisation_id=h.seed['organisation_id'], values=values))
+        else:
+            settings.values = values
+        row = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation',
+                    input_fingerprint='c' * 64, input_snapshot={}, status='queued')
+        db.add(row)
+        db.flush()
+        return row.id
+
+
+def _remove_job(h, job_id):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.delete(db.get(m.Job, job_id))
+
+
+def test_background_merge_preview_and_apply_refuse_at_full_heavy_queue(backend):
+    h = backend
+    w, source = merge_setup(h)
+    blocked = _fill_heavy_queue_cap(h, w)
+    refused_preview = h.command('coordinator', 'workspace.merge.preview',
+        {'source_workspace_id': source['id'], 'reason': REASON, 'background': True},
+        w['id'], w['revision'], status=429)
+    assert refused_preview['error']['code'] == 'HEAVY_QUEUE_CAP'
+    _remove_job(h, blocked)
+
+    preview_job = queued_preview(h, w, source)
+    assert process_one(h.app.state.engine)
+    completed = h.get('coordinator', '/api/jobs/' + preview_job['id'])['job']
+    proposal_id = completed['result']['merge']['id']
+    blocked = _fill_heavy_queue_cap(h, w)
+    refused_apply = h.command('coordinator', 'workspace.merge.apply',
+        {'merge_id': proposal_id, 'reason': REASON, 'background': True},
+        w['id'], w['revision'], status=429)
+    assert refused_apply['error']['code'] == 'HEAVY_QUEUE_CAP'
+    _remove_job(h, blocked)
+
+
 @pytest.mark.parametrize('amend', [False, True])
 def test_publish_checks_fresh_inputs_inside_writer_with_bounded_acquisitions(backend, monkeypatch, record_property, caplog, amend):
     h = backend

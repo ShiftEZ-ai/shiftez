@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.auth import digest
-from apps.api.db import bind_organisation, transaction
+from apps.api.db import OrganisationContextError, bind_organisation, transaction
 from apps.api.services import mfa
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD, grant_branding_editor
@@ -116,3 +116,24 @@ def test_runtime_login_binds_before_policy_or_factor_lookup(runtime):  # noqa: F
         assert required["code"] == "MFA_REQUIRED" and not client.cookies
         assert login(client, "admin", mfa_challenge=required["details"]["challenge"], mfa_code=codes[0]).status_code == 200
         assert client.get("/api/me").json()["identity_id"] == h.seed["identities"]["admin"]
+
+
+@pytest.mark.postgres
+def test_login_diagnostic_rollback_keeps_tenant_binding(runtime):  # noqa: F811
+    organisation_id = runtime.seed["organisation_id"]
+    setting = text("SELECT current_setting('rota.organisation_id', true)")
+    with transaction(runtime.app.state.engine, write=True, context={"lock_diagnostic": True}) as db:
+        state = db.connection().info["rota_write"]
+        original = state["lock_diagnostic_savepoint"]
+        with db.begin_nested() as caller:
+            with pytest.raises(OrganisationContextError, match="before any savepoint"):
+                bind_organisation(db, organisation_id)
+            assert caller.is_active and not db.scalar(setting)
+        bind_organisation(db, organisation_id)
+        replacement = state["lock_diagnostic_savepoint"]
+        assert not original.is_active and replacement is db.get_nested_transaction()
+        assert db.scalar(setting) == organisation_id
+        replacement.rollback()
+        assert db.scalar(setting) == organisation_id
+        with pytest.raises(OrganisationContextError, match="another organisation"):
+            bind_organisation(db, m.uid())

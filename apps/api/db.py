@@ -2131,12 +2131,21 @@ def bind_organisation(db, organisation_id):
     bound = db.info.get("rota_organisation_id")
     if bound not in (None, organisation_id):
         raise OrganisationContextError("This unit of work is already bound to another organisation")
+    diagnostic = None
     if bound is None and db.in_nested_transaction():
-        # A savepoint rollback would clear the setting while the session still named the organisation.
-        raise OrganisationContextError("Bind the organisation before any savepoint")
+        # The password writer discovers the tenant only after locking the credentials.
+        # Release just our outer diagnostic savepoint, never one owned by the caller.
+        # Otherwise rolling it back could clear the setting but leave the session bound.
+        point = db.get_nested_transaction()
+        diagnostic = db.connection().info.get("rota_write", {})
+        if point is not diagnostic.get("lock_diagnostic_savepoint") or point.parent.nested:
+            raise OrganisationContextError("Bind the organisation before any savepoint")
+        point.commit()
     # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
     _set_organisation(db.connection(), organisation_id)
     db.info["rota_organisation_id"] = organisation_id
+    if diagnostic is not None:
+        diagnostic["lock_diagnostic_savepoint"] = db.begin_nested()
 
 
 def organisation_engine(engine, organisation_id):

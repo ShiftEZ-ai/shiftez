@@ -15,6 +15,7 @@ import uuid
 from packages.contracts.rule_catalogue import GREEDY_NOT_APPLIED
 from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, GENERATION_SCOPE_CAPABILITY, STAFFING_COMBINATION_KIND
 from . import leadership
+from .day_pairing import CODE as DAY_PAIRING_CODE
 from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
@@ -75,17 +76,18 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 95: both duties of an overlap count against limit excuses (#5283).
 # 97: weekly duty strength is anchored at the duty start (#5097).
 # 98: reserved engine tuple for PR #5372 after syncing origin/main.
-ALGORITHM_VERSION = "bounded-greedy-98"
+# 99: day pairing limits, weekday and slot rotation, and quota numbers that other duties change.
+ALGORITHM_VERSION = "bounded-greedy-99"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
-                  'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
+                  'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}
 COVERAGE_CODES = {"COVERAGE_GAP", "OPEN_EXTRA_COVER", "COVERAGE_TARGET", "CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "SUPERVISION_GAP", "SCOPED_COVERAGE_GAP", "LEAD_GAP"}
 # Either side can be staffed during placement. Only ordinary gaps may survive repair.
 PLACEMENT_GAPS = COVERAGE_CODES | {'HANDOVER_OVERLAP'}
 MANIFEST = {
     "algorithm": ALGORITHM_VERSION,
     "generation_scope": GENERATION_SCOPE_CAPABILITY,
-    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "absence_closure", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "duty_alternation", "staffing_combinations", *DUTY_RUN_CODES],
+    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "absence_closure", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "duty_alternation", "weekday_rotation", "slot_fairness", "day_pairing_limit", "staffing_combinations", *DUTY_RUN_CODES],
     "supported_type_schema_versions": [1],
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,
@@ -1489,6 +1491,7 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
         # Greedy placements cannot certify a global round optimum.
         from .cp_sat import generate as solve
         return solve(snapshot, time_budget_seconds, cancelled=cancelled, deterministic=deterministic)
+    explicit_budget = time_budget_seconds is not None
     placement_budget = time_budget_seconds
     if placement_budget is None:
         from packages.contracts.schemas import GenerationOptions
@@ -1500,14 +1503,28 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
     result = _generate_with_redistribution(snapshot, placement_budget, cancelled=cancelled)
     finished_placement = time.monotonic()
     remaining = deadline - finished_placement
-    open_required = deficit_score(result['validation'])[0] if result['status'] == 'candidate_with_gaps' else 0
+    open_required = (deficit_score(result['validation'])[0]
+                     if result['status'] in {'candidate_with_gaps', 'unknown_time_limit'}
+                     and isinstance(result.get('validation'), dict) else 0)
+    cancelled_before_repair = bool(cancelled and cancelled())
+    placement_exhausted = (result['status'] == 'unknown_time_limit'
+                           or finished_placement >= started + placement_budget)
     unresolved = [i for i in result.get('issues', []) if i['code'] == 'HANDOVER_OVERLAP']
     repaired = {}
     # shortcut: repair up to 4 open places (1 repaired in 0.01-3.6 s; 36-38 took 36-40 s); revisit with larger successful repairs.
-    if open_required > 4:
+    if open_required and placement_exhausted and not cancelled_before_repair:
+        next_step = (
+            'Run it again with more time or narrow the scope.'
+            if explicit_budget else
+            'Run it again or narrow the scope; adding search time does not extend placement.'
+        )
+        result.setdefault('warnings', []).append(
+            'Required-cover repair skipped because placement used up its time limit. '
+            f'The open required places were not checked again and may still be fillable. {next_step}')
+    elif open_required > 4 and not cancelled_before_repair:
         result.setdefault('warnings', []).append(
             f'Required-cover repair skipped because {open_required:g} required places were open.')
-    elif open_required and finished_placement < started + placement_budget and not (cancelled and cancelled()):
+    elif open_required and not cancelled_before_repair:
         try:
             from .cp_sat import generate as required_cover
             from .solver_control import SolverControl

@@ -1,5 +1,5 @@
 """Regression coverage for durable request/leave provenance lifecycle semantics."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -34,7 +34,7 @@ def test_unresolved_period_is_fail_closed_and_visible():
 
 
 def test_effective_until_retires_without_mutating_the_row():
-    until = datetime.now(timezone.utc) - timedelta(days=1)
+    until = datetime.now(UTC) - timedelta(days=1)
     row = SimpleNamespace(unresolved=False, status="approved", retracted=False,
                           effective_until=until, end=until + timedelta(days=2))
     assert effective_status(row) == "retired"
@@ -44,7 +44,7 @@ def test_effective_until_retires_without_mutating_the_row():
 
 def test_snapshot_mapping_preserves_unresolved_and_retired_states():
     unresolved = {"unresolved": True, "status": "unresolved", "effective_until": None, "retracted": False}
-    retired = {"unresolved": False, "status": "approved", "effective_until": datetime.now(timezone.utc) - timedelta(days=1),
+    retired = {"unresolved": False, "status": "approved", "effective_until": datetime.now(UTC) - timedelta(days=1),
                "retracted": False}
     assert effective_status(unresolved) == "unresolved"
     assert effective_status(retired) == "retired"
@@ -61,8 +61,8 @@ def test_unresolved_period_is_explicit_in_preflight_blocker_message():
     }
     shift = {"start": "2026-01-01T09:00:00+00:00", "end": "2026-01-01T10:00:00+00:00"}
     blockers = list(attendance_blockers(data, shift, {}, "p1",
-                                        datetime(2026, 1, 1, 9, tzinfo=timezone.utc),
-                                        datetime(2026, 1, 1, 10, tzinfo=timezone.utc)))
+                                        datetime(2026, 1, 1, 9, tzinfo=UTC),
+                                        datetime(2026, 1, 1, 10, tzinfo=UTC)))
     assert any("Unresolved" in message for _, message, _, _ in blockers)
 
 

@@ -877,9 +877,14 @@
     "sha256": "ab119ea87fb947956b45743b5a932c4e7f953e5b5696e77139da5638347381a4",
     "review": "Adds defaulted composite-service scope and duty-mode columns plus a check constraint to eligibilities. SQLite uses Alembic batch recreation to preserve the existing interval check. Existing grants retain empty scope and any duty mode, preserving their behavior."
   },
-  "0193_request_leave_provenance": {
+  "0193_rotation_service_grants": {
     "class": "destructive",
-    "sha256": "22e7037395431b6e37519b2410491aaf329cbea90d69776079d475f6f8f3f61c",
-    "review": "Append-only nullable/defaulted columns and indexes preserve all retained request and availability rows; no data is dropped or rewritten."
+    "sha256": "4f09cef711a69b57ebbbdca14ca4b51ad0d9d7d2ac4f4ac18c6e13916e61a460",
+    "review": "Creates an empty tenant-bound rotation service grant table, adds lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation."
+  },
+  "0194_request_leave_provenance": {
+    "class": "destructive",
+    "sha256": "a387315d93f8fddb221a0d46fff3a634fc318b1e8a194f3067c27cb9b4a5b649",
+    "review": "Adds nullable/defaulted provenance and lifecycle columns, status checks, lookup indexes, and a composite department/import-batch foreign key. Existing request and availability rows remain unchanged. SQLite batch recreation restores insertion-order triggers and PostgreSQL keeps tenant-scoped referential integrity."
   }
 }

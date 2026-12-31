@@ -1156,6 +1156,8 @@ _STAFF_SAFE_PERIOD_CODES = frozenset({
     'SHIFT_SUCCESSION',
     'SUPERVISION_CONTINUITY',
     'DUTY_TURNS',
+    'WEEKDAY_REPEATED',
+    'DAY_PAIRING_LIMIT',
 })
 # One staff kind stands for every finding about the order of turns: same words, the whole day, no session.
 STAFF_DUTY_TURNS = 'DUTY_TURNS'
@@ -1210,6 +1212,9 @@ _STAFF_WORDS = {
     'SHIFT_SUCCESSION': ('One of your duties follows another sooner than preferred', (), ''),
     'SUPERVISION_CONTINUITY': ('Your supervision in this rotation is less regular than the rule asks for',
                                ('minimum_pairings', 'period_days'), 'at least {} every {} days'),
+    'WEEKDAY_REPEATED': ('Your duty falls on the same weekday two weeks in a row', (), ''),
+    'DAY_PAIRING_LIMIT': ('You work both of two paired duties on more days than the rule allows',
+                          ('pairs', 'maximum', 'window_weeks'), '{} days, limit {} in {} weeks'),
     STAFF_DUTY_TURNS: ('Your duty on this day is outside its planned order of turns', (), ''),
 }
 

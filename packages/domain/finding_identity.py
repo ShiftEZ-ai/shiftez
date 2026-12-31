@@ -43,7 +43,8 @@ def finding_key(finding):
 
 
 # Which of these broke the order of turns is not told to staff, so they are one finding to everyone.
-DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER'})
+DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER',
+                             'SLOT_REPEATED', 'SLOT_UNEVEN'})
 
 
 def public_finding_key(finding):

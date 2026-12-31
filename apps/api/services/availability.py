@@ -1,7 +1,7 @@
 from packages.domain.time import now as clock_now
 from sqlalchemy import and_, case, false, func, literal, or_, select, true, union_all
 from sqlalchemy.orm import aliased, defer
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, UTC
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from typing import get_args
@@ -1130,8 +1130,8 @@ def link_request_rota(db, actor, command):
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         start = datetime.combine(workspace.starts_on, time.min, zone)
         end = datetime.combine(workspace.ends_on, time.min, zone)
-        request_start = row.start.replace(tzinfo=timezone.utc) if row.start.tzinfo is None else row.start
-        request_end = row.end.replace(tzinfo=timezone.utc) if row.end.tzinfo is None else row.end
+        request_start = row.start.replace(tzinfo=UTC) if row.start.tzinfo is None else row.start
+        request_end = row.end.replace(tzinfo=UTC) if row.end.tzinfo is None else row.end
         require(request_start < end and request_end > start, "REQUEST_ROTA_PERIOD", "The rota must overlap the requested period")
     row.workspace_id = value.workspace_id
     row.revision += 1
@@ -1257,7 +1257,7 @@ def _stage_order(source):
 
 def _at(value):
     """Rows of every kind sort on one time line (dates as UTC midnight)."""
-    return aware(value) if isinstance(value, datetime) else datetime.combine(value, time(), timezone.utc)
+    return aware(value) if isinstance(value, datetime) else datetime.combine(value, time(), UTC)
 
 
 def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), open_swap_ids=(), collection_filter=None,
@@ -2169,7 +2169,7 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
         # the same ID direction, so a boundary cannot drop a row that belongs on the merged page.
         ordered.sort(key=lambda x: (x[0], x[1].id))
         for index, (_, direction) in reversed(list(enumerate(sorting))):
-            ordered.sort(key=lambda x: x[2][index] if x[2][index] is not None else datetime.min.replace(tzinfo=timezone.utc),
+            ordered.sort(key=lambda x: x[2][index] if x[2][index] is not None else datetime.min.replace(tzinfo=UTC),
                          reverse=direction == "desc")
             ordered.sort(key=lambda x: x[2][index] is None)
     if not sorting:

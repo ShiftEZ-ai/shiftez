@@ -5,7 +5,7 @@ import json
 
 from .conditions import (EvaluationSnapshot, _condition_points, _session_answer, absolute_values, active_rules,
                          change_points, flat_scope_values, reported_rule_id, safety_scope_inputs,
-                         scope_matches_throughout, scope_segments, setup_excludes)
+                         scope_matches_throughout, scope_segments, setup_excludes, tag_scope)
 from .staffing_selection import first_tier
 from .time import aware, dated_span, local_midnight
 from packages.contracts.schemas import LEAD_FIELDS, SESSION_SCOPE_FIELDS
@@ -558,7 +558,10 @@ def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pai
                            overlap_pairs=overlap_pairs)
             for lo, hi in windows)]
     scope_data = safety_scope_inputs(data, requirement)
-    scopes = [{'conditions': conditions} for conditions in order]
+    # ``selection_order`` is authored with canonical tag IDs.  Person facts keep
+    # display names for catalogue compatibility, so resolve each tier through the
+    # shared tag map before evaluating it.
+    scopes = [tag_scope(safety_scope_inputs(data, requirement), {'conditions': conditions}) for conditions in order]
     groups = [set() for _ in scopes]
     for pid in candidates:
         index = first_tier(scopes, lambda scope: all(
@@ -892,7 +895,7 @@ def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=No
     if not order and not any(br.constrained for br in branches):
         return candidates
     setup_points = _setup_change_points(data, branches, a, b, zone)
-    tier_scopes = tuple({'conditions': tier} for tier in order)
+    tier_scopes = tuple(tag_scope(data, {'conditions': tier}) for tier in order)
     env_cache = {}
 
     def env_for(idx, branch, lo, hi):

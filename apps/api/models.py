@@ -1331,6 +1331,26 @@ class RotationType(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
     __table_args__ = (CheckConstraint("leave_policy IN ('not_allowed','needs_approval','allowed')"),)
 
 
+class RotationTypeServiceGrant(InsertionOrdered, Record, Base):
+    """Organisation-owned additive service authorisation for a rotation type."""
+    __tablename__ = "rotation_type_service_grants"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    rotation_type_id: Mapped[str] = mapped_column(ForeignKey("rotation_types.id"), nullable=False, index=True)
+    programme_id: Mapped[str | None] = mapped_column(ForeignKey("programmes.id"), index=True)
+    service_id: Mapped[str] = mapped_column(ForeignKey("services.id"), nullable=False, index=True)
+    duty_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    duty_mode: Mapped[str] = mapped_column(String(16), default="any", server_default="any", nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"]),
+        CheckConstraint("duty_mode IN ('any','regular','overtime')", name="ck_rotation_type_service_grants_duty_mode"),
+        UniqueConstraint("organisation_id", "id", name="uq_rotation_type_service_grants_organisation_id_id"),
+        Index("ix_rotation_type_service_grants_lookup",
+              "organisation_id", "department_id", "rotation_type_id", "programme_id", "service_id"),
+    )
+
+
 class Rotation(Withdrawable, InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "rotations"
     rotation_type_id: Mapped[str | None] = mapped_column(ForeignKey("rotation_types.id"), index=True)
@@ -1788,7 +1808,7 @@ class Availability(InsertionOrdered, Record, Base):
     # Durable source evidence. These fields are nullable/defaulted so pre-0193 rows remain readable.
     source_kind: Mapped[str] = mapped_column(String(32), default="manual", server_default="manual", nullable=False)
     source_ref: Mapped[str | None] = mapped_column(String(500))
-    import_batch_id: Mapped[str | None] = mapped_column(ForeignKey("import_batches.id"))
+    import_batch_id: Mapped[str | None] = mapped_column(String(36))
     import_row_no: Mapped[int | None] = mapped_column(Integer)
     category: Mapped[str] = mapped_column(String(32), default="leave", server_default="leave", nullable=False)
     effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1799,6 +1819,10 @@ class Availability(InsertionOrdered, Record, Base):
     __table_args__ = (CheckConstraint('"end" > start'),
                      CheckConstraint("kind IN ('recorded_leave','approved_leave','actual_absence','external_commitment','protected_time','off_duty')"),
                      CheckConstraint("status IN ('approved','unresolved','retired')", name="ck_availability_provenance_status"),
+                     CheckConstraint("source_kind IN ('manual','import','roster_feed','api','unresolved_source')", name="ck_availability_provenance_source_kind"),
+                     CheckConstraint("category IN ('request','leave','break','absence','availability')", name="ck_availability_provenance_category"),
+                     CheckConstraint("unresolved = false OR status = 'unresolved'", name="ck_availability_unresolved_status"),
+                     ForeignKeyConstraint(["department_id", "import_batch_id"], ["import_batches.department_id", "import_batches.id"], name="fk_availability_import_batch_department"),
                      CheckConstraint("effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from",
                                      name="ck_availability_effective_interval"),
                      CheckConstraint("import_row_no IS NULL OR import_row_no >= 0", name="ck_availability_import_row_no"),
@@ -1828,7 +1852,7 @@ class RequestRecord(InsertionOrdered, Record, DepartmentRecord, Base):
     # Durable source evidence. Existing requests intentionally keep NULL provenance references.
     source_kind: Mapped[str] = mapped_column(String(32), default="manual", server_default="manual", nullable=False)
     source_ref: Mapped[str | None] = mapped_column(String(500))
-    import_batch_id: Mapped[str | None] = mapped_column(ForeignKey("import_batches.id"))
+    import_batch_id: Mapped[str | None] = mapped_column(String(36))
     import_row_no: Mapped[int | None] = mapped_column(Integer)
     category: Mapped[str] = mapped_column(String(32), default="request", server_default="request", nullable=False)
     effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1836,6 +1860,10 @@ class RequestRecord(InsertionOrdered, Record, DepartmentRecord, Base):
     unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     __table_args__ = (CheckConstraint('"end" > start'),
                      CheckConstraint("status IN ('submitted','approved','rejected','withdrawn','unresolved','retired')"),
+                     CheckConstraint("source_kind IN ('manual','import','roster_feed','api','unresolved_source')", name="ck_requests_provenance_source_kind"),
+                     CheckConstraint("category IN ('request','leave','break','absence','availability')", name="ck_requests_provenance_category"),
+                     CheckConstraint("unresolved = false OR status = 'unresolved'", name="ck_requests_unresolved_status"),
+                     ForeignKeyConstraint(["department_id", "import_batch_id"], ["import_batches.department_id", "import_batches.id"], name="fk_requests_import_batch_department"),
                      CheckConstraint("effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from",
                                      name="ck_requests_effective_interval"),
                      CheckConstraint("import_row_no IS NULL OR import_row_no >= 0", name="ck_requests_import_row_no"),

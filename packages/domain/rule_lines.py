@@ -779,6 +779,7 @@ def _lifecycle_strictness_qualifier(kind, rule):
 def _strictness_qualifier(kind, rule):
     """Return the hashable measure/window qualifier that must match before two copies can compare on one scalar."""
     if kind == 'block_quota':
+        from .quotas import quota_adjustment
         weekdays = rule.get('proration_weekdays')
         return (
             str(rule.get('starts_on') or ''),
@@ -793,6 +794,8 @@ def _strictness_qualifier(kind, rule):
             tuple(sorted(rule.get('participation') or ())),
             bool(rule.get('prorate_partial_windows')),
             bool(rule.get('prorate_department_days')),
+            # Numbers that other duties change are never one scalar with numbers that stay.
+            json.dumps(quota_adjustment(rule), sort_keys=True, default=str),
             rule.get('proration_basis') or DEFAULT_QUOTA_PRORATION_BASIS,
             tuple(sorted(weekdays)) if weekdays is not None else None,
             rule.get('weekend_start'),

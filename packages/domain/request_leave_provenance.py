@@ -1,5 +1,5 @@
 """Shared lifecycle rules for dated request and leave provenance records."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, UTC
 from collections.abc import Mapping
 
 SOURCE_KINDS = frozenset({"manual", "import", "roster_feed", "api", "unresolved_source"})
@@ -7,16 +7,16 @@ PERIOD_CATEGORIES = frozenset({"request", "leave", "break", "absence", "availabi
 
 
 def effective_status(row, at=None):
-    at = at or datetime.now(timezone.utc)
+    at = at or datetime.now(UTC)
     # ``end`` bounds interval overlap. Retirement is explicit when a row carries
     # an effective-until date, preserving legacy list stages for older rows.
     read = row.get if isinstance(row, Mapping) else lambda key, default=None: getattr(row, key, default)
     until = read("effective_until")
     if until is not None:
         if isinstance(until, date) and not isinstance(until, datetime):
-            until = datetime.combine(until, datetime.min.time(), timezone.utc)
+            until = datetime.combine(until, datetime.min.time(), UTC)
         if until.tzinfo is None:
-            until = until.replace(tzinfo=timezone.utc)
+            until = until.replace(tzinfo=UTC)
         if until <= at:
             return "retired"
     if bool(read("unresolved", False)) or read("status") == "unresolved":

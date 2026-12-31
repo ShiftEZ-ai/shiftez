@@ -5316,6 +5316,7 @@ class RolloutOrganisation(Schema):
 class FeatureRolloutList(Schema):
     rollouts: list[FeatureRolloutEntry]
     organisations: list[RolloutOrganisation]
+    organisations_next_cursor: str | None = None
 
 
 # What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.
@@ -9955,7 +9956,7 @@ class AccountInvite(Schema):
     reason: Reason
 
 
-PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
+PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'page': 50, 'max_search': 80, 'events': 100}
 
 
 class PlatformFirstAdmin(Schema):
@@ -9977,9 +9978,8 @@ class PlatformOrganisationCreate(Schema):
 
 
 class PlatformOrganisationAdmin(Schema):
-    """The administrator invited when the organisation was created: the only person the platform page names."""
-    display_name: str
-    username: str
+    """The administrator invited when the organisation was created, without personal identifiers."""
+    reference: str
     accepted_at: AwareDatetime | None
     invite_expires_at: AwareDatetime | None
 
@@ -10003,13 +10003,14 @@ class PlatformOrganisation(Schema):
 class PlatformOrganisationList(Schema):
     organisations: list[PlatformOrganisation]
     total: int
+    next_cursor: str | None = None
 
 
 class PlatformOrganisationEvent(Schema):
     id: ID
     action: str
-    actor: str
-    reason: str
+    actor: str | None
+    reason: str | None
     created_at: AwareDatetime
 
 
@@ -10054,10 +10055,10 @@ class SupportRequest(Schema):
 class SupportGrantView(Schema):
     id: ID
     department: str
-    requested_by: str
+    requested_by: str | None
     # Asked for by the reader: only they can open it.
     mine: bool
-    reason: str
+    reason: str | None
     hours: int
     state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
     created_at: AwareDatetime
@@ -10077,6 +10078,8 @@ class SupportDepartment(Schema):
 
 
 class PlatformSupport(SupportGrantList):
+    next_cursor: str | None = None
+    departments_next_cursor: str | None = None
     departments: list[SupportDepartment]
 
 
@@ -11500,8 +11503,12 @@ class SolverConflictExplanation(Schema):
     boundary: str
 
 
+SOLVER_STATUSES = ('OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN', 'MODEL_INVALID')
+SolverStatus = Literal[SOLVER_STATUSES]
+
+
 class GenerationOutcome(Schema):
-    status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    status: SolverStatus
     candidate: Literal['valid', 'with_gaps', 'none']
     strict_status: Literal['INFEASIBLE'] | None = None
     optimality_proven: bool = False
@@ -11694,7 +11701,7 @@ class JobResult(BaseModel):
     """Shared job outcome fields; engine-specific proposal and evidence fields are retained."""
     model_config = ConfigDict(extra='allow')
     status: str
-    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'] = 'UNKNOWN'
+    solver_status: SolverStatus = 'UNKNOWN'
     score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     generation_outcome: GenerationOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
     summary: GenerationSummary | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -12048,7 +12055,7 @@ class ContinuationPreviewInput(Schema):
 
 class ContinuationPreview(Schema):
     status: Literal['feasible', 'requirements_conflict', 'inconclusive']
-    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    solver_status: SolverStatus
     earlier_revision: int
     later_revision: int
 

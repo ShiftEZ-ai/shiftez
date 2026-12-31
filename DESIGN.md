@@ -1352,6 +1352,10 @@ and a desktop window narrowed below it gets the same rule at once.
   Grid). Primary creation and rota actions live outside the collection toolbar in the top bar: Add session with a draft,
   New rota without, Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button
   names the step that happens. The sidebar logo is the link Home.
+- **Leave and rotations on people's days** (new look; `bandsOver` in `planner_people.ts`, drawn by `band` in `wb_grid.ts`) are one kind of band over
+  their days, as on the interactive page: icon and name once, from the first day. A rotation is in its colour above the duties; leave is grey, in the duties'
+  place on its free days (*Away* and its type where the department shows it), outlined where it does not block duties; a duty on a day away keeps its
+  chip, dashed. With *Same for every row* a rotation stands on the free days alone. Each day still says it to a screen reader.
 - **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
   rotas on the day); colour = health (green a checked draft without issues, amber open places, red rule

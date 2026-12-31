@@ -77,7 +77,7 @@ def test_owned_identity_disable_enable_and_end_all_sessions(browser, live_server
         third, third_page = sign_in(browser, live_server, actor)
         contexts.append(third)
         assert second_page.evaluate("fetch('/api/me').then(response => response.json())")['roles'] == ['staff']
-        ended = _confirmed_menu_command(page, name, 'End all sessions', 'account.end_sessions')
+        ended = _confirmed_menu_command(page, name, 'End all sessions and calendar link', 'account.end_sessions')
         assert ended['ended'] >= 2  # May include the first session: Disable deliberately keeps it for Undo.
         for session_page in (first_page, second_page, third_page):
             assert session_page.evaluate("fetch('/api/me').then(response => response.status)") == 401

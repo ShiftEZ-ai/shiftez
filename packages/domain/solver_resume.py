@@ -6,11 +6,13 @@ import contextlib
 import gc
 import gzip
 import io
+import itertools
 import threading
 
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
 
+from .conditions import with_older_limits
 from .solver_rules import COMPILER_VERSION, compatibility_issues
 from .input_manifest import duty_authority_changes, live_safety_scope_inputs, quota_advice_inputs
 
@@ -20,12 +22,14 @@ JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
-    '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
+    '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_current_place_capacity',
+    '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
-    '_scoped_cover_key', '_series_write_types',
-    '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_fact_person_id', '_fact_source',
-    '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
+    '_scoped_cover_key', '_series_write_types', '_todays_lists',
+    '_count_scope', '_counted_scope', '_lines_together', '_own_scope', '_others', '_by_rank', '_draft_type_safety', '_quota_full_window', '_protected_interval',
+    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_duty_programmes', '_duty_places', '_fact_person_id', '_fact_source',
+    '_lead_count_sources', '_lead_source', '_live_capacity_increases', '_live_validity_changes', '_live_zero',
+    '_live_zero_line_ids',
     '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
@@ -35,7 +39,8 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_solver_provenance',
     '_v2_source', '_v2_department_lines', '_v2_policy_delta', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
     '_v2_row_templates', '_v2_changed_scope', '_v2_changed_dates', '_v2_setting_edits',
-    '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions',
+    '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions', '_v2_rule_numbers',
+    '_who_group',
 })
 # Cover compiler and validator compatibility composes with the general format version.
 _PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
@@ -69,7 +74,8 @@ def paused_cycle_collection():
                 gc.enable()
 
 
-JSON_PIECE = 1 << 20  # characters of one text, or entries of one list
+JSON_PIECE = 1 << 16  # characters of one text; lists and deep dicts use a smaller entry slice
+JSON_COLLECTION_PIECE = 1024
 
 
 def _json_pieces(value, depth=4):
@@ -77,17 +83,30 @@ def _json_pieces(value, depth=4):
     def encode(part):
         return json.dumps(part, ensure_ascii=False, separators=(',', ':'))
 
+    collection_piece = min(JSON_PIECE, JSON_COLLECTION_PIECE)
     if type(value) is dict and value and depth:
         for position, (key, item) in enumerate(value.items()):
             yield (',' if position else '{') + encode({key: 0})[1:-2]  # the key as JSON writes it, with its colon
             yield from _json_pieces(item, depth - 1)
         yield '}'
-    elif type(value) in (str, list) and len(value) > JSON_PIECE:
-        opening, closing = ('"', '"') if type(value) is str else ('[', ']')
-        yield opening
+    elif type(value) is dict and len(value) > collection_piece:
+        yield '{'
+        items = iter(value.items())
+        first = True
+        while batch := dict(itertools.islice(items, collection_piece)):
+            yield ('' if first else ',') + encode(batch)[1:-1]
+            first = False
+        yield '}'
+    elif type(value) is str and len(value) > JSON_PIECE:
+        yield '"'
         for start in range(0, len(value), JSON_PIECE):
-            yield (',' if start and type(value) is list else '') + encode(value[start:start + JSON_PIECE])[1:-1]
-        yield closing
+            yield encode(value[start:start + JSON_PIECE])[1:-1]
+        yield '"'
+    elif type(value) is list and len(value) > collection_piece:
+        yield '['
+        for start in range(0, len(value), collection_piece):
+            yield (',' if start else '') + encode(value[start:start + collection_piece])[1:-1]
+        yield ']'
     else:
         yield encode(value)
 
@@ -157,7 +176,7 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
     if (snapshot.get('workspace') or {}).get('starts_on') and compatibility_issues({'policies': [], **snapshot}):
         return None
     return _checked_resume_key(snapshot, options, feasibility_only, diagnostic_proposal,
-                               advice=quota_advice_inputs(snapshot), legacy=legacy)
+                               advice=quota_advice_inputs(with_older_limits(snapshot)), legacy=legacy)
 
 
 def raw_personal_conversion(snapshot):
@@ -309,17 +328,40 @@ class _NotPlain(Exception):
 
 
 def _plain(value):
-    """Copy a subtree that is already JSON, minus transient keys, without pack()'s per-node wrappers."""
+    """Validate a JSON-only subtree and strip transient keys, copying only containers that change."""
     kind = type(value)
-    if kind is dict:
-        if not all(type(key) is str for key in value):
-            raise _NotPlain
-        return {key: item if type(item) in JSON_SCALAR_TYPES else _plain(item) for key, item in value.items()
-                if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
-    if kind is list:
-        return [item if type(item) in JSON_SCALAR_TYPES else _plain(item) for item in value]
     if kind in JSON_SCALAR_TYPES:
         return value
+    if kind is list:
+        copied = None
+        for index, item in enumerate(value):
+            if type(item) in JSON_SCALAR_TYPES:
+                if copied is not None:
+                    copied.append(item)
+                continue
+            cleaned = _plain(item)
+            if copied is not None:
+                copied.append(cleaned)
+            elif cleaned is not item:
+                copied = value[:index]
+                copied.append(cleaned)
+        return value if copied is None else copied
+    if kind is dict:
+        copied = None
+        for index, (key, item) in enumerate(value.items()):
+            if type(key) is not str:
+                raise _NotPlain
+            if key.startswith('_') and key not in SEMANTIC_PREPARATION_KEYS:
+                if copied is None:
+                    copied = dict(itertools.islice(value.items(), index))
+                continue
+            cleaned = item if type(item) in JSON_SCALAR_TYPES else _plain(item)
+            if copied is not None:
+                copied[key] = cleaned
+            elif cleaned is not item:
+                copied = dict(itertools.islice(value.items(), index))
+                copied[key] = cleaned
+        return value if copied is None else copied
     # Solver objects, tuples, sets and subclasses keep pack()'s typed encoding.
     raise _NotPlain
 

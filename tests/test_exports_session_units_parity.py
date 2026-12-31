@@ -226,7 +226,8 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
     assert 'PRIVATE-MEDICAL-NOTE-NEVER-LEAK' not in repr(staff_wb)
     assert len(staff_wb['Findings']) == 1
     assert staff_wb['Findings'][0]['Code'] == 'MAX_DUTIES'
-    assert staff_wb['Findings'][0]['Person ID'] == people[0]
+    assert staff_wb['Findings'][0]['Session ID'] == created1['shift_id']
+    assert staff_wb['Findings'][0]['Person'] == staff_wb['Schedule'][0]['Person'] != ''
 
     # /api/schedule/sessions exposes session_units on both planner and staff responses while keeping staffing minimal.
     planner_sessions = h.get('coordinator', '/api/schedule/sessions?start=2026-10-05&end=2026-10-12')
@@ -394,7 +395,6 @@ def test_client_schedule_print_units_schedule_export_toggle_and_non_exact_delta_
 
 def test_person_card_and_schedule_export_sources_wire_session_units_and_findings_toggle():
     person_card_src = (ROOT / 'apps/web/src/person_card.ts').read_text(encoding='utf-8')
-    assert "facts.push(['Session units'" in person_card_src
     assert 'period.totals.session_units' in person_card_src
 
     schedule_export_src = (ROOT / 'apps/web/src/schedule_export.ts').read_text(encoding='utf-8')

@@ -12,6 +12,11 @@ ONE = {'shift_id': 's', 'status': 'gap', 'required': 2, 'available_eligible': 1,
 ROLE = {'shift_id': 's', 'status': 'gap', 'required': 1, 'available_eligible': 1, 'places_open': 0}
 
 
+def status_lines(source):
+    """The List's own lines for a session's Status: what an error counts for, and from the check's state to the colour."""
+    return cut(source, r'\n( *const failed = [^\n]*\n)') + cut(source, r'\n( *const current = !!v && .*?\n *const toneOf = [^\n]*\n)')
+
+
 @pytest.mark.parametrize(('case', 'coverage', 'session', 'fresh', 'shown', 'tone'), [
     ('covered', [FULL], {}, True, 'Covered', 'ok'),
     ('short', [SHORT], {}, True, '2 places open', 'warn'),
@@ -25,10 +30,10 @@ ROLE = {'shift_id': 's', 'status': 'gap', 'required': 1, 'available_eligible': 1
 ])
 def test_a_staff_member_sees_the_cover_the_server_sends(client_modules, case, coverage, session, fresh, shown, tone):
     source = (client_modules / 'planner_tools.js').read_text(encoding='utf-8')
-    got = node(f"const {{coverageProjection,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
+    got = node(f"const {{coverageProjection,coverageRowsOf,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
                f"const v={json.dumps(None if coverage is None else {'coverage': coverage, 'findings': []})},week={json.dumps({'checks': False, 'fresh': fresh})};"
-               "const findingsOf=new Map(),errs=new Set(),clashesOf=()=>[],absentOf=()=>new Set(),LEVEL_WORDS={must:'Must fix'};\n"
-               + cut(source, r'\n( *const current = !!v && .*?\n *const toneOf = [^\n]*\n)')
+               "const data={workspace:{id:'w',validation:v}},findingsOf=new Map(),sessionNow=()=>'',absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};\n"
+               + status_lines(source)
                + f"const s={json.dumps({'id': 's', **session})};console.log(JSON.stringify([state(s),toneOf(state(s))]));")
     assert got == [shown, tone], case
 
@@ -36,11 +41,11 @@ def test_a_staff_member_sees_the_cover_the_server_sends(client_modules, case, co
 def test_a_planner_still_reads_the_rule_findings_and_staff_never_do(client_modules):
     """The same rows with a rule finding: the planner's Status keeps its words; a reader without the checks sees cover only."""
     source = (client_modules / 'planner_tools.js').read_text(encoding='utf-8')
-    got = node(f"const {{coverageProjection,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
+    got = node(f"const {{coverageProjection,coverageRowsOf,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
                f"const v={json.dumps({'coverage': [FULL]})},out={{}};"
-               "const errs=new Set(['s']),clashesOf=()=>[],absentOf=()=>new Set(),LEVEL_WORDS={must:'Must fix'};"
+               "const data={workspace:{id:'w',validation:v}},sessionNow=()=>'',absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};"
                "const findingsOf=new Map([['s',[{code:'REST_GAP',severity:'error'}]]]);\n"
                "for(const checks of [true,false]){const week={checks,fresh:true};\n"
-               + cut(source, r'\n( *const current = !!v && .*?\n *const toneOf = [^\n]*\n)')
+               + status_lines(source)
                + "out[checks]=state({id:'s'});}console.log(JSON.stringify(out));")
     assert got == {'true': 'Must fix', 'false': 'Covered'}

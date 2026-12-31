@@ -601,29 +601,35 @@ def test_live_53_coming_up_lists_more_duties_with_whole_names(browser, live_serv
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 1368, 'height': 900})
     try:
         navigate(page, 'home')
-        items = page.locator('#main .home-duty-list li')
-        expect(items).to_have_count(5)  # the hero is the first; the five after it, not three
+        items = page.get_by_role('region', name='Coming up').locator('.hw-item.duty')
+        expect(items).to_have_count(6)  # every one, not three
         expect(items.locator('.truncate')).to_have_count(0)
-        clipped = items.locator('.home-clinic').evaluate_all('els => els.filter(e => e.scrollWidth > e.clientWidth + 1).length')
+        clipped = items.locator('.hw-label').evaluate_all('els => els.filter(e => e.scrollWidth > e.clientWidth + 1).length')
         assert clipped == 0
     finally:
         context.close()
 
 
-def test_live_54_phone_schedule_toolbar_has_no_lone_view_settings_row(browser, live_server, h):
+def test_live_54_phone_schedule_toolbar_is_one_row_and_its_tools_open_in_reading_order(browser, live_server, h):
     published(h, days=2)
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
     try:
         navigate(page, 'schedule')
         bar = page.locator('#main .planner-toolbar')
-        # Staff Agenda has only View settings after Search.
         slots = bar.locator('> [data-toolbar-slot]:visible')
-        expect(bar.locator('> .dt-glyph')).to_be_visible()
-        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == ['saved', 'period', 'search', 'view']
+        # The dates and the button for Search, view and filters share one row; nothing else takes room before the duties.
+        expect(bar.locator('> .dt-fold')).to_have_count(1)
+        names = "ns => ns.map(n => n.dataset.toolbarSlot)"
+        assert slots.evaluate_all(names) == ['period', 'actions']
+        tops = {round(slot.bounding_box()['y']) for slot in slots.all()}
+        assert max(tops) - min(tops) <= 2, tops
+        # Opened, Search takes its own row, then the view tools: on screen as the keyboard meets them.
+        bar.locator('> .dt-fold').click()
+        assert slots.evaluate_all(names) == ['period', 'actions', 'search', 'saved', 'view']
         assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
-        boxes = [slot.bounding_box() for slot in slots.all()]
-        for above, below in zip(boxes, boxes[1:]):
-            assert below['y'] >= above['y'] + above['height'] - 2, boxes
+        search, saved, view = (slot.bounding_box() for slot in slots.all()[2:])
+        assert search['y'] >= max(tops) + 40 and saved['y'] >= search['y'] + search['height'] - 2
+        assert abs(saved['y'] - view['y']) < 4 and saved['x'] + saved['width'] <= view['x'] + 1
     finally:
         context.close()
 

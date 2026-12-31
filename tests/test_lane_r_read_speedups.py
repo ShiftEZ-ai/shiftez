@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi.responses import JSONResponse
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
@@ -25,6 +25,7 @@ from packages.domain.input_manifest import digest
 from tests.clock_support import freeze_clock
 from tests.governance_support import identity
 from tests.unit_seed import fast_publish, fast_shift, fast_workspace
+from . import once_a_minute
 
 
 def _count_queries(engine, fn):
@@ -33,11 +34,11 @@ def _count_queries(engine, fn):
     def listener(_conn, _cur, stmt, _params, _ctx, _many):
         statements.append(stmt)
 
-    event.listen(engine, "before_cursor_execute", listener)
+    once_a_minute.listen(engine, listener)
     try:
         result = fn()
     finally:
-        event.remove(engine, "before_cursor_execute", listener)
+        once_a_minute.remove(engine, listener)
     return result, statements
 
 
@@ -998,9 +999,9 @@ def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h
     # Poison the v4 _operational_cache entry with a sentinel so a stale hit would be immediately visible.
     with schedule_view._SCHEDULE_CACHE_LOCK:
         assert schedule_view._operational_cache
-        for k, (projs, created, exp) in list(schedule_view._operational_cache.items()):
+        for k, (projs, *rest) in list(schedule_view._operational_cache.items()):
             poisoned = {pid: {**proj, "fingerprint": "STALE_PRE_4048"} for pid, proj in projs.items()}
-            schedule_view._operational_cache[k] = (poisoned, created, exp)
+            schedule_view._operational_cache[k] = (poisoned, *rest)
 
     # 2. Switch to "v5" (#4048): warm v4 entries in _schedule_etags and _operational_cache must NEVER hit.
     monkeypatch.setattr(schedule_view, "_SESSIONS_ETAG_VERSION", "v5")

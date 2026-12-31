@@ -18,8 +18,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from packages.contracts.schemas import PolicyDefinition
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.cp_sat import generate
+from packages.domain.quota_capacity import DutyCapacity
 from packages.domain.finding_causes import quota_shortfalls
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
@@ -137,6 +139,58 @@ def test_clinics_consume_hours_without_reducing_prorated_demand(working_data, se
     [finding] = [f for f in finding_observations(checked) if f['code'] == 'QUOTA_BELOW_MINIMUM']
     cause = finding['cause']
     assert (cause['sessions_found'], cause['required'], cause['possible'], cause['code']) == (17, 16, 3, 'capacity_short')
+
+
+DAILY = {'max_hours': {'window': 'day'}}
+OVERTIME_HOURS = {'block_quota': {'metric': 'scheduled_hours', 'overtime': 'only',
+                                  'starts_on': '2026-09-27', 'ends_on': '2026-10-25'}}
+
+
+def daily_line(data, pid, family, own, bound):
+    """The daily limit of `clinic_block` as a saved Workload line, with the settings where each case puts them."""
+    line = {'id': uid('daily-line'), 'who': {'conditions': [{'field': 'person_ids', 'values': [pid]}]},
+            'numbers': {'max': {'value': 8}}, 'settings': copy.deepcopy(own)}
+    if bound:
+        line['source_bindings'] = {'max': {'policy_id': uid('daily-source'), 'revision': 1, 'number_key': 'max',
+                                           'primitive_kind': bound, 'precedence_partition': 'original-policy'}}
+    definition = PolicyDefinition.model_validate({'rule': {
+        'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit', 'settings': copy.deepcopy(family),
+        'lines': [line]}}, context={'historical': True}).model_dump(mode='json')
+    row = {'id': uid('daily-catalogue'), 'name': 'Constructed daily line', 'revision': 1, 'status': 'active', 'active': True,
+           'department_id': data['workspace']['department_id'], 'starts_on': '2020-01-01', 'ends_on': None,
+           'kind': 'catalogue', 'definition': definition}
+    data['policies'].append(row)
+    return row
+
+
+@pytest.mark.parametrize('family,own,bound', [
+    pytest.param(DAILY, {}, None, id='inherited'),
+    pytest.param({}, DAILY, None, id='explicit'),
+    pytest.param(OVERTIME_HOURS, DAILY, None, id='explicit-over-inherited'),
+    pytest.param({**DAILY, **OVERTIME_HOURS}, {}, None, id='conflicting'),
+    pytest.param({**DAILY, **OVERTIME_HOURS}, {}, 'max_hours', id='source-bound'),
+    pytest.param(DAILY, OVERTIME_HOURS, 'max_hours', id='source-bound-over-explicit'),
+])
+def test_a_daily_limit_bounds_the_minimum_wherever_its_settings_are(working_data, family, own, bound):
+    data, pid, _, rule, cap = clinic_block(working_data, {'amount': 18})
+    data['policies'].remove(cap)
+    daily_line(data, pid, family, own, bound)
+    assert [limit['definition']['rule']['hours'] for limits in DutyCapacity(data).limits.values() for limit in limits] == [8]
+    assert_shortage(data, pid, rule, 16, 3)
+
+
+@pytest.mark.parametrize('family,own,bound', [
+    pytest.param(OVERTIME_HOURS, {}, None, id='inherited'),
+    pytest.param({}, OVERTIME_HOURS, None, id='explicit'),
+    pytest.param(DAILY, OVERTIME_HOURS, None, id='explicit-over-inherited'),
+    pytest.param({**DAILY, **OVERTIME_HOURS}, {}, 'block_quota', id='source-bound'),
+])
+def test_an_overtime_only_maximum_never_bounds_a_regular_minimum(working_data, family, own, bound):
+    data, pid, _, _, cap = clinic_block(working_data, {'amount': 18})
+    data['policies'].remove(cap)
+    daily_line(data, pid, family, own, bound)
+    assert not any(DutyCapacity(data).limits.values())
+    assert quota_shortfalls(data) == []
 
 
 def test_one_fixed_clinic_leaves_exactly_sixteen_assignable_duties(working_data):
@@ -329,7 +383,6 @@ def test_optional_series_times_cannot_hide_an_overlap_shortage(working_data, pat
     from apps.api.errors import Problem
     from apps.api.services.planning import series_occurrences
     from packages.domain.recurrence import stored_series_definition
-    from packages.domain.time import LocalTimeUnresolved
 
     data, pid = working_data
     first, last = '2027-11-07', '2027-11-14'
@@ -354,7 +407,6 @@ def test_optional_series_times_cannot_hide_an_overlap_shortage(working_data, pat
         policy(data, {'kind': 'restriction', 'weekdays': [6], 'start_time': '01:30', 'end_time': '03:30'},
                {'person_id': subject}, name='sunday-fold')
         if pattern == 'restriction_then_wednesday':
-            # A Monday candidate would also need to resolve Sunday's restriction.
             definition['days'].append({'weekday': 2, 'start_time': '08:00', 'end_time': '12:00'})
     if pattern == 'resolved':
         definition['time_overrides'] = {first: {'start': '2027-11-07T06:30:00Z'}}
@@ -369,7 +421,7 @@ def test_optional_series_times_cannot_hide_an_overlap_shortage(working_data, pat
     before = copy.deepcopy(data)
     assert all(candidate_evidence(copy.deepcopy(data), pid, s)['eligible_and_available'] for s in (session, second))
     expected = [series['id']] if pattern in {
-        'resolved', 'later_date', 'restriction_then_wednesday', 'other_person_restriction'} else []
+        'resolved', 'later_date', 'restriction', 'restriction_then_wednesday', 'other_person_restriction'} else []
     [short] = quota_shortfalls(data)
     assert (short['rule_ids'], short['person_ids']) == ([minimum['id']], [pid])
     assert (short['required'], short['possible'], short['series_ids']) == (2, 1, expected)
@@ -377,8 +429,7 @@ def test_optional_series_times_cannot_hide_an_overlap_shortage(working_data, pat
     [finding] = [f for f in finding_observations(evaluate(data)) if f['code'] == 'QUOTA_BELOW_MINIMUM']
     assert (finding['cause']['sessions_found'], finding['cause']['required'], finding['cause']['possible']) == (2, 2, 1)
     [hint] = finding['fix_hints']
-    nominal = [series['id']] if restriction else expected
-    assert hint['action'] == 'add_sessions' and [s['id'] for s in hint['matching_series']] == nominal
+    assert hint['action'] == 'add_sessions' and [s['id'] for s in hint['matching_series']] == expected
     result = generate(data, 10, deterministic=True)
     assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
     assert any(issue['code'] == short['code'] for issue in result['precheck_issues'])
@@ -392,11 +443,8 @@ def test_optional_series_times_cannot_hide_an_overlap_shortage(working_data, pat
             [first, '2027-11-10'] if pattern == 'restriction_then_wednesday' else [first])
         sunday = {**session, 'id': uid('sunday'), 'start': rows[0]['start'].isoformat(),
                   'end': rows[0]['end'].isoformat()}
-        with pytest.raises(LocalTimeUnresolved) as error:
-            candidate_evidence(copy.deepcopy(data), subject, sunday)
-        assert error.value.wall.isoformat() == '2027-11-07T01:30:00'
-        if subject != pid:
-            assert candidate_evidence(copy.deepcopy(data), pid, sunday)['eligible_and_available']
+        # The restriction begins at the first 01:30 and is over long before this session.
+        assert candidate_evidence(copy.deepcopy(data), pid, sunday)['eligible_and_available']
     elif pattern == 'resolved':
         [row] = series_occurrences(*args)
         assert row['start'] == aware(definition['time_overrides'][first]['start'])
@@ -408,12 +456,11 @@ def test_optional_series_times_cannot_hide_an_overlap_shortage(working_data, pat
     assert getattr(data, 'read_quality', None) == getattr(before, 'read_quality', None)
 
 
-@pytest.mark.parametrize('first,last,offset,clock,kind', [
-    ('2027-11-07', '2027-11-14', '-05:00', '01:30', 'ambiguous'),
-    ('2027-03-14', '2027-03-21', '-04:00', '02:30', 'nonexistent'),
+@pytest.mark.parametrize('first,last,offset,clock', [
+    ('2027-11-07', '2027-11-14', '-05:00', '01:30'),
+    ('2027-03-14', '2027-03-21', '-04:00', '02:30'),
 ])
-def test_real_movable_booking_cannot_hide_a_rule_clock_error(working_data, first, last, offset, clock, kind):
-    from packages.domain.time import LocalTimeUnresolved
+def test_a_rule_clock_at_a_change_leaves_the_shortage_as_it_is(working_data, first, last, offset, clock):
     from .test_audit_availability_dst import ZONE
 
     data, pid = working_data
@@ -433,12 +480,9 @@ def test_real_movable_booking_cannot_hide_a_rule_clock_error(working_data, first
     policy(data, {'kind': 'restriction', 'weekdays': [6], 'start_time': clock, 'end_time': '03:30'},
            {'person_id': pid}, name='real-sunday')
     before = copy.deepcopy(data)
-    for read in (lambda: candidate_evidence(copy.deepcopy(data), pid, session), lambda: quota_shortfalls(data),
-                 lambda: generate(data, 10, deterministic=True)):
-        with pytest.raises(LocalTimeUnresolved) as error:
-            read()
-        assert error.value.wall.isoformat() == first + 'T' + clock + ':00'
-        assert error.value.details()['kind'] == kind
+    assert candidate_evidence(copy.deepcopy(data), pid, session)['eligible_and_available']
+    assert quota_shortfalls(data) == [short]
+    assert generate(data, 10, deterministic=True)['status'] == 'requirements_conflict'
     assert data == before and getattr(data, 'read_quality', None) == getattr(before, 'read_quality', None)
 
 

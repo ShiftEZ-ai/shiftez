@@ -4,6 +4,8 @@ import json
 import re
 import subprocess
 
+import pytest
+
 from tests.test_client_toast_save import FAKE_DOM
 
 GATE_DOM = FAKE_DOM + r"""
@@ -115,6 +117,12 @@ out.stoppedRefused = inspect(f.fixGate({...base, checking: false, check_status: 
   {kind: 'stopped', words: 'Check stopped', refused: true, describedBy: r.CHECK_STOPPED_WHY, checkAgain: () => {}}));
 out.clearButWarn = inspect(f.fixGate({...base, must: 0, submit_blocked: false}, undefined, undefined, 'submit',
   {kind: 'unstarted', words: r.CHECK_NOT_STARTED, checkAgain: () => {}}));
+out.kinds = ['idle', 'waiting', 'running', 'results', 'unstarted', 'stopped', 'stale', 'results-failed'].map(k => [r.gateBusy(k), r.gateWarns(k)]);
+// One rule for the footer, the Fix list and Year; an amendment's own changes are what its health was counted for.
+out.holds = [{workspace: {validation_current: true}}, {workspace: {base_publication_id: 'p1'}, health: {fresh: true}},
+  {workspace: {validation_current: false}, health: {fresh: true}}, {workspace: {base_publication_id: 'p1'}, health: {fresh: false}},
+  {workspace: null}, null, undefined].map(d => r.checkHolds(d));
+out.clearButRunning = ['running', 'queued'].map(check_status => inspect(f.fixGate({...base, must: 0, submit_blocked: false, checking: true, check_status})));
 out.runningDisablesButton = inspect(f.fixGate(base, undefined, undefined, 'submit',
   {kind: 'stopped', words: 'Check stopped', running: true, checkAgain: () => {}}));
 
@@ -164,8 +172,15 @@ out.after = {calls, disabled: !!btn.disabled, busy: btn.attrs['aria-busy'] ?? nu
 
     assert 'warn' in out['clearButWarn']['cls'].split()
     assert 'ok' not in out['clearButWarn']['cls'].split()
-    assert 'ready to submit' not in out['clearButWarn']['text']
+    assert 'Nothing' not in out['clearButWarn']['text'] and 'filled' not in out['clearButWarn']['text']
+    assert out['kinds'] == [[False, False], *[[True, False]] * 3, *[[False, True]] * 4]  # [busy, warns]: every kind is one or idle
+    assert out['holds'] == [True, True, False, False, False, False, False]
     assert out['clearButWarn']['spinners'] == 0 and out['clearButWarn']['hasRetry']
+
+    # A check still running says nothing yet: no tick, no "Nothing must be fixed", no "4 of 6 places filled" of the last one.
+    for waits, words in zip(out['clearButRunning'], ('Checking the rota', 'Waiting to check')):
+        assert 'ok' not in waits['cls'].split() and waits['spinners'] == 1
+        assert words in waits['text'] and 'Nothing' not in waits['text'] and 'filled' not in waits['text']
 
     assert out['runningDisablesButton']['retryDisabled'] is True
     assert out['runningDisablesButton']['retryBusy'] == 'true'
@@ -1050,7 +1065,7 @@ const parseRoute = hash => {const [path, search = ''] = hash.replace(/^#/, '').s
   return {page, parts, query:new URLSearchParams(search)};};
 const paths = {home:{}, schedule:{}};
 let routeShift = '', shiftLink = null, routeShifts = [], routeTime = '', shortFocusScrolled = false, unknownLink = false;
-const departmentToday = () => '2026-10-03', publicationId = '';
+const departmentToday = () => '2026-10-03', publicationId = '', homeTarget = () => 'home';
 const drawPage = async () => {};
 """ + set_route + '\n' + render_page + r"""
 const out = {moved:{}};
@@ -1348,8 +1363,9 @@ def gate_model(client_modules):
     from tests.test_client_app_fragments import cut
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    return (f"const r = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
-const {summaryGateCheck, checkUnfinished, CHECK_STOPPED_WHY, CHECK_RESULTS_FAILED, CHECK_RESULTS_LOADING} = r;
+    return (f"const r = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});"
+            f"const {{hasCheck}} = await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});" + r"""
+const {summaryGateCheck, checkUnfinished, CHECK_STOPPED_WHY, CHECK_RESULTS_FAILED, CHECK_RESULTS_LOADING, checkHolds} = r;
 const CAPABILITY = {COORDINATOR:'coordinator'}, me = {identity_id:'u1'}, permits = () => true, editableDraft = () => true;
 const serverChecking = v => v?.scope === 'command_changes';
 let autoChecking = false, autoCheckKey = '', checkJob = null, checkUnstarted = '', checkStop = null, checkCancelled = '';
@@ -1364,7 +1380,7 @@ const draft = (id, revision) => ({workspace:{id, status:'draft', revision, valid
 const summary = {must:0, could:0, checking:false, check_status:'succeeded', checked_at:'2026-10-03T07:00:00Z'};
 const gate = d => {const s = rotaFixGateCheck(d.workspace.id, d, summary);
   return {kind:s.kind, running:!!s.running, checkAgain:typeof s.checkAgain === 'function'};};
-""" + cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\n/\*\*.*?\*/\nconst heldCheckJob = .*?;)\n') + '\n'
+""" + cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\nconst heldCheckJob = .*?;)\n') + '\n'
             + cut(source, r'\n(function workerConflict\(.*?\nfunction workerEvidenceFor\(.*?\n\})\n') + '\n'
             + cut(source, r'\n(function rotaFixGateCheck\(.*?\n\})\n') + '\n')
 
@@ -1579,8 +1595,10 @@ def test_auto_check_never_repeats_a_request_on_its_way_nor_replaces_another_draf
     from tests.test_client_app_fragments import cut, node
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    auto_check = cut(source, r'\n(function autoCheck\([^\n]*\{.*?\n\})\n')
+    auto_check = '\n'.join(cut(source, part) for part in (
+        r'\n(const followedEnd = .*?;)\n', r'\n(const checkEndWaits = .*?;)\n', r'\n(function autoCheck\([^\n]*\{.*?\n\})\n'))
     got = node(r"""
+let burst=null,busy=false;const readerBusy=()=>busy,again={paused:()=>false};
 let me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',
   checkUnstarted='',checkSync=false,checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,
   redrawOwed=false,refreshFailed=false,heldRenderSerial=0,drawFailure=null,checkLost='',plannerMemo=null;
@@ -1614,6 +1632,15 @@ run('otherDraftWaits',aWaits);
 run('otherDraftWorker',aWaits,job);
 run('otherDraftOwedEarlier',()=>{aWaits();checkOwed.set('b',{revision:3});});
 run('otherDraftOwed',()=>{aWaits();checkOwed.set('b',{revision:4});});
+// The update that this rota's check has ended waits already (onPulse applies it after the draw): it reads the rota again.
+const ends=changes=>()=>{burst={changes};busy=false;},end={scope:'workspace',id:'b',job_id:'jb'};
+run('endWaits',ends([{scope:'inbox',id:null},end]));
+run('endWaitsOwnEdit',()=>{ends([end])();checkOwed.set('b',{revision:4,jobId:'new'});});
+run('endWaitsBusy',()=>{ends([end])();busy=true;});
+run('endWaitsWorker',ends([end]),job);
+run('otherRotaEnds',ends([{...end,id:'a'}]));
+run('editWaits',ends([{scope:'workspace',id:'b'}]));
+run('unnamedWaits',ends(null));
 console.log(JSON.stringify(out));
 """)
     asked = {'runs': ['create'], 'joins': [], 'key': 'b:4:pending', 'job': None}
@@ -1624,6 +1651,101 @@ console.log(JSON.stringify(out));
     for name in ('otherDraftWaits', 'otherDraftWorker', 'otherDraftOwedEarlier'):
         assert got[name] == waits, (name, got)
     assert got['otherDraftOwed'] == asked, got
+    assert got['endWaits'] == {'runs': [], 'joins': [], 'key': '', 'job': None}, got
+    assert got['endWaitsWorker'] == got['requestedWorker'], got
+    for name in ('endWaitsOwnEdit', 'endWaitsBusy', 'otherRotaEnds', 'editWaits', 'unnamedWaits'):
+        assert got[name] == asked, (name, got)
+
+
+@pytest.mark.parametrize('before, asked, read', [
+    ('', 0, 1),                                                # the update reads the checked rota: no question
+    ('again.failed();', 1, 0),                                 # a read failed shortly before; this draw ends the pause
+    ('again.failed();seenActivity=6;', 1, 0),                  # the same, and the page knows that activity already
+    ("checkSettled.set('jb',Date.now());", 1, 0),              # the result was put in, then an edit made the rota wait again
+    ("autoChecking=true;autoCheckKey='b:3:pending';checkJob={id:'jb',key:autoCheckKey};", 1, 1),  # still followed
+], ids=['healthy', 'pause', 'pause-known-activity', 'settled', 'followed'])
+def test_a_rota_that_waits_for_its_check_is_asked_about_or_read_again(client_modules, before, asked, read):
+    """The end of a check waits while the page draws a copy read before it. Either that update reads the rota again or the
+    page asks for a check: with neither the page stays on "Waiting to check" and Submit is held."""
+    from tests.test_client_app_fragments import cut, live_state, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    parts = live_state(source) + '\n'.join(cut(source, part) for part in (
+        r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n', r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n',
+        r'\n(const checkEndWaits = .*?;)\n', r'\n(function autoCheck\([^\n]*\{.*?\n\})\n',
+        r'\n(async function onPulse\(given\) \{.*?\n\})\n'))
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,
+  drawFailure=null,deferredPulse=null,seenActivity=5,catalogueDirty=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,plannerMemo=null,
+  autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,
+  checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,heldRenderSerial=0,checkLost='',booting=false;
+const LIST_SCOPES=['catalogue','people','rules','access'],BADGE_SOURCES={},view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,
+  manualRequests=new Map(),checksEnded=new Map(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+  fixCache=new Map(),saveCheckClock={since:()=>0,clear(){}},scheduleCache={drafts:new Map()},paths={schedule:{live:['workspace']},home:{live:[]}};
+const nothing=()=>{},no=()=>false,savingNow=no,ownSavingNow=no,editingNow=no,readerBusy=no,ownChange=no,heldAlready=no,resuming=no,checkBusy=no,
+  sessionChanged=no,inputsMoved=no,sessionKey=()=>1,checkViewDraft=()=>'b',liveNeeds=c=>c.scope==='workspace',
+  serverChecking=v=>v?.scope==='command_changes',workersKnown=()=>true,staleAfterOutage=no,
+  probeWorkers=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,forgetReads=nothing,forgetDayNumbers=nothing,
+  loadNavBadges=nothing,showConnection=(on,e)=>{if(!on)throw e;},redraw=nothing,applyDriftInputs=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing,
+  noticeNewVersion=nothing,notifyChangedWhileEditing=nothing,flushPulse=nothing;
+const document={visibilityState:'visible',hidden:false,querySelector:()=>null};
+globalThis.window={clearTimeout(){},setTimeout(){return 0;}};
+let asked=0,read=0;
+const runCheck=()=>{asked++;return new Promise(()=>{});},refresh=async()=>{read++;};
+const pulse={activity:6,input_revision:1,availability_revision:1,roles:['coordinator']},background=async()=>({...pulse,changes:null});
+""" + parts + r"""
+burst={...pulse,changes:[{scope:'workspace',id:'b',job_id:'jb'}]};
+""" + before + r"""
+autoCheck({workspace:{id:'b',revision:4,status:'draft',validation:{scope:'command_changes'}},current_fingerprint:'fp'});  // the page draws its copy
+const kept=burst;burst=null;await onPulse(kept);againRead();   // the update is applied, and the draw has gone well
+console.log(JSON.stringify([asked,read]));
+""")
+    assert got == [asked, read]
+
+
+def test_an_edited_window_read_keeps_the_waiting_check_end_until_drawn(client_modules):
+    """While readEdited awaits a colleague's changed sessions, the check finishes and its pulse waits in burst (with its
+    300 ms timer already elapsed). onPulse must await redraw() so autoCheck still sees checkEndWaits before finally
+    flushes burst to read the checked rota."""
+    from tests.test_client_app_fragments import cut, live_state, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    parts = live_state(source) + '\n'.join(cut(source, part) for part in (
+        r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n', r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n',
+        r'\n(const checkEndWaits = .*?;)\n', r'\n(function autoCheck\([^\n]*\{.*?\n\})\n',
+        r'\n(async function onPulse\(given\) \{.*?\n\})\n'))
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,
+  drawFailure=null,deferredPulse=null,seenActivity=5,catalogueDirty=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,plannerMemo=null,
+  autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,
+  checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,heldRenderSerial=0,checkLost='',booting=false;
+const LIST_SCOPES=['catalogue','people','rules','access'],BADGE_SOURCES={},view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,
+  manualRequests=new Map(),checksEnded=new Map(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+  fixCache=new Map(),saveCheckClock={since:()=>0,clear(){}},scheduleCache={drafts:new Map()},paths={schedule:{live:['workspace']},home:{live:[]}};
+const nothing=()=>{},no=()=>false,savingNow=no,ownSavingNow=no,editingNow=no,readerBusy=no,ownChange=no,heldAlready=no,resuming=no,checkBusy=no,
+  sessionChanged=no,inputsMoved=no,sessionKey=()=>1,checkViewDraft=()=>'b',liveNeeds=c=>c.scope==='workspace',
+  serverChecking=v=>v?.scope==='command_changes',workersKnown=()=>true,staleAfterOutage=no,
+  probeWorkers=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,forgetReads=nothing,forgetDayNumbers=nothing,
+  loadNavBadges=nothing,showConnection=(on,e)=>{if(!on)throw e;},applyDriftInputs=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing,
+  noticeNewVersion=nothing,notifyChangedWhileEditing=nothing;
+const document={visibilityState:'visible',hidden:false,querySelector:()=>null};
+globalThis.window={clearTimeout(){},setTimeout(){return 0;}};
+let asked=0,read=0,flushed=Promise.resolve();
+const runCheck=()=>{asked++;return new Promise(()=>{});},refresh=async()=>{read++;};
+const flushPulse=()=>{burstTimer=0;if(polling||!burst)return;const p=burst;burst=null;flushed=onPulse(p);};
+const redraw=async()=>{await Promise.resolve();autoCheck({workspace:{id:'b',revision:4,status:'draft',validation:{scope:'command_changes'}},current_fingerprint:'fp'});};
+const editPulse={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id:'b',edit:{revision:4}}]};
+const endPulse={activity:7,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id:'b',job_id:'jb'}]};
+const readEdited=async()=>{burst=endPulse;burstTimer=0;return true;};
+const background=async()=>({...endPulse,changes:null});
+""" + parts + r"""
+await onPulse(editPulse);
+await flushed;
+console.log(JSON.stringify([asked,read]));
+""")
+    assert got == [0, 1]
 
 
 def live_lookup(client_modules):
@@ -1787,7 +1909,7 @@ def test_a_stopped_checks_retry_is_taken_once_by_the_fix_list_page(client_module
         cut(source, r'\n(function manualAllowed\(.*?\n\})\n'),
         cut(source, r'\n(const checkAgain = .*?\n\};)\n'),
         cut(source, r'\n(function followCheck\(id, data\) \{.*?\n\})\n'),
-        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\n/\*\*.*?\*/\nconst heldCheckJob = .*?;)\n'),
+        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\nconst heldCheckJob = .*?;)\n'),
     ])
     got = node(r"""
 const CAPABILITY = {COORDINATOR:'coordinator'}, me = {identity_id:'u1'}, permits = () => true, editableDraft = () => true;
@@ -1862,7 +1984,7 @@ def test_the_gate_watch_times_the_job_it_shows_and_repaints_only_when_the_gate_c
         cut(source, r'\n(function workerConflict\(.*?\nfunction checkSuperseded\(.*?\n\})\n'),
         cut(source, r'\n(function watchGateCheck\(.*?\n\})\n'),
     ])
-    got = node(f"const {{checkBoundMs}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
+    got = node(f"const {{checkBoundMs, checkHolds}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
 let shown = null, checkJob = null, gateKind = 'waiting', changes = 0, nextTimer = 0;
 const jobWorkers = new Map(), rotaWorkers = new Map(), rotaWorkerTimers = new Map(), checkOwed = new Map(), summaryRevisions = new Map();
 const scheduleCache = {drafts:new Map()}, fixCache = new Map(), knownRevision = () => undefined;
@@ -2404,7 +2526,7 @@ def test_a_failed_worker_read_is_forgotten_and_asked_again_while_it_is_still_wan
         cut(source, r'\n(const readRotaWorkers = .*?\n\};)\n'),
         cut(source, r'\n(function watchGateCheck\(.*?\n\})\n'),
     ])
-    got = node(f"const {{checkCancellable, checkBoundMs}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
+    got = node(f"const {{checkCancellable, checkBoundMs, checkHolds}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
 let checkJob = null, checkDueTimer, me = {id:'u1'};
 const jobWorkers = new Map(), workerReads = new Map(), workerReadAt = new Map();
 const rotaWorkers = new Map(), rotaWorkerReads = new Map(), rotaWorkerTimers = new Map();
@@ -2595,7 +2717,7 @@ def test_a_withdrawn_access_owes_no_retry_and_a_regrant_never_revives_one(client
     parts = '\n'.join([
         cut(source, r'\n(const checkAgain = .*?\n\};)\n'),
         cut(source, r'\n(function followCheck\(id, data\) \{.*?\n\})\n'),
-        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\n/\*\*.*?\*/\nconst heldCheckJob = .*?;)\n'),
+        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\nconst heldCheckJob = .*?;)\n'),
     ])
     got = node(manual_check_harness(client_modules) + r"""
 let lastJobs = null, checkGone = '';

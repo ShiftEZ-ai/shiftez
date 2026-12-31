@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def test_a_group_on_a_paged_table_counts_and_selects_every_row(browser, live_server, h):

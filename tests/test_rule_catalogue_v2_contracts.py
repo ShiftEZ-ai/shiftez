@@ -32,6 +32,8 @@ def test_embedded_selector_metadata_distinguishes_trees_lists_and_enum_settings(
     assert PRIMITIVE_CONDITION_FIELDS['spread_evenly'] == {}
     assert PRIMITIVE_CONDITION_FIELDS['balance_goal'] == {'within': False, 'partners': False, 'tiers': True}
     assert PRIMITIVE_CONDITION_FIELDS['minimum_cover'] == {'credit_conditions': False, 'selection_order': True, 'when_conditions': False}
+    for kind in ('min_rest', 'forbidden_transition', 'shift_succession'):
+        assert PRIMITIVE_CONDITION_FIELDS[kind] == {'from_where': False, 'to_where': False}
 
 
 def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registry():
@@ -95,10 +97,6 @@ def test_typed_workload_write_and_read_share_one_canonical_storage(measure, peri
 
 @pytest.mark.parametrize('measure, period, kind, options', [
     ('scheduled_hours', {'kind': 'calendar_week'}, 'max_hours', {'include_overtime': False, 'window': 'week'}),
-    ('duties', {'kind': 'calendar_month'}, 'block_quota',
-     {'overtime': 'exclude', 'metric': 'duties', 'window_alignment': 'calendar_month'}),
-    ('duties', {'kind': 'rolling', 'days': 40}, 'block_quota',
-     {'overtime': 'exclude', 'metric': 'duties', 'window_alignment': 'rolling', 'window_days': 40}),
 ])
 def test_native_measure_or_period_edit_moves_options_to_one_count_kind(measure, period, kind, options):
     parsed = s.CatalogueRule.model_validate(rule(line(measure=measure, period=period,
@@ -107,6 +105,17 @@ def test_native_measure_or_period_edit_moves_options_to_one_count_kind(measure, 
     assert stored['settings'] == {kind: options}
     assert slot_for_number(V2_CATALOGUE_BY_ID['workload_limit'], 'max', parsed, stored, stored['numbers'])['kind'] == kind
     assert workload_fields(parsed, stored)['period'] == period
+
+
+@pytest.mark.parametrize('measure, period', [
+    ('duties', {'kind': 'calendar_month'}), ('duties', {'kind': 'rolling', 'days': 40}),
+    ('scheduled_hours', {'kind': 'calendar_month'}), ('session_units', {'kind': 'calendar_week'}),
+])
+def test_a_count_only_a_quota_can_hold_is_not_a_silent_change_of_a_limit(measure, period):
+    """The quota would drop the work elsewhere that the named limit counts."""
+    with pytest.raises(ValidationError, match='work elsewhere'):
+        s.CatalogueRule.model_validate(rule(line(measure=measure, period=period,
+            settings={'max_duties': {'include_overtime': False, 'group_by': 'all'}})))
 
 
 def test_typed_quota_edit_retains_quota_only_options_and_zero_count():
@@ -171,7 +180,7 @@ def test_read_edit_roundtrip_keeps_separate_pinned_quota_and_limit_periods():
     (line(settings={'max_duties': {'unknown': 1}}), 'no line settings'),
     (line(settings={'max_duties': {'window_days': 100}}), 'less than or equal to 31'),
     (line(numbers={'max': {'value': -1}}, settings={'max_duties': {}}), 'greater than or equal to 0'),
-    (line(numbers={'max': {'value': 1.5}}, settings={'max_duties': {}}), 'valid integer'),
+    (line(numbers={'max': {'value': 1.5}}, settings={'max_duties': {}}), 'Line 1: change the maximum. It must be a whole number'),
     (line(numbers={'apply': {'value': None}}, measure='duties', period={'kind': 'block'}), 'No-duties'),
 ])
 def test_invalid_or_conflicting_workload_inputs_are_refused(raw, message):

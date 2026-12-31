@@ -6,7 +6,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from starlette.requests import Request
 
 from apps.api import models as m
@@ -98,9 +98,10 @@ def world(h):
         db.add(comparison)
         db.flush()
         comparison = comparison.id
+        audit_event_id = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.department_id == h.seed['department_id']).order_by(m.AuditEvent.seq))
     return SimpleNamespace(people=people, publication=publication, draft=draft['id'], submitted=submitted['id'],
                            issued=published['id'], request=request['id'], shift=h.detail(draft)['shifts'][0]['id'],
-                           comparison=comparison)
+                           comparison=comparison, audit_event_id=audit_event_id)
 
 
 def table(world):
@@ -140,12 +141,12 @@ def test_each_answer_words_leave_as_the_setting_allows_for_each_role(h, world):
                     continue
                 answer = read(h, role, path, params)
                 shown[mode, role, name] = {place for place in kinds_named(answer) if not place.endswith(('.note', '.label'))}
-                if mode == 'none' and role in READERS:
+                if role == 'programme_lead' or mode == 'none' and role in READERS:
                     assert not set(kinds_named(answer)), (role, name)
                     if name == 'one line':
                         assert 'approved' not in {segment.get('status') for person in answer['people'] for segment in person['segments']}
                 if name in ('fix list', 'short fix list'):
-                    general = mode == 'none' and role in READERS
+                    general = role == 'programme_lead' or mode == 'none' and role in READERS
                     away = {person: [(cause['sentence'], cause['action']['kind'], [fix['kind'] for fix in cause['fixes']])
                                      for cause in answer['causes'] if person in cause['person_ids']] for person in world.people}
                     approved, *others = away.values()
@@ -179,6 +180,8 @@ def test_every_answer_uses_the_general_words_when_the_department_chooses_them(h,
             '/api/bulk/rows': {'query': json.dumps({'selection': {'collection': 'people'}, 'limit': 1})}}
     try:
         for role in READERS:
+            # A programme lead reads the general words in every setting, so theirs is read at the most open one.
+            setting(h, 'details' if role == 'programme_lead' else 'none')
             client = h.client(role)
             for route, spec in GET_EXPECTATIONS.items():
                 if spec.expected_status(role) != 200 or route in NOT_READ:
@@ -187,7 +190,8 @@ def test_every_answer_uses_the_general_words_when_the_department_chooses_them(h,
                 for workspace in (world.draft, world.submitted, world.issued) if '{workspace_id}' in route else (world.draft,):
                     ids = {'workspace_id': workspace, 'publication_id': world.publication, 'person_id': world.people[0],
                            'catalogue_id': 'rest_between_duties',
-                           'shift_id': world.shift, 'request_id': world.request, 'result_id': world.comparison}
+                           'shift_id': world.shift, 'day': '2026-10-05', 'request_id': world.request, 'result_id': world.comparison}
+                    ids['event_id'] = world.audit_event_id
                     path = route.format_map(ids)
                     params = {**spec.params, **({'other_id': world.issued} if route.endswith('/compare') else {}),
                               **(PERIOD if 'start' in spec.params else {}), **more.get(route, {})}
@@ -257,8 +261,8 @@ def test_a_programme_lead_still_reads_the_requests_they_decide(h, world):
         assert [(row['person_id'], row['kind'], row['private_reason']) for row in h.get('programme_lead', '/api/requests')['requests']] == [
             (world.people[0], 'leave', NOTE)]
         assert h.get('programme_lead', '/api/requests/all', status=200)['total'] == 1
-        # The rota itself follows the setting for them, as for every reader.
-        assert (FACT in json.dumps(h.get('programme_lead', f'/api/workspaces/{world.draft}/fix-list'))) == (mode != 'none')
+        # The rota itself says only that somebody is away, in every setting.
+        assert FACT not in json.dumps(h.get('programme_lead', f'/api/workspaces/{world.draft}/fix-list'))
 
 
 def test_live_updates_follow_the_setting_for_each_reader(h):
@@ -266,7 +270,7 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
         if role not in h.seed['identities']:
             identity(h, role, [role])
     cause = {'id': 'cause', 'sentence': 'Duties during approved leave', 'action': {'kind': 'choose_cover', 'scope': {'classification': FACT}}}
-    change = {'scope': 'workspace', 'id': 'rota', 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
+    change = {'scope': 'workspace', 'id': h.workspace()['id'], 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
               'delta': {'findings': {'items': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty'],
                                                 'detail': {'classification': FACT, 'leave_shift_ids': ['duty']}}]}}}
     pulse_state = next(cell.cell_contents for route in h.app.routes if route.path == '/api/pulse'
@@ -281,9 +285,9 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
                      'headers': [(key.lower(), value) for key, value in request.headers.raw]}
             [sent], [plain] = (pulse_state(Request(scope), changes=[row])['changes'] for row in (change, bare))
             assert sent.keys() == {'scope', 'id', 'delta', 'fix_list_delta'} and change == before
-            assert bool(set(kinds_named(sent))) == (mode != 'none' or role in DECIDERS), (mode, role)
+            assert bool(set(kinds_named(sent))) == (role in DECIDERS or role == 'auditor' and mode != 'none'), (mode, role)
             # A change that is not marked as shared carries its rota's ID only, in every setting.
-            assert plain == {'scope': 'workspace', 'id': 'rota'}, (mode, role)
+            assert plain == {'scope': 'workspace', 'id': change['id']}, (mode, role)
 
 
 def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
@@ -306,7 +310,7 @@ def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
         finally:
             event.remove(h.app.state.engine, 'before_cursor_execute', record)
     # Those who decide on leave, and an answer without content, need no setting at all.
-    decider, reader = (SimpleNamespace(department_id='department', person_id=None, permits=lambda *asked, role=role: role in asked)
+    decider, reader = (SimpleNamespace(department_id='department', person_id=None, support_grant_id=None, permits=lambda *asked, role=role: role in asked)
                        for role in ('coordinator', 'auditor'))
     body = {'findings': [{'code': 'UNAVAILABLE', 'classification': FACT}]}
     assert with_leave_wording(None, decider, body) is body and with_leave_wording(None, reader, []) == []
@@ -315,14 +319,15 @@ def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
 @pytest.mark.parametrize('roles,mode,general', [
     (('programme_lead',), 'none', True), (('auditor',), 'none', True), (('auditor', 'programme_lead'), 'none', True),
     (('auditor', 'coordinator'), 'none', False), (('approver',), 'none', False),
-    (('auditor',), 'type', False), (('programme_lead',), 'details', False),
+    (('auditor',), 'type', False), (('programme_lead',), 'type', True), (('programme_lead',), 'details', True),
+    (('auditor', 'programme_lead'), 'details', False),
 ])
 def test_one_rule_chooses_the_words_and_leaves_stored_checks_as_they_are(monkeypatch, roles, mode, general):
     from apps.api.services import leave_disclosure
     department = SimpleNamespace(leave_reason_display=mode)
     monkeypatch.setattr(leave_disclosure, 'current_request_parent', lambda *_: department)
     actor = SimpleNamespace(department_id='department', organisation_id='organisation', person_id='reader',
-                            permits=lambda *asked: bool(set(asked) & set(roles)))
+                            support_grant_id=None, permits=lambda *asked: bool(set(asked) & set(roles)))
     stored = {'causes': [{'sentence': 'Duties during approved leave', 'action': {'scope': {'classification': FACT}},
                           'attribution': {'classification': 'shared'},
                           'evidence': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty']}]}]}

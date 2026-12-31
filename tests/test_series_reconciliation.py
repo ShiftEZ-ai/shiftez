@@ -1,6 +1,8 @@
 """Real migrated database/HTTP tests for logical occurrence versioning and atomic slices."""
 import copy
 import uuid
+from datetime import date
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -144,6 +146,11 @@ def test_manually_modified_or_locked_occurrences_never_silently_overwritten(h,ac
     if action=='lock':
         assert reconcile(h,w,series,status=409,replace_modified=True)['error']['code']=='ASSIGNMENT_LOCKED'
     else:
+        # The refusal names the session and why it asks first, and the way on.
+        why={'cancel':'closed','edit':'changed by hand','people':'changed by hand, 1 person'}[action]
+        day=date.fromisoformat(row['occurrence_on'])
+        assert result['error']['message']==(f"This would replace 1 session: {day:%a} {day.day} {day:%b} ({why}). "
+            'Tick the box to replace them, or choose a later date.')
         result=reconcile(h,w,series,replace_modified=True)
         rows=h.detail(w)['shifts']
         assert not any(r['cancelled'] for r in rows)

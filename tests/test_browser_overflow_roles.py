@@ -153,6 +153,7 @@ def test_department_scale(browser, live_server, h):
     sweep(browser, live_server, h, 'coordinator')
 
 
+@pytest.mark.todays_rules
 def test_a_rules_lines_beside_an_open_line(browser, live_server, h):
     """The rule catalogue's page, which the sweep's department does not have: the table with the most columns, in the
     least room (issue 4407: its headings broke inside words). Sideways, each line still says whose it is."""

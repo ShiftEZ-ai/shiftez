@@ -7,26 +7,39 @@ import asyncio
 from collections import OrderedDict, deque
 import json
 import logging
+import secrets
 import threading
 
 from pydantic import ValidationError
 from sqlalchemy import text
-from packages.contracts.schemas import DraftEditDelta, LiveChange
+from packages.contracts.schemas import LIVE_EDIT_SESSIONS, DraftEditDelta, LiveChange, LiveEdit
 from .settings import Settings
 
 CHANNEL = "rota_changes"
+# The payload with the department's own organisation added, whichever the writer works for, and its commit's number, equal
+# for all changes of one commit: PostgreSQL still drops an exact repetition.
+NOTIFY = text("""SELECT pg_notify(:channel, left(:payload, -1)
+    || coalesce((SELECT ',"organisation_id":"' || organisation_id || '"' FROM departments WHERE id = :department), '')
+    || ',"commit":"' || pg_current_xact_id()::text || '"}')""")
 # What a committed edit carries beside its rota's ID, for readers of that rota only.
 EDIT_FIELDS = ('delta', 'workspace', 'validation', 'health', 'fix_list_delta')
+ROTA_FIELDS = (*EDIT_FIELDS, 'edit')  # with the sessions it changed, for a page that reads those again
 log = logging.getLogger("rota.live")
 _loop: asyncio.AbstractEventLoop | None = None
 _events: dict[str, asyncio.Event] = {}
 _waiters: dict[asyncio.Event, int] = {}
 _versions: dict[str, int] = {}
-_changes: OrderedDict[str, deque] = OrderedDict()
+_changes: dict[str, deque] = {}
 _sequence = 0
-_evicted_version = 0
+_evicted_version = 0  # what was heard before the listener's connection: every topic without a history starts from here
+_evicted: dict[str, int] = {}  # and those of one department from here, once a history of its own was dropped
+_organisations: dict[str, str] = {}  # department -> organisation, as its notifications say
+_held: dict[str, OrderedDict[str, None]] = {}  # organisation -> its topics with a history, the longest unheard first
+_process = ''  # this history's own name: a position of another one is only found by its last commit (`position`)
+_deaf = False  # the listener's connection is lost: what is committed now is not heard here
 _history_size = Settings.live_history_size
-_history_topics = Settings.live_history_topics
+_history_topics = Settings.live_history_topics  # for each organisation
+FULL_ORGANISATIONS = 16  # so many with all their topics fit into this process
 _stop = threading.Event()
 _draining: asyncio.Event | None = None
 
@@ -42,14 +55,18 @@ def attach(loop):
 
 
 def _clear_history():
-    global _sequence, _evicted_version
+    global _sequence, _evicted_version, _process, _deaf
     for event in _events.values():
         event.set()
     _events.clear()
     _waiters.clear()
     _versions.clear()
     _changes.clear()
+    _evicted.clear()
+    _organisations.clear()
+    _held.clear()
     _sequence = _evicted_version = 0
+    _process, _deaf = secrets.token_hex(8), False
 
 
 def _schedule(loop, lifetime, callback, *args):
@@ -75,10 +92,36 @@ def sequence():
     return _sequence
 
 
+def position(topic):
+    """What this process has heard so far, for a later stream to continue from (`continued`). PostgreSQL gives every API
+    process the same commits in the same order, so another one finds the place by the last commit heard here on `topic`,
+    the department's own. Only the server reads it: it is opaque to the page (`/api/events`)."""
+    commit = next((commit for *_, commit in reversed(_changes.get(topic, ())) if commit), '')
+    return f'{_process}.{_sequence:020}.{commit:>20}'
+
+
+def continued(topics, position):
+    """The changes on these topics, the department's first, since `position`; None where nothing proves that they are all
+    known: another start of the server, a commit not heard here (yet), a gap in the history, a connection lost now or since."""
+    if _deaf:
+        return None
+    process, number, commit = position.split('.')
+    if process == _process and int(number) <= _sequence:
+        start = int(number)
+    else:
+        # Before the first change heard of that commit: one is named twice, never missed. Not from the oldest change kept:
+        # one before it, of the same commit, may be missing here.
+        kept = _changes.get(topics[0], ())
+        start = next((at - 1 for _, at, _, heard in kept if heard and heard == commit.strip()), None)
+        if start is None or start < kept[0][1]:
+            return None
+    return changes_since(topics, tuple(min(start, value) for value in version(topics)))
+
+
 def version(department_id):
     if isinstance(department_id, tuple):
         return tuple(version(topic) for topic in department_id)
-    return _versions.get(department_id, _evicted_version)
+    return _versions.get(department_id) or max(_evicted_version, _evicted.get(_department(department_id), 0))
 
 
 def generation_topic(department_id, workspace_id=None):
@@ -111,7 +154,8 @@ COMMAND_SCOPES = {
     'planning': ('settings', 'workspace'), 'planning_group': ('settings', 'workspace'),
     'score': ('settings', 'workspace'),  # score.settings(.rollback): scoring weights → configuration and every rota score
     'table_view': ('settings',), 'planner_view': ('settings',), 'department': ('settings', 'access'),
-    'branding': ('settings',), 'email': ('settings', 'inbox'), 'integration': ('settings',),
+    'organisation': ('settings', 'access'),
+    'branding': ('settings',), 'billing': ('settings',), 'email': ('settings', 'inbox'), 'integration': ('settings',),
     'calendar_feed': ('settings',),
     'agent_grant': (),  # Grant revocation does not announce account activity to department subscribers.
     'identity': ('access',), 'role': ('access',), 'account': ('access',), 'session': ('access',),
@@ -145,20 +189,62 @@ def _workspace_edit_fields(result):
         return {}
     # Only the saving coordinator's reply names the queued check in its patch; subscribers read its outcome from the
     # rota. The job itself keeps its usual authorised reads.
-    return {'delta': delta.model_dump(mode='json', exclude={'validation_job_id'}),
+    return {'delta': delta.model_dump(mode='json', exclude={'validation_job_id', 'base_check', 'check'}),
             'workspace': {key: value for key, value in workspace.items()
                           if key not in ('undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by',
                                          'owner_identity_id')},
             'validation': result['validation'], 'health': result['health'], 'fix_list_delta': result['fix_list_delta']}
 
 
+def _edited_sessions(result):
+    """The sessions whose row, cover or findings an edit changed, by ID alone. None: too many, or not known."""
+    delta = result.get('delta') if isinstance(result, dict) else None
+    workspace = result.get('workspace') if isinstance(result, dict) else None
+    if (not isinstance(delta, dict) or not isinstance(workspace, dict) or delta.get('stale') or workspace.get('base_publication_id')
+            or not isinstance(delta.get('findings'), dict) or not isinstance(delta.get('coverage'), dict)
+            or delta.get('removed_assignment_ids') or delta.get('revision') != workspace.get('revision')):
+        return None
+    ids = {row.get('id') for row in delta.get('shifts') or ()} | set(delta.get('removed_shift_ids') or ())
+    ids |= {row.get('shift_id') for row in delta.get('assignments') or ()}
+    ids.update(*(delta[key].get('shift_ids') or () for key in ('findings', 'coverage')))
+    return _live_edit(delta, delta, ids)
+
+
+def _live_edit(first, last, ids):
+    """`ids` are what changed from the revision and check before `first` to those of `last`."""
+    if len(ids) > LIVE_EDIT_SESSIONS or None in ids:
+        return None
+    try:
+        return LiveEdit(base_revision=first.get('base_revision'), revision=last.get('revision'), base_check=first.get('base_check'),
+                        check=last.get('check'), shift_ids=sorted(ids)).model_dump(mode='json')
+    except ValidationError:
+        return None
+
+
+def _joined(earlier, change):
+    """The later of two changes of one record. Two edits in a row are named as one; otherwise the later names its own
+    base, which a page that missed the earlier one does not hold. A check that ended between them changed more than they name."""
+    first, then = (earlier or {}).get('edit'), change.get('edit')
+    if not first or not then or (first['revision'], first['check']) != (then['base_revision'], then['base_check']):
+        return change
+    edit = _live_edit(first, then, {*first['shift_ids'], *then['shift_ids']})
+    return {**{key: value for key, value in change.items() if key != 'edit'}, **({'edit': edit} if edit else {})}
+
+
 def _attach_workspace_edit(changes, result):
-    fields = _workspace_edit_fields(result)
+    edit = _edited_sessions(result)
+    fields = {**_workspace_edit_fields(result), **({'edit': edit} if edit else {})}
     if not fields:
         return changes
     workspace_id = (result.get('workspace') or {}).get('id')
     return [{**change, **fields} if change.get('scope') == 'workspace' and change.get('id') == workspace_id else change
             for change in changes]
+
+
+def _issued(result):
+    """Whether staff can see the rota of this reply: archiving it takes their duties away, restoring it brings them back.
+    A rota that was never published is known by its state; a reply without one counts as issued."""
+    return (result.get('workspace') or {}).get('status') not in {'draft', 'submitted', 'approved'}
 
 
 def command_changes(kind, payload=None, result=None, *, target_id=None):
@@ -189,7 +275,8 @@ def command_changes(kind, payload=None, result=None, *, target_id=None):
         scopes = (*scopes, 'jobs')
     if kind.startswith(('notification.policy.', 'notification.preferences.')):
         scopes = (*scopes, 'settings')
-    if kind in {'workspace.publish', 'workspace.approve', 'workspace.reopen', 'workspace.undo', 'workspace.redo'}:
+    if (kind in {'workspace.publish', 'workspace.approve', 'workspace.reopen', 'workspace.undo', 'workspace.redo'}
+            or kind in {'workspace.archive', 'workspace.restore'} and _issued(result)):
         scopes = (*scopes, 'publication', 'swaps', 'requests', 'availability')
     if kind.startswith('catalogue.'):
         catalogue = payload.get('catalogue')
@@ -229,6 +316,11 @@ def job_topic(department_id, job_id):
     return f'job:{department_id}:{job_id}'
 
 
+def _department(topic):
+    kind, _, rest = topic.partition(':')
+    return rest.partition(':')[0] if kind in ('job', 'generation') and rest else topic
+
+
 def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
     """`ended`: the requested jobs that can run no more. Their topics leave a kept stream; the others stay as they are."""
     department = state['department_id']
@@ -240,25 +332,50 @@ def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
         *(job_topic(department, job_id) for job_id in job_ids if job_id not in ended))
 
 
-def _bump(topic, change=None):
-    global _sequence, _evicted_version
-    previous = _versions.get(topic, _evicted_version)
+def _evict(topic):
+    # Even a subscriber that started at zero must notice a first event evicted before its next read.
+    department = _department(topic)
+    _evicted[department] = max(_evicted.get(department, 0), _versions.pop(topic, 0))
+    _changes.pop(topic, None)
+
+
+def _hold(topic, organisation):
+    """Each organisation has its own limit, so what others write drops nothing of it. Where the whole is too much, the
+    one that holds most starts again. A notification of an earlier version, and every one on SQLite, names no organisation:
+    its department counts. A topic has one owner: where another one is named, all topics of the department go there."""
+    department = _department(topic)
+    owner = _organisations.get(department, department)
+    if organisation and owner != organisation:
+        before = _held.pop(owner, {})
+        moved = [one for one in before if _department(one) == department]
+        if len(moved) < len(before):
+            _held[owner] = OrderedDict.fromkeys(one for one in before if _department(one) != department)
+        _organisations[department] = owner = organisation
+        _held[owner] = OrderedDict.fromkeys(sorted((*_held.get(owner, ()), *moved), key=_versions.__getitem__))
+    held = _held.setdefault(owner, OrderedDict())
+    held[topic] = None
+    held.move_to_end(topic)
+    while len(held) > _history_topics:
+        _evict(held.popitem(last=False)[0])
+    if len(_changes) > FULL_ORGANISATIONS * _history_topics:
+        for expired in _held.pop(max(_held, key=lambda one: len(_held[one]))):
+            _evict(expired)
+
+
+def _bump(topic, change=None, commit=None, organisation=None):
+    global _sequence
+    previous = version(topic)
     _sequence += 1
     _versions[topic] = _sequence
-    ring = _changes.setdefault(topic, deque(maxlen=_history_size))
-    ring.append((previous, _sequence, change))
-    _changes.move_to_end(topic)
-    while len(_changes) > _history_topics:
-        expired, _ = _changes.popitem(last=False)
-        # Even a subscriber that started at zero must notice a first event evicted before its next read.
-        _evicted_version = max(_evicted_version, _versions.pop(expired, 0))
+    _changes.setdefault(topic, deque(maxlen=_history_size)).append((previous, _sequence, change, commit))
     event = _events.pop(topic, None)
     if event:
         event.set()
+    _hold(topic, organisation)
 
 
 def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=None, health=None, fix_list_delta=None,
-            command=None, writer_id=None, shared=False):
+            command=None, writer_id=None, shared=False, edit=None):
     """`shared`: every planner of the department may read this rota. An edit's fields go out with that word only."""
     if scope is None:
         return None
@@ -275,11 +392,12 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
         delta = workspace = validation = health = fix_list_delta = None
     try:
         value = LiveChange(scope=scope, id=id, job_id=job_id, delta=delta, workspace=workspace,
-                           validation=validation, health=health, fix_list_delta=fix_list_delta).model_dump(mode='json')
-        for key in ('job_id', *EDIT_FIELDS, 'command'):
+                           validation=validation, health=health, fix_list_delta=fix_list_delta,
+                           edit=edit if scope == 'workspace' and shared else None).model_dump(mode='json')
+        for key in ('job_id', *ROTA_FIELDS, 'command'):
             if value.get(key) is None:
                 value.pop(key, None)
-        if 'delta' in value:
+        if 'delta' in value or 'edit' in value:
             value['shared'] = True
         # Keep the exact client key only with its trusted writer. A legacy notification without a writer is untagged.
         if isinstance(command, str) and isinstance(writer_id, str) and writer_id:
@@ -290,18 +408,21 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
 
 
 def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-            health=None, fix_list_delta=None, command=None, writer_id=None, shared=False):
+            health=None, fix_list_delta=None, command=None, writer_id=None, shared=False, commit=None,
+            edit=None, organisation=None):
     """Wake this process after commit; unknown scope requests the existing full refresh."""
     if not department_id:
         return
     loop, lifetime = _loop, _stop
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
-    _schedule(loop, lifetime, _bump, department_id, change)
+                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared, edit=edit)
+    commit = commit if isinstance(commit, str) and commit.isdecimal() else None
+    organisation = organisation if isinstance(organisation, str) else None
+    _schedule(loop, lifetime, _bump, department_id, change, commit, organisation)
     # A generation workspace topic also wakes the coordinator's generation view,
     # while retaining the workspace-specific history and never touching staff's department topic.
     if department_id.startswith('generation:') and department_id.count(':') == 2:
-        _schedule(loop, lifetime, _bump, department_id.rsplit(':', 1)[0], change)
+        _schedule(loop, lifetime, _bump, department_id.rsplit(':', 1)[0], change, commit, organisation)
 
 
 def receive(payload):
@@ -315,7 +436,8 @@ def receive(payload):
         changed(value['department_id'], scope=value.get('scope'), id=value.get('id'), job_id=value.get('job_id'),
                 delta=value.get('delta'), workspace=value.get('workspace'), validation=value.get('validation'),
                 health=value.get('health'), fix_list_delta=value.get('fix_list_delta'), command=value.get('command'),
-                writer_id=value.get('writer_id'), shared=value.get('shared') is True)
+                writer_id=value.get('writer_id'), shared=value.get('shared') is True, commit=value.get('commit'),
+                edit=value.get('edit'), organisation=value.get('organisation_id'))
     elif isinstance(value, str):
         changed(value)
     else:
@@ -328,8 +450,18 @@ def invalidate():
     # A stream between two waits may hold a topic nothing was heard on yet: its next named event must not look continuous.
     _sequence += 1
     _evicted_version = _sequence
-    for topic in set(_changes) | set(_events):
-        _bump(topic)
+    # Nobody goes on from before the gap, so every history starts again.
+    for kept in (_evicted, _changes, _versions, _held):
+        kept.clear()
+    for topic in list(_events):
+        _events.pop(topic).set()
+
+
+def _hears(connected):
+    global _deaf
+    _deaf = not connected
+    if connected:
+        invalidate()
 
 
 def detach(loop):
@@ -354,7 +486,7 @@ def is_draining():
 
 def activity(db, department_id):
     """The rota/request activity aggregate, also returned in command replies."""
-    from sqlalchemy import and_, func, or_, select
+    from sqlalchemy import Integer, and_, cast, func, or_, select
     from . import models as m
     tables = (m.Workspace, m.SwapRequest, m.RequestRecord, m.Availability, m.AvailabilityPattern, m.StaffWish)
     parts = [select((func.coalesce(func.sum(table.revision), 0) + func.count()).label("value")).where(
@@ -364,21 +496,35 @@ def activity(db, department_id):
     parts.append(select((func.coalesce(func.sum(m.Job.revision), 0) + func.count()).label("value")).where(
         m.Job.department_id == department_id, or_(m.Job.kind == "swap_audience",
             and_(m.Job.kind == "validation", m.Job.status == "succeeded"))))
+    # A check a command ran itself leaves neither a revision nor a job, only its count (workspace_reads).
+    from .services.read_projections import CANONICAL_AUDIENCE
+    C = m.WorkspaceReadProjection
+    parts.append(select(func.coalesce(func.sum(cast(C.stamp, Integer)), 0).label("value")).join(
+        m.Workspace, m.Workspace.id == C.workspace_id).where(
+            m.Workspace.department_id == department_id, C.audience == CANONICAL_AUDIENCE, C.kind == "direct_checks"))
     parts_union = parts[0].union_all(*parts[1:]).subquery("parts_union")
     return int(db.scalar(select(func.coalesce(func.sum(parts_union.c.value), 0)).select_from(parts_union)) or 0)
 
 
 def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-           health=None, fix_list_delta=None, command=None, writer_id=None):
+           health=None, fix_list_delta=None, command=None, writer_id=None, edit=None):
     """Queue a compact committed notification on the reader topic for its place."""
     if not department_id:
         return
+    if any(value is not None for value in (delta, validation, fix_list_delta)):
+        from types import SimpleNamespace
+        from .services.finding_privacy import redact_result
+        redacted = redact_result(
+            db, SimpleNamespace(department_id=department_id),
+            {'delta': delta, 'validation': validation, 'fix_list_delta': fix_list_delta},
+        )
+        delta, validation, fix_list_delta = redacted['delta'], redacted['validation'], redacted['fix_list_delta']
     shared = False
-    if delta is not None:
+    if delta is not None or edit is not None:
         from .services.workspace_access import open_to_planners
         shared = open_to_planners(db, department_id, id)
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
+                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared, edit=edit)
     # Writers must name a contract scope. Legacy/unrecognised writes are
     # recovered by the periodic pulse; they must never publish an unknown
     # change that widens every reader's refresh.
@@ -389,17 +535,17 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
         db.info.setdefault('_live_changes', []).append((topic, change))
         return
     payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
-    # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte.
-    if len(payload.encode()) >= 8000:
+    # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte and what NOTIFY adds.
+    if len(payload.encode()) >= 7890:
         # Keep the wake-up when the bounded patch cannot fit; the reader then
-        # uses its existing authoritative workspace read.
-        change = _change(scope, id, job_id, command=command, writer_id=writer_id)
+        # reads the sessions it names, or the workspace as a whole.
+        change = _change(scope, id, job_id, command=command, writer_id=writer_id, shared=shared, edit=edit)
         if change is None:
             return
         payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
-        if len(payload.encode()) >= 8000:
+        if len(payload.encode()) >= 7890:
             return
-    db.execute(text('SELECT pg_notify(:channel, :payload)'), {'channel': CHANNEL, 'payload': payload})
+    db.execute(NOTIFY, {'channel': CHANNEL, 'payload': payload, 'department': _department(topic)})
 
 
 def announce(db, department_id, kind, payload=None, result=None, *, target_id=None):
@@ -421,8 +567,7 @@ def _deduplicate(changes):
         if record_id is None or scope not in whole:
             key = (*scope, record_id)
             # Keep the latest occurrence in order for per-reader deduplication after keys are removed.
-            deduped.pop(key, None)
-            deduped[key] = change
+            deduped[key] = _joined(deduped.pop(key, None), change)
     return list(deduped.values())
 
 
@@ -439,7 +584,7 @@ def changes_since(topics, seen, through=None):
         ring = _changes.get(topic)
         if start > end or not ring or ring[0][0] > start:
             return None
-        for _, number, change in ring:
+        for _, number, change, _ in ring:
             if start < number <= end:
                 if change is None:
                     return None
@@ -452,7 +597,7 @@ def changes_for_reader(changes, identity_id):
     says that every planner may read its rota (a server of an earlier version does not say so)."""
     return _deduplicate([
         {key: value for key, value in change.items()
-         if key not in {'writer_id', 'shared'} and (key not in EDIT_FIELDS or change.get('shared') is True) and (key != 'command' or change.get('writer_id') == identity_id)}
+         if key not in {'writer_id', 'shared'} and (key not in ROTA_FIELDS or change.get('shared') is True) and (key != 'command' or change.get('writer_id') == identity_id)}
         for change in changes
     ])
 
@@ -499,12 +644,13 @@ def listen(database_url):
             try:
                 with psycopg.connect(conninfo, autocommit=True) as conn:
                     conn.execute(f"LISTEN {CHANNEL}")
-                    _schedule(loop, lifetime, invalidate)
+                    _schedule(loop, lifetime, _hears, True)
                     delay = 1
                     while not lifetime.is_set():
                         for note in conn.notifies(timeout=5):
                             _schedule(loop, lifetime, receive, note.payload)
             except Exception as exc:
+                _schedule(loop, lifetime, _hears, False)
                 log.warning("live_listener_reconnect", extra={"error_code": type(exc).__name__})
                 lifetime.wait(delay)
                 delay = min(delay * 2, 60)

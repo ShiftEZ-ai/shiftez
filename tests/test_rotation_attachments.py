@@ -12,9 +12,27 @@ from apps.api.services import planning
 from tests.test_alpha_calendar import programme
 from tests.test_attachments import END, START, people, setup
 from tests.test_residency import lead_of, other_programme
+from .unit_seed import SqliteScenarioPool
 
 
 REASON = 'Synthetic attachment lifecycle check'
+
+
+@pytest.fixture(scope="module")
+def _rotation_attachments_sqlite_pool(tmp_path_factory, database_template):
+    """Reuse one immutable migrated and seeded SQLite template for this slow cluster."""
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp("rotation-attachments"), template_path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_rotation_attachments_sqlite_pool):
+    """Reset the pooled harness to its read-only seed before each test."""
+    return _rotation_attachments_sqlite_pool.prepare_test()
 
 
 def rotation_value(h, service=True):
@@ -74,7 +92,12 @@ def test_rotation_creates_updates_clears_and_undoes_one_attachment(h, service):
     changed_value = {**value, 'mentor_id': h.seed['people'][1], 'starts_on': '2026-10-02',
                      'ends_on': '2026-10-29', 'service_id': h.seed['services'][1]}
     changed = h.configure('rotations', changed_value, rotation['id'], rotation['revision'], role='coordinator')
-    assert changed['previous_value'] == {**value, 'department_available': True}
+    assert changed['previous_value'] == {
+        **value,
+        'department_available': True,
+        'include_service_ids': [value['service_id']] if value['service_id'] else [],
+        'exclude_service_ids': [],
+    }
     [updated] = attachments(h)
     assert updated['id'] == attachment['id']
     assert_attachment(updated, changed_value)

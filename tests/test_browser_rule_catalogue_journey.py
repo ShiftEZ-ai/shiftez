@@ -11,7 +11,7 @@ from .test_browser_catalogue_approval_checks import check_and_approve_in_panel
 from .test_browser_rule_catalogue import flag, shot
 from .test_rule_catalogue_guard import world
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def reason(page, text, button):

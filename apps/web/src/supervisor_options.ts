@@ -2,10 +2,12 @@ import {ApiError,UnavailableChange,reopenForReview,knownRevision,mayLackOwnSave,
 import {alive,bidi,button,el,formatDutySpan,hasAccess,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 import {dutyNow,isStaleDraftError} from './duty_now.js';
+import {sameButOwn} from './saving_shown.js';
 import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
 import {working} from './loading.js';
 import {isClosed} from './planner_logic.js';
+import {holdPlannerRules,settlePlannerRules} from './planner_read_order.js';
 import type {Row} from './types.js';
 
 export type MatchesSeat=(assignment:string,person:string)=>boolean;
@@ -97,7 +99,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
         if(++rounds>MOST_ROUNDS){waiting=KEEPS_CHANGING;return;}
         const opened=duties.opened(),adds=duties.adds?.()||undefined;
         // A press asks for the rota's stage too, and so does a new session, which has none of its own to compare.
-        const now=await dutyNow(workspace,opened,adds,undefined,!refused&&!pressed&&opened.length>0);
+        const now=await dutyNow(workspace,opened,adds,undefined,!refused&&!pressed&&opened.length>0,sameButOwn);
         if(!valid())return;
         if(now.answer!=='closed'&&Number(now.workspace.revision)>(from??0))leave();
         if(now.answer==='closed'){requireReopen(now.said);return;}
@@ -208,6 +210,12 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   window.addEventListener('rota-saved',e=>{
     if(managed()&&(e as CustomEvent).detail?.kind==='grant.undo_create')refresh();
   },{signal});
+  // A parked form brought back after navigating away may have had its supervisor read aborted by leavePage.
+  form.addEventListener('rota-form-restored',()=>{
+    if(!valid())return;
+    if(news||behind())void follow(false,true).catch(()=>{});
+    else if(!current()&&!unconfigured())recheck();
+  },{signal});
   const current=()=>last?.configured!==undefined&&valid();
   // The catalogue can settle an ordinary duty without a request. For any other, only a current answer can.
   const unconfigured=()=>ordinary()||last?.configured===false&&valid();
@@ -260,7 +268,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   };
   return {read,clear,setAside,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
     settled,follow,behind,asked,moved,byNews:()=>byNews,sessions:()=>duties.opened().map(s=>String(s.id)),waiting:()=>waiting,twin:()=>twin,asking:()=>asking,hold:(own:typeof held)=>{held=own;},
-    problem:()=>problem,refreshing:()=>queued&&valid()};
+    problem:()=>problem,refreshing:()=>queued&&valid(),following:()=>!!following};
 }
 
 /** The server owns the decision, including attendance gaps, skill dates and restricted reasons.
@@ -291,6 +299,10 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     if(!refused)return;
     refused='';confirmation='';
     form.dispatchEvent(new Event('supervisor-edited'));
+  };
+  const settleController=()=>{
+    const previous=controller;
+    if(previous)settlePlannerRules(form,previous);
   };
   // The shared picker sends input before change. Check the choice before the form refreshes its options.
   for(const event of ['input','change'])input.addEventListener(event,()=>{
@@ -399,6 +411,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     const previous=managed,hidden=wrap.hidden&&!input.value;
     managed=active(!!refused);
     if(!managed){
+      settleController();
       if(refused){refuseLegacy();return;}
       if(replaced()){
         mask();input.disabled=true;wrap.hidden=false;
@@ -422,6 +435,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     input.disabled=document.activeElement!==input;
     input.setAttribute('aria-busy','true');
     if(parked){
+      settleController();
       // Preserve the actual link, including the option to clear it. No names from an older roster are offered.
       input.removeAttribute('aria-busy');
       wrap.hidden=!held;
@@ -434,6 +448,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       return;
     }
     const stop=controller=new AbortController();
+    holdPlannerRules(form,stop);
     const current=()=>!stop.signal.aborted&&reads.valid()&&input.isConnected;
     // A pair of input/change events can describe one edit. Invalidate both immediately, read only the latest.
     pending=Promise.resolve().then(async()=>{
@@ -552,7 +567,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       if(focused)focusNearby();
       input.disabled=true;
       wrap.hidden=false;
-    });
+    }).finally(()=>settlePlannerRules(form,stop));
   };
   const inspect=async(button:HTMLButtonElement)=>{
     const wait=pending;
@@ -570,5 +585,5 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     }
   };
   return {refresh,ready,check,inspect,available:()=>managed,canReuse:()=>!parked&&!needsChoice()&&reads.current(),
-    dispose:()=>{release();controller?.abort();form.removeEventListener('supervisors-stale',stale);}};
+    dispose:()=>{release();settleController();controller?.abort();form.removeEventListener('supervisors-stale',stale);}};
 }

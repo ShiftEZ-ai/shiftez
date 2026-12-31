@@ -48,12 +48,14 @@ KINDS = {
      'strength': 'preferred', 'starts_on': '2026-02-01', 'ends_on': '2026-09-01'}),
  'programme_memberships': ({**BASE, 'person_id': A, 'programme_id': A, 'external': True, 'home_programme': 'H'}, {'person_id': B,
      'programme_id': B, 'external': False, 'home_programme': 'I', 'starts_on': '2026-02-01', 'ends_on': '2026-09-01'}),
- 'rotations': ({**BASE, 'person_id': A, 'cohort_id': A, 'rotation_type_id': A, 'service_id': A, 'mentor_id': A,
-     'department_available': True}, {'person_id': B, 'cohort_id': B, 'rotation_type_id': B, 'service_id': B, 'mentor_id': B,
+ 'rotations': ({**BASE, 'person_id': A, 'cohort_id': A, 'rotation_type_id': A, 'service_id': A, 'include_service_ids': [],
+     'exclude_service_ids': [], 'mentor_id': A, 'department_available': True}, {'person_id': B, 'cohort_id': B,
+     'rotation_type_id': B, 'service_id': B, 'include_service_ids': [B], 'exclude_service_ids': [B], 'mentor_id': B,
      'department_available': False, 'starts_on': '2026-02-01', 'ends_on': '2026-09-01'}),
- 'rotation_templates': ({**BASE, 'programme_id': A, 'blocks': [{'rotation_type_id': A, 'service_id': A, 'length': 4, 'unit': 'weeks',
-     'department_available': True}]}, {'name': 'Second', 'description': 'Others', 'active': False, 'programme_id': B,
-     'blocks.0.rotation_type_id': B, 'blocks.0.service_id': B, 'blocks.0.length': 5, 'blocks.0.unit': 'months',
+ 'rotation_templates': ({**BASE, 'programme_id': A, 'blocks': [{'rotation_type_id': A, 'service_id': A, 'include_service_ids': [],
+     'exclude_service_ids': [], 'length': 4, 'unit': 'weeks', 'department_available': True}]}, {'name': 'Second',
+     'description': 'Others', 'active': False, 'programme_id': B, 'blocks.0.rotation_type_id': B, 'blocks.0.service_id': B,
+     'blocks.0.include_service_ids': [B], 'blocks.0.exclude_service_ids': [B], 'blocks.0.length': 5, 'blocks.0.unit': 'months',
      'blocks.0.department_available': False}),
  'cohorts': ({**BASE, 'programme_id': A}, {'name': 'Second', 'programme_id': B, 'starts_on': '2026-02-01', 'ends_on': '2026-09-01'}),
  'leave_types': ({**BASE, 'short_code': 'AB', 'sort_order': 1, 'colour': 'teal', 'counts_as_unavailable': True}, {'name': 'Second',
@@ -148,12 +150,13 @@ KEPT = {
     'department_content': ['also_email', 'email_sender', 'email_sender_identity_id'],
     'event_types': ['also_email'],
     'assignment_types': ['definition.programme_required', 'definition.required_programme_ids'],
+    'recurring_series': ['definition.capacity_slot_absence_closure'],
     'tags': ['short_name'],
 }
 # Asked on each save, never stored.
 ASKED = {('department_content', 'notify')}
-# The events form saves by itself and has no comparison.
-OWN_FORM = {'events'}
+# Events saves by itself; rotation_type_service_grants has no form in forms.ts.
+OWN_FORM = {'events', 'rotation_type_service_grants'}
 # A tree of conditions and a free map have no fixed settings.
 OPEN_ENDED = ('conditions', 'where')
 

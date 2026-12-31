@@ -6,7 +6,7 @@ import re
 from collections import Counter, deque
 
 EPHEMERON = re.compile(r'part of key \(.*@(\d+)\) -> value')
-MAX_SNAPSHOT_NODES = 200_000
+MAX_SNAPSHOT_NODES = 600_000  # the new Schedule with its views opened takes about 380,000
 
 
 def snapshot(cdp):

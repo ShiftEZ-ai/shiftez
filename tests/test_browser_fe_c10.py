@@ -101,6 +101,7 @@ def test_home_review_of_a_rule_change_opens_its_proposal(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_new_line_picked_from_the_rules_list_opens_in_its_editor(browser, live_server, h):
     """SW3-B-15: "+ New line in <rule>" on the Rules list, then a choice, opens the rule page with that new (unsaved) line
     in its editor; it used to land on "This line is not available in the current rule" with the line gone."""
@@ -307,6 +308,7 @@ def test_a_self_approval_permission_offers_only_the_work_its_grantee_can_do(brow
         page.unroute_all(behavior='ignoreErrors')
         context.close()
 
+@pytest.mark.both_looks
 def test_the_published_footer_counts_causes_as_the_fix_list_does(browser, live_server, h):
     """SX-13 (SW3-B-09): the published footer read "50 checks could improve" while the rota's Fix list said "5 could
     improve"; it now says the Fix list's causes the server sends, and the count of stored checks no longer shows."""

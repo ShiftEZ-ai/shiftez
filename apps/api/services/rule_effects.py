@@ -129,6 +129,7 @@ def ranked_adjustment_fit(base, before_validation, policy, workspace, value, ide
 
 
 def adjustment_effect(db, actor, workspace_id, value):
+    from packages.domain.rule_effects import evaluate_adjustment_row_effect
     from .planning import draft, rule_adjustment_rows
     from .policies import effective_source
     workspace = draft(db, actor, workspace_id, value.expected_revision)
@@ -149,9 +150,35 @@ def adjustment_effect(db, actor, workspace_id, value):
     before = adjustment_snapshot(base, policy, workspace.rule_adjustments)
     after = adjustment_snapshot(base, policy, rows)
     previous, proposed = evaluate(before, _skip_rounds=True), evaluate(after, _skip_rounds=True)
+    projected = effect_projection(before, previous, after, proposed)
+
+    def try_amount(candidate, *, need_fix_list=False):
+        from apps.api.errors import Problem
+        trial_input = value.adjustment.model_copy(update={'amount': candidate})
+        try:
+            trial_rows = rule_adjustment_rows(workspace, policy, trial_input, actor.identity_id)
+        except Problem:
+            return None
+        trial_after = adjustment_snapshot(base, policy, trial_rows)
+        trial_validation = evaluate(trial_after, _skip_rounds=True)
+        trial_fix_list = None
+        if need_fix_list:
+            from packages.domain.rota_summary import fix_list_context, rota_summary
+            focus = set(trial_after['focus_ids'])
+            check = {**trial_validation, 'fix_list_context': fix_list_context(trial_after)}
+            trial_fix_list = rota_summary(check, [r for r in trial_after['shifts'] if r['id'] in focus],
+                                          (trial_after.get('workspace') or {}).get('accepted_issues') or [])['fix_list']
+        return trial_validation, trial_fix_list
+
+    effective_adjustment = rows[-1] if value.adjustment.mode != 'clear' and rows else value.adjustment
+    row_effect = evaluate_adjustment_row_effect(
+        previous, projected['before'].get('fix_list'), proposed, projected['after'].get('fix_list'),
+        effect_status=projected['effect']['status'], cause_id=value.cause_id, finding_keys=value.finding_keys,
+        policy=policy, adjustment=effective_adjustment, try_amount=try_amount,
+        timezone=(base.get('organisation') or {}).get('timezone'))
     result = {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': base['fingerprint'],
         'preview': True, 'committed': False, 'adjustment': value.adjustment.model_dump(mode='json'),
-        **effect_projection(before, previous, after, proposed)}
+        **projected, 'row_effect': row_effect}
     if value.fit_person_ids:
         result['ranked_fit'] = ranked_adjustment_fit(base, previous, policy, workspace, value, actor.identity_id)
     return result
@@ -613,13 +640,15 @@ def _ended_span(rule, before, after, previous, policy):
     return lo - NARROWED_BEFORE, hi and hi + NARROWED_AFTER
 
 
-def _only_person(line, comparable):
-    people = (named_people(line) if comparable and unconditional_people(line)
+def _span_people(line, comparable, *, multiple=False):
+    people = (named_people(line) if line and comparable and unconditional_people(line)
               and not line.get('source_bindings') and not line.get('source_default') else [])
-    return people[0] if len(people) == 1 else None
+    if not people or (not multiple and len(people) > 1):
+        return None
+    return tuple(people)
 
 
-def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None):
+def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None, multiple_people=False):
     if predecessors is None:
         predecessors = predecessor_rows(db, actor, policies)
     by_id = {p.id: p for p in predecessors}
@@ -653,7 +682,7 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
                     narrowed[ident] = span
                     if span:
                         periods.append((*span, policy.definition.get('workspace_id')))
-                        person_spans.append((_only_person(after[ident], comparable), span[0]))
+                        person_spans.append((_span_people(after[ident], comparable, multiple=multiple_people), span[0]))
         for p in rows:
             rule = p.definition['rule']
             spans = [(line, when(rule, line)) for line in rule.get('lines') or []
@@ -666,11 +695,11 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
                         if hours:
                             last += timedelta(days=rest_tail_days(hours))
                     periods.append((first, last, p.definition.get('workspace_id')))
-                    person_spans.append((_only_person(line, comparable), first))
-    if person_spans and all(pid for pid, _ in person_spans):
+                    person_spans.append((_span_people(line, comparable, multiple=multiple_people), first))
+    if person_spans and all(pids for pids, _ in person_spans):
         from packages.domain.time import local_midnight
         from packages.domain.validation import valid_dates
-        people = {pid for pid, _ in person_spans}
+        people = {pid for pids, _ in person_spans for pid in pids}
         M = m.Membership
         ends = {pid: last for pid, count, dated, last in db.execute(select(
             M.person_id, func.count(), func.count(M.ends_on), func.max(M.ends_on)).where(
@@ -678,7 +707,7 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
         department = db.get(m.Department, actor.department_id)
         zone = db.get(m.Organisation, department.organisation_id).timezone
         # A positive duty interval reuses the solver's membership end boundary, including its exclusive last day.
-        starts = [(pid, local_midnight(first, zone)) for pid, first in person_spans]
+        starts = [(pid, local_midnight(first, zone)) for pids, first in person_spans for pid in pids]
         if all(pid in ends and not valid_dates({'ends_on': str(ends[pid])}, at,
                    at + timedelta(microseconds=1), zone) for pid, at in starts):
             # Saved placements can still carry rule findings after membership ends; keep those checks.
@@ -694,7 +723,9 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
     return sorted(set(periods), key=lambda span: (span[0], span[1] or date.max, span[2] or ''))
 
 
-def affected_workspaces(db, actor, policies, *, periods=None):
+def affected_workspaces(db, actor, policies, *, periods=None, options=()):
+    """The rotas being planned that the rules' changed dates and duties reach. `options`: loader options for a caller that
+    reads only part of each rota."""
     periods = changed_periods(db, actor, policies) if periods is None else periods
     if not periods:
         return []
@@ -706,7 +737,7 @@ def affected_workspaces(db, actor, policies, *, periods=None):
     scoped_ids = {p[2] for p in periods}
     rows = [w for w in db.scalars(select(W).where(shared_clause(), W.department_id == actor.department_id,
         W.status.in_(('draft', 'submitted', 'approved')), W.archived_at.is_(None), W.ends_on > first,
-        *([W.starts_on < last] if last else []), *([] if None in scoped_ids else [W.id.in_(scoped_ids)])).order_by(W.starts_on, W.id))
+        *([W.starts_on < last] if last else []), *([] if None in scoped_ids else [W.id.in_(scoped_ids)])).order_by(W.starts_on, W.id).options(*options))
         if any(w.ends_on > a and (b is None or w.starts_on < b) and (ws is None or w.id == ws) for a, b, ws in periods)]
     rows = reachable_workspaces(db, actor, policies, rows)
     require(len(rows) <= 100, 'IMPACT_LIMIT', 'Too many affected current rotas for an interactive review', 409)
@@ -789,7 +820,8 @@ def review(db, actor, policy_id, *, decision=None):
     safety = touches_safety_rules(db, actor, [policy], predecessors=predecessors)
     skipped_people = {}
     periods = changed_periods(db, actor, [policy], skipped_people=skipped_people, predecessors=predecessors)
-    workspaces = affected_workspaces(db, actor, [policy], periods=periods)
+    workspaces = affected_workspaces(db, actor, [policy], periods=periods,
+                                     options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     from apps.api.snapshots import cheap_fingerprints, currency_hint, currency_match, snapshot_hash
     source_hash, checked_hash = snapshot_hash(record(policy)), snapshot_hash({**record(policy), 'status': 'active'})
     frozen = m.Job.read_metadata['input_snapshot']
@@ -810,11 +842,9 @@ def review(db, actor, policy_id, *, decision=None):
         m.Job.workspace_id.in_([workspace.id for workspace in workspaces]),
         or_(matches(frozen, (m.Job.read_metadata, 'input_snapshot')),
             matches(m.Job.result_summary['result'], (m.Job.result_summary, 'result')))]
-    safety_selectors = {}
-    if s.safety_rule(policy.definition):
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        safety_selectors[policy.id] = selector_currency
+    from apps.api.workspace_baselines import safety_selector_currencies
+    safety_selectors = safety_selector_currencies(db, actor, {policy.id: policy.definition})
+    if selector_currency := safety_selectors.get(policy.id):
         candidate.append(or_(frozen['bindings'][0]['safety_selector_currency'].as_string() == selector_currency,
             m.Job.result_summary['result']['bindings'][0]['safety_selector_currency'].as_string() == selector_currency))
     # Read the latest matching job and just its baseline manifest, leaving both large job columns deferred.
@@ -885,7 +915,10 @@ def review(db, actor, policy_id, *, decision=None):
             'new_or_worse_count': len(completed_result.get('new_or_worse_findings') or []) if complete else 0,
             'requires_acknowledgement': effect['status'] != 'ready' or not no_new_problems(completed_result),
             'summary': effect.get('summary') or 'Effect not established; an approver may decide with a recorded reason.'})
-    relations = {}
+    relations, leaving = {}, {}
+    if policy.kind == 'catalogue' and policy.status == 'proposed':
+        from .rule_leavers import of_proposal
+        leaving = {'leavers': of_proposal(db, actor, policy.definition, predecessors, policy.ends_on)}
     if policy.kind == 'catalogue':
         # Use the editor's dated population reach as well as its limit resolver;
         # an unrelated rank's line must not be described as binding this person.
@@ -894,7 +927,7 @@ def review(db, actor, policy_id, *, decision=None):
         rule = policy.definition['rule']
         relations = _check(db, actor, catalogue_entry(rule['id'], rule.get('catalogue_version', 1)),
             {**rule, 'balance_between_people': policy.definition.get('balance_between_people', True)},
-            policy_ends_on=policy.ends_on).get('relations', {})
+            policy_ends_on=policy.ends_on, relations_only=True).get('relations', {})
     summary = {}
     not_checked_count = sum(effect['status'] == 'not_checked' for effect in effects)
     # A policy with no retained check has historically returned no summary
@@ -914,7 +947,7 @@ def review(db, actor, policy_id, *, decision=None):
         summary.setdefault('summary', reason)
     may_approve = (not any(e.get('repair_evidence') for e in effects)
                    or independent_policy_approver(db, actor, policy))
-    return {**protection, 'relations': relations, **summary, 'effect': effects,
+    return {**protection, 'relations': relations, **leaving, **summary, 'effect': effects,
             'ready': all(e['status'] == 'ready' and not e['activation_blocker'] for e in effects),
             'can_decide': may_approve and effects_allow_decision(effects),
             'requires_acknowledgement': any(e['requires_acknowledgement'] for e in effects)}
@@ -944,8 +977,6 @@ def relax_seed(db, actor, policy_id, value):
             'SAFETY_EXCEPTION', 'Safety rules cannot be relaxed for a person', 422)
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     require(workspace.status == 'draft' and workspace.archived_at is None, 'WORKFLOW_STATE', 'Only a current draft can be adjusted', 409)
-    require(workspace.starts_on <= value.starts_on < value.ends_on <= workspace.ends_on,
-            'RELAX_PERIOD', 'Choose the blocker period inside this rota', 422)
     data = domain_snapshot(db, workspace)
     validation = evaluate(data, _skip_rounds=True)
     no = policy.definition['rule']['lines'].index(line)
@@ -958,19 +989,25 @@ def relax_seed(db, actor, policy_id, value):
     numbers = numbers or set(line['numbers'])
     number = value.number or (next(iter(numbers)) if len(numbers) == 1 else None)
     require(number in numbers, 'BINDING_LINE_REQUIRED', 'Choose the number of this binding blocker', 409)
-    a, b = when(policy.definition['rule'], line)
-    require((not a or str(a) <= str(value.starts_on)) and (not b or str(value.ends_on) <= str(b)),
-            'RELAX_PERIOD', 'Choose dates within the binding line', 422)
-    seed = {**deepcopy(line), 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
+    # A blocker's week, month or run can begin before the line or the rota does: the days on which this number holds here.
+    limits = when(policy.definition['rule'], line), (policy.starts_on, policy.ends_on), (workspace.starts_on, workspace.ends_on)
+    first = max(str(value.starts_on), *(str(a) for a, _ in limits if a))
+    last = min(str(value.ends_on), *(str(b) for _, b in limits if b))
+    require(first < last, 'RELAX_PERIOD', 'This line does not hold on these days of this rota', 422)
+    # What the line counts, as the rule's own page reads it: from the line itself, never from the week below.
+    from packages.contracts.rule_catalogue import workload_fields
+    rule = policy.definition['rule']
+    lines = [{**deepcopy(row), **workload_fields(rule, row)} for row in rule['lines']]
+    seed = {**lines[no], 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
         {'field': 'person_ids', 'op': 'any', 'values': [value.person_id]}]},
-        'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'source_bindings': {}, 'source_default': None}
+        'starts_on': first, 'ends_on': last, 'source_bindings': {}, 'source_default': None}
     return {'catalogue_id': policy.definition['rule']['id'],
             'catalogue_version': policy.definition['rule'].get('catalogue_version', 1),
             'expected_policy_id': policy.id, 'expected_revision': policy.revision,
             'binding_line_id': line['id'], 'binding_line_no': no + 1, 'line': seed,
-            'lines': [*policy.definition['rule']['lines'], seed], 'scope': 'rota', 'needs_approval': False,
+            'lines': [*lines, seed], 'scope': 'rota', 'needs_approval': False,
             'adjustment': {'policy_id': policy.id, 'line_id': line['id'], 'person_id': value.person_id,
-                'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'mode': 'set',
+                'starts_on': first, 'ends_on': last, 'mode': 'set',
                 'number': number, 'amount': line['numbers'][number].get('value')},
             'permanent_change': {'needs_approval': True}}
 

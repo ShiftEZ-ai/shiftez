@@ -70,7 +70,7 @@ def test_bulk_sign_in_choices_share_access_issuers_and_protect_system_maintenanc
 @pytest.mark.parametrize("actor", ["admin", "operator", "auditor", "staff"])
 def test_bulk_administrative_reads_match_list_endpoint_grants(h, collection, actor):
     path, key = LISTS[collection]
-    allowed = actor in ({"admin", "operator"} if collection in {"identities", "roles"} else {"operator", "auditor"})
+    allowed = actor in {"history": {"admin", "operator", "auditor"}, "outbox": {"operator", "auditor"}}.get(collection, {"admin", "operator"})
     expected = 200 if allowed else 403
     listed = h.get(actor, path, status=expected)
     selected = bulk_ids(h, actor, collection, status=expected)

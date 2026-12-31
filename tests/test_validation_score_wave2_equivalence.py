@@ -5,6 +5,7 @@ from datetime import date, timedelta
 import json
 import random
 import uuid
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -13,6 +14,7 @@ from packages.domain import (
     allocation_score,
     candidate_evidence,
     conditions,
+    date_sets,
     fairness,
     input_manifest,
     quotas,
@@ -21,7 +23,7 @@ from packages.domain import (
     validation,
     validation_scope,
 )
-from packages.domain.finding_causes import DIAGNOSTIC_VERSION
+from packages.domain import finding_causes
 from packages.domain.time import aware, local_stamp
 
 
@@ -38,7 +40,7 @@ def _stamp_previous(check: dict, data: dict) -> dict:
     stamped['evaluated_at'] = '2026-10-01T00:00:00+00:00'
     stamped['input_manifest'] = copy.deepcopy(data['input_manifest'])
     stamped['fingerprint'] = data['fingerprint']
-    stamped['diagnostic_version'] = DIAGNOSTIC_VERSION
+    stamped['diagnostic_version'] = finding_causes.DIAGNOSTIC_VERSION
     stamped['fix_list_context'] = {'sources': {}}
     return stamped
 
@@ -1076,10 +1078,13 @@ def test_recorded_origin_main_baseline_parity(monkeypatch):
     import hashlib
     from packages.domain.validation import finding_observations
 
+    from packages.domain import finding_causes
+
     # The recorded aed9ceb69f digests include engine_version and the input_manifest fingerprints, so pinning the
     # versions they were recorded with checks exact domain-output parity without recording the digests again.
     monkeypatch.setattr(validation, 'ENGINE_VERSION', 'manual-core-73')
     monkeypatch.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-69')
+    monkeypatch.setattr(finding_causes, 'DIAGNOSTIC_VERSION', 'finding-causes-v4')
     d0 = _rich_department(n_people=10, n_days=7, shifts_per_day=2)
     d1 = copy.deepcopy(d0)
     sh = d1['shifts'][0]
@@ -1373,7 +1378,8 @@ def test_extended_features_programmes_cohorts_mentorships_date_sets_resources_se
     data['date_sets'] = {
         dset_id: {
             'id': dset_id, 'department_id': dept, 'name': 'Teaching Days', 'active': True, 'revision': 1,
-            'definition': {'entries': [{'name': 'Grand Rounds', 'starts_on': '2026-10-03', 'ends_on': '2026-10-05'}]},
+            'entries': [{'id': _id('ext:dset-entry'), 'name': 'Grand Rounds', 'repeat': 'once',
+                         'first_day': '2026-10-03', 'last_day': '2026-10-05'}],
         }
     }
     data['resource_pools'] = {
@@ -1390,6 +1396,15 @@ def test_extended_features_programmes_cohorts_mentorships_date_sets_resources_se
             ]
         if idx % 3 == 0:
             sh['series_id'] = series_id
+    # The same mentor supervises their trainee on 1 October (outside the date set) and on 3 October (inside it).
+    trainee, mentor = people[2], people[7]
+    outside, inside = data['shifts'][1], data['shifts'][4]
+    for sh in (outside, inside):
+        sh['participants'] = [
+            {'id': _id(f"ext:pair-{sh['id']}-{pid}"), 'person_id': pid, 'start': sh['start'], 'end': sh['end'],
+             'participation': role, 'overtime': False}
+            for pid, role in ((mentor, 'supervisor'), (trainee, 'staff'))
+        ]
     data['policies'].extend([
         {
             'id': _id('ext:pol-prog'), 'name': 'Fellowship week cap', 'kind': 'max_duties',
@@ -1419,6 +1434,15 @@ def test_extended_features_programmes_cohorts_mentorships_date_sets_resources_se
     data['input_manifest'] = input_manifest.manifest(data)
     data['fingerprint'] = data['input_manifest']['token']
 
+    def teaching_days_kept(snapshot):
+        """How many duties each person has that meet the date-set preference."""
+        prepared = {**snapshot, '_date_set_cache': date_sets.prepare_date_sets(snapshot)}
+        return {row['person_id']: row['active'] for row in allocation_score.allocation_score_items(prepared)
+                if row['policy'] and row['policy']['id'] == _id('ext:pol-dset') and row['active']}
+
+    assert [aware(sh['start']).astimezone(ZoneInfo('Etc/GMT-2')).day for sh in (outside, inside)] == [1, 3]
+    assert teaching_days_kept(data) == {trainee: 1}  # Only the duty inside the date set counts.
+
     ev0 = validation.evaluate(data, session_parts=True)
     # Check placement_effects (fill/swap option ranking) using shared prepared trials vs fresh full evaluations.
     effects = score.placement_effects(data, ev0, data['shifts'][0]['id'], people[:4])
@@ -1427,11 +1451,11 @@ def test_extended_features_programmes_cohorts_mentorships_date_sets_resources_se
     # Multi-shift edit across series + resource-pool shifts: incremental must equal full bit-for-bit.
     before_shifts = copy.deepcopy(data['shifts'])
     mutated = copy.deepcopy(data)
-    for idx in (0, 3):
+    for idx, cand in ((0, people[7]), (3, people[8]), (4, people[9])):
         sh = mutated['shifts'][idx]
-        cand = people[7 + (idx % 2)]
-        if sh['participants'] and all(p['person_id'] != cand for p in sh['participants']):
-            sh['participants'][0] = {**sh['participants'][0], 'id': _id(f'ext:ed-{idx}'), 'person_id': cand}
+        assert all(p['person_id'] != cand for p in sh['participants'])
+        sh['participants'][0] = {**sh['participants'][0], 'id': _id(f'ext:ed-{idx}'), 'person_id': cand}
+    assert teaching_days_kept(mutated) == {}  # The edit takes the mentor off the date-set duty.
     mutated['input_manifest'] = input_manifest.manifest(mutated)
     mutated['fingerprint'] = mutated['input_manifest']['token']
 

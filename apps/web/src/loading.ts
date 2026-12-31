@@ -55,14 +55,21 @@ export function sizeMounted(){
 /** `page`, built off-page, will never be shown: the boxes observed in it leave the observer at its next frame (the next
  *  page's own observing, or any size report, brings one; abandoning a page never asks for a frame). */
 export function dropOffPage(page:Node){dropped.add(page);sweepDue=true;}
+let sizeBatch:(run:()=>void)=>void=run=>run();
+/** Wraps one animation frame's batch of observeSize callbacks (e.g. plannerPutBack.fit) so every size-driven fit in a
+ *  frame shares a single scroll read/restore pass instead of forcing layout between each callback. */
+export const setSizeBatch=(fn:(run:()=>void)=>void)=>{sizeBatch=fn;};
 function sizesLater(){if(!sizesFrame)sizesFrame=requestAnimationFrame(()=>{sizesFrame=0;const due=sizesDue;sizesDue=new Set();
   if(sweepDue)sweep();
-  for(const el of due){const s=sized.get(el);if(!s)continue;
-    if(!el.isConnected){if(s.attached)letGo(el);continue;}
-    // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
-    // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
-    s.attached=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
-      try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}});}
+  if(!due.size)return;
+  sizeBatch(()=>{
+    for(const el of due){const s=sized.get(el);if(!s)continue;
+      if(!el.isConnected){if(s.attached)letGo(el);continue;}
+      // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
+      // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
+      s.attached=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
+        try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}
+  });});}
 /** An optional layout read runs at delivery, before later frames can change the measured geometry. Writes stay in run. */
 export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};
@@ -107,8 +114,8 @@ let live:HTMLElement|null=null;
  *  lands after the person moved on, maintenance); the same words twice in a row are said once. */
 export function say(text:string){
   if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');}
-  // An open window makes the rest of the page inert, so the region is in the top one (as dom.ts announce).
-  const windows=document.querySelectorAll('dialog:modal'),into=windows[windows.length-1]||document.body;if(live.parentElement!==into)into.append(live);
+  // An open window makes the rest of the page inert, so the region is in the top one (as dom.ts announce: never the sign-in).
+  const windows=[...document.querySelectorAll('dialog:modal')].filter(d=>!d.classList?.contains('login-resume')),into=windows[windows.length-1]||document.body;if(live.parentElement!==into)into.append(live);
   if(live.textContent!==text)live.textContent=text;
   // SW3-D-10: said, then cleared, so a screen reader reading the page later never finds "Loading …" after the load.
   const region=live;setTimeout(()=>{if(region.textContent===text)region.textContent='';},LIVE_CLEAR_MS);
@@ -143,7 +150,7 @@ export function flight(once:(stale:()=>boolean)=>Promise<void>,more:()=>boolean=
     // Cleared in the same step as the last run, so one asked for as it ends starts anew instead of joining it.
     const run=(async()=>{try{do{again=false;await once(stale);}while(again&&more()&&!stale());}finally{if(!stale())current=null;}})();
     return current=run;};
-  return {join():Promise<void>{if(current){again=true;return current;}return start();},
+  return {running:():Promise<void>|null=>current,join():Promise<void>{if(current){again=true;return current;}return start();},
     retry():Promise<void>{const at=now();if(!(retried&&current===retried.run&&at-retried.at<RETRY_AFTER))retried={run:start(),at};
       const left=RETRY_AFTER-(at-retried.at);return Promise.race([retried.run,new Promise<void>(done=>setTimeout(done,left))]);}};
 }

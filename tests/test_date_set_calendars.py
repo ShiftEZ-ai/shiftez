@@ -17,6 +17,130 @@ from .test_resources_calendars import update, pool, typ
 from .test_series_reconciliation import template, materialise, reconcile
 
 
+def _explicit_override_snapshot(*, timezone='Etc/GMT-2', service_calendar=None, location_calendar=None,
+                                department_calendar=None, calendars=None):
+    service = '00000000-0000-0000-0000-000000000001'
+    calendar_id = '00000000-0000-0000-0000-000000000002'
+    assignment_type = '00000000-0000-0000-0000-000000000003'
+    location = '00000000-0000-0000-0000-000000000004'
+    return {
+        'ids': (service, calendar_id, assignment_type, location),
+        'snapshot': {'organisation': {'timezone': timezone},
+                      'department': {'operating_calendar_id': department_calendar},
+                      'services': {service: {'calendar_id': service_calendar}},
+                      'locations': {location: {'calendar_id': location_calendar}},
+                      'operating_calendars': calendars or {}, 'types': {assignment_type: {'definition': {}}},
+                      'resource_pools': {}, 'date_sets': {}},
+        'series': SimpleNamespace(location_id=location, assignment_type_id=assignment_type, service_ids=[service]),
+    }
+
+
+def _opening_calendar(calendar_id, timezone='Etc/GMT-2', *, week=None, overrides=()):
+    return {'id': calendar_id, 'starts_on': '2020-01-01', 'definition': {
+        'timezone': timezone,
+        'week': week if week is not None else [
+            {'weekday': day, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}
+            for day in range(7)],
+        'overrides': list(overrides), 'date_set_rules': []}}
+
+
+def test_series_occurrences_honor_explicit_closed_override_before_fix_regression():
+    ids = _explicit_override_snapshot()
+    calendar = _opening_calendar(ids['ids'][1], overrides=[{'on': '2027-02-22', 'windows': []}])
+    ids['snapshot']['services'][ids['ids'][0]]['calendar_id'] = calendar['id']
+    ids['snapshot']['operating_calendars'][calendar['id']] = calendar
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2027-02-22',
+        days=[{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}], service_ids=[ids['ids'][0]])
+
+    assert series_occurrences(ids['snapshot'], ids['series'], definition, date(2027, 2, 22), date(2027, 2, 23)) == []
+
+
+def test_series_occurrences_apply_calendar_overrides_per_owner_and_keep_other_calendar_open():
+    ids = _explicit_override_snapshot()
+    clinic_id = ids['ids'][1]
+    urgent_id = '00000000-0000-0000-0000-000000000005'
+    clinic = _opening_calendar(clinic_id, overrides=[{'on': '2027-02-22', 'windows': []},
+        {'on': '2027-03-01', 'windows': [{'start_time': '10:00', 'end_time': '11:00'}]}])
+    urgent = _opening_calendar(urgent_id)
+    ids['snapshot']['services'][ids['ids'][0]]['calendar_id'] = clinic_id
+    ids['snapshot']['operating_calendars'] = {clinic_id: clinic, urgent_id: urgent}
+    clinic_definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2027-02-22',
+        days=[{'weekday': 0, 'start_time': '10:00', 'end_time': '11:00'}], service_ids=[ids['ids'][0]])
+    clinic_rows = series_occurrences(ids['snapshot'], ids['series'], clinic_definition,
+                                     date(2027, 2, 22), date(2027, 3, 2))
+    assert [row['occurrence_on'] for row in clinic_rows] == [date(2027, 3, 1)]
+    urgent_service = '00000000-0000-0000-0000-000000000006'
+    ids['snapshot']['services'][urgent_service] = {'calendar_id': urgent_id}
+    urgent_series = SimpleNamespace(location_id=ids['ids'][3], assignment_type_id=ids['ids'][2],
+                                    service_ids=[urgent_service])
+    urgent_definition = SeriesDefinition.model_validate({**clinic_definition.model_dump(mode='json'),
+        'service_ids': [urgent_service]})
+    urgent_rows = series_occurrences(ids['snapshot'], urgent_series, urgent_definition,
+                                     date(2027, 2, 22), date(2027, 2, 23))
+    assert [row['occurrence_on'] for row in urgent_rows] == [date(2027, 2, 22)]
+    location_calendar_id = '00000000-0000-0000-0000-000000000007'
+    ids['snapshot']['locations'][ids['ids'][3]]['calendar_id'] = location_calendar_id
+    ids['snapshot']['operating_calendars'][location_calendar_id] = _opening_calendar(
+        location_calendar_id, overrides=[{'on': '2027-02-22', 'windows': []}])
+    assert series_occurrences(ids['snapshot'], urgent_series, urgent_definition,
+                              date(2027, 2, 22), date(2027, 2, 23)) == []
+    modified = next(row for row in clinic_rows if row['occurrence_on'] == date(2027, 3, 1))
+    assert (modified['start'], modified['end']) == (
+        aware('2027-03-01T10:00:00+02:00'), aware('2027-03-01T11:00:00+02:00'))
+
+    outside_definition = SeriesDefinition.model_validate({**clinic_definition.model_dump(mode='json'), 'days': [
+        {'weekday': 0, 'start_time': '08:00', 'end_time': '09:00'}]})
+    assert series_occurrences(ids['snapshot'], ids['series'], outside_definition,
+                              date(2027, 3, 1), date(2027, 3, 2)) == []
+
+
+def test_series_occurrences_merge_contiguous_overnight_override_windows_and_keep_gaps_closed():
+    ids = _explicit_override_snapshot()
+    calendar_id = ids['ids'][1]
+    ids['snapshot']['services'][ids['ids'][0]]['calendar_id'] = calendar_id
+    ids['snapshot']['operating_calendars'][calendar_id] = _opening_calendar(calendar_id, week=[], overrides=[
+        {'on': '2027-02-22', 'windows': [{'start_time': '22:00', 'end_time': '24:00'}]},
+        {'on': '2027-02-23', 'windows': [{'start_time': '00:00', 'end_time': '02:00'}]},
+    ])
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2027-02-22',
+        days=[{'weekday': 0, 'start_time': '22:00', 'end_time': '02:00'}], service_ids=[ids['ids'][0]])
+    rows = series_occurrences(ids['snapshot'], ids['series'], definition,
+                              date(2027, 2, 22), date(2027, 2, 24))
+    assert len(rows) == 1 and rows[0]['occurrence_on'] == date(2027, 2, 22)
+
+    ids['snapshot']['operating_calendars'][calendar_id]['definition']['overrides'][0]['windows'][0]['end_time'] = '23:30'
+    assert series_occurrences(ids['snapshot'], ids['series'], definition,
+                              date(2027, 2, 22), date(2027, 2, 24)) == []
+
+    weekly = _opening_calendar(calendar_id, week=[
+        {'weekday': 0, 'windows': [{'start_time': '22:00', 'end_time': '24:00'}]},
+        {'weekday': 1, 'windows': [{'start_time': '00:00', 'end_time': '02:00'}]},
+    ])
+    ids['snapshot']['operating_calendars'][calendar_id] = weekly
+    assert len(series_occurrences(ids['snapshot'], ids['series'], definition,
+                                  date(2027, 2, 22), date(2027, 2, 24))) == 1
+    weekly['definition']['overrides'] = [{'on': '2027-02-23', 'windows': []}]
+    assert series_occurrences(ids['snapshot'], ids['series'], definition,
+                              date(2027, 2, 22), date(2027, 2, 24)) == []
+
+
+def test_series_occurrences_honor_department_calendar_and_local_timezone_boundary():
+    timezone = 'Pacific/Kiritimati'
+    ids = _explicit_override_snapshot(timezone=timezone)
+    calendar_id = ids['ids'][1]
+    calendar = _opening_calendar(calendar_id, timezone, week=[
+        {'weekday': 0, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}],
+        overrides=[{'on': '2027-02-22', 'windows': []}])
+    ids['snapshot']['department']['operating_calendar_id'] = calendar_id
+    ids['snapshot']['operating_calendars'][calendar_id] = calendar
+    definition = SeriesDefinition(timezone=timezone, anchor='2027-02-22',
+        days=[{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}], service_ids=[ids['ids'][0]])
+    rows = series_occurrences(ids['snapshot'], ids['series'], definition,
+                              date(2027, 2, 22), date(2027, 3, 2))
+    assert [row['occurrence_on'] for row in rows] == [date(2027, 3, 1)]
+    assert rows[0]['start'] == aware('2027-02-28T18:00:00Z')
+
+
 def date_set(h, first='2026-10-04', last='2026-10-04'):
     return h.configure('date_sets', {'name': 'Public holidays', 'entries': [
         {'name': 'Synthetic Eid', 'first_day': first, 'last_day': last}]})['record']
@@ -203,7 +327,8 @@ def test_legacy_template_snapshot_without_operating_calendars_keeps_occurrences(
     clinic = '00000000-0000-0000-0000-000000000001'
     definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-10-04',
         days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}], service_ids=[clinic])
-    snapshot = {'services': {clinic: {'calendar_id': 'missing'}}, 'locations': {'site': {}},
+    snapshot = {'organisation': {'timezone': 'Etc/GMT-2'},  # every snapshot has it: a draft of any age takes today's
+        'services': {clinic: {'calendar_id': 'missing'}}, 'locations': {'site': {}},
         'types': {'duty': {'definition': {'resources': [{'resource_pool_id': 'pool', 'from_minute': 0}]}}},
         'resource_pools': {'pool': {'calendar_id': 'missing'}},
         'workspace': {'starts_on': '2026-10-04', 'ends_on': '2026-10-05'}}
@@ -243,6 +368,45 @@ def test_dated_overrides_win_during_template_generation(h):
     definition['date_set_rules'][0]['windows'] = [{'start_time': '08:00', 'end_time': '12:00'}]
     update(h, 'operating_calendars', opening_calendar, definition=definition)
     assert [row['occurrence_on'] for row in h.detail(materialise(h, series))['shifts']] == ['2026-10-05']
+
+
+def test_explicit_calendar_override_is_shared_by_workspace_create_and_series_expand(h):
+    services = h.get('admin', '/api/catalogues')['services']
+    clinic_service = next(row for row in services if row['id'] == h.seed['services'][0])
+    urgent_service = next(row for row in services if row['id'] == h.seed['services'][1])
+    week = [{'weekday': day, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]} for day in range(7)]
+    clinic_calendar = h.configure('operating_calendars', {'name': 'Synthetic clinic holiday override',
+        'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': week,
+            'overrides': [{'on': '2027-02-22', 'label': 'Synthetic closed holiday', 'windows': []}]}})['record']
+    urgent_calendar = h.configure('operating_calendars', {'name': 'Synthetic urgent care always open',
+        'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': week, 'overrides': []}})['record']
+    update(h, 'services', clinic_service, calendar_id=clinic_calendar['id'])
+    update(h, 'services', urgent_service, calendar_id=urgent_calendar['id'])
+
+    def series(service_id, name):
+        return h.configure('recurring_series', {'name': name, 'starts_on': '2027-02-22', 'ends_on': '2027-03-02',
+            'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
+            'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2027-02-22',
+                'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+                'service_ids': [service_id]}})['record']
+
+    clinic_series = series(clinic_service['id'], 'Synthetic clinic holiday series')
+    urgent_series = series(urgent_service['id'], 'Synthetic urgent care series')
+    created = h.command('coordinator', 'workspace.create', {'name': 'Synthetic override create',
+        'starts_on': '2027-02-22', 'ends_on': '2027-03-02',
+        'series_ids': [clinic_series['id'], urgent_series['id']]})['workspace']
+    created_rows = h.detail(created)['shifts']
+    assert sorted((row['service_ids'][0], row['occurrence_on']) for row in created_rows) == sorted([
+        (urgent_service['id'], '2027-02-22'), (clinic_service['id'], '2027-03-01'),
+        (urgent_service['id'], '2027-03-01')])
+
+    expanded = h.workspace('Synthetic override expand', start='2027-02-22', end='2027-03-02')
+    expanded = h.command('coordinator', 'series.expand', {'workspace_id': expanded['id'],
+        'series_ids': [clinic_series['id'], urgent_series['id']]}, revision=expanded['revision'])['workspace']
+    expanded_rows = h.detail(expanded)['shifts']
+    assert sorted((row['service_ids'][0], row['occurrence_on']) for row in expanded_rows) == sorted([
+        (urgent_service['id'], '2027-02-22'), (clinic_service['id'], '2027-03-01'),
+        (urgent_service['id'], '2027-03-01')])
 
 
 def test_legacy_calendar_without_set_rules_keeps_existing_template_behavior(h):

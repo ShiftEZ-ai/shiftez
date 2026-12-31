@@ -153,7 +153,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         prepare_deferred_generation(engine, original, h.settings)
         summary = {'stage': 'summarizing', 'search_elapsed_seconds': 420}
         assert retry_write(engine, lambda db: heartbeat_job(db, original, summary))
-        expect(panel.locator('.auto-stage')).to_contain_text('Scoring')
+        expect(panel.locator('.auto-stage')).to_contain_text('4/5 Checking result')
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_be_enabled()
         expect(add_time).to_have_count(0)
         with transaction(engine) as db:

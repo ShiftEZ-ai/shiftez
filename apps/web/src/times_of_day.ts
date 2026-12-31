@@ -1,5 +1,6 @@
 import {TIMES_OF_DAY_DEFAULTS,TIMES_OF_DAY_LIMIT,type TimeOfDay} from './generated.js';
 import {el,button,field,select,saveBar,confirmAction,sectionHead,notify,inlineCheck,footerStatus,plural,COLOUR_NAMES,PALETTE} from './dom.js';
+import {parseTime} from './date_picker.js';
 import {background,command,undoInPlace} from './api.js';
 import {drawnBase} from './settings_base.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -61,7 +62,8 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
       const mark=el('span',{class:`tod-code duty-${t.colour}`,'aria-hidden':'true'},t.code);
       name.input.addEventListener('input',()=>{t.name=name.input.value;touch();});
       code.input.addEventListener('input',()=>{code.input.value=code.input.value.toUpperCase();t.code=code.input.value;mark.textContent=t.code;touch();});
-      start.input.addEventListener('input',()=>{if(/^\d\d:\d\d$/.test(start.input.value)){t.start=start.input.value;sayUntil();}touch();});
+      // Read as the time field reads it: 0830 and 8:30 are 08:30 at once, not only once the field has tidied them.
+      start.input.addEventListener('input',()=>{const at=parseTime(start.input.value);if(at){t.start=at;sayUntil();}touch();});
       colour.input.addEventListener('change',()=>{t.colour=colour.input.value as TimeOfDay['colour'];mark.className=`tod-code duty-${t.colour}`;touch();});
       const clash=(key:'name'|'code'|'start',input:HTMLInputElement)=>{const other=clashOf(draft,i,key,input.value);return other?`${other.name.trim()||'Another time of day'} already uses ${input.value.trim()}`:'';};
       checks.push(inlineCheck(name,()=>clash('name',name.input)),

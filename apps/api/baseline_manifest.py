@@ -9,7 +9,7 @@ from copy import deepcopy
 import hashlib
 import json
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, insert, literal, or_, select, union_all
 from sqlalchemy.orm import object_session
 
 from apps.api import models as m
@@ -75,8 +75,33 @@ def _evidence_hash(evidence):
     return hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-def capture_manifest(db, baseline, payload, included_sources):
+PREPARED_MANIFEST_INFO_KEY = "_prepared_baseline_manifest"
+PREPARED_OUT_INFO_KEY = "_prepared_baseline_out"
+
+
+def capture_manifest(db, baseline, payload, included_sources, *, prepared=None, prepared_out=None):
     """Persist immutable row evidence using the shared snapshot-input registry."""
+    if prepared is None:
+        prepared = db.info.get(PREPARED_MANIFEST_INFO_KEY)
+    if prepared_out is None:
+        prepared_out = db.info.get(PREPARED_OUT_INFO_KEY)
+    if prepared is not None:
+        evidence = prepared["evidence"]
+        manifest = m.WorkspaceBaselineManifest(
+            department_id=baseline.department_id, workspace_id=baseline.workspace_id,
+            baseline_id=baseline.id, schema_version=prepared["schema_version"],
+            dependency_count=prepared["dependency_count"],
+            source_counts=deepcopy(prepared["source_counts"]),
+            manifest_hash=prepared["manifest_hash"], completeness=prepared["completeness"])
+        db.add(manifest)
+        db.flush()
+        if evidence:
+            db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [
+                {"department_id": baseline.department_id, "manifest_id": manifest.id, **item}
+                for item in evidence
+            ])
+        return manifest
+
     from apps.api.workspace_baselines import SOURCE_KEYS
 
     specs = SNAPSHOT_INPUT_BASELINE
@@ -124,16 +149,38 @@ def capture_manifest(db, baseline, payload, included_sources):
     sources = Counter(item["source"] for item in evidence)
     counts = {mode: modes.get(mode, 0) for mode in ("captured", "captured_safety", "live", "safety_overlay", "derived")}
     counts["by_source"] = dict(sorted(sources.items()))
+    manifest_hash = _evidence_hash(evidence)
+    if prepared_out is not None:
+        prepared_out["manifest"] = {
+            "schema_version": MANIFEST_FORMAT,
+            "dependency_count": len(evidence),
+            "source_counts": deepcopy(counts),
+            "manifest_hash": manifest_hash,
+            "completeness": "complete",
+            "evidence": deepcopy(evidence),
+        }
     manifest = m.WorkspaceBaselineManifest(
         department_id=baseline.department_id, workspace_id=baseline.workspace_id,
         baseline_id=baseline.id, schema_version=MANIFEST_FORMAT, dependency_count=len(evidence),
-        source_counts=counts, manifest_hash=_evidence_hash(evidence), completeness="complete")
+        source_counts=counts, manifest_hash=manifest_hash, completeness="complete")
     db.add(manifest)
+    # The manifest row supplies the foreign-key identity. Flush only that row,
+    # then insert dependency evidence as one Core executemany batch instead of
+    # constructing and flushing one ORM object per captured source row. This
+    # preserves the immutable evidence shape while avoiding substantial
+    # Python instrumentation overhead on department-sized drafts.
+    # render_nulls keeps rows with and without an empty column in that one batch.
     db.flush()
-    db.add_all([m.WorkspaceBaselineDependency(department_id=baseline.department_id,
-        manifest_id=manifest.id, **item) for item in evidence])
-    db.flush()
+    if evidence:
+        db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [
+            {"department_id": baseline.department_id, "manifest_id": manifest.id, **item}
+            for item in evidence
+        ])
     return manifest
+
+
+_EVIDENCE_KEYS = ("source", "entity_kind", "entity_id", "entity_revision", "row_hash", "mode", "field_scope",
+                  "history_id")
 
 
 def _evidence(db, manifest):
@@ -141,7 +188,9 @@ def _evidence(db, manifest):
     row = m.WorkspaceBaselineDependency
     fields = (row.source, row.entity_kind, row.entity_id, row.entity_revision, row.row_hash, row.mode, row.field_scope,
               row.history_id)
-    return [dict(found) for found in db.execute(select(*fields).where(row.manifest_id == manifest.id)).mappings()]
+    rows = db.execute(select(*fields).where(row.manifest_id == manifest.id)
+                      .order_by(row.source, row.entity_kind, row.entity_id)).all()
+    return [dict(zip(_EVIDENCE_KEYS, found)) for found in rows]
 
 
 def copy_manifest(db, source, copy):
@@ -158,9 +207,11 @@ def copy_manifest(db, source, copy):
         source_counts=deepcopy(earlier.source_counts), manifest_hash=earlier.manifest_hash, completeness=earlier.completeness)
     db.add(manifest)
     db.flush()
-    db.add_all([m.WorkspaceBaselineDependency(department_id=copy.department_id, manifest_id=manifest.id, **item)
-                for item in evidence])
-    db.flush()
+    if evidence:
+        db.execute(insert(m.WorkspaceBaselineDependency).execution_options(render_nulls=True), [
+            {"department_id": copy.department_id, "manifest_id": manifest.id, **item}
+            for item in evidence
+        ])
     return manifest
 
 
@@ -196,7 +247,10 @@ def _intact_evidence(db, manifest):
 
 def manifest_is_intact(db, manifest):
     """Recompute the immutable manifest digest from its child rows."""
-    return _intact_evidence(db, manifest) is not None
+    evidence = _intact_evidence(db, manifest)
+    if evidence is not None and (sink := db.info.get("_manifest_evidence_sink")) is not None:
+        sink[manifest.id] = evidence
+    return evidence is not None
 
 
 def manifest_state(db, manifest):
@@ -233,6 +287,7 @@ DEPARTMENT_KINDS = {spec.key: spec.model for spec in snapshot_input_specs() if s
     "capabilities", "catalogue_conversions", "categories", "closures", "cohorts", "date_sets", "eligibilities", "exceptions",
     "grants", "location_types", "locations", "memberships", "mentorships", "operating_calendars", "policies",
     "policy_seed_lines", "programme_memberships", "programmes", "recurring_series", "resource_pools", "rotation_types",
+    "rotation_type_service_grants",
     "rotations", "scheduling_facts", "services", "source_bindings", "tags", "type_lead_ownership", "types"}}
 # The caller's own organisation and department, and the people the caller may see.
 OTHER_KINDS = frozenset({"organisation", "departments", "people"})
@@ -252,6 +307,62 @@ def _visible_people(db, actor):
     return people
 
 
+def _visible_people_clause(db, actor):
+    """SQL subquery or bounded ID set for visible people; avoids giant IN-lists when sharing is off."""
+    from .auth import department_person
+
+    if (db.get(m.Organisation, actor.organisation_id).share_people_between_departments
+            and actor.permits("admin", "coordinator")):
+        return _visible_people(db, actor)
+    return select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))
+
+
+def _visible_evidence_counts(db, actor, evidence):
+    """Count visible manifest rows by mode directly from already-verified evidence in bounded batched SQL."""
+    from .auth import department_person
+    from .services import scheduling_facts
+    from .services.training import catalogue_scope
+
+    if not evidence:
+        return {}
+    kinds = {item["entity_kind"] for item in evidence}
+    allowed = {}
+    if "organisation" in kinds:
+        allowed["organisation"] = {actor.organisation_id}
+    if "departments" in kinds:
+        allowed["departments"] = {actor.department_id}
+    branches = []
+    if "people" in kinds:
+        if (db.get(m.Organisation, actor.organisation_id).share_people_between_departments
+                and actor.permits("admin", "coordinator")):
+            allowed["people"] = _visible_people(db, actor)
+        else:
+            branches.append(select(literal("people").label("kind"), m.Person.id.label("id")).where(
+                department_person(actor.organisation_id, actor.department_id)))
+    if "scheduling_facts" in kinds:
+        allowed["scheduling_facts"] = set(db.scalars(
+            scheduling_facts.scoped_query(db, actor).with_only_columns(m.SchedulingFact.id)))
+    dept_kinds = sorted(kinds & (DEPARTMENT_KINDS.keys() - {"scheduling_facts"}))
+    for kind in dept_kinds:
+        model = DEPARTMENT_KINDS[kind]
+        branches.append(
+            select(literal(kind).label("kind"), model.id.label("id")).where(
+                model.department_id == actor.department_id,
+                catalogue_scope(db, actor, kind, model),
+            )
+        )
+    if branches:
+        query = branches[0] if len(branches) == 1 else union_all(*branches)
+        for kind, ident in db.execute(query.execution_options(include_withdrawn=True)).all():
+            allowed.setdefault(kind, set()).add(ident)
+    counts = Counter()
+    for item in evidence:
+        ids = allowed.get(item["entity_kind"])
+        if ids is not None and item["entity_id"] in ids:
+            counts[item["mode"]] += 1
+    return dict(counts)
+
+
 def _visible(db, actor, manifest):
     """The manifest's rows that this caller may see: a condition for every read of them, counts included."""
     from .services import scheduling_facts
@@ -259,7 +370,7 @@ def _visible(db, actor, manifest):
 
     row = m.WorkspaceBaselineDependency
     own = {"organisation": [actor.organisation_id], "departments": [actor.department_id],
-           "people": _visible_people(db, actor)}
+           "people": _visible_people_clause(db, actor)}
     # Read here, because the evidence reads include withdrawn records and this scope must not follow withdrawn links.
     own["scheduling_facts"] = db.scalars(scheduling_facts.scoped_query(db, actor).with_only_columns(m.SchedulingFact.id)).all()
     for kind, model in DEPARTMENT_KINDS.items():
@@ -311,13 +422,29 @@ def _manifest_of(db, baseline_id):
     return db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == baseline_id))
 
 
+def _checked_manifest_state(db, manifest):
+    """Run `manifest_state` while capturing verified evidence for in-memory visibility counting."""
+    sink = {}
+    previous = db.info.get("_manifest_evidence_sink")
+    db.info["_manifest_evidence_sink"] = sink
+    try:
+        state = manifest_state(db, manifest)
+    finally:
+        if previous is None:
+            db.info.pop("_manifest_evidence_sink", None)
+        else:
+            db.info["_manifest_evidence_sink"] = previous
+    return state, sink.get(manifest.id) if manifest is not None else None
+
+
 def visible_manifest(db, actor, baseline):
     """The manifest as this caller may see it, `{"state", "summary"}`: every number counts only the rows they can list."""
     manifest = _manifest_of(db, baseline.id)
-    state = manifest_state(db, manifest)
+    state, evidence = _checked_manifest_state(db, manifest)
     if state != "intact":
         return {"state": state, "summary": None}
-    counts = _by_mode(db, _visible(db, actor, manifest))
+    counts = (_visible_evidence_counts(db, actor, evidence) if evidence is not None
+              else _by_mode(db, _visible(db, actor, manifest)))
     return {"state": state, "summary": manifest_projection(manifest, counts, sum(counts.values()))}
 
 
@@ -352,7 +479,10 @@ def visible_run_manifest(db, actor, snapshot, *, result=None, read=None):
 def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
     """The first page checks every row of the manifest; a later one belongs to a list opened with it and says no state."""
     manifest = _manifest_of(db, baseline_id)
-    state = manifest_state(db, manifest) if offset == 0 or manifest is None else None
+    if offset == 0 or manifest is None:
+        state, evidence = _checked_manifest_state(db, manifest)
+    else:
+        state, evidence = None, None
     if state not in (None, "intact"):
         return {"items": [], "total": 0, "limit": limit, "offset": offset,
                 "has_more": False, "manifest": None, "manifest_state": state}
@@ -366,7 +496,7 @@ def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_fam
     # Evidence is history: a record of the department that was withdrawn since the capture stays listed.
     rows = db.scalars(select(row).where(*chosen).order_by(row.source, row.entity_kind, row.entity_id)
                       .offset(offset).limit(limit + 1).execution_options(include_withdrawn=True)).all()
-    counts = _by_mode(db, visible)
+    counts = _visible_evidence_counts(db, actor, evidence) if evidence is not None else _by_mode(db, visible)
     total = sum(counts.values()) if len(chosen) == 1 else sum(_by_mode(db, and_(*chosen)).values())
     return {"items": [_dependency(found) for found in rows[:limit]], "total": total,
             "limit": limit, "offset": offset, "has_more": len(rows) > limit,

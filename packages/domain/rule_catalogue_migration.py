@@ -11,13 +11,13 @@ from typing import get_args
 import re
 import uuid
 
-from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, NEVER_OVERRIDDEN, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
+from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
 from packages.contracts import schemas
 from packages.contracts.schemas import (LEAD_FIELDS, RULE_MIGRATION_REASONS, RULE_MIGRATION_REPORT_PREFIX, SESSION_SCOPE_FIELDS,
-                                        PolicyDefinition, RuleMigrationReasonCode, has_quota_policy, line_field, line_rule)
+                                        PolicyDefinition, RuleMigrationReasonCode, line_field, line_rule)
 from .conditions import absolute_values, active_rules, effective_severity
-from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal
-from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _fact_line_people, _settings, both_apply, department_catalogue_version,
+from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal, proposed_merges
+from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _earlier, _fact_line_people, _later, _settings, both_apply, department_catalogue_version,
                          duplicates, fair_share_goal_settings, line_validity, named_people, outranking, scope_of, tier)
 
 NAMESPACE = uuid.UUID('6f1c0b8e-6c55-4a39-9a43-6a2f7c1d9e10')  # line ids are derived from the old rule: a plan is repeatable
@@ -37,7 +37,8 @@ class Kept(Exception):
 def _failure_code(error: Exception, rule_id: str | None, code: RuleMigrationReasonCode = 'invalid_rule_settings') -> RuleMigrationReasonCode:
     if isinstance(error, Kept):
         return error.code
-    logger.warning('Rule migration %s for rule %s: %s', code, rule_id, error, extra={'rule_id': rule_id, 'reason_code': code})
+    logger.warning('Rule migration %s for rule %s', code, rule_id, extra={
+        'rule_id': rule_id, 'reason_code': code, 'error_type': type(error).__name__})
     return code
 
 
@@ -129,12 +130,9 @@ def numbers_of(entry, rule, d, field):
     return numbers, {k: v for k, v in rule.items() if k not in used}
 
 
-def _later(a, b):
-    return b if a is None or b is not None and str(b) > str(a) else a
-
-
-def _earlier(a, b):
-    return b if a is None or b is not None and str(b) < str(a) else a
+def row_number_key(entry, kind, numbers, field):
+    """The one of these numbers that a row of an old rule sets itself; without it, the rule's own number holds."""
+    return next((key for key in numbers if any(slot['kind'] == kind and slot['field'] == field for slot in entry['numbers'][key])), None)
 
 
 def _route(c):
@@ -245,15 +243,19 @@ def catalogue_row(entry_id, members, previous=None, department_id=None, row_id='
     return payload, {**payload, 'id': row_id, 'kind': 'catalogue', 'status': 'active', 'revision': 1, 'department_id': department_id}
 
 
-def held_reasons(policies, exceptions=(), adjusted=(), targets=(), *, rota_only=True):
+def held_reasons(policies, exceptions=(), adjusted=(), targets=(), *, rota_only=True,
+                 orphaned_workspaces=()):
     """Rules that stay as they are whatever their shape: {rule id: reason code}. `rota_only` False: a rota-only rule is
     held only for the other reasons (a family consolidation takes it over; the department migration never does)."""
     out = {}
     overridden = {t for p in policies if p['status'] == 'active' for t in p['definition'].get('overrides') or []}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
+    orphaned_workspaces = set(orphaned_workspaces)
     for p in policies:
         d = p['definition']
-        code = ('rota_only' if rota_only and d.get('workspace_id') else 'replaces_rule' if d.get('overrides')
+        workspace_id = d.get('workspace_id')
+        code = ('rota_only' if rota_only and workspace_id and workspace_id not in orphaned_workspaces
+                else 'replaces_rule' if d.get('overrides')
                 else 'replaced_rule' if p['id'] in overridden
                 else 'person_exceptions' if p['id'] in set(exceptions)
                 else 'rota_adjustment' if p['id'] in set(adjusted)
@@ -515,9 +517,12 @@ def _fact_kind(entry_id, version, rule, line, people):
         return None
     if line.get('calendar_entry_id'):
         return 'protected_time'
+    if entry_id == 'overtime_offers':
+        # Overtime offers are retained as catalogue-backed facts because the
+        # v2 authorable registry has no standalone overtime entry.  A dynamic
+        # selector is valid and must remain dynamic, with a null person id.
+        return 'overtime_offer'
     if people:
-        if entry_id == 'overtime_offers':
-            return 'overtime_offer'
         if CATALOGUE_MAPPING.get(entry_id, entry_id) == 'workload_limit':
             return 'workload'
         if entry_id == 'fair_share' and line.get('settings', {}).get('balance_goal', {}).get('aim') == 'target':
@@ -671,6 +676,8 @@ def _primitive_line(entry_id, line, shape, fallback=None):
 def source_policy(binding, destinations):
     """Compatibility metadata supplies identity/shape; only approved destinations supply clinical values."""
     source = deepcopy(binding['source'])
+    if '_lead_count_sources' in binding:
+        source['_lead_count_sources'] = deepcopy(binding['_lead_count_sources'])
     source['_v2_source'] = True
     d = source['definition']
     by_line, personal = {}, {}
@@ -709,6 +716,12 @@ def source_policy(binding, destinations):
         rule['settings'] = {}
         rule['lines'] = [line for _, line in lines]
         d['rule'] = rule
+        if lead_sources := source.get('_lead_count_sources'):
+            source['_lead_count_sources'] = {
+                next((destination['source_line_id'] for destination, _ in destinations
+                      if destination.get('line_id') == line_id), line_id): bounds
+                for line_id, bounds in lead_sources.items()
+            }
         return source
     base_lines = [line for n, line in lines if n == -1]
     entry = CATALOGUE_BY_ID[binding['source_catalogue_id']]
@@ -782,8 +795,11 @@ def source_policy(binding, destinations):
                                  own.get('target_amount') or 0 if rule['comparison'] == 'maximum' else 0)
             row['settings'] = {**(row.get('settings') or {}), 'target_amount': own.get('target_amount')}
             if rule['comparison'] == 'range':
-                row['settings']['maximum_amount'] = (own['maximum_amount'] if own.get('maximum_amount') is not None
-                                                     else max(row.get('amount') or 0, own.get('target_amount') or 0))
+                has_max = (((line.get('numbers') or {}).get('max') or {}).get('value') is not None
+                           or live_default and ((base.get('numbers') or {}).get('max') or {}).get('value') is not None)
+                row_min = row['amount'] if row.get('amount') is not None else (rule['amount'] if live_default else 0)
+                row['settings']['maximum_amount'] = (own['maximum_amount'] if has_max and own.get('maximum_amount') is not None
+                                                     else max(row_min, own.get('target_amount') or 0))
         runtime_lines.append((len(rows), line))
         rows.append(row)
         row_indices.append(n)
@@ -800,11 +816,19 @@ def source_policy(binding, destinations):
             rule['maximum_amount'] = max(row['settings']['maximum_amount'] for row in rows)
     if quota_rows:
         # Independent v2 rows need no common metric/window/block. Keep the schema carrier private.
-        carrier = {**rule, 'metric': 'scheduled_hours', 'window_days': None, 'window_alignment': 'rolling',
-                   'window_anchor_on': None, 'prorate_partial_windows': False, 'repeat': False,
-                   'prorate_department_days': False, 'amount': 0, 'target_amount': None, 'target_strength': None}
+        # A row without a number of its own inherits the live rule's bound (unless that bound was cleared).
+        base_max_cleared = (live_default and rule['comparison'] == 'maximum'
+                            and ((base.get('numbers') or {}).get('max') or {}).get('value') is None)
+        carrier_amount = (
+            max([rule['amount'], *(row['settings']['target_amount'] or 0 for row in rows if row.get('amount') is None)])
+            if base_max_cleared else rule['amount'] if live_default else 0
+        )
+        carrier = {**rule, 'metric': 'scheduled_hours', 'window_days': None,
+                   'window_alignment': 'calendar_week' if rule.get('repeat') else 'rolling',
+                   'window_anchor_on': None, 'prorate_partial_windows': False, 'repeat': bool(rule.get('repeat')),
+                   'prorate_department_days': False, 'amount': carrier_amount, 'target_amount': None, 'target_strength': None}
         if rule['comparison'] == 'range':
-            carrier['maximum_amount'] = max(row['settings']['maximum_amount'] for row in rows)
+            carrier['maximum_amount'] = max(carrier['amount'], *(row['settings']['maximum_amount'] for row in rows))
         starts = [date.fromisoformat(str(row['starts_on'])) for row in rows if row.get('starts_on')]
         ends = [date.fromisoformat(str(row['ends_on'])) for row in rows if row.get('ends_on')]
         if starts or ends:
@@ -813,7 +837,9 @@ def source_policy(binding, destinations):
             carrier['ends_on'] = max(ends + [start + timedelta(days=1) for start in starts]).isoformat()
         else:
             carrier['starts_on'], carrier['ends_on'] = quota_blocks[0]['starts_on'], quota_blocks[0]['ends_on']
-        if rule.get('repeat') or not carrier.get('ends_on'):
+        if rule.get('repeat'):
+            carrier['ends_on'] = None
+        elif not carrier.get('ends_on'):
             carrier['ends_on'] = (date.fromisoformat(str(carrier['starts_on'])) + timedelta(days=1)).isoformat()
         source['_v2_validation_definition'] = {**d, 'rule': carrier}
         PolicyDefinition.model_validate(source['_v2_validation_definition'], context={'historical': True})
@@ -870,17 +896,27 @@ def native_default(policy, default_actor_id):
             and rule['id'] in {'fair_share', 'workload_limit'})
 
 
+def converted_v2(policy):
+    """A v2 destination created by an approved department conversion is trusted evidence."""
+    return policy.get('source') == 'Rule catalogue v2 department conversion'
+
+
+NATIVE_V2_MERGE_GUARDS = frozenset({'people_per_session', 'fair_share', 'workload_limit'})
+
+
 def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=(), default_actor_id=None,
-            today=None, publication_start=None):
+            today=None, publication_start=None, orphaned_workspaces=()):
     """One deterministic department proposal. A blocker prevents every part of its activation."""
     held = dict(held or {})
     result = {'version': 2, 'department_id': department_id, 'targets': [], 'scheduling_facts': [],
-              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': []}
+              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': [],
+              'skipped': []}
     cutoff = min(str(today), str(publication_start)) if today and publication_start else str(today) if today else None
     if cutoff:
         result['retirement_cutoff'] = cutoff
     tag_ids = set(tag_ids)
     active = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
+    orphaned_workspaces = set(orphaned_workspaces)
     if any(p['status'] == 'proposed' for p in policies):
         result['blocked'].append({'rule_id': '', 'name': '', 'kind': 'proposal',
                                   **_reason('pending_proposals'),
@@ -889,10 +925,46 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
     # Undo retains destination history. A later reviewed generation must create fresh
     # records, while repeated previews of unchanged sources remain deterministic.
     generation = _digest([result['source_manifest'], cutoff]) if cutoff else _digest(result['source_manifest'])
-    for order, p in enumerate(active):
-        if p['kind'] == 'catalogue' and p['definition']['rule'].get('id') == 'team_leads' and p['definition']['rule'].get('catalogue_version', 1) == 2:
-            # Leadership can be authored before whole-department conversion; its receipts remain independent.
+    # Identify v2 target entries that active legacy/v1 rules will convert into,
+    # so any existing active v2 policy for the same entry merges cleanly instead
+    # of colliding on the active (department_id, catalogue_id) unique constraint.
+    legacy_target_ids = set()
+    for p in active:
+        if p['definition'].get('workspace_id') in orphaned_workspaces:
             continue
+        if p['kind'] == 'catalogue' and p['definition']['rule'].get('catalogue_version', 1) == 2:
+            continue
+        if p['kind'] != 'catalogue' and department_catalogue_version(
+                [p], default_actor_id=default_actor_id, lineage=policies) == 2:
+            continue
+        try:
+            source_entry = p['definition']['rule'].get('id') if p['kind'] == 'catalogue' else entry_of(p)
+        except (Kept, ValueError, KeyError):
+            source_entry = None
+        if source_entry:
+            legacy_target_ids.add(CATALOGUE_MAPPING.get(source_entry, source_entry))
+    for order, p in enumerate(active):
+        workspace_id = p['definition'].get('workspace_id')
+        if workspace_id in orphaned_workspaces:
+            result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                      'classification': 'skipped_orphaned_workspace',
+                                      **_reason('rota_only')})
+            continue
+        if p['kind'] == 'catalogue' and p['definition']['rule'].get('catalogue_version', 1) == 2:
+            v2_entry_id = p['definition']['rule'].get('id')
+            if converted_v2(p):
+                result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                          'classification': 'skipped_already_v2',
+                                          **_reason('already_converted')})
+                continue
+            if not native_default(p, default_actor_id) and v2_entry_id not in legacy_target_ids \
+                    and v2_entry_id not in NATIVE_V2_MERGE_GUARDS:
+                # Existing v2 rows outside the guarded native targets are already
+                # usable and must remain idempotently untouched.
+                result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                          'classification': 'skipped_already_v2',
+                                          **_reason('already_converted')})
+                continue
         if p['kind'] != 'catalogue' and department_catalogue_version(
                 [p], default_actor_id=default_actor_id, lineage=policies) == 2:
             # Standalone maintenance defaults remain unchanged through conversion and Undo.
@@ -903,8 +975,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 raise Kept(held[p['id']])
             d, original = p['definition'], p['definition']['rule']
             # Conversion filters settings through the editor, which cannot represent explicit policies.
-            if has_quota_policy(original):
-                raise Kept('different_checks')
             version = original.get('catalogue_version', 1)
             if d.get('workspace_id') or d.get('overrides'):
                 raise Kept('selector_review')
@@ -915,10 +985,12 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             binding = {'source_policy_id': p['id'], 'source_revision': p.get('revision', 1), 'source_order': order,
                        'source': source, 'source_kind': original['kind'], 'destinations': []}
             if original['kind'] == 'catalogue':
-                # Native defaults must join later legacy imports without colliding on their destination rule.
-                if version != 1 and not native_default(p, default_actor_id):
-                    raise Kept('already_converted')
                 entry_id = original['id']
+                if version != 1 and not native_default(p, default_actor_id):
+                    # Authored v2 scoring rows cannot be treated as converted input. A
+                    # non-scoring v2 row may still merge with its legacy counterpart.
+                    if entry_id not in legacy_target_ids or entry_id in NATIVE_V2_MERGE_GUARDS:
+                        raise Kept('already_converted')
                 binding['rule_shape'] = {k: deepcopy(v) for k, v in original.items() if k not in ('lines', 'settings')}
                 material = [(n, _source_line(original, line)) for n, line in enumerate(original.get('lines') or [])]
             else:
@@ -936,8 +1008,7 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 field = line_field(d)
                 for n, row in enumerate(d.get('per_person') or []):
                     line = _source_line({'id': entry_id}, legacy_lines[n + offset])
-                    amount_key = next((key for key in line['numbers'] if any(
-                        slot['kind'] == original['kind'] and slot['field'] == field for slot in entry['numbers'][key])), None)
+                    amount_key = row_number_key(entry, original['kind'], line['numbers'], field)
                     if row.get('amount') is None and amount_key:
                         if len(line['numbers']) > 1:
                             line['numbers'].pop(amount_key, None)
@@ -1021,7 +1092,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 people = named_people(line) if tier(line) == 3 else []
                 if any(person in tag_ids for person in people):
                     people = []
-                offer = entry_id == 'overtime_offers'
                 kind = _fact_kind(entry_id, version, old_rule, line, people)
                 own_target = kind == 'target'
                 inherited = []
@@ -1049,8 +1119,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                             'id': _derived('v2-policy', generation, department_id, target_id),
                             'line_id': line['id'], 'source_line_id': source_line_id, 'source_line_index': n})
                         continue
-                if offer and not people:
-                    raise Kept('overtime_people_needed')
                 if kind:
                     if line.get('source_default'):
                         inherited = inherited or [(index, item) for index, item in material if index >= 0 and
@@ -1141,7 +1209,9 @@ def after_snapshot(data, proposal):
     if proposal['blocked']:
         raise ValueError('Department conversion is blocked: ' + '; '.join(row['reason'] for row in proposal['blocked']))
     moved = {binding['source_policy_id'] for binding in proposal['bindings']}
-    out = deepcopy({**data, 'policies': [p for p in data.get('policies') or [] if p['id'] not in moved]})
+    orphaned = {row['rule_id'] for row in proposal.get('skipped', [])
+                if row.get('classification') == 'skipped_orphaned_workspace'}
+    out = deepcopy({**data, 'policies': [p for p in data.get('policies') or [] if p['id'] not in moved | orphaned]})
     out['policies'].extend(deepcopy(t['row']) for t in proposal['targets'])
     out['scheduling_facts'] = [*(out.get('scheduling_facts') or []), *deepcopy(proposal['scheduling_facts'])]
     out['source_bindings'] = [*(out.get('source_bindings') or []), *deepcopy(proposal['bindings'])]

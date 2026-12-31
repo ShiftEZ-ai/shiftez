@@ -72,6 +72,7 @@ def test_rule_page_loads_draft_effect_on_demand_and_retries_a_failed_read(browse
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rule_page_draft_offer_attaches_on_mount_and_abandoned_navigation_drops_it(browser, live_server, h):
     from .test_browser_rule_catalogue import flag
     from .test_browser_rule_catalogue_v2 import line, v2_rule

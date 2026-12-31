@@ -56,7 +56,7 @@ def test_undated_schedule_and_home_only_offer_actionable_drafts(browser, live_se
     for width in (1440, 390):
         context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 1000}, phone_notice=(width == 390))
         try:
-            expect_loaded(page, 'home')
+            expect_loaded(page, 'configuration' if role == 'billing' else 'home')
             if width == 1440:
                 rota = page.locator('.home-rota')
                 if planner:
@@ -68,7 +68,7 @@ def test_undated_schedule_and_home_only_offer_actionable_drafts(browser, live_se
             else:
                 expect(page.locator('.home-rota')).to_have_count(0)
 
-            if role in ('credentialer', 'operator', 'installation_admin'):
+            if role in ('credentialer', 'operator', 'installation_admin', 'billing'):
                 expect(page.locator('#department-nav [data-route=schedule]')).to_have_count(0)
                 page.evaluate("location.hash='schedule'")
                 expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')

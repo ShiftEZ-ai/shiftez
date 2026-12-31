@@ -2,6 +2,10 @@
 import copy
 import threading
 from datetime import timedelta
+LEGACY_VALIDATORS = tuple(f'manual-core-{n}' for n in range(1, 130))
+LEGACY_COMPILERS = tuple(f'cp-sat-{n}' for n in range(1, 127))
+LEGACY_ALGORITHMS = tuple(f'bounded-greedy-{n}' for n in range(1, 98))
+
 
 import pytest
 from sqlalchemy import select
@@ -273,13 +277,13 @@ def test_overtime_proof_rejects_previous_engines_even_with_unchanged_inputs(h):
         actor = authenticate(db, client.cookies['rota_session'])
         snapshot = db.get(m.Job, job['id']).input_snapshot
         assert not jobs.catalogue_proof_stale(db, actor, snapshot)
-        versions = {'compiler': ['cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62',
-                                 'cp-sat-63', 'cp-sat-64', 'cp-sat-69'],
-                    'validator': ['manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69',
-                                  'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74'],
-                    'greedy': ['bounded-greedy-47', 'bounded-greedy-48', 'bounded-greedy-49', 'bounded-greedy-50',
-                               'bounded-greedy-51', 'bounded-greedy-52', 'bounded-greedy-53'],
-                    'fairness': ['fairness-v12', 'fairness-v13', 'fairness-v14'], 'score': ['score-v13', 'score-v14']}
+        versions = {
+            'compiler': LEGACY_COMPILERS,
+            'validator': LEGACY_VALIDATORS,
+            'greedy': LEGACY_ALGORITHMS,
+            'fairness': ['fairness-v12', 'fairness-v13', 'fairness-v14'],
+            'score': ['score-v13', 'score-v14'],
+        }
         for key, previous in versions.items():
             for version in previous:
                 old = {**snapshot, 'toolchain': {**snapshot['toolchain'], key: version}}

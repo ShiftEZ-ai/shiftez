@@ -87,6 +87,9 @@ def test_deployment_guard_uses_existing_deployment_identity(department_h, enviro
     reply = h.command('operator', 'department.create', value, status=200 if allowed else 403,
                       expected_fingerprint=token(h, value) if allowed else None)
     preview(h, value, status=200 if allowed else 403)
+    if allowed:  # Written to both departments' logs, and one entry under Organisation-wide.
+        found = h.get('operator', '/api/audit?group=organisation')['events']
+        assert [event['action'] for event in found].count('department.create') == 1
     if not allowed:
         assert reply['error']['code'] == 'TEST_DEPLOYMENT_REQUIRED'
         with transaction(h.app.state.engine) as db:

@@ -26,10 +26,13 @@ const routeQuery=new URLSearchParams('edit=w'),view='schedule',wholeSeen=new Set
   workspaceListOffset=0,planDayFromRoute=true,schedView='week',layerMode='edit',sourcePublication='',
   planDay='2026-10-04',me={organisation:{week_start:6}},CAPABILITY={};
 let ahead=null;const schedSubPage=()=>false,permits=()=>true,phoneLite=()=>false,
+  routeShift='',phoneQuery={matches:false},partPath=(id,part,range)=>`/api/workspaces/${id}/parts?part=${part}&${range}`,
   periodNow=()=>({days:['2026-10-04','2026-10-10']}),addDays=()=> '2026-10-11';
 """ + app_function(client_modules, 'readAhead') + f"\nreadAhead({json.dumps(boot)});" + r"""
 console.log(JSON.stringify({sent,id:ahead.id,epoch:ahead.epoch,range:ahead.range}));""")
-    assert got == {'sent': (['/api/workspaces?limit=50&offset=0'] if boot else []) + [
+    assert got == {'sent': (['/api/workspaces/w/parts?part=shifts&start=2026-10-04&end=2026-10-11',
+                             '/api/workspaces/w/parts?part=validation&start=2026-10-04&end=2026-10-11',
+                             '/api/workspaces?limit=50&offset=0'] if boot else []) + [
         '/api/workspaces/w?view=compact', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'],
         'id': 'w', 'epoch': 2, 'range': 'start=2026-10-04&end=2026-10-11'}
 
@@ -537,6 +540,7 @@ const document={
   querySelector:s=>s==='#schedule-view'?(redrawn?newView:panel):s==='.planner-toolbar'?(redrawn?newTbar:tbar):null,
 };
 const say=s=>announced.push(s),
+  setScheduleBusy=(p,on)=>{if(!p)return;if(on)p.setAttribute('aria-busy','true');else p.removeAttribute('aria-busy');},
   busy=b=>{busied++;busyButtons.push(b.name||'');b.disabled=true;return ()=>{released++;b.disabled=false;};},
   openCardTarget=()=>null,showHoverOn=()=>{},reportError=e=>errors.push(e.message),
   notify=(...v)=>messages.push(v),sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.',
@@ -638,6 +642,7 @@ let renderSerial=1,workspaceId='w',view='schedule',reads=0,redraws=0,replays=0,r
 const mySerial=renderSerial,openingStep=()=>undefined,stepReads=new Map();
 const document={activeElement:null,querySelector:s=>s==='#schedule-view'?panel:chip},CSS={escape:s=>s},
   say=s=>announced.push(s),busy=()=>{busied++;return ()=>{released++;};},
+  setScheduleBusy=(p,on)=>{if(!p)return;if(on)p.setAttribute('aria-busy','true');else p.removeAttribute('aria-busy');},
   openCardTarget=()=>opened,showHoverOn=()=>{shown++;},reportError=e=>errors.push(e.message),
   notify=(words,tone,action)=>{toasts.push([words,tone]);if(action)retries.push(action);},sessionChanged=()=>false,couldntLoad=what=>'Couldn’t load '+what+'.';
 let shown=0,focused=0;
@@ -758,7 +763,8 @@ def test_card_totals_and_rest_require_whole_data_but_other_same_day_duties_stay_
     from .test_client_planner_facts import A, B, OTHER_CLINIC
 
     source = (client_modules / 'planner_week.js').read_text(encoding='utf-8')
-    person_facts = cut(source, r'\n    (function personFacts\(s, pid\) \{.*?\n    \})\n')
+    person_facts = (cut(source, r'\nexport (function workLines\(.*?\n\})\n') + '\n'
+                    + cut(source, r'\n    (function personFacts\(s, pid\) \{.*?\n    \})\n'))
     got = node(GLOBALS + f"const m=await import({json.dumps((client_modules / 'planner_week.js').as_uri())});" +
                f"const rota={json.dumps([A, B, OTHER_CLINIC])},hooks={{windowOnly:{json.dumps(not whole)}}};" + r"""
 const {attendance,workFacts}=m,facts=new Map(),dayOf=s=>s.start.slice(0,10),weekFrom=0,line=(...v)=>v,time=()=> '08:00';

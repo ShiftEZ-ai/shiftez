@@ -116,7 +116,9 @@ def changed(before, after, ignored=frozenset(), owners=None):
     return sorted(table for table in before if table not in ignored and rows(before[table]) != rows(after[table]))
 
 
-@pytest.fixture(scope='module', params=['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
+# The command sweep is split across modules, but each `world()` call still restores a fresh database copy.
+# Keep the expensive seeded world shared across those modules without sharing mutable test state.
+@pytest.fixture(scope='session', params=['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
 def worlds(request, tmp_path_factory):
     if request.param == 'sqlite':
         made = sqlite_worlds(tmp_path_factory.mktemp('worlds'), *request.getfixturevalue('database_template'))
@@ -220,7 +222,8 @@ def refuse_then_accept(world, username, request, stale, send, expected):
     refused('former member', world.client(NONMEMBER), (403, 'FORBIDDEN'))
     for other in s.ROLE_NAMES:
         if other not in expected.allowed or expected.together:
-            refused('role ' + other, world.client(LOCAL + other), expected.role_refusal)
+            refusal = (403, 'FORBIDDEN') if other == s.BILLING_ROLE and other not in expected.allowed else expected.role_refusal
+            refused('role ' + other, world.client(LOCAL + other), refusal)
 
     # 2. The same role elsewhere, when the request names a record of this department.
     own_scope = expected.own_scope is not None

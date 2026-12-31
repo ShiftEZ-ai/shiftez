@@ -73,7 +73,7 @@ def test_date_bounded_programme_records_offer_no_unsupported_switch_actions(brow
     cohort = h.configure('cohorts', {'name': 'Capability fixture cohort', 'programme_id': parent['id'], **dates}, role='programme_lead')['record']
     fixtures = {
         'cohorts': cohort,
-        'programme_memberships': h.configure('programme_memberships', {'person_id': a, 'programme_id': parent['id'], **dates}, role='programme_lead')['record'],
+        'programme_memberships': h.configure('programme_memberships', {'person_id': a, 'programme_id': parent['id'], **dates}, role='coordinator')['record'],
         'mentorships': h.configure('mentorships', {'person_id': a, 'mentor_id': b, 'programme_id': parent['id'], **dates}, role='programme_lead')['record'],
         'programme_calendar_entries': h.configure('programme_calendar_entries', {'name': 'Capability fixture block', 'kind': 'academic_block', 'programme_id': parent['id'], **dates}, role='programme_lead')['record'],
         'rotations': h.configure('rotations', {'person_id': a, 'cohort_id': cohort['id'], 'service_id': h.seed['services'][0], **dates}, role='programme_lead')['record'],

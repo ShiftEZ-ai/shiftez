@@ -3,7 +3,7 @@ name: CI
 on:
   # Never add labeled or unlabeled: any label would then cancel the running checks, and a run that skips ci-gate for an
   # unrelated label would satisfy the required check. The full-ci label is read when the next normal run starts.
-  # A draft gets a small plan, so marking it ready starts a new run.
+  # A draft runs static checks only, so marking it ready starts a new run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
@@ -34,7 +34,7 @@ env:
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   # A pull request labelled full-ci runs every test, so it is sized like a full run. The plan job does the same for one
   # that changes a critical path, which only it can see. A draft is always sized like an ordinary pull request.
-  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
+  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_MAX_WORKERS || '16') || (github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '90') || (vars.CI_MAIN_MAX_WORKERS || '120')) }}
   CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
 jobs:
@@ -59,16 +59,17 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
           cache-dependency-path: requirements/uv-tool.lock
 
       # Only GitHub's own actions are allowed here, so uv comes from its hash-pinned lock.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: uv_static_cache
         with:
           path: ~/.cache/uv
           key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
@@ -77,7 +78,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
 
       - name: Install dependencies
         run: |
@@ -88,23 +94,35 @@ jobs:
             -r requirements/test.lock \
             -r requirements/hosted-lint.lock
 
-      - name: Lint Python
-        run: python -m ruff check --select F821,F822,F823 .
+      - name: Save shared static dependency cache
+        if: github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/uv
+          key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
 
-      - name: Typecheck and build web
-        run: |
-          npm run typecheck
-          npm run build
+      - name: Lint Python
+        run: python -m ruff check .
+
+      - name: Lint changed Python files with broader rules
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python scripts/check_changed_python_lint.py
+
+      - name: Typecheck web
+        run: npm run typecheck
 
       - name: Verify generated contracts
         run: |
           python scripts/generate_contracts.py
-          git diff --exit-code apps/web/src/generated.ts packages/contracts/public-schemas.json
+          git diff --exit-code apps/web/src/generated.ts apps/web/src/generated_tables.ts packages/contracts/public-schemas.json packages/contracts/agent-tools.json
 
       - name: Run repository static checks
         run: |
           python scripts/check_tenancy.py
-          python scripts/check_web_import_cycles.py
           python scripts/check_web_permission_literals.py
           python scripts/check_web_save_base.py
 
@@ -120,6 +138,7 @@ jobs:
 
   plan:
     name: Plan
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -149,7 +168,8 @@ jobs:
           FULL_CI: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           # These size a pull request that runs every test because of what it changes (FULL_CI_PATHS in the script).
-          CI_MAIN_MAX_WORKERS: ${{ vars.CI_MAIN_MAX_WORKERS || '120' }}
+          CI_MAIN_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '90') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
+          CI_PR_FULL_MAX_WORKERS: ${{ vars.CI_PR_FULL_MAX_WORKERS }}
           CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90' }}
           # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
           CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
@@ -169,11 +189,57 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  # The shards wait for this job and not for the longer Static checks, so they start sooner. ci-gate needs both.
+  web-build:
+    name: Build web client
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # The build uses only Python's standard library, so no packages are installed or cached.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
+
+      # The build also fails on a new import cycle between the compiled modules. Static checks compares the contracts.
+      - name: Build the web client
+        run: &build_web |
+          npm ci --ignore-scripts
+          python scripts/build_web.py --skip-contracts
+          python scripts/compiled_client.py stamp
+          python scripts/compiled_client.py
+
+      # The one build that every shard of this run uses. The stamp in it names the exact sources it was built from.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-client
+          path: |
+            apps/web/dist
+            .run/web-build/modules
+          include-hidden-files: true # .run
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   # Pull requests run the planned selection. Every other event, the full-ci label and a change to a critical path run
   # every test file.
   tests:
     name: ${{ github.event_name == 'pull_request' && needs.plan.outputs.full_ci != 'true' && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: plan
+    needs: [plan, web-build] # A failed build starts no shard, and ci-gate fails on the skipped jobs
     if: needs.plan.outputs.tests != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -183,8 +249,8 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.tests) }}
     services: &services
       postgres:
-        # An empty image starts no service.
-        image: ${{ matrix.postgres && 'postgres:17' || '' }}
+        # An empty image starts no service. Use Google's mirror.gcr.io to avoid Docker Hub / ECR Public anonymous pull limits.
+        image: ${{ matrix.postgres && 'mirror.gcr.io/library/postgres:17' || '' }}
         env: &postgres_env
           POSTGRES_DB: rota_disposable_test
           POSTGRES_USER: rota_test
@@ -192,7 +258,7 @@ jobs:
         ports: &postgres_ports
           - 5432:5432
         options: &postgres_options >-
-          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=4g
           --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
           --health-interval=5s
           --health-timeout=5s
@@ -216,11 +282,11 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with: &python_options
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
           cache-dependency-path: requirements/uv-tool.lock
 
       # Only GitHub's own actions are allowed here, so uv comes from its hash-pinned lock.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: uv_shards_cache
         with: &uv_cache_options
           path: ~/.cache/uv
           key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
@@ -233,21 +299,50 @@ jobs:
             -r requirements/build.lock \
             -r requirements/test.lock \
             -r requirements/postgres.lock \
-            -r requirements/policy.lock
+            -r requirements/policy.lock \
+            -r requirements/hosted-lint.lock
+
+      - name: Save shared dependency caches
+        if: github.job == 'tests' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.uv_shards_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/uv
+          key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: matrix.needs_web
         with: &node_options
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
 
-      - name: Build web assets for tests
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: matrix.needs_web
-        run: &build_web |
+        id: npm_cache
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.needs_web
+        with:
+          name: web-client # Its paths start at the checkout's root
+
+      # Some tests run the pinned compiler and bundler themselves, so the packages are still installed. Nothing is built
+      # here: a client without the stamp of exactly this checkout's sources fails the shard.
+      - name: Check the shared web client
+        if: matrix.needs_web
+        run: |
           npm ci --ignore-scripts
-          python scripts/build_web.py --skip-contracts
-          python scripts/compiled_client.py stamp
           python scripts/compiled_client.py
+
+      - name: Save shared npm cache
+        if: (github.job == 'web-build' || github.job == 'browser') && github.ref == 'refs/heads/main' && matrix.shard == 1 && matrix.needs_web && steps.npm_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Find the pinned Playwright version
         id: playwright
@@ -309,11 +404,26 @@ jobs:
               [[ -x "$program" && -f "$browsers/${folder%%/*}/INSTALLATION_COMPLETE" ]] || return 1
             done
           }
+          browsers="$HOME/.cache/ms-playwright"
+          browser_binary=$(compgen -G "$browsers/chromium-*/chrome-linux*/chrome" | head -n 1 || true)
+          headless_binary=$(compgen -G "$browsers/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell" | head -n 1 || true)
+          libraries_present() {
+            local binary="$1" output
+            [[ -x "$binary" ]] || return 1
+            output=$(ldd "$binary" 2>&1) || return 1
+            [[ "$output" != *"not found"* && "$output" != *"not a dynamic executable"* ]]
+          }
+          if ! compgen -G "$debs/*.deb" > /dev/null && browser_cached && \
+             libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
+            echo "Chromium is already in the cache, so nothing is downloaded"
+            echo "save_cache=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if compgen -G "$debs/*.deb" > /dev/null; then
             # Two packages that must be upgraded together break each other's old version, which dpkg only allows when it
             # may deconfigure one of them for a moment.
             if sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version "$debs"/*.deb; then
-              if browser_cached; then
+              if browser_cached && libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
                 echo "Chromium is already in the cache, so nothing is downloaded"
                 echo "save_cache=false" >> "$GITHUB_OUTPUT"
               else
@@ -334,7 +444,15 @@ jobs:
           else
             sudo apt-get clean
           fi
-          download python -m playwright install --with-deps chromium
+          # Ubuntu 24.04 images normally already contain Chromium's shared libraries. Avoid Playwright's
+          # slow apt install-deps path when ldd proves the cached browser is runnable.
+          install_with_deps=false
+          if (( ! ${#packages[@]} )) && libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
+            download python -m playwright install chromium
+          else
+            install_with_deps=true
+            download python -m playwright install --with-deps chromium
+          fi
           save_cache=true
           if (( ${#packages[@]} )); then
             # Some cached packages did install, so apt had no reason to download them. The new cache needs them all.
@@ -343,7 +461,9 @@ jobs:
               download sudo apt-get install --reinstall --download-only -y "${packages[@]}" || save_cache=false
           fi
           mkdir -p "$debs"
-          cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
+          if [[ "$install_with_deps" == true || ${#packages[@]} -gt 0 ]]; then
+            cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
+          fi
           for package in "${packages[@]}"; do
             compgen -G "$debs/${package}_*.deb" > /dev/null || save_cache=false
           done
@@ -351,7 +471,7 @@ jobs:
 
       # Shards that rebuild the cache at the same time share one key. The first one saves it.
       - name: Save the rebuilt Chromium cache
-        if: github.job == 'browser' && steps.install_chromium.outputs.save_cache == 'true'
+        if: github.job == 'browser' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.install_chromium.outputs.save_cache == 'true' && steps.chromium_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &chromium_cache_save_options
@@ -395,7 +515,7 @@ jobs:
 
   browser:
     name: Browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: plan
+    needs: [plan, web-build]
     if: needs.plan.outputs.browser != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -410,7 +530,7 @@ jobs:
   history:
     name: Save test history
     needs: [plan, tests, browser]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.tests.result == 'success' && needs.browser.result == 'success' }}
     continue-on-error: true # Planning falls back to older history
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -443,7 +563,7 @@ jobs:
     # A draft's small run reports under another name. The required check of a pull request that was just marked ready is
     # then missing until its own run ends, so auto-merge can never use the draft's result.
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-gate (draft)' || 'ci-gate' }}
-    needs: [static, plan, tests, browser]
+    needs: [static, web-build, plan, tests, browser]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -454,14 +574,20 @@ jobs:
       - name: Verify required checks succeeded
         env:
           EVENT_NAME: ${{ github.event_name }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           STATIC_RESULT: ${{ needs.static.result }}
+          WEB_BUILD_RESULT: ${{ needs.web-build.result }}
           PLAN_RESULT: ${{ needs.plan.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
           BROWSER_RESULT: ${{ needs.browser.result }}
           BROWSER_SHARDS: ${{ needs.plan.outputs.browser }}
         run: |
-          echo "static=$STATIC_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
-          [[ "$STATIC_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
+          echo "static=$STATIC_RESULT web-build=$WEB_BUILD_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
+          if [[ "$EVENT_NAME" == pull_request && "$DRAFT" == true ]]; then
+            [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == skipped && "$PLAN_RESULT" == skipped && "$TESTS_RESULT" == skipped && "$BROWSER_RESULT" == skipped ]]
+            exit 0
+          fi
+          [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
           # Only a pull request may plan no browser tests. Every other event runs the full suite, so an empty plan is a fault.
           if [[ "$EVENT_NAME" == pull_request && "$BROWSER_SHARDS" == '[]' ]]; then
             [[ "$BROWSER_RESULT" == skipped ]]
@@ -521,7 +647,7 @@ jobs:
       issues: write
     services:
       postgres:
-        image: postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env: *postgres_env
         ports: *postgres_ports
         options: *postgres_options
@@ -820,28 +946,8 @@ jobs:
             fi
           done
 
-  # Calling release.yml here releases exactly the commit this run verified, however far its branch has moved since. A
-  # release/* hotfix is only built, scanned and attested: it requests no deploy and never moves main's LKGR. ci-gate
-  # never waits for this job. These permissions are only a ceiling: each job in release.yml asks for the ones it needs.
-  release:
-    name: Release (verified push)
-    needs: [ci-gate]
-    if: >-
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
-      needs.ci-gate.result == 'success'
-    permissions:
-      # GitHub rejects this whole file unless the caller allows what every called job asks for, even one that is skipped.
-      # Only github-release asks for this, and it never runs in a call from here. The jobs that do run get contents: read.
-      contents: write
-      packages: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/release.yml
-    with:
-      ci_run_id: ${{ github.run_id }}
-      ci_head_sha: ${{ github.sha }}
-    secrets: inherit
+  # Release runs from release-trigger.yml after this workflow completes, so this CI concurrency lock
+  # is released immediately and a newer main push is never held behind image scanning or deployment dispatch.
 
   # The speed and scale lane: the cpu_budget and wall_benchmark tests, which every other job leaves out. It runs nightly
   # and on request, and may fail without failing the run (continue-on-error), so nothing above depends on it. Its report
@@ -891,7 +997,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     services: &quality_services
       postgres:
-        image: postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env: *postgres_env
         ports: *postgres_ports
         # Daily shards peak near 0.8 GiB, too close to the 1 GiB of the other jobs, which a full try has already run out of.
@@ -919,7 +1025,7 @@ jobs:
         with: *python_options
 
       - &quality_uv_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *uv_cache_options
 
       - &quality_install_python
@@ -952,7 +1058,7 @@ jobs:
 
       - &quality_chromium_save
         name: Save the rebuilt Chromium cache
-        if: steps.install_chromium.outputs.save_cache == 'true'
+        if: github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.install_chromium.outputs.save_cache == 'true' && steps.chromium_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *chromium_cache_save_options
@@ -1059,7 +1165,8 @@ jobs:
       - *quality_build_web
       - *quality_playwright_version
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: playwright_cache
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ matrix.engine }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
@@ -1070,6 +1177,14 @@ jobs:
         env:
           ENGINE: ${{ matrix.engine }}
         run: python -m playwright install --with-deps "$ENGINE"
+
+      - name: Save shared ${{ matrix.engine }} browser cache
+        if: github.ref == 'refs/heads/main' && steps.playwright_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ matrix.engine }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Run the core journeys
         timeout-minutes: 25

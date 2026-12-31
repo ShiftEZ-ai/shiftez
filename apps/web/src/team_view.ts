@@ -1,8 +1,9 @@
 import {el,labelOf,legendMark,overflowMore,type Legend} from './dom.js';
 import {TEAM_PROBLEM_WORDS,VIEW_PROPERTY_DEFINITIONS} from './generated.js';
-import {issueMarker,issueLine,type Issue} from './issue_marker.js';
+import {issueMarker,issueLine,carryIssues,type Issue} from './issue_marker.js';
 import {personPill} from './person_pill.js';
 import type {TeamEntry} from './planner_teams.js';
+import {dutyRole} from './terms.js';
 import type {Catalogues,Row} from './types.js';
 
 /** The supervision team (D66, redrawn as D78): one renderer for every place a session shows people.
@@ -30,10 +31,10 @@ export function teamProblem<T extends Paired>(team:readonly TeamEntry<T>[],roste
   const over=found.find(f=>CAPACITY.has(String(f.code))&&f.severity!=='warning');
   if(over&&team.length>1){const d=over.detail||{},limit=Number(d.permitted_maximum??d.maximum),count=Number(d.scheduled);
     if(Number.isFinite(limit)&&Number.isFinite(count))return {kind:'over',count,limit};}
-  if(team.length>1||head.participation!=='trainee'||head.supervisor_person_id&&head.supervisor_person_id!==head.person_id)return null;
+  if(team.length>1||dutyRole(head)!=='trainee'||head.supervisor_person_id&&head.supervisor_person_id!==head.person_id)return null;
   if(found.some(f=>f.code==='SUPERVISION_PAIRING'))return {kind:'needs'};
   // A supervisor is on the session, but this trainee names no one.
-  return roster.some(p=>p.person_id!==head.person_id&&p.participation==='supervisor')?{kind:'unpaired'}:null;
+  return roster.some(p=>p.person_id!==head.person_id&&dutyRole(p)==='supervisor')?{kind:'unpaired'}:null;
 }
 
 /** "A, B and C" (the group's accessible name lists people the way a sentence does). */
@@ -81,6 +82,10 @@ export function problemWords(problem:TeamProblem,nameOf:(id:string)=>string):{te
     default:return {text:TEAM_PROBLEM_WORDS[problem.kind],tip:''};
   }
 }
+/** The same in words that stand alone beside a name, where no marker or tip can explain them (paper, a file). */
+export const problemSaid=(p:TeamProblem):string=>p.kind==='elsewhere'?'Supervisor '+TEAM_PROBLEM_WORDS.elsewhere.toLowerCase():problemWords(p,()=>'').text;
+/** Its entry in a paper key, whichever of the problems it is. */
+export const PROBLEM_KEY='Supervisor missing or over their limit';
 /** A team's problem as the shared marker's issue. */
 export function teamIssue(problem:TeamProblem,nameOf:(id:string)=>string):Issue{
   const w=problemWords(problem,nameOf);return {severity:SEVERITY[problem.kind],words:w.text,...(w.tip?{where:'with '+w.tip}:{})};
@@ -99,6 +104,7 @@ export function teamView<T extends Paired>(team:readonly TeamEntry<T>[],o:{densi
   /** Inside a control (an agenda item, a bar): the control says it in words, so the team is drawn only. */presentational?:boolean;
   /** The full names (tips and the accessible name) when the pills show short ones. */fullName?:(id:string)=>string;
   limit?:number;more?:()=>void;layout?:TeamLayout;
+  /** What is wrong with the trainees "+N" hides: it carries their worst mark. */issues?:(hidden:TeamEntry<T>[])=>Issue[];
   /** Where there is room (session panel, person card): the problem's words beside its marker. */words?:boolean;
   act?:()=>void;/** The duty hue for drawn pills (duty-* class) where no surrounding cell gives it. */hue?:string;
   /** The view's key: the team and its marker are drawn as their entries (dom.ts legend; every mark has one). */key?:Legend}):HTMLElement{
@@ -126,6 +132,7 @@ export function teamView<T extends Paired>(team:readonly TeamEntry<T>[],o:{densi
     const m=overflowMore(n,['trainee','trainees'],{of:`with ${full(head.p.person_id!)}`,action:go?'open the session':undefined,cls:'pchip more tm-more',
       as:go?'button':'hidden'});  // not a button: the team's group name already says every trainee
     if(go)mores.set(m,o.more!);
+    carryIssues(m,o.issues?.(kids.slice(shown.length))||[],{title:groupName,key:o.key});
     rows.push(el('div',{class:'tm-row tm-tr'},m));}
   const layout=o.layout||TEAM_LAYOUT_DEFAULT;
   const box=el('div',{class:`team-box ${layout} ${o.density}${o.hue?' duty-'+o.hue:''}${problem?' tm-'+problem.kind:''}`,

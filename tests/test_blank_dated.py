@@ -15,8 +15,9 @@ from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.rule_map import reach
-from packages.domain.validation import evaluate
-from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, snapshot, uid
+from packages.domain.validation import evaluate, finding_observations
+from tests.last_number import counted
+from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, policy as synthetic_policy, snapshot, uid
 
 pytestmark = pytest.mark.unit
 
@@ -78,12 +79,47 @@ def world(days, placed=True, rank_from=None, duty='day'):
     return data
 
 
+@pytest.mark.parametrize('hours', [True, False], ids=['hours', 'duties'])
+@pytest.mark.parametrize('with_unrelated_rest', [False, True], ids=['two copies', 'three copies with unrelated rest'])
+def test_mandatory_and_advisory_workload_lines_never_share_counting_family(hours, with_unrelated_rest):
+    """An advisory line on Monday to Wednesday cannot add work to the mandatory Thursday to Sunday line."""
+    policy = rule('a limit a week', [(1, 5, ADVICE, None, None), (1, 1, MUST, None, None)], hours=hours)
+    policy['definition']['rule']['lines'][0]['weekdays'] = [0, 1, 2]
+    policy['definition']['rule']['lines'][1]['weekdays'] = [3, 4, 5, 6]
+    data = {**world((0, 3)), 'policies': [policy]}
+    if with_unrelated_rest:
+        data['policies'].append(synthetic_policy('unrelated rest', {'kind': 'min_rest', 'hours': 1}))
+    copies = active_rules(data['policies'], context=data)
+    assert len(copies) == (3 if with_unrelated_rest else 2)
+    assert [finding for finding in evaluate(data)['findings'] if finding['rule_id'] == policy['id']] == []
+
+
+def test_dated_weekly_quota_keeps_linking_alongside_unrelated_count_each_rule():
+    """An unrelated `count='each'` max_duties rule must not prevent mandatory dated weekly block_quota lines from linking."""
+    quota = rule('a quota each calendar week', [(1, 3, MUST, None, 3), (1, 5, MUST, 3, None)], hours=True)
+    each_limit = synthetic_policy('each clinic duties', {'kind': 'max_duties', 'maximum': 10, 'window': 'week'},
+                                  {'conditions': {'match': 'all', 'conditions': [
+                                      {'field': 'service_ids', 'op': 'any', 'values': [CLINIC], 'count': 'each'},
+                                  ]}})
+    data = {**world(range(6)), 'policies': [quota, each_limit]}
+    found = [(f['code'], f['severity'], f['detail']['amount'], f['detail']['actual'])
+             for f in finding_observations(evaluate(data)) if f['rule_id'] == quota['id']]
+    assert found == [('QUOTA_ABOVE_MAXIMUM', 'error', 40.0, 48.0)]
+
+
 def errors(data, policy):
     return {f['detail']['line'] for f in evaluate({**copy.deepcopy(data), 'policies': [policy]})['findings'] if f['rule_id'] == policy['id'] and f['severity'] == 'error'}
 
 
+def every_error(data, policy):
+    """As `errors`, with the lines kept inside the one visible issue of a person and period."""
+    return {f['detail']['line'] for f in finding_observations(evaluate({**copy.deepcopy(data), 'policies': [policy]})) if f['rule_id'] == policy['id'] and f['severity'] == 'error'}
+
+
 def judged(kind, lines, days, rank_from=None, weekdays=range(7), listed=range(DAYS)):
-    """The lines whose must these days break. `listed`: the days of a day set to which all lines are tied."""
+    """The lines whose must these days break. `listed`: the days of a day set to which all lines are tied. In each period the number
+    of the last work counts all of it and one before it its own (last_number.py). Hours and duties a week are limits for safety:
+    whatever their lines count alone still stands, and where only dates change that is all."""
     name, _, windows = KINDS[kind]
 
     def counts(d):
@@ -102,37 +138,23 @@ def judged(kind, lines, days, rank_from=None, weekdays=range(7), listed=range(DA
         above = [k for k in range(len(lines)) if lines[k][0] < tier and lines[k][2] is not None and lines[k][1] is not None and applies(k, d)]
         nearest = max((lines[k][0] for k in above), default=None)
         return MUST if nearest is None or any(lines[k][2] == MUST for k in above if lines[k][0] == nearest) else ADVICE
-    def span(n):
-        return lines[n][3] or 0, DAYS if lines[n][4] is None else lines[n][4]
-
-    def always(n):  # a must whatever holds above it
-        return lines[n][2] == MUST or lines[n][2] is None and not any(
-            lines[k][0] < lines[n][0] and lines[k][2] == ADVICE and lines[k][1] is not None and max(span(k)[0], span(n)[0]) < min(span(k)[1], span(n)[1]) for k in range(len(lines)))
     broken = set()
     for first, end in windows:
         must = {n for n in range(len(lines)) if any(applies(n, d) and strength(n, d) == MUST for d in range(first, end))}
-        for n in must:
-            # A person's own quota that is a must throughout leaves them out of the broader quota for its whole block,
-            # as written for quotas, also where their line covers only some of its days (#4669).
-            if name == 'block_quota' and lines[n][0] < 3 and any(
-                    lines[w][0] == 3 and always(w) and max(span(w)[0], span(n)[0]) < min(span(w)[1], span(n)[1]) for w in range(len(lines))):
-                continue
 
-            def theirs(d, n=n):  # a narrower must that applies that day takes the day over
-                return any(applies(w, d) and lines[w][0] > lines[n][0] and (lines[w][1] is not None or strength(w, d) == MUST) for w in must)
-            mine = [d for d in days if first <= d < end and counts(d) and not theirs(d)]
-            if name == 'max_duties':  # a limit counts its people's work of the whole week in which it applies to some
-                mine = [d for d in mine if names(n, d)] if any(applies(n, d) for d in mine) else []
-            else:
-                mine = [d for d in mine if applies(n, d)]
-            if lines[n][1] is not None and len(mine) > lines[n][1]:
+        def taken(n, d, *, must=must):  # by a narrower must that applies that day; an advice gives way to any narrower line
+            return any(applies(w, d) and lines[w][0] > lines[n][0] and (w in must and (lines[w][1] is not None or strength(w, d) == MUST) or n not in must)
+                       for w in range(len(lines)))
+
+        def holds(d, *, must=must, taken=taken):  # the musts alone: an advice beside them neither has the last work nor adds any
+            return [n for n in must if applies(n, d) and lines[n][1] is not None and not taken(n, d)]
+        if name == 'block_quota' or rank_from is not None and any(line[0] == 2 for line in lines):
+            broken |= {n for n, count in counted([(first, end)], days, holds) if count > lines[n][1]}
+        for n in must if name == 'max_duties' else ():  # alone: its people's work of the whole week in which it applies to some
+            mine = [d for d in days if first <= d < end and counts(d) and not taken(n, d)]
+            if lines[n][1] is not None and any(applies(n, d) for d in mine) and sum(names(n, d) for d in mine) > lines[n][1]:
                 broken.add(n)
     return broken
-
-
-def agree(found, broken, lines):
-    """The check names no must that holds, and leaves one out only beside a line for the same people that is as strict and is named."""
-    return found <= broken and all(any(lines[w][0] == lines[n][0] and lines[w][1] <= lines[n][1] for w in found) for n in broken - found)
 
 
 def drawn(rng, kind):
@@ -159,8 +181,8 @@ def test_the_check_breaks_exactly_the_musts_the_meaning_breaks(kind, seed):
     for _ in range(40):
         lines, days, rank_from = drawn(rng, kind)
         expected = judged(kind, lines, days, rank_from)
-        found = errors(world(days, rank_from=rank_from), rule(kind, lines))
-        assert agree(found, expected, lines), (lines, days, rank_from, found, expected)
+        found = every_error(world(days, rank_from=rank_from), rule(kind, lines))
+        assert found == expected, (lines, days, rank_from, found, expected)
         hit += bool(expected)
     assert hit > 5
 
@@ -176,6 +198,26 @@ def test_neither_scheduler_places_what_the_meaning_forbids(kind):
             chosen = {row['shift_id'] for row in result.get('additions', ())}
             placed = [d for d, shift in zip(days, empty['shifts']) if shift['id'] in chosen]
             assert not judged(kind, lines, placed, rank_from), (engine.__module__, result['status'], lines, days, placed)
+
+
+@pytest.mark.parametrize('kind', [*KINDS, 'a quota of any seven days'])
+def test_an_advice_changes_no_mandatory_error(kind):
+    """An advice never replaces a must (owner's decision): the errors, with their periods and counts, are those without the advice."""
+    def told(lines, days, rank_from):
+        policy = rule(kind, lines)
+        return sorted((f['start'], f['end'], f['detail'].get('amount', f['detail'].get('maximum')), f['detail'].get('actual', f['detail'].get('days')))
+                      for f in finding_observations(evaluate({**world(days, rank_from=rank_from), 'policies': [policy]}))
+                      if f['rule_id'] == policy['id'] and f['severity'] == 'error')
+    rng, hit = random.Random(f'advice {kind}'), 0
+    for _ in range(40):
+        lines = [(1, rng.randint(1, 4), MUST, None, None)] + [
+            (rng.choice([2, 3]), rng.choice([None, 0, 1, 2, 3]), strength, *rng.choice([(None, None), (day, None), (None, day), (day, day + 7)]))
+            for strength in (MUST, ADVICE, ADVICE) for day in [rng.randint(7, 18)]]
+        days, rank_from = sorted(rng.sample(range(DAYS), rng.randint(4, 9))), rng.choice([None, None, 4, 11])
+        musts = told([line for line in lines if line[2] == MUST], days, rank_from)
+        assert told(lines, days, rank_from) == musts, (lines, days, rank_from)
+        hit += bool(musts)
+    assert hit > 5
 
 
 DATED = [(1, 2, MUST, None, None), (2, 3, ADVICE, 7, None), (3, 4, BLANK, None, None)]
@@ -288,7 +330,7 @@ def test_lines_for_some_weekdays_break_exactly_what_the_meaning_breaks(kind, see
         days = sorted({d for d in range(DAYS) if rng.random() < (.8 if d % 7 in weekdays else .2)})
         expected = judged(kind, lines, days, rank_from, weekdays)
         policy = rule(kind, lines, weekdays=weekdays)
-        assert agree(errors(world(days, rank_from=rank_from), policy), expected, lines), (lines, weekdays, days, rank_from, expected)
+        assert every_error(world(days, rank_from=rank_from), policy) == expected, (lines, weekdays, days, rank_from, expected)
         hit += bool(expected)
         if n < 4:
             empty = world(days, placed=False, rank_from=rank_from)
@@ -381,6 +423,17 @@ def test_a_must_minimum_does_not_vanish_where_no_day_is_counted(kind):
         assert errors(*on_dates(kind, [(1, 1, strength, None, None)], [20], [7, 14], side='min')) == {0}
 
 
+@pytest.mark.parametrize('above', [ADVICE, MUST])
+@pytest.mark.parametrize('kind', [kind for kind in KINDS if kind != 'a limit a week'])
+def test_a_blank_minimum_keeps_the_strength_above_it_where_no_day_is_counted(kind, above):
+    """The only date is a Wednesday, the lines count Mondays: the person's blank strength is still the one above it on every day."""
+    data, policy = on_dates(kind, [(1, 1, above, None, 200), (3, 1, BLANK, None, None)], [2], [2], side='min', weekdays=[0])
+    assert {f['severity'] for f in findings(data, policy) if (f.get('detail') or {}).get('line') == 1} == {'error' if above == MUST else 'warning'}
+    for engine in (cp_sat, greedy):
+        empty = {**world([2], placed=False), 'date_sets': data['date_sets'], 'policies': [copy.deepcopy(policy)]}
+        assert (engine(empty, 5, deterministic=True)['status'] == 'candidate_feasible') is (above == ADVICE), engine.__module__
+
+
 @pytest.mark.parametrize('hours', [False, True], ids=['duties', 'hours'])
 @pytest.mark.parametrize('kind', KINDS)
 def test_lines_tied_to_a_day_set_take_their_strength_from_its_days(kind, hours):
@@ -398,19 +451,20 @@ def test_lines_tied_to_a_day_set_take_their_strength_from_its_days(kind, hours):
 
 @pytest.mark.parametrize('kind', KINDS)
 def test_drawn_day_sets_break_exactly_what_the_meaning_breaks(kind):
-    """Left out are the few sets in which the same lines, all written as musts, already differ: two dated musts beside each other
-    are not a question of a strength that is taken."""
+    """Of the limits a week, left out are the few sets in which the same lines, all written as musts, already differ: two dated
+    musts beside each other are not a question of a strength that is taken. For a quota no set is left out (#4887)."""
     rng, hit, told = random.Random(f'day set {kind}'), 0, 0
     for _ in range(50):
         lines, _, rank_from = drawn(rng, kind)
         listed = sorted(rng.sample(range(DAYS), rng.randint(4, 14)))
         days = sorted({d for d in range(DAYS) if rng.random() < (.9 if d in listed else .2)})
         musts = [(tier, value, strength or MUST, a, b) for tier, value, strength, a, b in lines]
-        if not agree(errors(*on_dates(kind, musts, days, listed, weekdays=range(7), rank_from=rank_from)), judged(kind, musts, days, rank_from, listed=listed), musts):
+        if every_error(*on_dates(kind, musts, days, listed, weekdays=range(7), rank_from=rank_from)) != judged(kind, musts, days, rank_from, listed=listed):
+            assert kind == 'a limit a week', (lines, listed, days, rank_from)
             continue
         expected = judged(kind, lines, days, rank_from, listed=listed)
         data, policy = on_dates(kind, lines, days, listed, weekdays=range(7), rank_from=rank_from)
-        assert agree(errors(data, policy), expected, lines), (lines, listed, days, rank_from, expected)
+        assert every_error(data, policy) == expected, (lines, listed, days, rank_from, expected)
         hit, told = hit + bool(expected), told + 1
     assert hit > 5 and told > 40
 

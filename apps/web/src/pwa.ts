@@ -6,6 +6,7 @@
 import {el,button,iconButton,icon,notify,showDialog,brandEmblem,type Child} from './dom.js';
 import {get,command,ApiError,onSessionReset,sessionChanged,sessionKey,SESSION_CHANGED_MESSAGE} from './api.js';
 import {brand} from './brand.js';
+import {setBadge} from './badge.js';
 import {PWA_DETAIL_LEVELS,type PwaEventChannels,type PwaInstallationSummary,type PwaStatus,type DutyReminderRange} from './generated.js';
 
 // ---- Device-local memory: offers dismissed with Not now (D31: never repeated) and this device's installation hint.
@@ -351,12 +352,6 @@ export async function toggleTabAlerts(){
   notify('Desktop alerts are on when push delivery is enabled.');
 }
 
-// ---- The icon number (D30): the unread inbox count, the bell's number.
-export function setBadge(unread:number){
-  const n=navigator as Navigator&{setAppBadge?:(n:number)=>Promise<void>;clearAppBadge?:()=>Promise<void>};
-  (unread>0?n.setAppBadge?.(unread):n.clearAppBadge?.())?.catch(()=>{});
-}
-
 /** An alert's address (/n/{id}) as the notification it opens, after sign-in and access checks on the server; null when
  *  it is not one (or is gone: the caller opens the inbox). */
 export async function alertNotification(url:URL):Promise<Record<string,unknown>|null|undefined>{
@@ -366,8 +361,9 @@ export async function alertNotification(url:URL):Promise<Record<string,unknown>|
 }
 
 // ---- Worker: registration, a safe update after a deploy, and an alert's tap handed to this page.
-/** Opens what an alert's tap asked for (app.ts: through the page's own unsaved-changes guard). */
-export function startWorker(open:(url:string)=>void){
+/** `open`: what an alert's tap asked for (app.ts: through the page's own unsaved-changes guard). `newer`: the worker met the
+ *  start page of a newer build while it opened the kept one. */
+export function startWorker(open:(url:string)=>void,newer:(build:string)=>void){
   if(!('serviceWorker' in navigator))return;
   // The worker script always revalidates (updateViaCache none; /sw.js is no-cache too).
   const register=async()=>{
@@ -380,6 +376,7 @@ export function startWorker(open:(url:string)=>void){
   const reconcile=()=>checkDevice(true);
   navigator.serviceWorker.addEventListener('message',e=>{
     if(e.data?.type==='fmuc-open'&&typeof e.data.url==='string')open(e.data.url);
+    else if(e.data?.type==='rota-newer'&&typeof e.data.build==='string')newer(e.data.build);
     else if(e.data?.type==='fmuc-resubscribe')void reconcile();});
 }
 /** A new build is deployed: fetch its worker now, so Reload starts the new shell. */

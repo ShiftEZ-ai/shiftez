@@ -137,7 +137,7 @@ def test_rule_sheet_sections_range_bar_exceptions_and_draft_days(browser, live_s
         expect(sheet.locator('.rl-sec-head h3')).to_have_text(['Who & when', 'Numbers', 'Lines for specific people or programmes', 'In November draft'])
         expect(sheet.locator('.rl-sentence')).to_contain_text('All sessions, on every day, all day.')
         # Numbers: the maximum is set, the minimum and target are not.
-        expect(sheet.locator('.rl-num')).to_have_text(['Minimum—no lower limit', 'Maximum6–8hours per day · varies by line', 'Target—no target'])
+        expect(sheet.locator('.rl-num')).to_have_text(['Minimum—no lower limit', 'Maximum6–8hours per calendar day · varies by line', 'Target—no target'])
         expect(sheet.locator('.rl-range')).to_have_attribute('aria-label', 'No minimum, maximum 6 to 8, no target')
         expect(sheet.locator('.rl-tick-label')).to_have_text(['6', '8'])
         # Exceptions: each person's own number and dates, as a list.
@@ -233,6 +233,7 @@ def test_change_a_rule_in_four_steps_with_exceptions_then_approve(browser, live_
         expect(dialog.locator('.rl-exc')).to_have_count(1)
         # A new person, with dates; "Same" (empty) keeps the rule's number.
         dialog.get_by_role('button', name='Add a person').click()
+        expect(dialog.locator('.rl-exc.open')).to_be_visible()
         expect(dialog.get_by_role('button', name='Add a programme')).to_have_count(0)   # people only: the rule is for everyone it matches
         new = dialog.locator('.rl-exc.open')
         new.get_by_label('Person').select_option(a)

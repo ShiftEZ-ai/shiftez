@@ -22,7 +22,7 @@ GROUPS = {'Duties & hours': ['Duty types', 'Recurring sessions', 'Times of day',
           'People': ['Ranks', 'Skills & capabilities', 'Leave types', 'Names & codes', 'Tags'],
           'Planning': ['Auto-schedule & scoring', 'Swaps', 'Approvals & bulk changes'],
           'Messages & alerts': ['Announcements', 'Event types', 'Notifications', 'Reminders & alerts'],
-          'Department': ['Department details', 'Name and logo', 'Page display'],
+          'Organisation': ['Organisation details', 'Department details', 'Name and logo', 'Page display'],
           'Access & connections': ['Sign-in sessions', 'AI & agents']}
 IDLE, LONGEST = 'Sign out after inactivity', 'Longest session'
 
@@ -34,10 +34,9 @@ def no_overflow(page):
 def test_organisation_fields_follow_the_grant_after_department_creation(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department details')
+        open_config(page, 'Organisation details')
         for field in ('Organisation name', 'Scheduling timezone', 'First day of week', 'Allow searches across departments'):
             expect(page.get_by_label(field, exact=True)).to_be_disabled()
-        expect(page.get_by_label('Department name', exact=True)).to_be_editable()
     finally:
         context.close()
 
@@ -49,7 +48,7 @@ def test_organisation_fields_follow_the_grant_after_department_creation(browser,
 
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department details')
+        open_config(page, 'Organisation details')
         name = page.get_by_label('Organisation name', exact=True)
         expect(page.get_by_label('Scheduling timezone', exact=True)).to_be_enabled()
         expect(page.get_by_label('First day of week', exact=True)).to_be_enabled()
@@ -58,13 +57,13 @@ def test_organisation_fields_follow_the_grant_after_department_creation(browser,
         name.fill(chosen)
         changes = page.get_by_role('region', name='Unsaved changes')
         changes.get_by_role('button', name='Save settings', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Save department settings')
+        dialog = page.get_by_role('dialog', name='Save organisation settings')
         dialog.get_by_label('Reason', exact=True).fill('Verify organisation settings after creating a department')
         save_dialog(dialog, 'Save settings')
         expect(changes).to_be_hidden()
         assert h.get('admin', '/api/me')['organisation']['name'] == chosen
         page.reload()
-        open_config(page, 'Department details')
+        open_config(page, 'Organisation details')
         expect(name).to_have_value(chosen)
     finally:
         context.close()
@@ -174,7 +173,7 @@ def test_configuration_groups_every_setting_and_access_keeps_only_people_and_rol
         expect(config_section(page, 'Duty types').locator('.nav-count-muted')).to_have_count(1)
         for section in ('Department details', 'Auto-schedule & scoring'):
             expect(config_section(page, section).locator('.nav-count-muted')).to_have_count(0)
-        open_config(page, 'Department details')
+        open_config(page, 'Organisation details')
         pane = page.locator('.config-pane')
         expect(pane.get_by_label('Scheduling timezone', exact=True)).to_have_value('Etc/GMT-2')
         expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()  # nothing changed: no save control
@@ -341,7 +340,7 @@ def test_command_menu_jumps_to_configuration_sections(browser, live_server, h):
         page.keyboard.press('Control+k')
         page.keyboard.type('timezone')
         page.get_by_role('option', name=re.compile('Scheduling timezone')).first.click()  # the setting itself, not only its section
-        expect(page.locator('.config-pane .section-head h2').first).to_have_text('Department details')
+        expect(page.locator('.config-pane .section-head h2').first).to_have_text('Organisation details')
         expect(page.get_by_label('Scheduling timezone', exact=True)).to_be_in_viewport()
     finally:
         context.close()

@@ -48,6 +48,7 @@ def _setup_sandbox(
     repo_digests_override: str | None = None,
     revision_label_override: str | None = None,
     consume_stdin_on_run: bool = False,
+    prior_schema_check: str = "",
 ) -> tuple[Path, Path, Path, Path, dict[str, str]]:
     """Create mocked docker, curl, compose file, state file, and smoke script."""
     bin_dir = tmp_path / "bin"
@@ -133,6 +134,12 @@ if [[ "${cmd}" == "compose" ]]; then
   args="$*"
   if [[ "${args}" == *"check-migrations"* ]]; then
     [[ "${MOCK_FAIL_ON:-}" == "check-migrations" ]] && exit 1
+    exit 0
+  fi
+  if [[ "${args}" == *"require_current_schema"* ]]; then
+    # Only the prior image can say whether it runs on this schema. A refusal is an error exit without an answer.
+    [[ "${APP_IMAGE_SHA256:-}" == "${PRIOR_HEX}" && -n "${MOCK_PRIOR_SCHEMA_CHECK:-}" ]] || exit 1
+    printf '%s\\n' "${MOCK_PRIOR_SCHEMA_CHECK}"
     exit 0
   fi
   if [[ "${args}" == *"MigrationContext"* ]]; then
@@ -229,6 +236,8 @@ esac
         "MOCK_REPO_DIGESTS": TARGET_REF if repo_digests_override is None else repo_digests_override,
         "MOCK_REVISION_LABEL": COMMIT_SHA if revision_label_override is None else revision_label_override,
         "MOCK_CONSUME_STDIN": "1" if consume_stdin_on_run else "0",
+        "MOCK_PRIOR_SCHEMA_CHECK": prior_schema_check,
+        "PRIOR_HEX": PRIOR_HEX,
         "TARGET_HEX": TARGET_HEX,
         "DEPLOY_HEALTH_ATTEMPTS": "2",
         "DEPLOY_HEALTH_RETRY_SLEEP": "0",
@@ -484,6 +493,51 @@ def test_deploy_digest_refuses_incompatible_rollback_after_migration_applied(tmp
     )
 
 
+def _failed_deploy(tmp_path, **sandbox_kwargs):
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(
+        tmp_path, prior_schema_rev="0147_prev", **{"rev_before": "0147_prev", "rev_after": "0148_next", **sandbox_kwargs})
+    res = subprocess.run(
+        [BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose_file), "--state-file", str(state_file),
+         "--health-url", "https://staging.example.invalid/health/ready"],
+        env=env, capture_output=True, text=True, check=False)
+    assert res.returncode != 0
+    # A failed deploy never becomes the recorded release.
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0147_prev"
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    rolled_back = any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and line.endswith("api worker") for line in calls)
+    return res, calls, rolled_back
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(("sandbox_kwargs", "reason"), [
+    ({"fail_on": "api-next-up"}, "api-next startup failed"),
+    ({"unhealthy_service": "api-next"}, "api-next health check failed"),
+    ({"fail_on": "api-up"}, "primary api rollout failed"),
+    ({"unhealthy_service": "worker"}, "worker heartbeat health check failed"),
+    ({"curl_behavior": "fail_on_target"}, "post-swap /health/ready probe failed"),
+    # A second attempt finds the schema already migrated by the first.
+    ({"fail_on": "api-next-up", "rev_before": "0148_next"}, "api-next startup failed"),
+])
+def test_deploy_digest_rolls_back_after_a_migration_the_prior_image_accepts(tmp_path, sandbox_kwargs, reason):
+    res, calls, rolled_back = _failed_deploy(tmp_path, prior_schema_check="accepted 0148_next", **sandbox_kwargs)
+    assert rolled_back, res.stderr
+    assert reason in res.stderr and f"automatic rollback to {PRIOR_DIGEST} succeeded" in res.stderr
+    assert any("--profile swap stop api-next" in line for line in calls)
+    # The prior image is asked after the migration and before any container is replaced.
+    asked = next(i for i, line in enumerate(calls) if "require_current_schema" in line)
+    migrated = next(i for i, line in enumerate(calls) if "manage.py migrate" in line)
+    assert migrated < asked < next(i for i, line in enumerate(calls) if " up -d " in line)
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("fail_on", ["api-next-up", "api-up"])
+@pytest.mark.parametrize("answer", ["", "accepted", "accepted 0147_prev", "accepted 0149_other", "0148_next", "refused 0148_next"])
+def test_deploy_digest_refuses_rollback_unless_the_prior_image_accepts_this_exact_schema(tmp_path, answer, fail_on):
+    res, _calls, rolled_back = _failed_deploy(tmp_path, prior_schema_check=answer, fail_on=fail_on)
+    assert not rolled_back
+    assert "ROLL-FORWARD REQUIRED" in res.stderr and "0147_prev -> 0148_next" in res.stderr
+
+
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
 def test_deploy_digest_rerun_after_migrated_failure_still_refuses_incompatible_rollback(tmp_path):
     """Regression test for P0-2 Round 2: Run 1 migrates 0147->0148 and fails; Run 2 (0148==0148) must still refuse rollback to 0147."""
@@ -701,6 +755,7 @@ SOAK_FAILURES = [
     ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "exited none 4"}, "'api' is not running and healthy"),
     ({"MOCK_SERVICE_CODE": "503", "MOCK_SERVICE_BODY": ""}, "Service health URL probe failed (HTTP '503')"),
     ({"MOCK_SERVICE_BODY": '{"status":"unavailable"}'}, "did not report status 'ready'"),
+    ({"MOCK_SERVICE_BODY": '{"status":"ready","faults":["synthetic fault"]}'}, "non-empty faults"),
     ({"MOCK_SERVICE_BODY": "<html>ok</html>"}, "did not report status 'ready'"),
 ]
 
@@ -827,7 +882,7 @@ def test_deploy_digest_tier0_rollback_swaps_on_matching_schema_and_fails_closed_
 
 def test_release_workflow_contracts_and_security_hygiene():
     workflow_files = sorted(p.name for p in WORKFLOWS_DIR.glob("*.yml"))
-    assert workflow_files == ["ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
+    assert workflow_files == ["ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
 
     raw_release = RELEASE_WORKFLOW.read_bytes()
     assert b"\r" not in raw_release, "release.yml must use LF line endings"
@@ -846,10 +901,9 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert {name: (spec["required"], spec["type"]) for name, spec in call_inputs.items()} == {
         "ci_run_id": (True, "string"),
         "ci_head_sha": (True, "string"),
+        "ci_branch": (True, "string"),
     }
-    assert "github.event.workflow_run" not in release_text
-    # A called workflow sees its caller's event, so this comparison would never be true.
-    assert "github.event_name == 'workflow_call'" not in release_text
+    assert "github.event.workflow_run.head_sha" in release_text  # trusted same-repository workflow_run provenance
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
 
@@ -859,6 +913,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "skip_deploy" in dispatch_inputs
     assert "promote_production" in dispatch_inputs
     assert "rollback_digest" in dispatch_inputs
+    assert "attested_digest" in dispatch_inputs and "release_tag" in dispatch_inputs
     assert dispatch_inputs["rollback_digest"]["type"] == "string"
     assert dispatch_inputs["rollback_digest"]["required"] is False
     assert dispatch_inputs["rollback_digest"]["default"] == ""
@@ -874,6 +929,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert list(jobs.keys()) == [
         "plan-release",
         "build-and-publish",
+        "publish-attested-release",
         "dispatch-deploy",
         "record-lkgr",
         "github-release",
@@ -881,7 +937,7 @@ def test_release_workflow_contracts_and_security_hygiene():
 
     # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
     plan_job = jobs["plan-release"]
-    assert "github.ref == 'refs/heads/main'" in plan_job["if"]
+    assert "inputs.ci_branch == 'main'" in plan_job["if"]
     assert "github.sha == inputs.ci_head_sha" in plan_job["if"]
     assert plan_job["runs-on"] == "ubuntu-24.04"
     assert plan_job["permissions"] == {"contents": "read", "packages": "read", "attestations": "read"}
@@ -893,7 +949,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "^sha256:[0-9a-f]{64}$" in plan_scripts
     assert "docker buildx imagetools inspect" in plan_scripts
     assert 'gh attestation verify "oci://${IMAGE_NAME}@${ROLLBACK_DIGEST}" --repo "${GITHUB_REPOSITORY}"' in plan_scripts
-    rollback_only = "github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''"
+    rollback_only = "github.event_name == 'workflow_dispatch' && (inputs.rollback_digest != '' || inputs.attested_digest != '')"
     assert [step["if"] for step in plan_job["steps"] if step.get("uses", "").startswith("docker/")] == [rollback_only] * 2
     assert "2>/dev/null || true" not in plan_scripts, "OCI metadata inspection errors must not be swallowed"
     assert "scripts/ci_change_scope.py" in plan_scripts
@@ -909,11 +965,14 @@ def test_release_workflow_contracts_and_security_hygiene():
     build_job = jobs["build-and-publish"]
     assert build_job["needs"] == ["plan-release"]
     assert "needs.plan-release.outputs.mode == 'build'" in build_job["if"]
-    assert "github.ref == 'refs/heads/main'" in build_job["if"]
-    assert "github.sha == inputs.ci_head_sha" in build_job["if"]
+    assert "inputs.ci_branch == 'main'" in build_job["if"]
+    assert "inputs.ci_head_sha != ''" in build_job["if"]
     assert build_job["runs-on"] == "ubuntu-24.04"
     checkout_step = build_job["steps"][0]
-    assert checkout_step["with"]["ref"] == "${{ github.sha }}"
+    assert "ref" not in checkout_step["with"]
+    verify_checkout = next(step for step in build_job["steps"] if step.get("name") == "Check out the verified CI commit")
+    assert verify_checkout["if"] == "inputs.ci_run_id != ''"
+    assert "git fetch --no-tags origin" in verify_checkout["run"]
     tag_step = next(step for step in build_job["steps"] if step.get("name") == "Verify tag matches app version")
     assert "apps.api.version" in tag_step["run"]
     assert tag_step["if"] == "startsWith(github.ref, 'refs/tags/v')"
@@ -943,8 +1002,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "!cancelled()" in lkgr_job["if"]
     assert "inputs.ci_run_id != ''" in lkgr_job["if"]
     assert "github.event_name == 'push'" in lkgr_job["if"]
-    assert "github.ref == 'refs/heads/main'" in lkgr_job["if"]
-    assert "github.sha == inputs.ci_head_sha" in lkgr_job["if"]
+    assert "inputs.ci_branch == 'main'" in lkgr_job["if"]
+    assert "inputs.ci_head_sha != ''" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
     assert "needs.dispatch-deploy.result == 'success'" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'skip_build'" in lkgr_job["if"]
@@ -1105,11 +1164,12 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         cancelled: bool = False,
         ci_run_id: str = "",
         ci_head_sha: str = "",
+        ci_branch: str = "main",
     ) -> list[str]:
         ctx: dict[str, object] = {
             "_cancelled": cancelled,
             "github": {"event_name": event_name, "ref": ref, "ref_name": ref.split("/", 2)[2], "sha": COMMIT_SHA},
-            "inputs": {"ci_run_id": ci_run_id, "ci_head_sha": ci_head_sha, "skip_deploy": skip_deploy,
+            "inputs": {"ci_run_id": ci_run_id, "ci_head_sha": ci_head_sha, "ci_branch": ci_branch, "skip_deploy": skip_deploy,
                        "rollback_digest": rollback_digest},
             "needs": {
                 "plan-release": {"result": plan_res, "outputs": {
@@ -1120,19 +1180,20 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         }
         return [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
 
-    plan, build, dispatch, record, publish = jobs
+    plan, build, publish, dispatch, record = ("plan-release", "build-and-publish", "github-release",
+                                             "dispatch-deploy", "record-lkgr")
 
     # A call from ci.yml keeps the caller's push event. It releases only main or release/*, and only the verified commit.
-    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "targets": "dev"}
+    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "ci_branch": "main", "targets": "dev"}
     assert running(**from_ci) == [plan, build, dispatch, record]
     for wrong in (
         {"ci_head_sha": "f" * 40},
         {"ci_head_sha": ""},
         {"ci_run_id": ""},
         {"ci_run_id": "", "ci_head_sha": ""},  # A plain push to main is not a release
-        {"ref": "refs/heads/feature"},
-        {"ref": "refs/heads/releases"},
-        {"ref": "refs/tags/release/v0.1"},
+        {"ci_branch": "feature"},
+        {"ci_branch": "releases"},
+        {"ci_branch": "refs/tags/release/v0.1"},
         {"event_name": "pull_request"},
         {"event_name": "schedule"},
     ):
@@ -1140,7 +1201,7 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
     assert plan not in running("schedule")
 
     # A hotfix branch is built and attested, but requests no deploy and never moves LKGR, whatever its other jobs report.
-    hotfix = {**from_ci, "ref": "refs/heads/release/v0.1", "targets": ""}
+    hotfix = {**from_ci, "ref": "refs/heads/release/v0.1", "ci_branch": "release/v0.1", "targets": ""}
     for dispatch_res in ("skipped", "success"):
         assert running(**hotfix, dispatch_res=dispatch_res) == [plan, build]
     assert running(**{**hotfix, "mode": "skip_build", "build_res": "skipped", "dispatch_res": "skipped"}) == [plan]
@@ -1187,34 +1248,51 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
     assert record not in running(**from_ci, cancelled=True)
 
 
+def _github_release_step(job: dict[str, object]) -> tuple[dict[str, object], dict[str, object]]:
+    checkout, step = job["steps"]  # type: ignore[misc]
+    return checkout, step
+
+
 def _run_github_release(tmp_path: Path, *, view: tuple[int, str] = (1, "release not found"), **overrides: str):
-    """Run the real release step with a stub gh whose view gives this exit code and message; returns the process and the arguments of each gh call."""
-    (step,) = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"]["steps"]
+    """Run the real release step with a stub gh whose view gives this exit code and message; returns the process, calls, and rendered notes."""
+    _, step = _github_release_step(yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"])
     case = Path(tempfile.mkdtemp(dir=tmp_path))
     calls = case / "calls"
+    notes_copy = case / "notes.md"
     _write_executable(case / "gh", f"""#!/usr/bin/env bash
 printf '%s\\0' "$@" >> "{calls}"
 printf '\\n\\0' >> "{calls}"
 if [[ "$2" == view ]]; then printf '%s\\n' "$VIEW_MESSAGE" >&2; exit {view[0]}; fi
+if [[ "$2" == create ]]; then
+  prev=""
+  for arg in "$@"; do
+    if [[ "$prev" == "--notes-file" ]]; then cp "$arg" "{notes_copy}"; fi
+    prev="$arg"
+  done
+fi
 """)
-    env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.3",
+    env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.9",
            "DIGEST": TARGET_DIGEST, "COMMIT_SHA": COMMIT_SHA, "GH_REPO": "synthetic/repo", "GH_TOKEN": "synthetic",
            "VIEW_MESSAGE": view[1], **overrides}
-    result = subprocess.run([BASH or "bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    result = subprocess.run([BASH or "bash", "-c", step["run"]], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
     recorded = calls.read_text(encoding="utf-8").split("\n\0")[:-1] if calls.exists() else []
-    return result, [call.split("\0")[:-1] for call in recorded]
+    notes = notes_copy.read_text(encoding="utf-8") if notes_copy.exists() else ""
+    return result, [call.split("\0")[:-1] for call in recorded], notes
 
 
 def test_github_release_job_is_the_only_one_that_may_write_contents():
     jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     job = jobs["github-release"]
     assert job["permissions"] == {"contents": "write"}
-    assert [name for name, other in jobs.items() if other["permissions"].get("contents") == "write"] == ["github-release"]
+    assert [name for name, other in jobs.items() if other["permissions"].get("contents") == "write"] == ["publish-attested-release", "github-release"]
     assert job["needs"] == ["plan-release", "build-and-publish"]
     assert "github.event_name == 'push'" in job["if"] and "startsWith(github.ref, 'refs/tags/v')" in job["if"]
     assert not [name for name, other in jobs.items() if "github-release" in other.get("needs", [])]
-    (step,) = job["steps"]
+    checkout, step = _github_release_step(job)
     outputs = "needs.build-and-publish.outputs"
+    assert str(checkout.get("uses", "")).startswith("actions/checkout@")
+    assert checkout["with"] == {"ref": f"${{{{ {outputs}.commit_sha }}}}", "fetch-depth": 0, "persist-credentials": False}
+    assert step["name"] == "Create the release unless it exists"
     assert step["env"] == {
         "TAG": f"${{{{ {outputs}.release_tag }}}}", "DIGEST": f"${{{{ {outputs}.digest }}}}",
         "COMMIT_SHA": f"${{{{ {outputs}.commit_sha }}}}",
@@ -1222,20 +1300,22 @@ def test_github_release_job_is_the_only_one_that_may_write_contents():
     assert "${{" not in step["run"]
 
 
-@pytest.mark.parametrize("tag,prerelease", [("v0.1.3", False), ("v0.1.3-rc.1", True), ("v0.1.3-beta", True)])
+@pytest.mark.parametrize("tag,prerelease", [("v0.1.9", False), ("v0.1.9-rc.1", True), ("v0.1.9-beta", True)])
 def test_github_release_names_the_digest_and_commit_above_the_generated_notes(tmp_path, tag, prerelease):
-    result, calls = _run_github_release(tmp_path, TAG=tag)
+    result, calls, notes = _run_github_release(tmp_path, TAG=tag)
     assert result.returncode == 0, result.stderr
     view, create = calls
     assert view == ["release", "view", tag] and create[:3] == ["release", "create", tag]
-    assert {"--generate-notes", "--verify-tag"} <= set(create) and ("--prerelease" in create) == prerelease
-    assert create[create.index("--notes") + 1] == f"**Image:** `{TARGET_REF}`\n\n**Commit:** `{COMMIT_SHA}`"
+    assert {"--notes-file", "--verify-tag"} <= set(create) and "--generate-notes" not in create
+    assert ("--prerelease" in create) == prerelease
+    assert notes.startswith(f"**Image:** `{TARGET_REF}`\n\n**Commit:** `{COMMIT_SHA}`\n\n")
+    assert "### New\n\n" in notes and not re.search(r"(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_-]+", notes)
 
 
 def test_github_release_leaves_an_existing_release_alone(tmp_path):
-    result, calls = _run_github_release(tmp_path, view=(0, ""))
-    assert result.returncode == 0 and calls == [["release", "view", "v0.1.3"]]
-    assert "Release v0.1.3 already exists" in result.stdout
+    result, calls, _ = _run_github_release(tmp_path, view=(0, ""))
+    assert result.returncode == 0 and calls == [["release", "view", "v0.1.9"]]
+    assert "Release v0.1.9 already exists" in result.stdout
 
 
 @pytest.mark.parametrize("code,message", [
@@ -1244,16 +1324,16 @@ def test_github_release_leaves_an_existing_release_alone(tmp_path):
     (2, "release not found"), (2, ""), (4, "To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN variable"),
     (127, "gh: command not found")])
 def test_github_release_creates_nothing_when_github_does_not_clearly_say_it_is_missing(tmp_path, code, message):
-    result, calls = _run_github_release(tmp_path, view=(code, message))
-    assert result.returncode == 1 and calls == [["release", "view", "v0.1.3"]]
-    assert f"::error::Could not tell whether release v0.1.3 exists (gh exit {code})" in result.stdout
+    result, calls, _ = _run_github_release(tmp_path, view=(code, message))
+    assert result.returncode == 1 and calls == [["release", "view", "v0.1.9"]]
+    assert f"::error::Could not tell whether release v0.1.9 exists (gh exit {code})" in result.stdout
     assert message in result.stderr
 
 
 @pytest.mark.parametrize("name,value", [
     ("TAG", ""), ("TAG", "main"), ("TAG", "v1 --draft"), ("DIGEST", ""), ("DIGEST", "sha256:abc"), ("COMMIT_SHA", "abc")])
 def test_github_release_refuses_unverified_values(tmp_path, name, value):
-    result, calls = _run_github_release(tmp_path, **{name: value})
+    result, calls, _ = _run_github_release(tmp_path, **{name: value})
     assert result.returncode == 1 and calls == [] and "Invalid" in result.stderr
 
 
@@ -1595,6 +1675,9 @@ def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook(
         "release/vX.Y",
         "vX.Y.(Z+1)",
         "migrations/versions/",
+        "COMPATIBLE_RELEASE",
+        "COMPATIBLE_SCHEMA",
+        "## Schema Compatibility Between Releases",
     ):
         assert required in delivery, f"Expected {required!r} in DELIVERY.md"
 

@@ -160,7 +160,7 @@ def test_activating_your_own_route_proposal_says_it_is_self_approved(browser, li
 def test_a_phone_sheet_is_not_covered_by_a_message_about_the_page_behind_it(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
     try:
-        page.evaluate(r"""async()=>{const d=await import(document.querySelector('script[type=module]').src.replace(/app\.js.*$/,'dom.js'));
+        page.evaluate(r"""async()=>{const d=await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/,'dom.js'));
             d.notify('Swap offered');const sheet=document.createElement('dialog');sheet.id='fe-c3-sheet';document.body.append(sheet);sheet.showModal();
             d.notify('Saved · Undo','success',{label:'Undo',run:()=>{}});}""")
         expect(page.locator('#fe-c3-sheet #toast-tray .toast')).to_have_count(1)  # only the one with an action stays
@@ -169,6 +169,7 @@ def test_a_phone_sheet_is_not_covered_by_a_message_about_the_page_behind_it(brow
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_the_rule_lines_table_keeps_valid_and_reach_on_screen_at_1440(browser, live_server, h):
     from .test_browser_rule_catalogue import flag
     from .test_browser_rule_catalogue_conflicts import crafted

@@ -17,8 +17,9 @@ from .test_browser_render_serial_pages import CATALOGUES
 
 pytestmark = pytest.mark.browser
 
-LOCK = """([rota, shifts, revision]) => {for (const id of shifts) window.importBundle('api.js').then(m =>
-  m.command('shift.action', {workspace_id: rota, shift_ids: [id], action: 'lock', reason: 'Synthetic lock'}, undefined, revision)).catch(() => 0);}"""
+# One import for all: two first imports of one module file may answer in either order, and the saves would change places.
+LOCK = """([rota, shifts, revision]) => {window.importBundle('api.js').then(m => {for (const id of shifts)
+  m.command('shift.action', {workspace_id: rota, shift_ids: [id], action: 'lock', reason: 'Synthetic lock'}, undefined, revision).catch(() => 0);});}"""
 SAVE = """() => {window.importBundle('api.js').then(m =>
   m.command('table_view.create', {table_key: 'people', name: 'Synthetic view', definition: {}})).catch(() => 0);}"""
 SAID_LOCK = LOCK.replace('.catch(() => 0)', ".catch(e => window.importBundle('dom.js').then(d => d.reportError(e)))")  # as the page's own buttons

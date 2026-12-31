@@ -6,10 +6,13 @@ from fractions import Fraction
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
-from .conditions import active_rules, counting_views, reported_rule_id
+from .assignment_override import booking_stays_allowed, has_override_reason, limit_excuse
+from .conditions import EvaluationSnapshot, active_rules, counting_views, reported_rule_id
+from .draft_assignment_rules import LIMIT_CODES
 from .generation_scope import population_allows, selected_session_ids
+from .overlap import evaluate_overlaps, overlap_pair_keys
 from .recurrence import inactive
-from .time import aware, duration_hours, merge_intervals
+from .time import aware, duration_hours, merge_intervals, week_start_of
 
 
 _EXCLUSION_CODES = {'UNAVAILABLE', 'RESTRICTION', 'CAPABILITY_NOT_GRANTED', 'LEAD_NOT_QUALIFIED'}
@@ -17,7 +20,7 @@ _EXCLUSION_CODES = {'UNAVAILABLE', 'RESTRICTION', 'CAPABILITY_NOT_GRANTED', 'LEA
 
 def quota_lookup_context(data):
     """Share immutable records and indexes, but never populate another evaluation's lookup tables."""
-    # A plain mapping also gives rule resolution a private read-quality store.
+    # A mapping without the caller's sidecar also gives rule resolution a private read-quality store.
     context = dict(data)
     for key, value in data.items():
         if key in {'_allocation_index', '_date_set_cache', '_series_state_cache'}:
@@ -25,7 +28,7 @@ def quota_lookup_context(data):
             del context[key]
         elif key.startswith('_') and key.endswith('_cache') and isinstance(value, dict):
             context[key] = {}
-    return context
+    return EvaluationSnapshot(context)
 
 
 class DutyCapacity:
@@ -71,8 +74,10 @@ class DutyCapacity:
                 if sid not in self.editable or self._preserve(shift, p):
                     self.kept.add((sid, pid))
                     fixed[pid].append((shift, p, aware(p['start']), aware(p['end'])))
+        self.fixed = fixed
         self.reserved = {pid: merge_intervals((a, b) for _, _, a, b in rows) for pid, rows in fixed.items()}
         self.fixed_days = {pid: workload_day_groups(rows, self.zone.key) for pid, rows in fixed.items()}
+        self.policies = policies
         self.limits = defaultdict(list)
         for policy in policies:
             self.check()
@@ -95,6 +100,19 @@ class DutyCapacity:
         self.lead_roles = {}
         self.lead_eligibility = {}
         self.last_bound = {}
+        self.offers = {}
+
+    @cached_property
+    def overlap_pairs(self):
+        """Kept bookings that a typed reason cannot excuse, because they overlap other kept work. Auto-schedule hands over its own.
+
+        A clash with work that can still move proves nothing here, so the pairs of the check, which hold it, are not used."""
+        known = self.data.get('_kept_overlap_pairs')
+        if known is not None:
+            return known
+        typed = {pid: rows for pid, rows in self.fixed.items() if any(has_override_reason(p) for _, p, _, _ in rows)}
+        return set().union(*(overlap_pair_keys(row)
+                             for row in evaluate_overlaps(self.data, include_unavailability=False, commitments=typed)))
 
     @cached_property
     def excluded(self):
@@ -158,7 +176,7 @@ class DutyCapacity:
                 original = {**original, 'team_lead': True}
             return quota_contribution(self.data, policy, pid, shift, original, (), a, b)
         return quota_opportunity(self.data, policy, pid, shift, a, b, subject=pid,
-                                 original=original, can_lead=self.can_lead)
+                                 original=original, can_lead=self.can_lead, offers=self.offers)
 
     def extension_opportunity(self, policy, pid, shift, a, b):
         """Check the projected booking or new placement against personal exclusions and immutable work."""
@@ -198,9 +216,13 @@ class DutyCapacity:
         rule = policy['definition']['rule']
         for shift in self.booked_sessions(policy, pid, a, b):
             sid = shift['id']
-            if (sid, pid) not in self.kept and (not population_allows(self.data, shift, pid)
-                    or not candidate_evidence(self.data, pid, shift)['eligible_and_available']):
-                continue
+            if (sid, pid) not in self.kept:
+                if not population_allows(self.data, shift, pid):
+                    continue
+                report = candidate_evidence(self.data, pid, shift)
+                if (not report['eligible_and_available']
+                        and not booking_stays_allowed(self.data, shift, self.booked[pid][sid], report['exclusions'])):
+                    continue
             if rule['metric'] == 'lead_turns' and not self.can_lead(pid, shift):
                 continue
             credit = self.opportunity(policy, pid, shift, a, b)
@@ -215,11 +237,13 @@ class DutyCapacity:
         if key not in self.budgets:
             rule = policy['definition']['rule']
             spend = []
+            excused = limit_excuse(self.data, policy, LIMIT_CODES[rule['kind']], self.overlap_pairs)
             day = lo.astimezone(self.zone).date()
             for shift, p, a, b in self.fixed_days.get(pid, {}).get(day, ()):
                 self.check()
                 if ((rule.get('include_overtime', True) or not p.get('overtime'))
-                        and workload_matches(self.data, policy, pid, shift, a, b)):
+                        and workload_matches(self.data, policy, pid, shift, a, b)
+                        and not excused(shift['id'], p)):
                     spend.append((a, b))
             if rule['kind'] == 'max_hours':
                 used = sum((min(hi, b) - max(lo, a)) // timedelta(microseconds=1)
@@ -281,7 +305,9 @@ class DutyCapacity:
                     continue
                 if not workload_matches(data, policy, pid, shift, start, end):
                     continue
-                windows = workload_windows(start, end, cap, self.zone.key, data['organisation']['week_start'])
+                windows = workload_windows(
+                    start, end, cap, self.zone.key, week_start_of(data),
+                )
                 if len(windows) != 1:
                     continue  # Leave cross-midnight daily attribution to the compiler.
                 [(lo, hi)] = windows

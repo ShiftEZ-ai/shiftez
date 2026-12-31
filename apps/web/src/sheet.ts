@@ -2,13 +2,14 @@ import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
+import {dataTable,type SheetLayout,tableAsOf,tableAsOfReady,tableFilters,tableFiltered,tableSearch,tableSort,tableServerConditions,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
-import {BULK_COLLECTIONS,PERMISSIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {PERMISSIONS,type Conditions} from './generated.js';
+import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
-import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
+import {bulkContext,bulkSettings,bulkRows,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
 import {recordText,isStructured} from './record_text.js';
 import {openPicker} from './picker.js';
@@ -31,7 +32,7 @@ export type SheetRow={id:string;revision:number;[key:string]:unknown};
 /** Edits not saved yet, by record: the row they were made on (its revision binds the change) and the new values. */
 /** `rebase`: the record was just saved with some of its cells; the cells staged since keep waiting, on the record as
  *  the Sheet next reads it (its new revision). */
-export type Staged=Map<string,{row:SheetRow;cells:Map<string,unknown>;rebase?:boolean}>;
+export type Staged=Map<string,{row:SheetRow;cells:Map<string,unknown>;pasted?:Set<string>;rebase?:boolean}>;
 
 /** Types the Sheet can edit: a registry entry with bulk fields and an update command. */
 // Only types this person may read (the registry's `readers`, the roles the rows endpoint itself allows).
@@ -42,7 +43,7 @@ const groupOf=(key:string)=>{const e=REGISTRY[key],a=editAction(key);
   return a?.governed?'Rules':key==='people'||e.parent_of.people&&!/^(recurring|availability|wishes|sessions)/.test(key)?'People & permissions':e.catalogue&&!e.parent_of.people?'Configuration':'Rota';};
 
 let context:Context|null=null;
-/** The app's context (catalogues for names and choices, roles): set once at start-up and by the Bulk editor. */
+/** The app's context (catalogues for names and choices, roles): set as this module comes (openers.ts sheetCode) and by the Bulk editor. */
 export const setSheetContext=(ctx:Context)=>{context=ctx;};
 const catalogues=():Catalogues=>context?.catalogues||{people:[]};
 const cap=(s:string)=>s.replace(/^./,c=>c.toUpperCase());
@@ -73,6 +74,12 @@ export function sheetFields(collection:string,rows:SheetRow[]=[]):SheetField[]{
   const status:SheetField[]=collection==='eligibilities'&&e.status?.options?.length
     ?[{key:'status',label:'Status',kind:'select',editable:false,choices:e.status.options.map(o=>({value:o.value,label:o.label}))}]:[];
   return [...own,...related,...status];
+}
+
+/** The server-side sort key used before the table has drawn a row. */
+function defaultSortKey(fs:SheetField[]):string{
+  for(const key of ['person.display_name','display_name','name'])if(fs.some(f=>f.key===key))return key;
+  return fs.find(f=>f.key!=='definition'&&!f.related&&['text','number','date','datetime','select','toggle'].includes(f.kind))?.key||'id';
 }
 
 /** One field of a type as the Sheet reads, types and pastes it (`values`: the column's values, for its choices). */
@@ -137,14 +144,39 @@ const stagedByType=new Map<string,Staged>(),changedCells=new Set<string>(),shown
 /** How many cells are staged in any Sheet (the page's unload guard asks before they would be lost). */
 export const sheetStagedCount=()=>[...stagedByType.values()].reduce((a,t)=>a+[...t.values()].reduce((b,s)=>b+s.cells.size,0),0);
 const stagedOf=(collection:string)=>{if(!stagedByType.has(collection))stagedByType.set(collection,new Map());return stagedByType.get(collection)!;};
-/** Stage values, from a cell edit, fill or paste alike (a value back to what is saved un-stages it). */
-function stageCells(collection:string,list:{row:SheetRow;key:string;value:unknown}[]){
+/** Stage values, from a cell edit, fill or paste alike (a value back to what is saved un-stages it). `pasted` is kept with
+ *  the cell: see stageReview. */
+function stageCells(collection:string,list:{row:SheetRow;key:string;value:unknown}[],pasted=false){
   const staged=stagedOf(collection);
   for(const {row,key,value:v} of list){const e=staged.get(row.id);
     if(same(v,row[key])){e?.cells.delete(key);if(e&&!e.cells.size)staged.delete(row.id);}
     else{const x=e||{row,cells:new Map()};x.cells.set(key,v);staged.set(row.id,x);}
+    const now=staged.get(row.id);if(now&&pasted&&now.cells.has(key))(now.pasted??=new Set()).add(key);else now?.pasted?.delete(key);
     changedCells.delete(`${collection}|${row.id}|${key}`);}
 }
+const pastedStaged=(s:{cells:Map<string,unknown>;pasted?:Set<string>})=>[...s.pasted||[]].filter(k=>s.cells.has(k));
+type Outside={lines:number;columns:number;clashes?:number};
+/** What pastes left out while their other cells are staged, per type: the bar and Preview name it. */
+const outsideOf=new Map<string,Outside>();
+function leaveOut(collection:string,x:Outside){
+  if(!x.lines&&!x.columns&&!x.clashes)return;const had=outsideOf.get(collection);
+  outsideOf.set(collection,{lines:(had?.lines||0)+x.lines,columns:(had?.columns||0)+x.columns,clashes:(had?.clashes||0)+(x.clashes||0)});
+}
+/** A paste opens Preview, however small, when it did something the person cannot see in the grid: a saved value replaced or
+ *  cleared, a value on a row that is not `drawn`, or something left out. Values pasted into empty, drawn cells save at once. */
+export const stageReview=(staged:Staged,drawn:ReadonlySet<string>,left?:Outside)=>!!left||[...staged].some(([id,s])=>{
+  const keys=pastedStaged(s);return keys.length>0&&(!drawn.has(id)||keys.some(k=>!isBlank(s.row[k])));});
+/** Where a block pasted at a cell lands, in a list of `rows` rows (drawn or not) and `cols` columns; `outside` counts the
+ *  lines and columns that hold something but have no place there. */
+export function landing(block:string[][],at:{r:number;c:number},rows:number,cols:number){
+  const cells:{r:number;c:number;text:string}[]=[],wide=new Set<number>();let lines=0;
+  block.forEach((line,i)=>{const r=at.r+i;if(r>=rows){if(line.some(s=>s.trim()))lines++;return;}
+    line.forEach((text,j)=>{const c=at.c+j;if(c<cols)cells.push({r,c,text});else if(text.trim())wide.add(c);});});
+  return {cells,outside:{lines,columns:wide.size}};
+}
+const outsideWords=(x?:Outside)=>[x?.lines?`${plural(x.lines,'line')} ${x.lines===1?'has':'have'} no row here`:'',
+  x?.columns?`${plural(x.columns,'column')} ${x.columns===1?'is':'are'} outside this table`:'',
+  x?.clashes?`${plural(x.clashes,'line')} give one record different values`:''].filter(Boolean).join(' · ');
 /** A cell's value as the Sheet shows it: the staged one when staged (a staged clear included), else the record's. */
 /** The cell editor open in a Sheet: a redraw that replaces the grid (Search, Filter) stages its valid text first. */
 let openEdit:(()=>void)|null=null;
@@ -160,7 +192,7 @@ export function stagedItems(collection:string){
 
 /** Preview N changes: the shared Preview → Apply → Results flow (bulk_change.ts) with the staged edits as its items;
  *  applied rows leave the stage and their cells are marked changed. */
-function previewStaged(collection:string,table:string,refresh:()=>void){
+function previewStaged(collection:string,table:string,refresh:()=>void,review:boolean){
   const p=stagedItems(collection),staged=stagedOf(collection);
   // Lines of a rule propose one new version per rule from a selection of lines, as Propose a change… does: one set of
   // changes for every line sent.
@@ -173,7 +205,8 @@ function previewStaged(collection:string,table:string,refresh:()=>void){
   // Switching records off is destructive, as in the Change form: never the light path, Apply is the armed confirm.
   const off=switchesOff(p.items.flatMap(i=>i.changes));
   return runBulk({collection,noun:nounOf(collection),ids:p.items.map(i=>i.target_id),revision:id=>staged.get(id)?.row.revision,rowOf:id=>staged.get(id)?.row,body,governed:p.governed,table,
-    ...(off?{destructive:true,verb:'Switch off'}:{}),
+    ...(off?{destructive:true,verb:'Switch off'}:{}),review,
+    ...(outsideOf.has(collection)?{reviewNote:`Not pasted: ${outsideWords(outsideOf.get(collection))}`}:{}),
     title:`Preview ${plural(p.items.reduce((a,i)=>a+i.changes.length,0),'staged change')}`,
     // Applied rows (the stable outcome "changed"), proposals sent for approval ("waiting") and rows that needed no change
     // ("unchanged"): the cells sent leave the stage, unless a newer value was staged in one since (it stays, on the record's
@@ -201,7 +234,7 @@ const SHEET_KEYS='Arrows move · Shift or Select range extends · Enter or F2 ed
  * (marked cell, struck "was" value, "changed, not saved" for screen readers) until Preview; Discard is a same-button
  * confirm.
  */
-export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null;onStatus?:(text:string)=>void}):HTMLElement{
+export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null;total?:number;offset?:number;onStatus?:(text:string)=>void}):HTMLElement{
   openEdit?.();openEdit=null;
   const rows=o.rows as SheetRow[],fields=sheetFields(o.collection,rows),entry=REGISTRY[o.collection];
   // Without the list's own column choice: the type's fields and the related records' names (the clinic of a permission).
@@ -221,10 +254,11 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   cellbar.addEventListener('keydown',e=>{if(e.key!=='Escape'||editing)return;
     if(rangePick){e.preventDefault();e.stopPropagation();toggleRange();}
     else if(fillPick){e.preventDefault();e.stopPropagation();toggleFill();}});
-  const limit=()=>shownRows.get(o.table)||PAGE;
+  const limit=()=>o.total!==undefined?rows.length:(shownRows.get(o.table)||PAGE);
   const value=(row:SheetRow,f:SheetField)=>stagedValue(o.collection,row,f.key);
   const textOf=(row:SheetRow,f:SheetField|null)=>f?shownValue(f,value(row,f)):titleOf(row);
   const editable=(c:number)=>{const f=cols[c];return canEdit&&f?.editable?f:null;};
+  let marked=new Set<HTMLTableCellElement>();const handle=el('span',{class:'fill-handle','aria-hidden':'true'});
   let cells:HTMLTableCellElement[][]=[],cur={r:0,c:0},anchor={r:0,c:0},editing:((keep:boolean)=>void)|null=null;
   /** Fill down by single clicks or taps (WCAG 2.2 SC 2.5.7): where the pattern starts and, once chosen, the pattern. */
   let fillPick:{start:{r:number;c:number};pattern?:{r0:number;r1:number;c0:number;c1:number}}|null=null;
@@ -237,24 +271,25 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const head=el('tr',{role:'row'},...cols.map((f,i)=>el('th',{scope:'col',role:'columnheader','aria-colindex':String(i+1),class:f?.related?'rel':''},f?f.label:fields.find(x=>x.key===titleKey())?.label||'Record')));
     cells=[];
     const body=el('tbody',{},...list.map((row,r)=>{const tds=cols.map((f,c)=>cell(row,f,r,c));cells.push(tds);
-      const cls=[staged.has(row.id)?'row-staged':'',isGroupStart(r)?'sheet-group-start':'',isRepeat(r)?'sheet-group-cont':''].filter(Boolean).join(' ');
-      return el('tr',{role:'row','aria-rowindex':String(r+2),'data-row':row.id,class:cls},...tds);}));
+      const nextCont=r+1<list.length&&isRepeat(r+1),nextStart=r+1<list.length&&isGroupStart(r+1);
+      const cls=[staged.has(row.id)?'row-staged':'',isGroupStart(r)?'sheet-group-start':'',isRepeat(r)?'sheet-group-cont':'',nextCont?'sheet-before-cont':'',nextStart?'sheet-before-start':''].filter(Boolean).join(' ');
+      return el('tr',{role:'row','aria-rowindex':String((o.offset||0)+r+2),'data-row':row.id,class:cls},...tds);}));
     const grid=el('table',{class:'dt-table sheet-grid',role:'grid','aria-label':`${entry?.label||'Records'} sheet`,'aria-multiselectable':'true',
-      'aria-rowcount':String(rows.length+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);
+      'aria-rowcount':String((o.total??rows.length)+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);
     events(grid);
     const rest=rows.length-n;
     // The focus ring of an edge cell stays inside the scroll box (CSP: a property set, not a style attribute).
     const scroll=el('div',{class:'table-scroll sheet-scroll'},grid);
     root.replaceChildren(cellbar,scroll,
       ...(rest>0?[el('div',{class:'dt-more-row'},button(`Show ${Math.min(rest,PAGE)} more`,()=>{shownRows.set(o.table,limit()+PAGE);const at={...cur};draw();move(at.r,at.c);},'',{class:'link-button'}),
-        el('span',{class:'muted'},` · ${rest.toLocaleString('en')} more ${rest===1?'row':'rows'}`))]:[]),stageBar,
+        el('span',{class:'muted'},` · ${rest.toLocaleString()} more ${rest===1?'row':'rows'}`))]:[]),stageBar,
       ...(ownFooter&&!ownFooter.closest('.app-footer')?[ownFooter]:[]));
-    cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;rangePick=null;
+    cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;rangePick=null;marked=new Set();
     paint(false);paintStage();
   }
   function cell(row:SheetRow,f:SheetField|null,r:number,c:number){
     const tone=f&&(f.kind==='date'||f.kind==='datetime'||f.kind==='number')?' tabular':'';
-    const td=el('td',{role:'gridcell',tabindex:'-1','aria-colindex':String(c+1),class:'cell'+(f?.related?' rel':'')+tone}) as HTMLTableCellElement;
+    const td=el('td',{role:'gridcell',tabindex:'-1','aria-colindex':String(c+1),'aria-selected':'false',class:'cell'+(f?.related?' rel':'')+tone}) as HTMLTableCellElement;
     td.dataset.r=String(r);td.dataset.c=String(c);fill(td,row,f,r);return td;
   }
   function fill(td:HTMLTableCellElement,row:SheetRow,f:SheetField|null,r:number){
@@ -268,15 +303,22 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const done=changedCells.has(`${o.collection}|${row.id}|${f.key}`);if(done)td.classList.add('is-changed');
     td.replaceChildren(shownValue(f,row[f.key]),...(done?[el('span',{class:'sr-only'},', changed')]:[]));
   }
-  const repaint=()=>{cells.forEach((tds,r)=>{tds.forEach((td,c)=>fill(td,rows[r],cols[c],r));tds[0].parentElement!.classList.toggle('row-staged',staged.has(rows[r].id));});paint(false);paintStage();};
+  /** The cells of these records drawn again (one column of each, or all). */
+  const refill=(list:{id:string;key?:string}[])=>{const at=new Map(list.length?cells.map((_,r)=>[rows[r].id,r]):[]);
+    for(const {id,key} of list){const r=at.get(id);if(r===undefined)continue;
+      cells[r].forEach((td,c)=>{if(key===undefined||cols[c]?.key===key)fill(td,rows[r],cols[c],r);});cells[r][0].parentElement!.classList.toggle('row-staged',staged.has(id));}
+    paint(false);paintStage();};
   const range=()=>({r0:Math.min(cur.r,anchor.r),r1:Math.max(cur.r,anchor.r),c0:Math.min(cur.c,anchor.c),c1:Math.max(cur.c,anchor.c)});
   function paint(focus=true){
     if(!cells.length)return;
-    const {r0,r1,c0,c1}=range(),multi=r0!==r1||c0!==c1;
-    cells.forEach((tds,r)=>tds.forEach((td,c)=>{const on=r>=r0&&r<=r1&&c>=c0&&c<=c1,here=r===cur.r&&c===cur.c;
-      td.tabIndex=here?0:-1;td.classList.toggle('sel',here);td.classList.toggle('sel-range',on&&multi);
-      td.setAttribute('aria-selected',String(on));td.querySelector(':scope>.fill-handle')?.remove();}));
-    if(editable(c1))cells[r1]?.[c1]?.append(el('span',{class:'fill-handle','aria-hidden':'true'}));
+    const {r0,r1,c0,c1}=range(),multi=r0!==r1||c0!==c1,now=new Set<HTMLTableCellElement>();
+    for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++){const td=cells[r]?.[c];if(td)now.add(td);}
+    // Only the cells that leave or join the selection are touched: a key press does not write to every cell of the grid.
+    for(const td of marked)if(!now.has(td)){td.tabIndex=-1;td.classList.remove('sel','sel-range');td.setAttribute('aria-selected','false');}
+    for(const td of now){const here=td===cells[cur.r][cur.c];td.tabIndex=here?0:-1;td.classList.toggle('sel',here);td.classList.toggle('sel-range',multi);td.setAttribute('aria-selected','true');}
+    marked=now;
+    const corner=editable(c1)?cells[r1]?.[c1]:undefined;
+    if(!corner)handle.remove();else if(handle.parentElement!==corner)corner.append(handle);
     if(focus)cells[cur.r]?.[cur.c]?.focus();
     bar();
   }
@@ -305,7 +347,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       preset:(keys.length?keys:[undefined]).map(k=>k?{field:k,how:'set'}:{}),onDone:()=>o.refresh()});
   }
   function move(r:number,c:number,extend=false){cur={r:Math.max(0,Math.min(cells.length-1,r)),c:Math.max(0,Math.min(cols.length-1,c))};if(!extend)anchor={...cur};paint();}
-  function stage(list:{row:SheetRow;key:string;value:unknown}[]){stageCells(o.collection,list);repaint();}
+  function stage(list:{row:SheetRow;key:string;value:unknown}[],pasted=false){stageCells(o.collection,list,pasted);refill(list.map(x=>({id:x.row.id,key:x.key})));}
   /** Ctrl D / the corner handle: the first `from` rows of the range repeat down the rest of it (editable columns). */
   function fillDown(from:number,to:{r0:number;r1:number;c0:number;c1:number}){
     const out:{row:SheetRow;key:string;value:unknown}[]=[];
@@ -332,21 +374,27 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const {r0,r1,c0,c1}=range();announce(`${plural((r1-r0+1)*(c1-c0+1),'cell')} selected.`);
   }
   async function copyRange(){
-    try{await navigator.clipboard.writeText(copyText());notify('Copied.');}
+    try{const {text,said}=copied();await navigator.clipboard.writeText(text);notify(said);}
     catch{notify('Copying is blocked here; press Ctrl C to copy the selected cells.','info');}
   }
-  /** Ctrl V: cells from the cursor; one value pasted over a range fills the whole range. */
+  /** Ctrl V: cells from the cursor; one value pasted over a range fills the whole range. A blank cell changes nothing
+   *  (Delete clears), as in Paste from Excel. Rows of the list that are not drawn yet take their values too. */
   function pasteText(text:string){
     const block=parseTable(text,true);if(!block.length)return;  // by position: blank rows keep their place, commas stay in cells
-    const {r0,r1,c0,c1}=range(),one=block.length===1&&block[0].length===1,out:{row:SheetRow;key:string;value:unknown}[]=[];let bad=0,locked=0;
-    const put=(r:number,c:number,s:string)=>{if(r>=cells.length||c>=cols.length)return;const f=editable(c);if(!f){locked++;return;}const v=readValue(f,s);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
-    if(one){for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++)put(r,c,block[0][0]);}else block.forEach((line,i)=>line.forEach((s,j)=>put(cur.r+i,cur.c+j,s)));
-    stage(out);
-    const said=[`${plural(out.length,'cell')} pasted · not saved yet`,bad?`${bad} not recognised`:'',locked?`${locked} read-only, left as they were`:''].filter(Boolean).join(' · ');
-    if(bad||locked)notify(said,'error');else announce(said);
+    const {r0,r1,c0,c1}=range(),one=block.length===1&&block[0].length===1,out:{row:SheetRow;key:string;value:unknown}[]=[];let bad=0,locked=0,blank=0,left='';
+    const put=(r:number,c:number,s:string)=>{const f=editable(c);if(!f){locked++;return;}if(!s.trim()){if(!isBlank(stagedValue(o.collection,rows[r],f.key)))blank++;return;}const v=readValue(f,s);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
+    if(one){for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++)put(r,c,block[0][0]);}else{const x=landing(block,cur,rows.length,cols.length);
+      x.cells.forEach(p=>put(p.r,p.c,p.text));left=outsideWords(x.outside);
+      leaveOut(o.collection,x.outside);}
+    stage(out,true);
+    const said=[`${plural(out.length,'cell')} pasted · not saved yet`,left,bad?`${bad} not recognised`:'',blank?`${blank} blank, left as they were`:'',locked?`${locked} read-only, left as they were`:''].filter(Boolean).join(' · ');
+    if(left||bad||locked)notify(said,'error');else if(blank)notify(said,'info');else announce(said);
   }
   // Copied as Excel does (quoted where a cell holds a tab, line break or quote): pasting it back gives the same cells.
-  const copyText=()=>{const {r0,r1,c0,c1}=range(),lines:string[][]=[];for(let r=r0;r<=r1;r++)lines.push(cols.slice(c0,c1+1).map(f=>{const t=textOf(rows[r],f);return t===EMPTY_DASH?'':t;}));return toTable(lines);};
+  // Everything drawn is selected (Ctrl A): the whole list is copied, as it is filtered and sorted, drawn or not.
+  const copied=()=>{const {r0,r1,c0,c1}=range(),lines:string[][]=[],all=!r0&&r1===cells.length-1&&!c0&&c1===cols.length-1;
+    for(let r=r0;r<=(all?rows.length-1:r1);r++)lines.push(cols.slice(c0,c1+1).map(f=>{const t=textOf(rows[r],f);return t===EMPTY_DASH?'':t;}));
+    return {text:toTable(lines),rows:lines.length,said:lines.length>1?`${plural(lines.length,'row')} copied.`:'Copied.'};};
   function clearRange(){const {r0,r1,c0,c1}=range(),out:{row:SheetRow;key:string;value:unknown}[]=[];
     for(let c=c0;c<=c1;c++){const f=editable(c);if(!f||f.required)continue;for(let r=r0;r<=r1;r++)out.push({row:rows[r],key:f.key,value:f.kind==='multi'?[]:f.kind==='toggle'?false:null});}
     if(out.length){stage(out);announce(`${plural(out.length,'cell')} cleared · not saved yet`);}}
@@ -437,7 +485,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       else if((k==='Delete'||k==='Backspace')&&canEdit){e.preventDefault();clearRange();}
       else if(k.length===1&&!ctrl&&!e.altKey&&canEdit){const f=editable(cur.c);if(f&&(f.kind==='text'||f.kind==='number')){e.preventDefault();edit(k);}}
     });
-    t.addEventListener('copy',e=>{e.preventDefault();e.clipboardData?.setData('text/plain',copyText());announce('Copied.');});
+    t.addEventListener('copy',e=>{e.preventDefault();const c=copied();e.clipboardData?.setData('text/plain',c.text);if(c.rows>1)notify(c.said,'info');else announce(c.said);});
     t.addEventListener('paste',e=>{e.preventDefault();if(canEdit)pasteText(e.clipboardData?.getData('text/plain')||'');});
   }
   /** "N changes in N rows · not saved yet · Discard… · Preview N changes" (artboard B2). */
@@ -445,17 +493,19 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const n=[...staged.values()].reduce((a,s)=>a+s.cells.size,0);
     const msg=n?`${plural(n,'staged change')} · not saved`:'';
     if(o.onStatus)o.onStatus(msg);else footer.textContent=msg;
+    if(![...staged.values()].some(s=>pastedStaged(s).length))outsideOf.delete(o.collection);  // nothing pasted is staged any more
     stageBar.hidden=!n;if(!n)return stageBar.replaceChildren();
-    const discard=armed(button('Discard…',()=>{staged.clear();repaint();announce('Staged changes discarded.');},'ghost small',{'aria-label':`Discard ${plural(n,'staged change')}`}),'Discard all?');
+    const out=outsideOf.get(o.collection),left=outsideWords(out),review=stageReview(staged,new Set(rows.slice(0,cells.length).map(r=>r.id)),out);
+    const discard=armed(button('Discard…',()=>{const ids=[...staged.keys()];staged.clear();refill(ids.map(id=>({id})));announce('Staged changes discarded.');},'ghost small',{'aria-label':`Discard ${plural(n,'staged change')}`}),'Discard all?');
     // A clean change saves at once (the light path); one with problems opens Preview first.
-    stageBar.replaceChildren(icon('edit'),el('span',{},el('strong',{},`${plural(n,'change')} in ${plural(staged.size,'row')}`),' · not saved yet · marked cells'),el('span',{class:'grow'}),discard,
-      button(`Save ${plural(n,'change')}`,()=>previewStaged(o.collection,o.table,o.refresh),'primary small'));
+    stageBar.replaceChildren(icon('edit'),el('span',{},el('strong',{},`${plural(n,'change')} in ${plural(staged.size,'row')}`),' · not saved yet · marked cells',left?` · ${left}`:''),el('span',{class:'grow'}),discard,
+      button(`${review?'Preview':'Save'} ${plural(n,'change')}`,()=>previewStaged(o.collection,o.table,o.refresh,review),'primary small'));
   }
   // Operator screens are desktop-only (mobile-scope decision 2026-10-09): on a phone width, also after a resize, the
   // Sheet is the desktop notice (staged edits stay staged for the desktop).
   const fit=()=>{if(phoneQuery.matches)root.replaceChildren(desktopNotice('Sheet view'));else draw();};
   watchWidth(root,fit);fit();
-  return Object.assign(root,{stage,paste:(list:{row:SheetRow;key:string;value:unknown}[])=>stage(list)});
+  return Object.assign(root,{stage,paste:(list:{row:SheetRow;key:string;value:unknown}[])=>stage(list,true)});
 }
 
 // One width listener for every Sheet drawn; Sheets no longer on the page are dropped as others are drawn.
@@ -466,18 +516,21 @@ function watchWidth(root:HTMLElement,fit:()=>void){
   if(!widthWatched){widthWatched=true;phoneQuery.addEventListener('change',()=>{for(const [r,f] of sheets)if(r.isConnected)f();else sheets.delete(r);});}
 }
 
-useSheetLayout(o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,onStatus:o.onStatus}));
+/** The Sheet layout of a list (table_view.ts). */
+export const sheetLayout:SheetLayout=o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,total:o.total,offset:(o as {offset?:number}).offset,onStatus:o.onStatus});
 
 // ---- System › Bulk editor ----
-async function sheetRows(collection:string,as_of:string,offset=0,limit=5000){
+async function sheetRows(collection:string,as_of:string,offset=0,limit=200,o:{q?:string;sort_by?:string;sort_dir?:'asc'|'desc';filters?:Record<string,string[]>;conditions?:Conditions|null}={}){
   // No column list: the server sends each whole record with its related columns (the registry's columns include
   // schema-only names the rows endpoint refuses).
-  return request<{rows:SheetRow[];count:number}>('/api/bulk/rows',{method:'POST',body:JSON.stringify({selection:{collection,where:{as_of}},offset,limit})});
+  const filters=Object.fromEntries(Object.entries(o.filters||{}).filter(([,v])=>!(Array.isArray(v)&&v.length===0)));
+  const where={as_of,...(o.q?{q:o.q}:{}),...(Object.keys(filters).length?{filters}:{}),...(o.conditions?{conditions:o.conditions}:{})};
+  return request<{rows:SheetRow[];count:number;total?:number;has_more?:boolean}>('/api/bulk/rows',{method:'POST',body:JSON.stringify({selection:{collection,where},offset,limit,...(o.q?{q:o.q}:{}),...(o.sort_by?{sort_by:o.sort_by,sort_dir:o.sort_dir||'asc'}:{})})});
 }
 let editorType='';
 const LAST_TYPE='rota.bulk.type';
 // Another account in this tab starts with nothing staged, marked or chosen by the one before.
-onSessionReset(()=>{openEdit=null;stagedByType.clear();changedCells.clear();shownRows.clear();editorType='';names=null;namesFrom=null;});
+onSessionReset(()=>{openEdit=null;stagedByType.clear();outsideOf.clear();changedCells.clear();shownRows.clear();editorType='';names=null;namesFrom=null;});
 // Another bulk change of a record (an Undo above all) leaves its cells as the server has them: their "changed" marks go
 // (a Save from the Sheet marks its cells again once its reply is in).
 window.addEventListener('rota-saved',e=>{const {kind,payload}=(e as CustomEvent).detail||{};if(kind!=='bulk.apply')return;
@@ -509,17 +562,30 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   const counts=new Map<string,number>();
   let countsRead:Promise<{collections:Record<string,{count:number}>}>|null=null;
   // Each type's list keeps its As of day in the shared View: the rows read start from it, also on re-entry.
-  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
-  async function load(){
-    const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
+  const collectionDefaults=(key:string)=>{const fs=sheetFields(key,[]),e=REGISTRY[key],defaultStatuses=key==='eligibilities'?[...(e.status?.defaults||[])]:[];return {sort:[defaultSortKey(fs),'asc'] as [string,'asc'|'desc'],filters:defaultStatuses.length?{status:defaultStatuses}:{} as Record<string,string[]>};};
+  const initialDefaults=collectionDefaults(editorType);
+  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],displayRows:SheetRow[]=[],read=0,total=0,unfilteredTotal=0,page=0,loaded=false,showAllPermissions=false,pageSize=200,q=tableSearch('bulk-editor-'+editorType).trim(),sort:[string,'asc'|'desc']|null=(tableSort('bulk-editor-'+editorType) as [string,'asc'|'desc']|null)||initialDefaults.sort,filters:Record<string,string[]>=tableFiltered('bulk-editor-'+editorType)?tableFilters('bulk-editor-'+editorType):{...initialDefaults.filters},hasMore=false,table:ReturnType<typeof dataTable<SheetRow>>|null=null;
+  let loading=false;
+  async function load(nextPage=0){
+    const n=++read,key=editorType;
+    if(!table)host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
     if(host.isConnected)liftFooterStatus(host);
+    loading=true;
     // A remembered named view's day first (a reload): the list then draws once, for it.
-    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read||!alive(host))return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read||!alive(host))return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
-    catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read||!alive(host))return;
+      const cfg=await bulkSettings().catch(()=>null);
+      pageSize=Math.max(25,Math.min(1000,cfg?.settings.bulk_page_size||200));
+      const statusMap=Object.fromEntries((REGISTRY[key].status?.options||[]).map(o=>[o.label,o.value]));
+      const requestFilters=filters.status?{...filters,status:filters.status.map(x=>statusMap[x]||x)}:filters;
+      const r=await sheetRows(key,asOf||departmentToday(),nextPage*pageSize,pageSize,{q,sort_by:sort?.[0],sort_dir:sort?.[1],filters:requestFilters,conditions:tableServerConditions('bulk-editor-'+key)});
+      if(n!==read||!alive(host))return;if(!q&&!Object.keys(requestFilters).length&&!tableServerConditions('bulk-editor-'+key))unfilteredTotal=r.total??r.count;rows.splice(0,rows.length,...r.rows);page=nextPage;counts.set(key,r.count);total=r.total??r.count;hasMore=r.has_more??((nextPage+1)*pageSize<total);loaded=true;loading=false;draw();}
+    catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;table=null;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
+    finally{loading=false;}
   }
   function draw(){
     const key=editorType,e=REGISTRY[key],fields=sheetFields(key,rows),noun=nounOf(key);
     const changes=!!rows.length&&roleOk(editAction(key)?.roles)&&fields.some(f=>f.editable);
+    const canPaste=changes||!!addFields(key);
     const definitions=(TABLE_CONDITION_DEFINITIONS as unknown as Record<string,Record<string,{value_kind:string;operand_field?:string}>>)[key]||{};
     const isPermissions=key==='eligibilities'&&!!e.status?.options?.length;
     const statusOptions=isPermissions?e.status!.options:[],statusLabels=statusOptions.map(o=>o.label);
@@ -548,30 +614,41 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         ...(d?.operand_field&&id?{ids:(r:SheetRow)=>isBlank(r[id])?[]:Array.isArray(r[id])?(r[id] as unknown[]).map(String):String(r[id])}:{}),
         ...(f.kind==='date'||f.kind==='number'?{sort:(r:SheetRow)=>r[f.key] as string|number??''}:{})};});
     const shownByDefault=new Set([...fields.filter(f=>!f.related&&f.key!=='status').map(f=>f.key),'person.display_name','service.name']);
+    const defaultSort=defaultSortKey(fields);
     // Current permissions first within each person (then upcoming, then ended when shown), without mutating caller rows.
     const statusRank=(r:SheetRow)=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;};
-    const tableRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)})
-      .sort((a,b)=>statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
+    const permissionRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)}):rows;
+    const visibleStatuses=isPermissions?(showAllPermissions?[]:(filters.status?.length?filters.status.map(statusWord):defaultStatuses)):[];
+    const hideEndedDefault=isPermissions&&!showAllPermissions&&!visibleStatuses.some(x=>/ended/i.test(x));
+    const nextRows=isPermissions?permissionRows.filter(r=>(hideEndedDefault&&r.status==='ended')?false:(!visibleStatuses.length||visibleStatuses.includes(statusWord(r.status))))
+      .sort((a,b)=>String(a['person.display_name']||'').localeCompare(String(b['person.display_name']||''))||statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
+    displayRows.splice(0,displayRows.length,...nextRows);
     const views=isPermissions?()=>[
-      {label:'Current & upcoming',filters:{status:defaultStatuses},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
-      {label:statusWord('current'),filters:{status:[statusWord('current')]},empty:['No current clinic permissions',''] as [string,string]},
-      {label:statusWord('ended'),filters:{status:[statusWord('ended')]},empty:['No ended clinic permissions',''] as [string,string]},
+      {label:'Current & upcoming',filters:{status:[...(e.status!.defaults||[])]},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
+      {label:statusWord('current'),filters:{status:['current']},empty:['No current clinic permissions',''] as [string,string]},
+      {label:statusWord('ended'),filters:{status:['ended']},empty:['No ended clinic permissions',''] as [string,string]},
       {label:'All permissions',filters:{status:[]}},
     ]:undefined;
-    // The sheet holds up to 5,000 rows of a type: past that it says so (filter or choose a day to narrow).
-    const capped=total>rows.length?note(`Showing the first ${rows.length.toLocaleString('en')} of ${total.toLocaleString('en')} ${noun[1]}. Filter or choose an As of day to narrow; Paste from Excel matches only these.`,'warning'):null;
-    host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:tableRows,rowId:r=>r.id,columns,
+    if(table){table.refresh(true);if(host.isConnected)liftFooterStatus(host);return;}
+    table=dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:displayRows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       ...(views?{views}:{}),
-      defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],
+      defaults:{layout:'sheet',sort:[defaultSort,'asc'],
         hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key),
         ...(defaultStatuses.length?{filters:{status:defaultStatuses}}:{})},
-      asOf:day=>{asOf=day;void load();return true;},afterChange:load,
+      ...(isPermissions?{filterAliases:{status:Object.fromEntries(statusOptions.map(o=>[o.label,o.value]))},serverFilters:['status']}:{}) ,
+      asOf:day=>{asOf=day;void load(0);return true;},afterChange:()=>load(0),
+      serverPaged:true,serverTotal:()=>total===rows.length?displayRows.length:total,serverPage:()=>({page,total,pageSize,hasMore,loading,onPage:(next:number)=>load(next)}),
+      countWords:rs=>{const n=unfilteredTotal||total;return rs.length===n?`${n} ${n===1?noun[0]:noun[1]}`:`${rs.length} of ${n} ${noun[1]}`},
+      onSearch:(text)=>{q=text.trim();return load(0);},
+      onSort:(value)=>{sort=value?value as [string,'asc'|'desc']:null;return load(0);},
+      onFilter:(next)=>{if(isPermissions&&!next.status?.length)showAllPermissions=true;else if(next.status?.length)showAllPermissions=false;filters={...next};return load(0);},
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
-      actions:changes||addFields(key)?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
-      empty:[`No ${noun[1]} yet`,'']}).root);
+      actions:canPaste?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
+      empty:[`No ${noun[1]} yet`,'']});
+    host.replaceChildren(table!.root);
     if(host.isConnected)liftFooterStatus(host);
   }
   /** Record type (artboard B1): the registry's types grouped, each with its count, in the shared picker (picker.ts). */
@@ -587,21 +664,22 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         for(let i=types.length-1;i>=0;i--)if(!r.collections[types[i].key]&&types[i].key!==editorType)types.splice(i,1);}
       catch(e){countsRead=null;if(sessionChanged(e))return;}
       if(!b.isConnected)return;
-      const choices=groups.flatMap(g=>types.filter(t=>groupOf(t.key)===g).map(t=>({value:t.key,label:t.label,group:g,hint:counts.get(t.key)?.toLocaleString('en')})));
+      const choices=groups.flatMap(g=>types.filter(t=>groupOf(t.key)===g).map(t=>({value:t.key,label:t.label,group:g,hint:counts.get(t.key)?.toLocaleString()})));
       openPicker(b,b.parentElement!,{label:'Record types',choices,multiple:false,selected:new Set([editorType]),recentKey:'bulk-editor-types',
         footer:'From the shared record definitions — new types appear here on their own.',
-        onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}asOf=tableAsOf('bulk-editor-'+key);void load();}});});
+        onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}const defaults=collectionDefaults(key);asOf=tableAsOf('bulk-editor-'+key);q=tableSearch('bulk-editor-'+key).trim();sort=(tableSort('bulk-editor-'+key) as [string,'asc'|'desc']|null)||defaults.sort;filters=tableFiltered('bulk-editor-'+key)?tableFilters('bulk-editor-'+key):{...defaults.filters};rows=[];displayRows=[];page=0;total=0;unfilteredTotal=0;loaded=false;showAllPermissions=false;hasMore=false;table=null;void load(0);}});});
     return b;
   }
-  /** Paste from Excel (artboard B3): matched against every row of the type (the 5,000-row window), staged in the Sheet. */
+  /** Paste from Excel (artboard B3): identifiers are matched by the server and fetched in bounded pages. */
   function paste(key:string,fields:SheetField[]){
     pasteDialog({noun:nounOf(key),fields,title:titleOf,candidates:async()=>rows,
       // What the server's matcher reads (a record's or its person's name, short code, staff number) goes to it.
       identity:k=>NAMED.has(k.replace(/^person\./,'')),
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:key,names,where:{as_of:asOf||departmentToday()}})})).matches||[],
+      resolveRows:async ids=>{const out:SheetRow[]=[];for(let i=0;i<ids.length;i+=500){const r=await bulkRows({collection:key,where:{as_of:asOf||departmentToday()},include_ids:ids.slice(i,i+500)},{limit:500});out.push(...r.rows as SheetRow[]);}return out;},
       text:(r,k)=>{const f=fields.find(x=>x.key===k);const v=r[k];if(!f)return '';if(Array.isArray(v))return v.map(x=>shownValue({...f,kind:'text'},x)).join(', ');const t=shownValue(f,v);return t===EMPTY_DASH?'':t;},
       differs:(r,k,v)=>!same(v,stagedValue(key,r,k)),
-      stage:list=>{stageCells(key,list);draw();},add:adding(key)});
+      stage:(list,clashes)=>{leaveOut(key,{lines:0,columns:0,clashes});stageCells(key,list,true);draw();},add:adding(key)});
   }
   /** Add rows: each line a new record, sent as one bulk change that always opens its review (New rows), with one Undo and
    *  one audit entry; a person is named as the server's name matcher reads people. */

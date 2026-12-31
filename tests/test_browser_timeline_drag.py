@@ -404,7 +404,7 @@ def test_a_chip_dropped_after_a_cohort_ends_goes_into_the_next_cohort(browser, l
     h = all_roles
     p, _, types, (trainee, _, _), _ = residency(h)
     nxt = h.configure("cohorts", {"name": "Fictional year 2", "programme_id": p["id"], "starts_on": "2027-07-01", "ends_on": "2028-07-01"})["record"]
-    h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"], "starts_on": "2027-07-01", "ends_on": "2028-07-01"}, role="programme_lead")
+    h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"], "starts_on": "2027-07-01", "ends_on": "2028-07-01"}, role="coordinator")
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
         region, lane = board(page, trainee)

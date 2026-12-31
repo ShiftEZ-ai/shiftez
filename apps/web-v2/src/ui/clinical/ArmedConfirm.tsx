@@ -1,0 +1,1 @@
+export { ArmedConfirm } from '../primitives'

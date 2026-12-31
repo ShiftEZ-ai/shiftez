@@ -22,6 +22,7 @@ from packages.domain.time import now as clock_now
 from .governance_support import identity
 from .test_browser import browser, live_server, route_fetch, sign_in  # noqa: F401
 from .test_browser_schedule import show
+from .test_older_problems_stop import switch_older_problems
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv('PUBLISHED_CHANGES_SHOTS')  # a folder: B1/B2 states per size and theme, for review against the mockups
@@ -211,6 +212,180 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         context.close()
 
 
+def test_a_change_beside_an_older_problem_can_be_sent_from_the_dialog_and_from_the_list(browser, live_server, h):
+    """The real server: a stricter rest came after publication. It is shown beside the change and does not hold it back."""
+    first, second, third = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Short duty', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
+    today = local_today()
+    day = today + timedelta(days=2)
+    w = h.workspace('Older problems rota', today.isoformat(), (today + timedelta(days=14)).isoformat())
+    for on, hours, people in ((day, ('08', '12'), (first, second)), (day, ('20', '23'), (first,)), (day + timedelta(days=1), ('08', '12'), (first,))):
+        start, end = (f'{on.isoformat()}T{hour}:00:00+02:00' for hour in hours)
+        w = h.shift(w, start=start, end=end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end} for p in people])['workspace']
+    publication = h.publish(w)['publication_id']
+    h.policy({'kind': 'min_rest', 'hours': 10})
+    early = min(h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'], key=lambda s: s['start'])['id']
+
+    def pending():
+        return [c for c in h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes'] if c['status'] != 'withdrawn']
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+
+    def menu():
+        show(page, f'schedule/week/{day.isoformat()}')
+        page.locator(f'#schedule-view .pchip[data-shift="{early}"][data-person="{first}"]:visible').first.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+        return panel
+    try:
+        panel = menu()
+        page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('button', name='Assign Staff 03(test)').click()
+        send = panel.get_by_role('button', name='Send for approval')
+        expect(send).to_be_enabled()
+        # The rule's own name says nothing here: how long the rest is says what is wrong, beside who and when.
+        expect(panel.locator('.pc-check')).to_contain_text(re.compile(r'Synthetic rule .* · Staff 01\(test\) · 9 h rest \(needs 10 h\) · '))
+        expect(panel.get_by_text(re.compile('fix these findings before sending'))).to_have_count(0)
+        panel.get_by_role('button', name='Discard').click()
+        expect(panel.get_by_role('button', name='Change Staff 01(test) on this session')).to_be_visible()
+        assert not pending()
+
+        panel = menu()
+        page.get_by_role('menuitem', name='Mark absent · Sick').click()
+        expect(page.locator('.toast').filter(has_text='Staff 01(test) marked absent')).to_be_visible()
+        page.locator('.pc-chip').click()
+        changes = page.locator('.dock-panel.pc-panel')
+        expect(changes.locator('.pc-changes li')).to_have_count(1)
+        expect(changes.locator('.pc-changes li')).not_to_contain_text('must fix')
+        changes.get_by_role('button', name='Send 1 change for approval').click()
+        expect(page.locator('.pc-chip')).to_contain_text('waiting')
+        assert [c['status'] for c in pending()] == ['submitted']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('size', ['desktop', 'phone'])
+def test_the_approver_and_the_list_name_every_mandatory_problem_and_its_session(browser, live_server, h, size):
+    """The real server. An older short rest is named to the approver, with who, when and which rule. With the setting on, a
+    colleague's leave stops the list although no change touches them: it is named there and opens their session."""
+    first, second, third = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Short duty', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
+    today = local_today()
+    day, view = today + timedelta(days=2), PHONE if size == 'phone' else DESKTOP
+    w = h.workspace('Older problems rota', today.isoformat(), (today + timedelta(days=14)).isoformat())
+    for on, hours, people in ((day, ('08', '12'), (first, second)), (day, ('20', '23'), (first,)), (day + timedelta(days=1), ('08', '12'), (first,)),
+                              (day + timedelta(days=2), ('08', '12'), (second,))):
+        start, end = (f'{on.isoformat()}T{hour}:00:00+02:00' for hour in hours)
+        w = h.shift(w, start=start, end=end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end} for p in people])['workspace']
+    publication = h.publish(w)['publication_id']
+    h.policy({'kind': 'min_rest', 'hours': 10})
+    rows = sorted(h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'], key=lambda s: s['start'])
+
+    def replace(row, revision=None):
+        seat, = (p['id'] for p in row['participants'] if p['person_id'] == first)
+        return h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': row['id'], 'assignment_id': seat, 'person_id': third,
+                                                               'reason': 'Change of plan'}, target=publication, revision=revision)
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review it'}, target=publication,
+                     revision=replace(rows[0])['workspace']['revision'])['workspace']
+    context, page = sign_in(browser, live_server, 'approver', view)
+    try:
+        page.goto(f"{live_server}/#planner/{sent['id']}")
+        page.get_by_role('button', name='Approve changes', exact=True).click()
+        form = page.get_by_role('dialog', name='Approve changes', exact=True)
+        older = form.get_by_role('region', name='Does not stop this change')
+        expect(older).to_contain_text('Already in the published rota')
+        expect(older).to_contain_text('Staff 01(test)')
+        shot(page, '4952-approve', size, 'light')
+        older.get_by_role('button', name='Show evidence').click()
+        expect(older.get_by_role('table')).to_contain_text('Staff 01(test)')
+        older.scroll_into_view_if_needed()
+        shot(page, '4952-approve-evidence', size, 'light')
+    finally:
+        context.close()
+    h.command('coordinator', 'publication.changes.withdraw', {'reason': 'Take it back'}, target=publication,
+              revision=h.get('coordinator', f'/api/publications/{publication}/pending-changes')['workspace']['revision'])
+    switch_older_problems(h, True)
+    away = day + timedelta(days=2)
+    h.command('coordinator', 'availability.record', {'person_id': second, 'kind': 'recorded_leave', 'start': f'{away.isoformat()}T00:00:00+02:00',
+                                                     'end': f'{away.isoformat()}T23:00:00+02:00', 'private_reason': 'PRIVATE LEAVE'})
+    context, page = sign_in(browser, live_server, 'coordinator', view)
+    try:
+        show(page, f'schedule/week/{day.isoformat()}')
+        page.locator('.pc-chip').click()
+        changes = page.locator('.dock-panel.pc-panel')
+        stops = changes.get_by_role('region', name='What must be fixed before sending')
+        expect(stops).to_contain_text('Staff 02(test)')
+        expect(stops).not_to_contain_text('PRIVATE')
+        expect(changes.get_by_role('button', name='Send 1 change for approval')).to_be_disabled()
+        shot(page, '4952-list', size, 'light')
+        stops.get_by_role('button').filter(has_text='Staff 02(test)').first.click()
+        expect(page.locator('.dock-panel')).to_contain_text('Staff 02(test)')
+        shot(page, '4952-list-opened', size, 'light')
+    finally:
+        context.close()
+
+
+def test_whoever_replaces_somebody_shows_their_own_role_and_a_trainee_their_chosen_supervisor(browser, live_server, h):
+    """The real server, not `FakeChanges`: a colleague replaces a trainee, and on another duty a trainee replaces that colleague."""
+    first, second = h.seed['people'][:2]  # both may supervise
+    colleague, trainee = (h.configure('people', {'display_name': name})['record']['id'] for name in ('Fictional Colleague', 'Fictional Trainee'))
+    for person, category in ((colleague, h.seed['category']), (trainee, h.seed['trainee_category'])):
+        h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': category, 'starts_on': '2020-01-01'})
+        h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Paired duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 3}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
+    day = local_today()
+    w = h.workspace('Paired duties rota', day.isoformat(), (day + timedelta(days=14)).isoformat())
+    days = day + timedelta(days=1), day + timedelta(days=3)
+    for on, person, fields in ((days[0], trainee, {'participation': 'trainee', 'supervisor_person_id': first}), (days[1], colleague, {})):
+        start, end = (f'{on.isoformat()}T{hour}:00:00+02:00' for hour in (13, 16))
+        w = h.shift(w, start=start, end=end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end, **more}
+                    for p, more in ((person, fields), (first, {}), (second, {}))])['workspace']
+    publication = h.publish(w)['publication_id']
+    shifts = [s['id'] for s in sorted(h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'], key=lambda s: s['start'])]
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+
+    def replace(index, leaving):
+        show(page, f'schedule/week/{days[index].isoformat()}')
+        page.locator(f'#schedule-view .pchip[data-shift="{shifts[index]}"][data-person="{first}"]:visible').first.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_role('button', name=f'Change {leaving} on this session').click()
+        page.get_by_role('menuitem', name='Replace…').click()
+        expect(panel.get_by_role('heading', name=f'Replace {leaving}')).to_be_visible()
+        return panel, panel.locator('.change-summary')
+
+    try:
+        panel, summary = replace(0, 'Fictional Trainee')
+        panel.get_by_role('button', name='Assign Fictional Colleague').click()
+        expect(panel.get_by_text('Passes every check')).to_be_visible()
+        expect(summary).to_contain_text('Fictional Colleague')
+        expect(summary).not_to_contain_text('· Trainee')  # neither the role nor the supervisor of the person who left
+        expect(summary).not_to_contain_text('supervised by')
+
+        panel, summary = replace(1, 'Fictional Colleague')
+        card = panel.locator('.wk-cand').filter(has_text='Fictional Trainee')
+        expect(card.get_by_role('button', name=re.compile('^Assign'))).to_have_count(0)  # two may supervise: one is chosen first
+        for supervisor in (first, second):  # the list stays: another one can be chosen until Assign
+            card.get_by_label('Who supervises Fictional Trainee', exact=True).select_option(supervisor)
+        card.get_by_role('button', name=re.compile('^Assign Fictional Trainee')).click()
+        expect(panel.get_by_text('Passes every check')).to_be_visible()
+        expect(summary).to_contain_text('Fictional Trainee · Trainee · supervised by Staff 02(test)')
+        name, role = (summary.locator(part).last.bounding_box() for part in ('strong', '.muted'))
+        assert role['x'] + role['width'] > name['x'] + name['width'], 'the role reads on beside the name, not under the label'
+
+        page.locator('.pc-chip').click()
+        expect(page.get_by_text('Not saved.')).to_have_count(0)  # the change is made: the chosen supervisor is no open edit
+        rows = page.locator('.dock-panel.pc-panel .pc-changes li')
+        expect(rows).to_have_count(2)
+        expect(rows.filter(has_text='Fictional Trainee → Fictional Colleague')).not_to_contain_text('supervised by')
+        expect(rows.filter(has_text='Fictional Colleague → Fictional Trainee')).to_contain_text('· Trainee · supervised by Staff 02(test)')
+        made = {c['person_id']: (c['role'], c['supervisor_person_id'])
+                for c in h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes']}
+        assert made == {colleague: ('staff', None), trainee: ('trainee', second)}
+    finally:
+        context.close()
+
+
 def test_replace_review_names_must_fix_findings_and_blocks_sending(browser, live_server, h):
     tomorrow, _ = published(h)
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
@@ -341,7 +516,7 @@ def test_a_team_reader_who_is_also_staff_sees_the_day_headers_must_fix_in_the_du
     identity(h, username, roles, person=pair[0])
     context, page = sign_in(browser, live_server, username, PHONE)
     try:
-        words = FINDING_MESSAGES['NOT_ELIGIBLE']
+        words = FINDING_MESSAGES['ELIGIBILITY_MISSING']
         show(page, f'schedule/week/{tomorrow.isoformat()}')
         # The day's heading first (the phone sheet then covers the day): both findings, Must fix.
         day = page.locator('#schedule-view h3').get_by_role('button', name=re.compile(r'\. 2 issues\. Must fix: ' + re.escape(words)))

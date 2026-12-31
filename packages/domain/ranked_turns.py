@@ -61,7 +61,10 @@ def asks_for_ranked_turns(policy):
     expands or checks the rules says what is wrong with them."""
     if policy.get('status', 'active') != 'active' or not policy.get('active', True):
         return False
-    rule = policy['definition']['rule']
+    definition = policy.get('definition')
+    rule = definition.get('rule') if isinstance(definition, dict) else None
+    if not isinstance(rule, dict):
+        return False
     if rule.get('kind') != 'catalogue':
         return rule.get('aim') == RANKED_TURNS
     lines = rule.get('lines')
@@ -700,7 +703,7 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
         return None
     from time import monotonic
     from packages.contracts.schemas import GenerationOptions
-    from .conditions import COVER_AUTHORITY_KEYS
+    from .conditions import DRAFT_PROOF_AUTHORITY_KEYS
     from .solver_control import TimeLimit
 
     if proof is not None:
@@ -712,7 +715,8 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
         from .generation import keep_assignment
         from .weekly_rounds import launch_proof_snapshot, launch_scope
         options = GenerationOptions.model_validate(data.get('generation_options') or {})
-        snapshot = {k: v for k, v in data.items() if not k.startswith('_') or k in COVER_AUTHORITY_KEYS}
+        snapshot = {k: v for k, v in data.items()
+                    if not k.startswith('_') or k in DRAFT_PROOF_AUTHORITY_KEYS}
         snapshot['policies'] = (list(data['_overtime_originals'].values()) if '_overtime_originals' in data
                                 else raw_policies)
         # A chosen selection is proved within what its launch could change, its kept assignments fixed.

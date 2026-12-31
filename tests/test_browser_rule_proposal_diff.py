@@ -12,6 +12,7 @@ from .test_rule_proposal_diff import legacy_rule, weekly_lines
 pytestmark = pytest.mark.browser
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
 def test_one_added_line_is_the_only_change_in_the_waiting_banner(browser, live_server, h, width, scheme):
     flag(h)

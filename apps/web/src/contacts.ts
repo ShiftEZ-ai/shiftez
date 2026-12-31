@@ -19,6 +19,13 @@ export const CONTACT_VISIBILITY:Record<NonNullable<ContactVisibility['mode']>,st
 /** "Everyone", "Coordinator, Admin" or "Only the person and admins": who sees a contact type. */
 export const contactAudience=(v:ContactVisibility|undefined)=>v?.mode==='roles'?(v.roles||[]).map(roleLabel).join(', ')||'Nobody':CONTACT_VISIBILITY[v?.mode||'self_and_admins'];
 /** One contact-type label everywhere (People list and person card): prefers the disclosed contact's configured name. */
+/** A contact as links, one for each number: the target is the server's (services/contacts.py dial_target), never made here. A
+ *  number without one, or one that is not the number shown, is words. */
+export function contactLinks(contacts:Iterable<Pick<VisibleContact,'legacy_field'|'value'|'dial_target'|'dial_parts'>>|null|undefined,legacyField:string,shown:unknown):{value:string;target:string|null}[]{
+  const value=String(shown||'').trim(),c=[...(contacts||[])].find(x=>x.legacy_field===legacyField&&x.value.trim()===value);
+  if(!value)return [];
+  return (c?.dial_parts?.length?c.dial_parts:[{value,dial_target:c?.dial_target}]).map(p=>({value:p.value,target:p.dial_target||null}));
+}
 export const contactTypeLabel=(c:Pick<VisibleContact,'name'>|null|undefined,fallback='')=>c?.name?.trim()||fallback;
 /** Resolve the configured label for a legacy contact field (work_phone, work_extension, …) from disclosed contacts or
  *  active contact-type rows, falling back to the contract's default contact-type name so People, the person form, bulk

@@ -19,6 +19,7 @@ ALONE = 'Without a number this rule limits nothing.'
 WORDS = '1 rule limits nothing, number missing'
 
 
+@pytest.mark.todays_rules
 def test_the_editor_says_beside_none_that_the_rule_then_limits_nothing(browser, live_server, h):
     flag(h, legacy=False)
     everyone, exception = line(numbers=NUMBER, note='Everyone'), line(numbers=NUMBER, who=person(h.seed['people'][0]), note='One person')
@@ -88,6 +89,7 @@ def test_the_approver_sees_each_number_that_goes_and_for_whom(browser, live_serv
     assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == [] and waiting['id'] != row['id']
 
 
+@pytest.mark.todays_rules
 def test_a_stored_one_is_said_on_the_rules_pages_and_at_every_step_of_a_rota(browser, live_server, h, before):  # noqa: F811
     flag(h, legacy=False)
     row = before(lambda: approve(h, offer(h, [line(numbers=NONE)])))
@@ -236,6 +238,7 @@ def test_the_words_speak_of_the_line_and_promise_nothing(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_rule_that_only_recommends_is_said_at_every_step(browser, live_server, h):
     """The editor, the approver and, once in force, the Rules pages: one short line each, and nothing is blocked."""
     flag(h, legacy=False)
@@ -275,6 +278,7 @@ def test_a_rule_that_only_recommends_is_said_at_every_step(browser, live_server,
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_the_day_from_which_no_mandatory_number_is_left_is_said_before_it(browser, live_server, h):
     """To the approver, and to everyone who opens the rule; until then nothing is said of it elsewhere, for its number still holds."""
     flag(h, legacy=False)

@@ -1,15 +1,16 @@
 /** Tags (Configuration › Tags): one flat list of department tags. Members are references, so a
  *  rule, filter or saved view naming a tag includes whoever is a member at that moment. */
-import {shownName,bidi,helpHeading,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine} from './dom.js';
-import {twoEditors} from './two_editors.js';
-import {bulkWords} from './bulk_change.js';
+import {shownName,bidi,helpHeading,el,button,iconButton,field,area,check,multi,multiPick,popover,hoverCard,notify,sectionHead,footerStatus,plural,badge,colourOf,labelOf,formInto,note,empty,withIcon,type Choice,emptyLine,EMPTY_DASH} from './dom.js';
+import {twoEditors,type Words} from './two_editors.js';
+import {registry} from './bulk.js';
 import {working} from './loading.js';
 import {kindLabel,createLabel,emptyLineOf,helpOf} from './config_kinds.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {command,request} from './api.js';
 import {dataTable} from './table_view.js';
 import {pillList} from './table_menu.js';
-import {colourSwatches,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {colourSwatches} from './form_facts.js';
 import {TAG_KINDS,TAG_FIELDS} from './generated.js';
 import type {Row} from './types.js';
 
@@ -142,7 +143,14 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
     nameField.input.addEventListener('input',changed);
     paintMembers();
     if(!canEdit)for(const c of form.querySelectorAll<HTMLInputElement|HTMLTextAreaElement|HTMLButtonElement>('input,textarea,.swatch-row button'))c.disabled=true;
-    const pair=twoEditors(form,'tags',tag,value,bulkWords);
+    const tagWords:Words={
+      label:(kind,key)=>registry(kind)?.fields[key]?.label||key,
+      both:(kind,key,mine,theirs)=>{
+        const choices=registry(kind)?.fields[key]?.choices;
+        const say=(v:unknown):string=>v==null||v===''||(Array.isArray(v)&&!v.length)?EMPTY_DASH:Array.isArray(v)?v.map(say).join(', '):typeof v==='boolean'?(v?'Yes':'No'):choices?.find(c=>String(c.value)===String(v))?.label||String(v);
+        return [say(mine),say(theirs)];
+      }};
+    const pair=twoEditors(form,'tags',tag,value,tagWords);
     return async()=>{
       if(!canEdit)return;
       pair.settled();

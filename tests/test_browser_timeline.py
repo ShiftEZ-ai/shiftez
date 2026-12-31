@@ -5,10 +5,13 @@ Fixtures are fictional: made through the API, or (the department-scale board) an
 import json
 import os
 import re
+import subprocess
 import time
 
 import pytest
 from playwright.sync_api import expect
+
+from packages.web_assets import WEB
 
 from .legend_guard import assert_legend_matches
 
@@ -226,12 +229,13 @@ def test_empty_filtered_and_loading_states(browser, live_server, all_roles):
         # Once a programme exists with no members yet, the toolbar renders and Plan rotations says why it cannot run (P-17).
         h.configure("programmes", {"name": "Fictional empty programme", "starts_on": "2026-01-01"}, role="programme_lead")
         page.reload()
-        expect(page.locator("#main").get_by_role("button", name="Add programme members", exact=True)).to_be_visible()
+        expect(page.locator("#main").get_by_text("A coordinator adds people to a programme")).to_be_visible()
+        expect(page.locator("#main").get_by_role("button", name="Add programme members", exact=True)).to_have_count(0)
         plan = page.get_by_role("button", name="Plan rotations")
         expect(plan).to_have_attribute("aria-disabled", "true")
         plan.focus()
         page.keyboard.press("Enter")  # aria-disabled keeps it focusable: pressing it says why
-        expect(page.locator("#toast-tray")).to_contain_text("Add programme members first.")
+        expect(page.locator("#toast-tray")).to_contain_text("Ask a coordinator to add programme members first.")
         expect(page.get_by_role("dialog", name="Plan rotations")).to_have_count(0)
         residency(h)
         # Loading: the timeline's own skeleton, busy, while the board is read.
@@ -318,8 +322,9 @@ def department_scale_board(browser, live_server, all_roles):
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_board_cpu_budget(department_scale_board):
+def test_department_scale_board_cpu_budget(department_scale_board, record_property):
     _, _, drawn = department_scale_board
+    record_property('board_seconds', round(drawn, 2))
     assert drawn < (20 if os.getenv("CI") else 10), f"the board took {drawn:.1f} s"
 
 
@@ -443,6 +448,7 @@ def test_bar_label_and_colour_by_change_the_bars_and_are_kept(browser, live_serv
         pop.get_by_label("Bar label", exact=True).select_option("dates")
         board = page.get_by_role("region", name="Rotation timeline")
         expect(board.locator("button.tl-bar.tl-block .tl-lbl", has_text=re.compile(r"^1 Oct")).first).to_be_visible()
+        expect(board.locator(".tl-code")).to_have_count(0)  # a first day is no code: the key explains none
         page.locator(".dt-pop").get_by_label("Colour rotations by", exact=True).select_option("cohort")
         board = page.get_by_role("region", name="Rotation timeline")
         expect(board.locator("button.tl-bar.tl-block")).to_have_count(9)
@@ -495,8 +501,18 @@ def test_board_notes_and_history_failures_say_so_with_try_again(browser, live_se
         context.close()
 
 
+def compiled_modules(frames):
+    """The compiled module each bundled function came from, by the build's source maps; None outside the bundle."""
+    script = r"""const {SourceMap} = require('module'), fs = require('fs'), maps = {};
+        const of = name => maps[name] ??= new SourceMap(JSON.parse(fs.readFileSync(`${process.argv[1]}/${name}.map`)));
+        console.log(JSON.stringify(JSON.parse(fs.readFileSync(0)).map(f => /\/assets\/.*\.js$/.test(f.url) && !f.url.endsWith('/startup.js')
+          ? of(f.url.split('/').pop()).findEntry(f.lineNumber, f.columnNumber).originalSource?.split('/').pop() ?? null : null)));"""
+    done = subprocess.run(["node", "-e", script, str(WEB / "maps")], input=json.dumps(frames), capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
 @pytest.mark.wall_benchmark
-def test_department_scale_board_view_changes_cpu_budget(department_scale_board):
+def test_department_scale_board_view_changes_cpu_budget(department_scale_board, record_property):
     """PI-1: at 150 trainees × 12 rotations a Group change and a layer switched off and on redraw from the board's
     index (no whole-board scans) and keep each trainee's built row. The board's own script time (CPU profile self time
     in rotation_board.js) stays under 25 ms for the three changes; the timeline's layout is its own budget."""
@@ -515,7 +531,10 @@ def test_department_scale_board_view_changes_cpu_budget(department_scale_board):
     close_popover(page)
     expect(board.locator(".tl-row").first).to_be_visible()
     profile = cdp.send("Profiler.stop")["profile"]
-    files = {n["id"]: n["callFrame"]["url"] for n in profile["nodes"]}
-    board_ms = sum(d for s, d in zip(profile["samples"], profile["timeDeltas"]) if files[s].endswith("/rotation_board.js")) / 1000
+    modules = compiled_modules([n["callFrame"] for n in profile["nodes"]])
+    files = {n["id"]: module for n, module in zip(profile["nodes"], modules, strict=True)}
+    assert "rotation_board.js" in files.values(), "the profile shows no function of the board"
+    board_ms = sum(d for s, d in zip(profile["samples"], profile["timeDeltas"]) if files[s] == "rotation_board.js") / 1000
     print("rotation board script time for 3 view changes:", round(board_ms, 1), "ms")
+    record_property('board_script_ms', round(board_ms, 1))
     assert board_ms < 25 * (3 if os.getenv("CI") else 1), board_ms

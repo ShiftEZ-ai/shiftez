@@ -177,9 +177,9 @@ def evaluation_context(db, actor, *, as_of=None, workspace_id=None, duty_day=Non
             if routed:
                 values["my_team"] = sorted(members)
         can_read_drafts = actor.permits("coordinator", "approver", "programme_lead", "auditor")
-        query = select(m.Workspace).where(m.Workspace.department_id == actor.department_id,
+        query = select(m.Workspace.id, m.Workspace.starts_on, m.Workspace.ends_on).where(m.Workspace.department_id == actor.department_id,
             m.Workspace.archived_at.is_(None), m.Workspace.status != "superseded")
-        rotas = list(db.scalars(query if can_read_drafts else query.where(m.Workspace.status == "published")))
+        rotas = db.execute(query if can_read_drafts else query.where(m.Workspace.status == "published")).all()
         current = [r.id for r in rotas if r.starts_on <= today < r.ends_on]
         future = [r for r in rotas if r.starts_on > today]
         if current:

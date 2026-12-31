@@ -273,7 +273,7 @@ def test_a_link_opens_its_session_when_a_change_lands_while_the_rota_is_read(des
 
 def test_open_amendment_opens_its_session_when_a_change_lands_before_the_panel(published_absence_case, desk, h):
     case, page = published_absence_case, desk.page
-    h.command('coordinator', 'publication.changes.prepare', {'reason': 'Synthetic change'}, case['publication_id'])
+    h.workspace('Amendment of the issued rota', base=case['publication_id'])
     action = attention(h)[0]['action']
     assert action['amendment_shift_state'] == 'matched'
     navigate(page, 'home')

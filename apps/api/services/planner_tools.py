@@ -8,10 +8,13 @@ from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import fingerprint, snapshot_hash, workspace_content
 from packages.contracts import schemas as s
+from packages.domain.generation import MANIFEST as GENERATION_LIMITS
 from packages.domain.rota_summary import normalized_check
 from packages.domain.time import aware
 from .common import scoped, expected
 from . import table_views
+
+MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
 
 PLANNER_ROLES = {"coordinator", "approver", "programme_lead", "auditor"}
 PREVIEW_KINDS = {"shift.action", "shift.copy", "draft.swap", "draft.move", "shift.create", "shift.update", "series.expand", "series.reconcile", "workspace.undo", "workspace.redo"}
@@ -42,13 +45,28 @@ def clock_projected_inputs(db, workspace):
 
 
 def assignment_stamp(db, workspace, shift_id):
-    from apps.api.snapshots import _baseline_hint
+    from apps.api.snapshots import _baseline_hint, _in_write_transaction, remember_verified_baseline
     from .read_projections import input_stamp
 
-    if workspace.base_publication_id or clock_projected_inputs(db, workspace):
+    has_blockers = baseline_hint = stamp_token = None
+    if hasattr(db, 'info') and not _in_write_transaction(db):
+        stamp_meta = (db.info.get('_staffing_stamp_meta') or {}).get(
+            (workspace.id, workspace.revision, workspace.content_revision))
+        if stamp_meta is not None:
+            has_blockers, baseline_hint, stamp_token = stamp_meta
+    if has_blockers is None:
+        prepared = db.info.get('_prepared_edit') if hasattr(db, 'info') else None
+        if prepared is not None and prepared.rota == (workspace.id, workspace.revision):
+            remember_verified_baseline(db, workspace, *prepared.sources['draft_inputs'])
+            department = db.get(m.Department, workspace.department_id)
+            org = db.get(m.Organisation, department.organisation_id) if department is not None else None
+            if org is not None and org.availability_revision == prepared.stamp.get('availability_revision'):
+                has_blockers = prepared.has_recurring_blockers
+    if workspace.base_publication_id or (clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers):
         return None
-    return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, _baseline_hint(db, workspace),
-                                                     input_stamp(db, workspace)])
+    hint = _baseline_hint(db, workspace) if baseline_hint is None else baseline_hint
+    token = input_stamp(db, workspace) if stamp_token is None else stamp_token
+    return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, hint, token])
 
 
 def command_key(command):
@@ -226,7 +244,8 @@ def score_summary(db, workspace, *, current=None):
     score = (normalized_check(workspace.validation) or {}).get("score")
     if not score or score['score'] is None:
         return None
-    return {"score": score["score"], "publishable": score["publishable"],
+    return {"score": score["score"], "uncapped_score": score.get("uncapped_score"), "blocking_count": score.get("blocking_count"),
+            "publishable": score["publishable"],
             "components": {c: v["value"] for c, v in score["components"].items()},
             # A published rota is frozen: its score is the one it was published with, whatever changed since.
             "fresh": workspace.status in ("published", "superseded") or saved_check_fresh(
@@ -267,8 +286,9 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
     before = scoped(db, m.Workspace, workspace_id, actor)
     after = scoped(db, m.Workspace, other_id, actor)
     left, right = workspace_content(db, before), workspace_content(db, after)
-    require(max(len(left["shifts"]), len(right["shifts"])) <= 500,
-            "COMPARISON_LIMIT", "Compare workspaces within the supported 500-session bound", 409)
+    # Any rota that can be made can be compared.
+    require(max(len(left["shifts"]), len(right["shifts"])) <= MAX_SHIFTS,
+            "COMPARISON_LIMIT", f"Rotas of up to {MAX_SHIFTS} sessions can be compared", 409)
     result = difference(left["shifts"], right["shifts"])
     total = len(result["changes"])
     before_token, after_token = fingerprint(db, before), fingerprint(db, after)
@@ -319,6 +339,8 @@ def assert_precondition(db, actor, command):
     if command.expected_fingerprint.startswith(s.ASSIGNMENT_STAMP_PREFIX):
         require(command.kind == 'shift.update', 'UNSUPPORTED_PRECONDITION', 'Use an assignment stamp to edit a session')
         workspace = scoped(db, m.Workspace, workspace_id(command), actor)
+        if (parents := db.info.get('_request_parents')) is not None:
+            parents[m.Workspace, workspace.id] = workspace
         require(assignment_stamp(db, workspace, command.payload.get('shift_id')) == command.expected_fingerprint,
                 'STALE_PREVIEW', 'The rota or scheduling inputs changed. Check who can work the session again.', 409)
         return
@@ -364,12 +386,13 @@ def trial_stands(db, actor, workspace, trial):
             and all(prepared_event_currency_matches(db, events) for events in trial.events))
 
 
-def preview_reply(source_fingerprint, before, after, validation, counts, left_out=None):
+def preview_reply(source_fingerprint, before, after, validation, counts, result):
     return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
         "source_fingerprint": source_fingerprint, "validation": validation,
         "impact": difference(before["shifts"], after), "counts": counts,
-        # Recurring sessions that would not be added (planning.series_left_out): said before the save, not only after it.
-        **({} if left_out is None else {"left_out": left_out}),
+        # What would not be added or copied (planning.series_left_out, copy_left_out): said before the save, not only after it.
+        # And which start or end is the first of a time that comes twice (planning.session_repeats).
+        **{key: result[key] for key in ("left_out", "repeated_times") if result.get(key) is not None},
         "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
         copy_containers=False)
 
@@ -392,7 +415,7 @@ def conclude_trial(db, actor, workspace, trial, checks):
     # The trial's own rows are gone, so a conflict names the session it saw, not the stored one.
     validation = finding_actions(db, actor, validation, trial=(workspace.id, trial.sessions))
     return preview_reply(result['source_fingerprint'], before, trial_sessions(before, result), validation, result['counts'],
-                         result['left_out'])
+                         result)
 
 
 def preview(db, actor, command, plan=None, *, replay=False):
@@ -439,8 +462,8 @@ def preview(db, actor, command, plan=None, *, replay=False):
         result = methods[command.kind](db, actor, command)
         counts = {k: v for k, v in result.items() if k.endswith("_count")}
         if trial is not None and trial.before is not None and trial.conclusions:
-            trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts, 'left_out': result.get('left_out'),
-                           **{key: result[key] for key in ('shifts', 'removed_shift_ids')}}
+            trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts,
+                           **{key: result.get(key) for key in ('left_out', 'repeated_times', 'shifts', 'removed_shift_ids')}}
             plan['trial'] = trial
             *pending, last = db.info['_planning_preparation']['pending_checks']
             raise planning_preparation.ComputePreparation(*last, final=True, pending=pending)
@@ -459,4 +482,4 @@ def preview(db, actor, command, plan=None, *, replay=False):
             for key in flags:
                 db.info.pop(key, None)
             db.info.update(previous)
-    return preview_reply(source_fingerprint, before, after, validation, counts, result.get('left_out'))
+    return preview_reply(source_fingerprint, before, after, validation, counts, result)

@@ -28,7 +28,7 @@ def residency(h):
     trainee, local, visitor = h.seed["people"][:3]
     for pid, extra in ((trainee, {}), (local, {}), (visitor, {"external": True, "home_programme": "Fictional visiting programme"})):
         h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2027-07-01", **extra},
-                    role="programme_lead")
+                    role="coordinator")
     blocks = [{"rotation_type_id": t["id"], "length": 1, "unit": "months"} for t in types]
     planned = h.command("programme_lead", "rotation.plan", {"cohort_id": cohort["id"], "person_ids": [trainee, local, visitor], "starts_on": "2026-10-01",
                                                             "blocks": blocks, "stagger": True, "reason": REASON})["created"]
@@ -331,8 +331,11 @@ def test_changes_waiting_is_its_own_layer_with_rotations_hidden(browser, live_se
         page.emulate_media(color_scheme=scheme)
         navigate(page, "programmes/board")
         board = page.get_by_role("region", name="Rotation timeline")
-        proposed = board.get_by_role("button", name=re.compile("^Proposed: Change waiting: Clinic"))
+        # It never shows a rotation's code, as a settled one does: "Proposed" where that fits, else (as here) its clock.
+        proposed = board.get_by_role("button", name=re.compile("^(Proposed: )?Change waiting: Clinic"))
         expect(proposed).to_be_visible()
+        expect(proposed.locator("[data-icon=clock]")).to_be_visible()
+        expect(proposed).to_have_text(re.compile("^(Proposed)?$"))
         page.get_by_role("button", name=re.compile("^View settings")).click()
         layers = page.locator(".dt-pop").get_by_role("group", name="Layers")
         layers.get_by_role("checkbox", name=re.compile("^Rotations")).uncheck()
@@ -352,7 +355,7 @@ def test_every_plan_entry_says_a_cohort_is_missing_and_creates_one(browser, live
     lead_of(h, p)
     trainee = h.seed["people"][0]
     h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2027-07-01"},
-                role="programme_lead")
+                role="coordinator")
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
         navigate(page, "programmes/board")
@@ -383,5 +386,42 @@ def test_programme_name_is_said_once_by_its_group(browser, live_server, all_role
         board = page.get_by_role("region", name="Rotation timeline")
         expect(board.get_by_text("Fictional residency").first).to_be_visible()  # the group heading
         expect(board.locator(".tl-nm small", has_text="Fictional residency")).to_have_count(0)
+    finally:
+        context.close()
+
+
+CUT_NAMES = """b => [...b.querySelectorAll('.tl-bar .tl-lbl, .tl-head .truncate')]
+    .filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth).map(n => n.textContent)"""
+
+
+@pytest.mark.parametrize('width', [1440, 1280])
+def test_a_year_of_rotations_is_in_view_with_whole_names_or_codes_the_key_explains(browser, live_server, all_roles, width):
+    """A year shows all twelve months without scrolling. A bar says its rotation's whole name where that fits and else its
+    short code, in its colour, never a cut name; the key names the codes drawn and no others, a screen reader hears the
+    full name, and the today line runs behind the bars."""
+    h = all_roles
+    residency(h)
+    context, page = sign_in(browser, live_server, "programme_lead", viewport={"width": width, "height": 900})
+    try:
+        navigate(page, "programmes/board")
+        board = page.get_by_role("region", name="Rotation timeline")
+        key = page.get_by_role('list', name='Key', exact=True)
+        emergency = board.locator('.tl-bar.tl-block[aria-label^="Emergency, "]').first
+        for panel in (True, False):
+            if not panel:
+                page.get_by_role('button', name='Hide the rotations palette', exact=True).click()
+                expect(page.get_by_role('complementary', name='Rotations to place on the board')).to_have_count(0)
+            expect(emergency).to_have_text('Emer')
+            assert board.evaluate(CUT_NAMES) == []
+            # Only the palette on a narrower screen leaves too little for the codes: then the months scroll.
+            if width == 1440 or not panel:
+                assert board.evaluate('b => b.scrollWidth <= b.clientWidth'), 'the year is wider than its board'
+            drawn = set(board.locator('.tl-block.tl-code .tl-lbl').all_inner_texts())
+            explained = key.locator('.code-chip').all_inner_texts()
+            assert drawn == set(explained) and len(explained) == len(drawn), (drawn, explained)
+            expect(key.locator('li').filter(has_text='Emer').first).to_contain_text('Emergency')
+        board.locator('.tl-bar.tl-plan').first.hover()
+        expect(page.locator('.hovercard')).to_have_text(re.compile(r'^Not planned\d{1,2} \w{3}.* · '))
+        assert board.evaluate("b => Number(getComputedStyle(b.querySelector('.tl-today')).zIndex) < Number(getComputedStyle(b.querySelector('.tl-bar')).zIndex)")
     finally:
         context.close()

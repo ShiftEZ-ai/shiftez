@@ -23,14 +23,20 @@ def _check_status(db):
 
 def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     """Bounded validation-only stamp; the general job stamp is job_reads.job_stamp."""
+    from sqlalchemy import literal, union_all
     scope = m.Job.department_id == department_id if department_id is not None else m.Job.workspace_id == workspace_id
-    in_flight = tuple((job_id, status) for job_id, status in db.execute(
-        select(m.Job.id, _check_status(db)).where(
-            scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
-        .order_by(m.Job.id)))
-    newest = db.scalar(select(m.Job.id).where(
-        scope, m.Job.kind == 'validation').order_by(
-            m.Job.created_at.desc(), m.Job.seq.desc()).limit(1))
+    in_flight_q = select(
+        literal(0).label('part'), m.Job.id.label('job_id'), _check_status(db).label('status'),
+    ).where(scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
+    newest_sub = select(
+        literal(1).label('part'), m.Job.id.label('job_id'), literal(None).label('status'),
+    ).where(scope, m.Job.kind == 'validation').order_by(
+        m.Job.created_at.desc(), m.Job.seq.desc()).limit(1).subquery()
+    combined = union_all(in_flight_q, select(newest_sub.c.part, newest_sub.c.job_id, newest_sub.c.status)).subquery()
+    rows = db.execute(select(combined.c.part, combined.c.job_id, combined.c.status)
+                      .order_by(combined.c.part, combined.c.job_id)).all()
+    in_flight = tuple((job_id, status) for part, job_id, status in rows if part == 0)
+    newest = next((job_id for part, job_id, _ in rows if part == 1), None)
     return in_flight, newest
 
 
@@ -52,6 +58,68 @@ def checking_workspaces(db, workspace_ids):
                                    check_queued_at=json_value(row.created_at), check_started_at=json_value(row.started_at),
                                    check_completed_at=json_value(row.completed_at))
             for row in rows}
+
+
+def reusable_proof(check, *, publication=False, normalized=None):
+    """Compact write-time proof of a check's structural reusability, without retaining findings or coverage."""
+    import hashlib
+    from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
+    from packages.contracts.schemas import ScheduleScore
+    from packages.domain.rota_summary import normalized_check
+    from pydantic import ValidationError
+
+    if not isinstance(check, dict):
+        return None
+    input_manifest = check.get('input_manifest')
+    manifest_components = input_manifest.get('components') if isinstance(input_manifest, dict) else None
+    manifest_valid = (isinstance(input_manifest, dict)
+                      and isinstance(manifest_components, dict)
+                      and input_manifest.get('format') == MANIFEST_FORMAT
+                      and isinstance(check.get('fingerprint'), str)
+                      and input_manifest.get('token') == check.get('fingerprint')
+                      and all(isinstance(manifest_components.get(key), str)
+                              for key in ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain')))
+    fix_context = check.get('fix_list_context')
+    quota_report = check.get('quota_report')
+    if (check.get('_rounds_pending') or check.get('_ranked_pending') or not manifest_valid
+            or not isinstance(fix_context, dict) or 'sessions' not in fix_context
+            or check.get('scope')
+            or not check.get('evaluated_at') or (not publication and '_session_parts' not in check)
+            or not all(k in check for k in ('valid', 'error_count', 'warning_count', 'findings', 'coverage', 'contracts'))
+            or not isinstance(check['findings'], list) or not isinstance(check['coverage'], list)
+            or (not publication and not isinstance(check.get('_session_parts'), list))
+            or (quota_report is not None and not isinstance(quota_report, dict))
+            or (isinstance(quota_report, dict) and quota_report.get('complete') is False)):
+        return None
+    if not all(isinstance(f, dict) and f.get('severity') in ('error', 'warning', 'info')
+               and isinstance(f.get('code'), str) and f['code'].strip() for f in check['findings']):
+        return None
+    if not all(isinstance(row, dict) and isinstance(row.get('shift_id'), str) and isinstance(row.get('status'), str)
+               for row in check['coverage']):
+        return None
+    if (check['error_count'] != sum(f['severity'] == 'error' for f in check['findings'])
+            or check['warning_count'] != sum(f['severity'] == 'warning' for f in check['findings'])
+            or check['valid'] != (check['error_count'] == 0)):
+        return None
+    try:
+        grouped = normalized if normalized is not None else normalized_check(check)
+        score = ScheduleScore.model_validate(check.get('score'))
+    except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if (grouped['error_count'], grouped['warning_count']) != (check['error_count'], check['warning_count']):
+        return None
+    covered = sorted({row['shift_id'] for row in check['coverage']})
+    return {
+        'fingerprint': check['fingerprint'],
+        'engine_version': check.get('engine_version'),
+        'diagnostic_version': check.get('diagnostic_version'),
+        'contracts': check.get('contracts'),
+        'score_dependencies': check.get('score_dependencies'),
+        'score_version': score.version,
+        'score_settings': score.settings,
+        'coverage_count': len(covered),
+        'coverage_digest': hashlib.sha256('\n'.join(covered).encode('utf-8')).hexdigest(),
+    }
 
 
 def reusable_check(check, current_fingerprint, options, *, publication=False, normalized=None):
@@ -301,6 +369,41 @@ def current_check(db, workspace, current_fingerprint=None, *, owned_shift_ids=No
     return owned <= covered if workspace.base_publication_id else owned == covered
 
 
+def current_check_from_stored(db, workspace, stored, current_fingerprint=None, *, owned_shift_ids=None):
+    """Verify current_check from stored_check's compact reusable_proof without hydrating Workspace.validation."""
+    if (workspace.base_publication_id or 'validation' in workspace.__dict__
+            or not isinstance(stored, dict) or 'reusable_proof' not in stored):
+        return current_check(db, workspace, current_fingerprint, owned_shift_ids=owned_shift_ids)
+    proof = stored['reusable_proof']
+    if not isinstance(proof, dict):
+        return False
+    import hashlib
+    from packages.domain.finding_causes import DIAGNOSTIC_VERSION
+    from packages.domain.validation import ENGINE_VERSION, check_contracts
+    from pydantic import ValidationError
+
+    current = current_fingerprint or fingerprints(db, [workspace])[workspace.id]
+    if (not current or proof.get('fingerprint') != current
+            or proof.get('engine_version') != ENGINE_VERSION
+            or proof.get('diagnostic_version') != DIAGNOSTIC_VERSION
+            or proof.get('contracts') != check_contracts()
+            or proof.get('score_version') != SCORE_VERSION):
+        return False
+    department = db.get(m.Department, workspace.department_id)
+    options = workspace_generation_defaults(db, workspace, department)
+    try:
+        expected_dependencies = score_dependencies(options)
+        expected_settings = settings_of(options)
+    except (ValidationError, TypeError, ValueError):
+        return False
+    if proof.get('score_dependencies') != expected_dependencies or proof.get('score_settings') != expected_settings:
+        return False
+    owned = (sorted(owned_shift_ids) if owned_shift_ids is not None
+             else sorted(db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id))))
+    return (len(owned) == proof.get('coverage_count')
+            and hashlib.sha256('\n'.join(owned).encode('utf-8')).hexdigest() == proof.get('coverage_digest'))
+
+
 def live_amendment(workspace):
     from .schedule import LIVE
     return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
@@ -372,7 +475,7 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                 shifts = [s for s in shifts if s['id'] in active]
         checked_at = validation.get('evaluated_at')
     else:
-        from .read_projections import cached
+        from .read_projections import FINGERPRINT_VERSION, cached
         from packages.domain.input_manifest import digest
         # Scoped checks also compare against the base's mutable in-force window, outside the draft manifest.
         base_until = db.scalar(select(m.Publication.effective_until).where(
@@ -392,6 +495,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                 if data is None:
                     data = domain_snapshot(db, workspace)
                 check = evaluate(data, _skip_rounds=True)
+                from apps.api.version import release_evidence
+                check['release_evidence'] = release_evidence()
                 check['score'] = schedule_score(data, check, data['department'].get('generation_defaults'))
                 check['fix_list_context'] = fix_list_context(data)
                 check['evaluated_at'] = m.now().isoformat()
@@ -400,8 +505,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
         from apps.api.publication_rules import SUPPORTED
-        stamp = [SUPPORTED, shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
-                 workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
+        stamp = [FINGERPRINT_VERSION, SUPPORTED, shown_names_stamp(db, organisation.id), current_fingerprint, defaults,
+                 workspace.validation, workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
             stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))
@@ -427,17 +532,20 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     from apps.api.settings import quota_policy_limit
     from packages.domain.input_manifest import digest, toolchain
     from packages.domain.rota_summary import normalized_check
+    from .published_changes import with_older_problems_setting
     from .read_projections import cached, CANONICAL_AUDIENCE
     if live_amendment(workspace):
         _, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current_fingerprint)
-        return normalized_check(validation)
-    check = workspace.validation or {}
+        return with_older_problems_setting(workspace, normalized_check(validation))
+    check = with_older_problems_setting(workspace, workspace.validation) or {}
     validation = normalized_check(check) or {}
     if validation.get('display_pending'):
-        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, replace_session_coverage
+        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, replace_session_coverage
         if coverage := check.get(PENDING_ASSIGNMENT_COVERAGE):
             # The held findings have already been projected and must not add old deficits to the admitted rows.
             validation['coverage'] = replace_session_coverage(validation.get('coverage', []), coverage)
+        organisation = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
+        validation['counted_shift_ids'] = counted_sessions(check, organisation.input_revision, organisation.availability_revision)
         return validation
     score = validation.get('score')
     if (validation.get('scope') != 'command_changes' or isinstance(score, dict) or not validation.get('evaluated_at')):
@@ -457,12 +565,11 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     return {**validation, 'score': deepcopy(score)}
 
 
-def workspace_summary(db, actor, workspace, *, group_version_id=None):
-    from .people import current_people_counts
-    from .operations import worker_heartbeat_max_age_seconds, worker_state
+def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compact=False):
     current_fingerprint, validation, shifts, checked_at = summary_check(db, workspace)
-    people = current_people_counts(db, actor)
-    summary = rota_summary(validation, shifts, workspace.accepted_issues or [])
+    from .published_changes import with_older_problems_setting
+    summary = rota_summary(with_older_problems_setting(workspace, validation), shifts,
+                           workspace.accepted_issues or [], compact=compact)
     summary['fix_list'].update(workspace_id=workspace.id, revision=workspace.revision, fingerprint=current_fingerprint)
     summary['fix_list']['summary'].update({key: validation[key] for key in NO_CHECK_JOB})
     from .acknowledged_gaps import review_items
@@ -473,11 +580,30 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     # Beside the check, never a finding: what a rota may be submitted with, its score and its fingerprint stay as they were.
     from .duty_relative import rota_notices
     summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
-    liveness = worker_state(db, m.now())
+    return current_fingerprint, checked_at, summary, validation
+
+
+def workspace_fix_list(db, actor, workspace, *, group_version_id=None):
+    """The Fix list of `workspace_summary`, without the session, finding and people projections beside it."""
+    from .finding_privacy import redact_fix_list
     from .leave_disclosure import with_leave_wording
-    summary = with_leave_wording(db, actor, summary)
+    _, _, summary, _ = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True)
+    return with_leave_wording(db, actor, redact_fix_list(db, actor, summary['fix_list']))
+
+
+def workspace_summary(db, actor, workspace, *, group_version_id=None):
+    from .finding_privacy import redact_summary
+    from .leave_disclosure import with_leave_wording
+    from .operations import worker_heartbeat_max_age_seconds, worker_state
+    from .people import current_people_counts
+    current_fingerprint, checked_at, summary, validation = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id)
+    people = current_people_counts(db, actor)
+    liveness = worker_state(db, m.now())
+    summary = with_leave_wording(db, actor, redact_summary(db, actor, summary))
+    from apps.api.version import release_evidence
+    evidence = validation.get('release_evidence') or release_evidence()
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
-            'as_of': m.now().isoformat(), 'checked_at': checked_at,
+            'as_of': m.now().isoformat(), 'checked_at': checked_at, 'release_evidence': evidence,
             'worker_liveness': liveness['worker_liveness'],
             'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db), **summary,
             'people': {key: people[key] for key in ('active_people', 'people_without_current_rank')},
@@ -495,6 +621,7 @@ def workspace_worker_summary(db, workspace):
         'revision': workspace.revision,
         'worker_liveness': liveness['worker_liveness'],
         'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
+        'checking': checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)['checking'],
     }
 
 
@@ -574,6 +701,8 @@ def lean_fix_list(value):
             'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
             'attribution': attribution(cause),
             'acknowledgement': cause.get('acknowledgement'),
+            **{key: True for key in ('already_published', 'from_absence') if cause.get(key)},
+            **({'absence_open': cause['absence_open']} if cause.get('absence_open') else {}),
         }
 
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
@@ -590,7 +719,10 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     callers. The cause panel needs only the bounded references below.
     """
     current_fingerprint, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+    from .finding_privacy import redact_cause_summary
     from .leave_disclosure import with_leave_wording
-    projected = with_leave_wording(db, actor, cause_summary(validation, workspace.accepted_issues or []))
+    projected = with_leave_wording(
+        db, actor, redact_cause_summary(db, actor, cause_summary(validation, workspace.accepted_issues or [])))
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
-            'fingerprint': current_fingerprint, **projected}
+            'fingerprint': current_fingerprint,
+            **projected}

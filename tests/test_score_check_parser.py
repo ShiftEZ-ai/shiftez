@@ -326,3 +326,37 @@ def test_department_scale_grid_preserves_every_assignment():
     assert len(result['assignments']) == 4500
     assert len(result['people']) == 150
     assert result['files'][0]['rows_read'] == 150
+
+
+def replaced(data, changes):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    return zip_parts({name: changes.get(name, lambda part: part)(part) for name, part in parts.items()})
+
+
+def test_number_formats_are_bounded_and_read_in_linear_time():
+    data = workbook({'One': {'A1': {'s': 5, 'value': 46327}, 'B1': 'Name'}})
+    def styled(code):
+        return replaced(data, {'xl/styles.xml': lambda part: part.replace(b'<fills>',
+            f'<numFmts><numFmt numFmtId="170" formatCode="{code}"/></numFmts><fills>'.encode())
+            .replace(b'</cellXfs>', b'<xf numFmtId="170"/></cellXfs>')})
+    cells = parser.prepare_score_check_file(styled('[$-409]d mmm yyyy'), 'a.xlsx').cell_values
+    assert cells['One!A1'] == '2026-11-01'
+    with pytest.raises(parser.ScoreCheckParseError, match='number format'):
+        parser.prepare_score_check_file(styled('[' * 256), 'a.xlsx')
+    assert parser.FORMAT_LITERALS.sub('', '[' * 200000) == '[' * 200000  # quadratic took many seconds here
+
+
+def test_a_worksheet_is_read_once_and_empty_cells_and_repeated_text_count(monkeypatch):
+    shared_part = replaced(workbook({'One': {'A1': 'Name'}, 'Two': {'A1': 'Name'}}), {
+        'xl/_rels/workbook.xml.rels': lambda part: part.replace(b'sheet2.xml', b'sheet1.xml')})
+    with pytest.raises(parser.ScoreCheckParseError, match='share one worksheet'):
+        parser.prepare_score_check_file(shared_part, 'a.xlsx')
+    monkeypatch.setattr(parser, 'MAX_WORKBOOK_CELLS', 2)
+    empty = workbook({'One': {'A1': 'Name', 'B1': {}}, 'Two': {'A1': {}}})
+    with pytest.raises(parser.ScoreCheckParseError, match='too many cells'):
+        parser.prepare_score_check_file(empty, 'a.xlsx')
+    monkeypatch.setattr(parser, 'MAX_TEXT_CHARS', 9)
+    repeated = workbook({'One': {ref: {'t': 's', 'value': 0} for ref in ('A1', 'A2')}}, shared=['X' * 5])
+    with pytest.raises(parser.ScoreCheckParseError, match='too much text'):
+        parser.prepare_score_check_file(repeated, 'a.xlsx')

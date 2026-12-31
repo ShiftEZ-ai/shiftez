@@ -15,6 +15,10 @@ on:
         description: 'Verified green main or release/* commit SHA'
         required: true
         type: string
+      ci_branch:
+        description: 'Verified CI source branch'
+        required: true
+        type: string
   push:
     tags:
       - 'v*'
@@ -30,6 +34,16 @@ on:
         required: false
         type: boolean
         default: false
+      attested_digest:
+        description: 'Zero-rebuild release snapshot: an already-attested sha256:<64hex> image digest in GHCR'
+        required: false
+        type: string
+        default: ''
+      release_tag:
+        description: 'SemVer tag for an attested digest snapshot, for example v1.2.3'
+        required: false
+        type: string
+        default: ''
       rollback_digest:
         description: 'Tier 0 instant rollback: existing verified sha256:<64hex> image digest in GHCR (skips build)'
         required: false
@@ -59,9 +73,15 @@ jobs:
     # release/* for exactly the verified commit. Without both CI inputs, only a version tag or a manual dispatch may run.
     if: >-
       (inputs.ci_run_id != '' &&
-       github.event_name == 'push' &&
-       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
-       github.sha == inputs.ci_head_sha) ||
+       (github.event_name == 'push' && github.sha == inputs.ci_head_sha ||
+        github.event_name == 'workflow_run') &&
+       (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_sha == inputs.ci_head_sha &&
+         github.event.workflow_run.head_branch == inputs.ci_branch)) &&
+       (inputs.ci_branch == 'main' || startsWith(inputs.ci_branch, 'release/'))) ||
       (inputs.ci_run_id == '' && inputs.ci_head_sha == '' &&
        (github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))))
@@ -88,12 +108,22 @@ jobs:
       lkgr_prior_image_ref: ${{ steps.plan.outputs.lkgr_prior_image_ref }}
       prior_lkgr_json: ${{ steps.plan.outputs.prior_lkgr_json }}
       started_at: ${{ steps.plan.outputs.started_at }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Check out the verified CI commit
+        if: inputs.ci_run_id != ''
+        env:
+          CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${CI_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid ci_head_sha." >&2; exit 1; }
+          git fetch --no-tags origin "${CI_HEAD_SHA}"
+          git checkout --detach "${CI_HEAD_SHA}"
 
       - name: Validate rollback inputs
         if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
@@ -115,11 +145,11 @@ jobs:
           esac
 
       - name: Set up Docker Buildx for rollback digest verification
-        if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
+        if: github.event_name == 'workflow_dispatch' && (inputs.rollback_digest != '' || inputs.attested_digest != '')
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry for rollback digest verification
-        if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
+        if: github.event_name == 'workflow_dispatch' && (inputs.rollback_digest != '' || inputs.attested_digest != '')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ghcr.io
@@ -131,9 +161,12 @@ jobs:
         env:
           EVENT_NAME: ${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}
           EXPECTED_CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
+          VERIFIED_BRANCH: ${{ inputs.ci_branch }}
           SKIP_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_deploy && 'true' || 'false' }}
           PROMOTE_PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_production && 'true' || 'false' }}
           ROLLBACK_DIGEST: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_digest || '' }}
+          ATTESTED_DIGEST: ${{ github.event_name == 'workflow_dispatch' && inputs.attested_digest || '' }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
           ROLLBACK_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_target || 'stg' }}
           PRIOR_LKGR_JSON: ${{ vars.SHIFTEZ_LKGR_STATE }}
           GH_TOKEN: ${{ github.token }}
@@ -143,8 +176,21 @@ jobs:
 
           commit_sha="$(git rev-parse HEAD)"
           [[ "${commit_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected commit SHA: ${commit_sha}" >&2; exit 1; }
-          if [[ "${commit_sha}" != "${GITHUB_SHA}" ]]; then
-            echo "Checked-out commit (${commit_sha}) does not match GITHUB_SHA (${GITHUB_SHA})." >&2
+          expected_sha="${EXPECTED_CI_HEAD_SHA:-${GITHUB_SHA}}"
+          verified_branch="${VERIFIED_BRANCH:-}"
+          # workflow_call can inherit the called workflow's GITHUB_REF_NAME while
+          # GITHUB_REF still identifies the release branch that triggered the call.
+          if [[ -z "${verified_branch}" && "${GITHUB_REF:-}" == refs/heads/release/* ]]; then
+            verified_branch="${GITHUB_REF#refs/heads/}"
+          fi
+          if [[ -z "${verified_branch}" ]]; then
+            verified_branch="${GITHUB_REF_NAME:-}"
+          fi
+          if [[ -z "${verified_branch}" && "${GITHUB_REF:-}" == refs/heads/* ]]; then
+            verified_branch="${GITHUB_REF#refs/heads/}"
+          fi
+          if [[ "${commit_sha}" != "${expected_sha}" ]]; then
+            echo "Checked-out commit (${commit_sha}) does not match expected SHA (${expected_sha})." >&2
             exit 1
           fi
 
@@ -227,11 +273,42 @@ jobs:
           image_ref=""
           target_commit_sha="${commit_sha}"
           checkout_sha="${commit_sha}"
+          release_tag=""
           run_dev="false"
           run_stg="false"
           run_prod="false"
 
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${ROLLBACK_DIGEST}" ]]; then
+          attested_digest="${ATTESTED_DIGEST:-}"
+          requested_release_tag="${RELEASE_TAG:-}"
+          if [[ -n "${requested_release_tag}" && -z "${attested_digest}" ]]; then
+            echo "release_tag requires attested_digest." >&2
+            exit 1
+          fi
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${attested_digest}" ]]; then
+            [[ "${attested_digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid attested_digest." >&2; exit 1; }
+            [[ "${requested_release_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || { echo "release_tag must be SemVer vX.Y.Z (optionally prerelease/build metadata)." >&2; exit 1; }
+            [[ -z "${ROLLBACK_DIGEST}" ]] || { echo "attested_digest and rollback_digest are mutually exclusive." >&2; exit 1; }
+            target_ref="${IMAGE_NAME}@${attested_digest}"
+            actual_digest="$(docker buildx imagetools inspect "${target_ref}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            [[ "${actual_digest}" == "${attested_digest}" ]] || { echo "Registry digest mismatch." >&2; exit 1; }
+            gh attestation verify "oci://${target_ref}" --repo "${GITHUB_REPOSITORY}"
+            target_commit_sha="$(image_revision "${target_ref}")"
+            [[ "${target_commit_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Attested image has no OCI revision label." >&2; exit 1; }
+            mode="digest_release"
+            deployable_changed="false"
+            change_reason="attested_digest_release"
+            digest="${attested_digest}"
+            image_ref="${target_ref}"
+            release_tag="${requested_release_tag}"
+            run_dev="false"; run_stg="false"; run_prod="false"
+            cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
+          ### Attested Digest Release Snapshot
+
+          - **Mode:** \`digest_release\` (zero rebuild)
+          - **Tag:** \`${requested_release_tag}\`
+          - **Verified Registry Image:** \`${target_ref}\`
+          EOF
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${ROLLBACK_DIGEST}" ]]; then
             [[ "${ROLLBACK_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
               echo "Invalid rollback_digest: must match ^sha256:[0-9a-f]{64}$." >&2
               exit 1
@@ -303,7 +380,7 @@ jobs:
               echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_CI_HEAD_SHA})." >&2
               exit 1
             fi
-            if [[ "${GITHUB_REF:-}" == refs/heads/release/* ]]; then
+            if [[ "${verified_branch}" == release/* ]]; then
               # A hotfix always gets its own image and never requests a deploy. main's LKGR says nothing about this branch.
               mode="build"
               deployable_changed="true"
@@ -404,6 +481,7 @@ jobs:
             echo "lkgr_prior_digest=${lkgr_prior_digest}"
             echo "lkgr_prior_image_ref=${lkgr_prior_image_ref}"
             echo "prior_lkgr_json=${prior_lkgr_json}"
+            echo "release_tag=${release_tag}"
             echo "started_at=${started_at}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -417,9 +495,11 @@ jobs:
       needs.plan-release.outputs.mode == 'build' &&
       (
         inputs.ci_run_id == '' ||
-        (github.event_name == 'push' &&
-         (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
-         github.sha == inputs.ci_head_sha)
+        ((github.event_name == 'push' || github.event_name == 'workflow_run') &&
+       ((github.event_name == 'push' && github.sha == inputs.ci_head_sha) ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.head_sha == inputs.ci_head_sha)) &&
+         (inputs.ci_branch == 'main' || startsWith(inputs.ci_branch, 'release/')) &&
+         inputs.ci_head_sha != '')
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -440,8 +520,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Check out the verified CI commit
+        if: inputs.ci_run_id != ''
+        env:
+          CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${CI_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid ci_head_sha." >&2; exit 1; }
+          git fetch --no-tags origin "${CI_HEAD_SHA}"
+          git checkout --detach "${CI_HEAD_SHA}"
 
       - name: Verify tag matches app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -467,8 +556,9 @@ jobs:
             ????????????????????????????????????????) ;;
             *) echo "Unexpected commit SHA: ${commit_sha}" >&2; exit 1 ;;
           esac
-          if [[ "${commit_sha}" != "${GITHUB_SHA}" ]]; then
-            echo "Checked-out commit (${commit_sha}) does not match GITHUB_SHA (${GITHUB_SHA})" >&2
+          expected_sha="${EXPECTED_CI_HEAD_SHA:-${GITHUB_SHA}}"
+          if [[ "${commit_sha}" != "${expected_sha}" ]]; then
+            echo "Checked-out commit (${commit_sha}) does not match expected SHA (${expected_sha})" >&2
             exit 1
           fi
           if [[ "${EVENT_NAME}" == "workflow_call" ]]; then
@@ -520,12 +610,20 @@ jobs:
           config = json.loads(os.environ["EXISTING"])
           if not isinstance(config, dict):
               raise SystemExit("The Docker daemon config is not a JSON object.")
+          # Keep uploads serialized. GHCR has returned unknown-blob on parallel layer uploads
+          # (see the historical fix in git log), so this is an intentional reliability guard.
           config["max-concurrent-uploads"] = 1
           print(json.dumps(config, indent=2))
           PY
           sudo install -D -m 0644 "${updated}" "${DAEMON_CONFIG}"
           sudo systemctl restart docker
           docker info >/dev/null
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
@@ -548,8 +646,9 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.meta.outputs.commit_sha }}
             ai.shiftez.database-roles-sha256=${{ steps.meta.outputs.database_roles_sha256 }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # OCI registry cache avoids the GitHub Actions cache LRU cliff and is reusable by every runner.
+          cache-from: type=registry,ref=${{ env.IMAGE_NAME }}:buildcache
+          cache-to: ${{ ((inputs.ci_run_id != '' && inputs.ci_branch == 'main') || (inputs.ci_run_id == '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))) && format('type=registry,ref={0}:buildcache,mode=max', env.IMAGE_NAME) || '' }}
 
       - name: Scan image with Trivy
         env:
@@ -577,13 +676,6 @@ jobs:
           docker run --rm -e ROTA_ENV=development -e DATABASE_URL=sqlite:////tmp/rota.db \
             --entrypoint python "${LOCAL_TAG}" \
             -c "import apps.api.main; print(apps.api.main.app.title)"
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
 
       - name: Tag and push exact built image
         id: push
@@ -640,6 +732,39 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           sbom-path: sbom.spdx.json
           push-to-registry: true
+
+  publish-attested-release:
+    name: Publish attested digest release
+    needs: [plan-release]
+    if: needs.plan-release.result == 'success' && needs.plan-release.outputs.mode == 'digest_release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+      attestations: read
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag the already-attested image and create the release
+        env:
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+          DIGEST: ${{ needs.plan-release.outputs.digest }}
+          RELEASE_TAG: ${{ needs.plan-release.outputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ needs.plan-release.outputs.target_commit_sha }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
+          [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Attested image has no valid commit revision" >&2; exit 1; }
+          release_args=("${RELEASE_TAG}" --repo "${GH_REPO}" --title "${RELEASE_TAG}" --target "${COMMIT_SHA}" --generate-notes)
+          [[ "${RELEASE_TAG}" == *-* ]] && release_args+=(--prerelease)
+          gh release create "${release_args[@]}"
 
   dispatch-deploy:
     name: Request private deploy (exact digest)
@@ -775,9 +900,10 @@ jobs:
       always() &&
       !cancelled() &&
       inputs.ci_run_id != '' &&
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      github.sha == inputs.ci_head_sha &&
+      ((github.event_name == 'push' && github.sha == inputs.ci_head_sha) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.head_sha == inputs.ci_head_sha)) &&
+      inputs.ci_branch == 'main' &&
+      inputs.ci_head_sha != '' &&
       needs.plan-release.result == 'success' &&
       (
         (needs.plan-release.outputs.mode == 'build' &&
@@ -808,7 +934,7 @@ jobs:
         id: lkgr
         env:
           CI_CONCLUSION: success # ci.yml makes the call only after ci-gate succeeds
-          HEAD_BRANCH: ${{ github.ref_name }}
+          HEAD_BRANCH: ${{ inputs.ci_branch || github.ref_name }}
           COMMIT_SHA: ${{ needs.plan-release.outputs.checkout_sha }}
           WORKFLOW_RUN_ID: ${{ inputs.ci_run_id }}
           MODE: ${{ needs.plan-release.outputs.mode }}
@@ -824,9 +950,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid COMMIT_SHA: ${COMMIT_SHA}" >&2; exit 1; }
-          [[ -n "${GITHUB_SHA:-}" && "${COMMIT_SHA}" == "${GITHUB_SHA}" ]] || {
-            echo "COMMIT_SHA (${COMMIT_SHA}) does not match GITHUB_SHA (${GITHUB_SHA:-<unset>})." >&2
+          [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "COMMIT_SHA (${COMMIT_SHA}) is not a valid verified SHA." >&2
             exit 1
           }
 
@@ -835,8 +960,8 @@ jobs:
           frozen=""
           if [[ "${LKGR_PRIOR_VALID}" == "true" && -n "${PRIOR_SHA}" ]]; then
             [[ "${PRIOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid PRIOR_SHA: ${PRIOR_SHA}" >&2; exit 1; }
-            if ! git merge-base --is-ancestor "${PRIOR_SHA}" "${GITHUB_SHA}"; then
-              frozen="prior LKGR commit \`${PRIOR_SHA}\` is not an ancestor of \`${GITHUB_SHA}\`"
+            if ! git merge-base --is-ancestor "${PRIOR_SHA}" "${COMMIT_SHA}"; then
+              frozen="prior LKGR commit \`${PRIOR_SHA}\` is not an ancestor of \`${COMMIT_SHA}\`"
             fi
           fi
           if [[ -n "${frozen}" ]]; then
@@ -853,7 +978,7 @@ jobs:
               echo ""
               echo "- **Status:** Frozen — ${frozen}"
               echo "- **Mode:** \`${MODE}\`"
-              echo "- **Target Commit:** \`${GITHUB_SHA}\`"
+              echo "- **Target Commit:** \`${COMMIT_SHA}\`"
               echo "- **Private Deploy Dispatched:** \`${DISPATCHED}\`"
             } >> "${GITHUB_STEP_SUMMARY}"
             exit 0
@@ -1035,6 +1160,11 @@ jobs:
     permissions:
       contents: write # Create the release. No other job here may write to the repository
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.build-and-publish.outputs.commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Create the release unless it exists
         env:
           TAG: ${{ needs.build-and-publish.outputs.release_tag }}
@@ -1059,9 +1189,16 @@ jobs:
             printf '%s\n' "${answer}" >&2
             exit 1
           fi
-          notes="$(printf '**Image:** `%s`\n\n**Commit:** `%s`' "${IMAGE_NAME}@${DIGEST}" "${COMMIT_SHA}")"
-          # --notes goes above the generated notes. --verify-tag never creates a missing tag.
-          args=("${TAG}" --verify-tag --title "${TAG}" --generate-notes --notes "${notes}")
+          notes_file="$(mktemp)"
+          trap 'rm -f "${notes_file}"' EXIT
+          python3 scripts/generate_release_notes.py render-markdown \
+            --tag "${TAG}" \
+            --image-ref "${IMAGE_NAME}@${DIGEST}" \
+            --commit-sha "${COMMIT_SHA}" \
+            --fetch-prs \
+            --output "${notes_file}"
+          # --verify-tag never creates a missing tag.
+          args=("${TAG}" --verify-tag --title "${TAG}" --notes-file "${notes_file}")
           if [[ "${TAG}" == *-* ]]; then
             args+=(--prerelease)
           fi

@@ -6,10 +6,11 @@ from datetime import date, timedelta
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import and_, false, func, or_, select, true, tuple_
+from sqlalchemy import and_, false, func, null, or_, select, true, tuple_
 from sqlalchemy.orm import lazyload
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
+from packages.domain.whereabouts import short_code
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, department_person, require_catalogue_read, require_role, person_access
 from apps.api.errors import Problem, require
@@ -17,7 +18,7 @@ from apps.api.serialization import record
 from .common import scoped, expected, bump_inputs, history, history_many, outbox, range_overlaps, local_date_span
 
 BOARD_ROLES = ("admin", "coordinator", "approver", "programme_lead", "auditor")
-ROTATION_FIELDS = ("rotation_type_id", "service_id", "starts_on", "ends_on")
+ROTATION_FIELDS = ("rotation_type_id", "service_id", "include_service_ids", "exclude_service_ids", "starts_on", "ends_on")  # noqa: E501
 MAX_BOARD_DAYS = 731
 
 
@@ -266,56 +267,121 @@ def board(db, actor, start, end, programme_id=None):
     if programme_id:
         rotations = [r for r in rotations if getattr(cohorts.get(r.cohort_id), "programme_id", None) == programme_id]
     people_ids = {x.person_id for x in memberships} | {r.person_id for r in rotations}
-    people = {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people_ids)))} if people_ids else {}
-    tz = zone(db, actor)
+    people = [
+        (pid, display_name, p_code)
+        for pid, display_name, p_code in db.execute(
+            select(m.Person.id, m.Person.display_name, m.Person.short_code).where(m.Person.id.in_(people_ids))
+        ).all()
+    ] if people_ids else []
+    department, organisation = db.execute(
+        select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == dep)
+    ).one()
+    tz = organisation.timezone
     lo, hi = local_date_span(start, end, tz)
     leave = []
     if people_ids:
         from . import leave_types
-        department = db.get(m.Department, dep)
-        typed = not team or (department.leave_reason_display != "none" and actor.permits(*BOARD_ROLES))
+        from .leave_disclosure import PLANNING_ROLES, leave_display_mode
+        typed = not team or leave_display_mode(department, actor, None, own=False) != "none"
+        programme_lead_only = actor.permits("programme_lead") and not actor.permits(*PLANNING_ROLES)
         A = m.Availability
-        rows = [dict(person_id=a.person_id, start=a.start, end=a.end, leave_type_id=a.leave_type_id, leave_type=a.leave_type, kind=a.kind)
-                for a in db.scalars(select(A).where(A.department_id == dep, A.person_id.in_(people_ids), A.retracted.is_(False),
-                                                    A.kind.in_(leave_types.LEAVE_KINDS + ("protected_time",)), A.start < hi, A.end > lo,
-                                                    span_scope(db, actor, A) if led is not None else true()))]
+        rows = [
+            dict(person_id=person_id, start=a_start, end=a_end,
+                 leave_type_id=leave_type_id, leave_type=leave_type, kind=kind)
+            for person_id, a_start, a_end, leave_type_id, leave_type, kind in db.execute(
+                select(A.person_id, A.start, A.end, A.leave_type_id, A.leave_type, A.kind).where(
+                    A.department_id == dep, A.person_id.in_(people_ids), A.retracted.is_(False),
+                    A.kind.in_(leave_types.LEAVE_KINDS + ("protected_time",)), A.start < hi, A.end > lo,
+                    span_scope(db, actor, A) if led is not None else true())
+            ).all()
+        ]
         for row in leave_types.names(db, dep, rows):
-            leave.append(_day_span(row, tz, "approved", row["leave_type_name"] if typed or row["kind"] == "protected_time" else "Leave"))
+            leave.append(_day_span(row, tz, "approved", row["leave_type_name"]
+                                   if typed or programme_lead_only and row["person_id"] == actor.person_id or row["kind"] == "protected_time"
+                                   else "Leave"))
         Q = m.RequestRecord
-        for q in db.scalars(select(Q).where(Q.department_id == dep, Q.person_id.in_(people_ids), Q.kind == "leave",
-                                            Q.status == "submitted", Q.start < hi, Q.end > lo,
-                                            request_scope(db, actor) if led is not None else true())):
-            leave.append({**_day_span({"person_id": q.person_id, "start": q.start, "end": q.end, "kind": "leave"}, tz, "waiting",
-                                      "Leave request"), "request_id": q.id})
+        for q_id, q_person_id, q_start, q_end in db.execute(
+            select(Q.id, Q.person_id, Q.start, Q.end).where(
+                Q.department_id == dep, Q.person_id.in_(people_ids), Q.kind == "leave",
+                Q.status == "submitted", Q.start < hi, Q.end > lo,
+                request_scope(db, actor) if led is not None else true())
+        ).all():
+            leave.append({**_day_span({"person_id": q_person_id, "start": q_start, "end": q_end, "kind": "leave"}, tz, "waiting",
+                                      "Leave request"), "request_id": q_id})
     changes = list(db.scalars(select(m.RequestRecord).where(m.RequestRecord.department_id == dep, m.RequestRecord.kind == "rotation_change",
                                                                 m.RequestRecord.status == "submitted",
                                                                 change_person_scope(people_ids),
                                                                 request_scope(db, actor) if led is not None else true(),
                                                                 or_(and_(m.RequestRecord.start < hi, m.RequestRecord.end > lo),
                                                                     m.RequestRecord.rotation_id.in_({r.id for r in rotations}))))) if people_ids else []
-    from .availability import _decidable
-    decidable = _decidable(db, actor, [("request", q) for q in changes])
-    rotation_people = change_rotation_people(db, actor, changes, people_ids, programme_id)
-    changes = [{**part, "can_decide": q.id in decidable}
-               for q in changes for part in change_parts(q, rotation_people)]
+    if changes:
+        from .availability import _decidable
+        decidable = _decidable(db, actor, [("request", q) for q in changes])
+        rotation_people = change_rotation_people(db, actor, changes, people_ids, programme_id)
+        changes = [{**part, "can_decide": q.id in decidable}
+                   for q in changes for part in change_parts(q, rotation_people)]
     notes, note_person_ids = note_summary(db, actor, people_ids)
-    refs = {"programmes": (m.Programme, {x.programme_id for x in memberships} | {c.programme_id for c in cohorts.values() if c.id in {r.cohort_id for r in rotations}}),
-            "cohorts": (m.Cohort, {r.cohort_id for r in rotations}),
-            "rotation_types": (m.RotationType, {r.rotation_type_id for r in rotations} | {(c["proposed"] or {}).get("rotation_type_id") for c in changes}),
-            "services": (m.Service, {r.service_id for r in rotations} | {(c["proposed"] or {}).get("service_id") for c in changes})}
-    names = {kind: dict(db.execute(select(cls.id, cls.name).where(cls.department_id == dep, cls.id.in_(ids - {None}))).all()) if ids - {None} else {}
-             for kind, (cls, ids) in refs.items()}
-    choices = rotation_choices(db, actor)
+    rotation_cohort_ids = {r.cohort_id for r in rotations}
+    prog_ids = ({x.programme_id for x in memberships}
+                | {c.programme_id for c in cohorts.values() if c.id in rotation_cohort_ids}) - {None}
+    rt_ids = ({r.rotation_type_id for r in rotations}
+              | {(c["proposed"] or {}).get("rotation_type_id") for c in changes}) - {None}
+    svc_ids = (
+        {
+            service_id
+            for r in rotations
+            for service_id in (
+                *(r.include_service_ids or ([r.service_id] if r.service_id else [])),
+                *(r.exclude_service_ids or ()),
+            )
+        }
+        | {
+            service_id
+            for c in changes
+            for service_id in (
+                *(
+                    (c["proposed"] or {}).get("include_service_ids")
+                    or ([(c["proposed"] or {}).get("service_id")] if (c["proposed"] or {}).get("service_id") else [])
+                ),
+                *((c["proposed"] or {}).get("exclude_service_ids") or ()),
+            )
+        }
+    ) - {None}
+    names = {
+        "programmes": dict(db.execute(select(m.Programme.id, m.Programme.name).where(
+            m.Programme.department_id == dep, m.Programme.id.in_(prog_ids))).all()) if prog_ids else {},
+        "cohorts": {cid: cohorts[cid].name for cid in rotation_cohort_ids if cid in cohorts},
+        "rotation_types": {},
+        "services": {},
+    }
+    codes = {"rotation_types": {}, "services": {}}
+    choices = {"rotation_types": {}, "services": {}}
+    for kind, cls, code_col, wanted_ids in (
+        ("rotation_types", m.RotationType, m.RotationType.short_name, rt_ids),
+        ("services", m.Service, m.Service.short_code, svc_ids),
+    ):
+        where = cls.active.is_(True) | cls.id.in_(wanted_ids) if wanted_ids else cls.active.is_(True)
+        for row_id, name, code, is_active in db.execute(
+            select(cls.id, cls.name, code_col, cls.active).where(cls.department_id == dep, where).order_by(cls.name, cls.id)
+        ).all():
+            if is_active:
+                choices[kind][row_id] = name
+            if row_id in wanted_ids:
+                names[kind][row_id] = name
+                codes[kind][row_id] = short_code(name, code)
     S = m.SourceMapping
     reference_conflicts = sorted(set(db.scalars(select(S.target_id).where(S.department_id == dep,
         S.target_kind == s.ROTATION_REFERENCE_FORMAT, S.target_id.in_({r.id for r in rotations}),
         S.source_key.endswith('/leave-conflict'))))) if rotations else []
-    return {"start": start.isoformat(), "end": end.isoformat(), "names": names, "choices": choices,
-            "people": [{"id": p.id, "display_name": p.display_name, "short_code": p.short_code, "notes": notes.get(p.id, 0)}
-                       for p in sorted(people.values(), key=lambda p: (p.display_name.casefold(), p.id))],
+    return {"start": start.isoformat(), "end": end.isoformat(), "names": names, "codes": codes, "choices": choices,
+            "people": [{"id": pid, "display_name": display_name, "short_code": p_code, "notes": notes.get(pid, 0)}
+                       for pid, display_name, p_code in sorted(people, key=lambda p: (p[1].casefold(), p[0]))],
             "memberships": [record(x) for x in memberships], "rotations": [record(r) for r in rotations],
             "leave": sorted(leave, key=lambda x: (x["starts_on"], x["person_id"])), "changes": changes,
-            "can_plan": actor.permits("admin", "coordinator", "programme_lead"), "can_note": actor.permits("programme_lead"),
+            "can_plan": actor.permits("admin", "coordinator", "programme_lead"),
+            "can_enrol": actor.permits("admin", "coordinator"), "can_note": actor.permits("programme_lead"),
             "note_person_ids": sorted(note_person_ids), "reference_leave_conflicts": reference_conflicts}
 
 
@@ -443,9 +509,14 @@ def reference_rotation_import(db, actor, payload, *, preview=False):
 
 
 def _taken(db, actor, person_ids):
+    if not person_ids:
+        return {}
     taken = {}
-    for r in db.scalars(select(m.Rotation).where(m.Rotation.department_id == actor.department_id, m.Rotation.person_id.in_(person_ids))):
-        taken.setdefault(r.person_id, []).append((r.starts_on, r.ends_on))
+    R = m.Rotation
+    for person_id, starts_on, ends_on in db.execute(
+        select(R.person_id, R.starts_on, R.ends_on).where(R.department_id == actor.department_id, R.person_id.in_(person_ids))
+    ).all():
+        taken.setdefault(person_id, []).append((starts_on, ends_on))
     return taken
 
 
@@ -460,15 +531,17 @@ def plan(db, actor, command):
         require(template.active and template.programme_id in (None, cohort.programme_id),
                 "ROTATION_TEMPLATE", "Choose an active template for this programme")
     require(len(set(value.person_ids)) == len(value.person_ids), "DUPLICATE_PEOPLE", "Each person can be planned once")
+    service_ids = {service_id for block in value.blocks for service_id in
+                   block.include_service_ids + block.exclude_service_ids + ([block.service_id] if block.service_id else [])}
+    for service_id in sorted(service_ids):
+        scoped(db, m.Service, service_id, actor)
     context = _rotation_context(db, actor, value.person_ids, {b.rotation_type_id for b in value.blocks} - {None},
-                                {b.service_id for b in value.blocks} - {None}, {cohort.id})
+                                service_ids, {cohort.id})
     for pid in value.person_ids:
         person_access(db, actor, pid, department_people=context['department_people'])
     for block in value.blocks:
         if block.rotation_type_id:
             scoped(db, m.RotationType, block.rotation_type_id, actor)
-        if block.service_id:
-            scoped(db, m.Service, block.service_id, actor)
     taken = context["taken"]
     created, skipped = [], []
     n = len(value.blocks)
@@ -482,8 +555,9 @@ def plan(db, actor, command):
             elif any(range_overlaps(a, b, start, end) for a, b in taken.get(pid, ())):
                 skipped.append({"person_id": pid, "starts_on": start.isoformat(), "ends_on": end.isoformat(), "why": "overlap"})
             else:
-                created.append(_create_rotation(db, actor, {"person_id": pid, "cohort_id": cohort.id, "starts_on": start.isoformat(),
+                created.append(_create_rotation(db, actor, {"person_id": pid, "cohort_id": cohort.id, "starts_on": start.isoformat(),  # noqa: E501
                     "ends_on": end.isoformat(), "rotation_type_id": block.rotation_type_id, "service_id": block.service_id,
+                    "include_service_ids": block.include_service_ids, "exclude_service_ids": block.exclude_service_ids,
                     "department_available": block.department_available}, context, value.reason))
                 taken.setdefault(pid, []).append((start, end))
             start = end
@@ -500,7 +574,7 @@ def copy_forward(db, actor, command):
     require_role(actor, "admin", "coordinator", "programme_lead")
     value = s.RotationCopyInput.model_validate(command.payload)
     target = scoped(db, m.Cohort, value.cohort_id, actor) if value.cohort_id else None
-    from .catalogue import programme_access
+    from .catalogue import membership_covers, programme_access
     if target:
         programme_access(db, actor, target.programme_id)
     if value.programme_id:
@@ -529,8 +603,10 @@ def copy_forward(db, actor, command):
             department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids))))
         require(set(value.person_ids).issubset(known), "NOT_FOUND", "Person not found", 404)
     require(source, "NOTHING_TO_COPY", "No rotations start in that period", 422)
+    source_services = {service_id for r in source for service_id in
+                       (r.include_service_ids or ([r.service_id] if r.service_id else [])) + list(r.exclude_service_ids or [])}
     context = _rotation_context(db, actor, {r.person_id for r in source} | set(value.person_ids), {r.rotation_type_id for r in source} - {None},
-        {r.service_id for r in source} - {None}, {r.cohort_id for r in source} | ({target.id} if target else set()),
+        source_services, {r.cohort_id for r in source} | ({target.id} if target else set()),
         {source_mentors.get(r.id) for r in source} - {None}, preloaded=([target] if target else []))
     for pid in value.person_ids:
         person_access(db, actor, pid, department_people=context['department_people'])
@@ -548,13 +624,17 @@ def copy_forward(db, actor, command):
         except (ValueError, OverflowError):
             require(False, "ROTATION_DATES", "The copied rotations exceed the supported date range")
         cohort = target or cohorts[r.cohort_id]
+        programme_membership = context["memberships"].get((r.person_id, cohort.programme_id), ())
         why = ("month_end" if b <= a else "outside_cohort" if a < cohort.starts_on or b > cohort.ends_on
+               or not membership_covers(programme_membership, a, b)
                else "overlap" if any(range_overlaps(x, y, a, b) for x, y in taken.get(r.person_id, ())) else "")
         if why:
             skipped.append({"person_id": r.person_id, "starts_on": a.isoformat(), "ends_on": b.isoformat(), "why": why, "source_id": r.id})
             continue
         candidates.append({"person_id": r.person_id, "cohort_id": cohort.id, "starts_on": a.isoformat(),
             "ends_on": b.isoformat(), "rotation_type_id": r.rotation_type_id, "service_id": r.service_id,
+            "include_service_ids": list(r.include_service_ids or ([r.service_id] if r.service_id else [])),
+            "exclude_service_ids": list(r.exclude_service_ids or []),
             "mentor_id": source_mentors.get(r.id),
             "department_available": r.department_available})
         require(len(candidates) <= s.MAX_ROTATIONS_PER_PLAN, "ROTATION_COPY_LIMIT",
@@ -647,9 +727,18 @@ def restore(db, actor, command):
 
 def _rotation_value(rotation, **changes):
     values = {k: getattr(rotation, k) for k in ("rotation_type_id", "person_id", "cohort_id", "service_id",
+                                                "include_service_ids", "exclude_service_ids",
                                                 "department_available", "starts_on", "ends_on")}
     values['mentor_id'] = rotation.attachment_mentor_id
+    if not values.get('include_service_ids') and values.get('service_id'):
+        values['include_service_ids'] = [values['service_id']]
     values.update(changes)
+    if 'include_service_ids' in changes and 'service_id' not in changes:
+        values['service_id'] = values['include_service_ids'][0] if len(values['include_service_ids']) == 1 else None
+    elif 'service_id' in changes and 'include_service_ids' not in changes:
+        values['include_service_ids'] = [values['service_id']] if values['service_id'] else []
+    elif not values.get('include_service_ids') and values.get('service_id'):
+        values['include_service_ids'] = [values['service_id']]
     return s.RotationInput.model_validate({k: v.isoformat() if isinstance(v, date) else v for k, v in values.items()})
 
 
@@ -666,8 +755,13 @@ def _waiting_change(db, rotation_ids):
 def _validate_rotation_pair(db, actor, rotations, proposed):
     from .catalogue import validate_references
     values = [_rotation_value(row, **change) for row, change in zip(rotations, proposed)]
+    pair_services = {
+        service_id
+        for v in values
+        for service_id in (*v.include_service_ids, *v.exclude_service_ids, *([v.service_id] if v.service_id else []))
+    }
     context = _rotation_context(db, actor, {r.person_id for r in rotations},
-        {v.rotation_type_id for v in values} - {None}, {v.service_id for v in values} - {None},
+        {v.rotation_type_id for v in values} - {None}, pair_services,
         {v.cohort_id for v in values}, {v.mentor_id for v in values} - {None})
     for row in rotations:
         context["taken"][row.person_id].remove((row.starts_on, row.ends_on))
@@ -732,6 +826,7 @@ def request_change(db, actor, command):
         require(leads(db, actor, rotation.person_id, value.starts_on, value.ends_on),
                 "FORBIDDEN", "This trainee is outside your programme for these dates", 403)
     proposed = {"rotation_type_id": value.rotation_type_id, "service_id": value.service_id,
+                "include_service_ids": value.include_service_ids, "exclude_service_ids": value.exclude_service_ids,
                 "starts_on": value.starts_on.isoformat(), "ends_on": value.ends_on.isoformat()}
     require(proposed != _snapshot(rotation), "NOTHING_TO_CHANGE", "Change the type, service or dates to ask for a change")
     from .catalogue import validate_references
@@ -770,7 +865,7 @@ def _write_rotation(db, actor, rotation, values, reason):
     value = _rotation_value(rotation, **values)
     validate_references(db, actor, "rotations", value, rotation.id)
     for k in ROTATION_FIELDS:
-        setattr(rotation, k, date.fromisoformat(values[k]) if k in ("starts_on", "ends_on") else values[k])
+        setattr(rotation, k, getattr(value, k))
     rotation.revision += 1
     affected = 1 + sync_rotation_attachment(db, actor, rotation, value.mentor_id, reason)
     history(db, actor, "rotations", rotation, reason)

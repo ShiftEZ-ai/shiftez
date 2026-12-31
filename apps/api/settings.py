@@ -342,6 +342,8 @@ class Settings:
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout_seconds: int = 5
+    # Cap waiting serialized writers per process before DB pool checkout so reads and /health/ready stay served.
+    db_max_waiting_writers: int = 6
     db_idle_tx_timeout_minutes: int = 5  # 0 disables the PostgreSQL idle-transaction default.
     # Catalogue fragments are large JSON strings; keep a measured, configurable per-process bound.
     catalogue_cache_entries: int = 256
@@ -354,7 +356,7 @@ class Settings:
     catalogue_build_wait_seconds: int = 60
     # Memory safety bounds; losing history requests a full refresh instead of dropping changes.
     live_history_size: int = 128
-    live_history_topics: int = 1024
+    live_history_topics: int = 1024  # for each organisation
     workspace_read_max_days: int = 92
     workspace_read_page_size: int = 500
     # Measured 540-session read baseline is <256 MiB; reclaim above twice that.
@@ -377,10 +379,14 @@ class Settings:
     rate_agent_metadata_host_per_minute: int = 10
     rate_agent_metadata_peer_per_minute: int = 20
     rate_agent_metadata_deployment_per_minute: int = 120
-    bulk_max_items: int = 2000
+    bulk_max_items: int = 10000
     bulk_direct_max: int = 50
     bulk_staged_days: int = 14
     rate_bulk_preview_per_minute: int = 30
+    bulk_resolve_max: int = 50000
+    bulk_page_size: int = 200
+    bulk_chunk_size: int = 250
+    bulk_async_threshold: int = 1000
     rate_exports_per_minute: int = 30
     rate_feed_per_hour: int = 60
     rate_feed_address_per_hour: int = 3000  # calendar services (and a reverse proxy) share addresses across many feeds
@@ -399,6 +405,7 @@ class Settings:
     worker_supersession_retry_max_seconds: int = 600
     worker_heartbeat_max_age_seconds: int = 180
     smtp_private_host_allowlist: str = ""
+    smtp_sender_allowlist: str = ""  # addresses or domains the deployment's mail account and private relays may send as; empty: any
     worker_poll_seconds: int = 2
     worker_claim_max_defer_seconds: int = 20
     worker_interactive_slots: int = 2
@@ -443,6 +450,7 @@ class Settings:
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
             smtp_private_host_allowlist=env_alias("SMTP_PRIVATE_HOST_ALLOWLIST", ""),
+            smtp_sender_allowlist=env_alias("SMTP_SENDER_ALLOWLIST", ""),
             feedback_github_token=secret_from_env("FEEDBACK_GITHUB_TOKEN", optional=True),
             feedback_github_repo=os.getenv("FEEDBACK_GITHUB_REPO", "").strip(),
             fmuc_data_key=secret_from_env_alias("DATA_KEY", optional=True),
@@ -466,6 +474,7 @@ class Settings:
                             "rate_agent_metadata_peer_per_minute", "rate_agent_metadata_deployment_per_minute",
                             "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
+                            "bulk_resolve_max", "bulk_page_size", "bulk_chunk_size", "bulk_async_threshold",
                             "generation_resume_days", "push_acceptance_max_age_days", "feasibility_second_pass_seconds", "proposal_subset_search_percent",
                             "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
@@ -475,7 +484,7 @@ class Settings:
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
-                            "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow",
+                            "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow", "db_max_waiting_writers",
                             "db_idle_tx_timeout_minutes", "catalogue_cache_entries", "verified_baseline_cache_entries", "catalogue_build_wait_seconds", "memory_reclaim_threshold_mb",
                             "live_history_size", "live_history_topics",
                             "workspace_read_max_days", "workspace_read_page_size",
@@ -577,6 +586,7 @@ class Settings:
             raise RuntimeError("ROTA_MEMORY_RECLAIM_THRESHOLD_MB must be non-negative")
         for name, minimum, maximum in (("db_pool_size", 1, 100),
                                         ("db_max_overflow", 0, 100),
+                                        ("db_max_waiting_writers", 1, 100),
                                         ("catalogue_cache_entries", 1, 4096),
                                         ("verified_baseline_cache_entries", 1, 4096),
                                         ("catalogue_build_wait_seconds", 1, 600),

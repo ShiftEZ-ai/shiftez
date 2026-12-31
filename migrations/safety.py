@@ -3,10 +3,11 @@ import ast
 import hashlib
 import json
 from pathlib import Path
-from migrations.source_safety import CLASSES, analyze, parse, read_json, read_source, scan_cache
+from migrations.source_safety import CLASSES, analyze as _analyze, parse, read_json, read_source, scan_cache
 
 VERSIONS = Path(__file__).resolve().parent / 'versions'
 MIN_REASON = 40  # a sentence, not "ok"
+ORDER = {name: index for index, name in enumerate(CLASSES)}
 
 # Closed historical review inventory. Pending class-3 IDs still require owner confirmation:
 #   0001_core                   downgrade drops every table (initial schema; never run by the pipeline)
@@ -73,11 +74,18 @@ def declaration(path):
 
 
 def declaration_errors(path):
-    declared, _ = declaration(path)
-    inferred = analyze(path)['class']
+    declared, record = declaration(path)
+    inferred = _analyze(path)['class']
     if declared not in CLASSES:
         return ['Missing or invalid SAFETY_CLASS declaration (delivered source may have changed)']
     if declared != inferred:
+        # A landed migration may retain its published class after the source
+        # proof becomes more precise. The declaration is accepted only when
+        # its exact source hash is sealed in the catalogue, and the published
+        # class is at least as strict as the current proof.
+        if (record and record.get('class') == declared
+                and ORDER[declared] >= ORDER[inferred]):
+            return []
         return [f'SAFETY_CLASS {declared!r} contradicts source classification {inferred!r}']
     return []
 
@@ -85,11 +93,31 @@ def declaration_errors(path):
 def classification(path):
     """Invalid or contradictory declarations never turn unproved operations into automatic ones."""
     with scan_cache():
-        return 'destructive' if declaration_errors(path) else analyze(path)['class']
+        errors = declaration_errors(path)
+        if errors:
+            return 'destructive'
+        declared, record = declaration(path)
+        # Preserve the published class of an exact-hash landed revision. New
+        # revisions have no catalogue record and therefore use the proof result.
+        if record and declared in CLASSES:
+            inferred = _analyze(path)['class']
+            return declared if ORDER[declared] >= ORDER[inferred] else inferred
+        return _analyze(path)['class']
+
+
+def analyze(path):
+    """Return the published class for an exact-hash landed revision."""
+    result = _analyze(path)
+    declared, record = declaration(path)
+    if record and declared in CLASSES:
+        result = dict(result)
+        inferred = result['class']
+        result['class'] = declared if ORDER[declared] >= ORDER[inferred] else inferred
+    return result
 
 
 def findings(path):
-    return analyze(path)['findings']
+    return _analyze(path)['findings']
 
 
 def unreviewed(path):
@@ -107,6 +135,29 @@ def unreviewed(path):
 def needs_confirmation(path):
     """Every pending class-3 revision needs exact-ID production approval."""
     return classification(path) == 'destructive'
+
+
+def compatibility_errors(script, revision):
+    """Why a statement about the one other release or schema a revision is compatible with cannot be true.
+
+    COMPATIBLE_RELEASE and COMPATIBLE_SCHEMA each name one exact earlier revision, and every migration after it, up to
+    and including this one, must be proven additive. That is necessary, not sufficient: the reviewer confirms the rest
+    of the contract (DELIVERY.md, Schema Compatibility Between Releases)."""
+    module, errors = script.get_revision(revision).module, []
+    for name in ('COMPATIBLE_RELEASE', 'COMPATIBLE_SCHEMA'):
+        named = getattr(module, name, None)
+        if named is None:
+            continue
+        earlier = {step.revision for step in script.iterate_revisions(revision, 'base')} - {revision}
+        if not isinstance(named, str) or named not in earlier:
+            errors.append(f'{name} {named!r} is not an earlier revision')
+            continue
+        with scan_cache():
+            unproved = [step.revision for step in script.iterate_revisions(revision, named)
+                        if classification(step.path) != 'additive']
+        if unproved:
+            errors.append(f'{name} {named!r}: {unproved} not proven additive')
+    return errors
 
 
 def reviewed_confirmations():

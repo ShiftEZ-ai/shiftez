@@ -21,6 +21,8 @@ def display_settings():
         'autoschedule_animation': {'mode': 'off'},
         'print_min_scale': 0.8,
         'offline_duties_ttl_hours': 12,
+        'older_problems_stop': False,
+        'absence_can_publish_uncovered': True,
     }
 
 

@@ -231,6 +231,15 @@
       "duty_alternation": [
         "DUTY_ALTERNATION_ORDER"
       ],
+      "weekday_rotation": [
+        "WEEKDAY_REPEATED"
+      ],
+      "slot_fairness": [
+        "SLOT_REPEATED"
+      ],
+      "day_pairing_limit": [
+        "DAY_PAIRING_LIMIT"
+      ],
       "supervision_continuity": [
         "SUPERVISION_CONTINUITY"
       ],

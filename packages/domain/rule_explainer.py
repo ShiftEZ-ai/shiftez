@@ -9,17 +9,18 @@ import re
 from collections import defaultdict
 from datetime import date, timedelta
 from pydantic import ValidationError
-from packages.contracts.schemas import CONDITION_FIELDS, CONDITION_OPERATORS, safety_rule
+from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, CONDITION_FIELDS, CONDITION_OPERATORS, safety_rule
 from packages.contracts.rule_catalogue import (PRIMITIVE_CONDITION_FIELDS, QUESTION_GROUPS, line_comparison,
                                                 question_group_entry, question_group_for_effective_kind)
 
 from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_FIELDS, _requirements, absolute_values,
-                         active_rules, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
+                         active_rules, choice_scopes, has_session_lines, safety_scope_inputs, scope_applies, scope_tree,
                          scope_has_duty_witness)
 from .input_manifest import digest
+from .rank_words import rank_parts
 from .rule_map import rule_number
-from .time import local_midnight
-from .validation import exception_for, index_person_rows, person_active_end, within_dates
+from .time import dated_span, local_midnight
+from .validation import ancestor_ids, exception_for, index_person_rows, person_active_end, within_dates
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ _KIND_LABELS = {
     'max_duties': ('duties', 'maximum'), 'max_hours': ('hours', 'maximum'),
     'max_consecutive_days': ('days in a row', 'maximum'),
     'max_consecutive_weekends': ('weekends in a row', 'maximum'),
+    'day_pairing_limit': ('days with both duties', 'maximum'),
     'min_rest': ('hours of rest between duties', 'minimum'),
     'travel_buffer': ('minutes between duties', 'minimum'),
     'minimum_cover': ('people', 'minimum'), 'maximum_participants': ('people', 'maximum'),
@@ -134,24 +136,15 @@ def _sentence_labels(data, department, people):
             'service_groups': data.get('service_groups'), 'areas': data.get('areas')}
 
 
-def _join(values):
+def _join(values, word='and'):
     values = list(dict.fromkeys(str(value) for value in values if value))
     if not values:
         return ''
     if len(values) == 1:
         return values[0]
     if len(values) == 2:
-        return f'{values[0]} and {values[1]}'
-    return ', '.join(values[:-1]) + f', and {values[-1]}'
-
-
-def _rank_text(row):
-    """Use the short rank name in prose while retaining the catalogue's id in the contract."""
-    name = row.get('name') or row.get('short_code') or ''
-    if ' · ' in name:
-        family, code = name.rsplit(' · ', 1)
-        return f'{family} {code}'
-    return name
+        return f'{values[0]} {word} {values[1]}'
+    return ', '.join(values[:-1]) + f', {word} {values[-1]}'
 
 
 def _review_rank_names(data, ids):
@@ -165,23 +158,9 @@ def _review_rank_names(data, ids):
     return ', '.join(names)
 
 
-def _rank_group(labels):
-    """Collapse adjacent resident ranks for report/UI prose without changing scope semantics."""
-    labels = list(dict.fromkeys(labels))
-    residents = []
-    for label in labels:
-        if label.casefold().startswith('resident '):
-            code = label.rsplit(' ', 1)[-1]
-            if code.startswith('R') and code[1:].isdigit():
-                residents.append((int(code[1:]), code))
-    if len(residents) == len(labels) and len(residents) > 1:
-        residents.sort()
-        if [code for _, code in residents] == [f'R{i}' for i in range(residents[0][0], residents[-1][0] + 1)]:
-            return f'Residents ({residents[0][1]}–{residents[-1][1]})'
-    if len(labels) > 1 and any(label.casefold().startswith('fellow') for label in labels) \
-            and any('consultant' in label.casefold() for label in labels):
-        return 'Fellow and above'
-    return _join(labels)
+def _rank_group(data, ids):
+    named, counted = rank_parts(data.get('categories') or {}, ids)
+    return _join([*named, *counted])
 
 
 def _value_labels(data, field, values):
@@ -196,7 +175,8 @@ def _value_labels(data, field, values):
     if not collection:
         return [str(value) for value in values]
     if field in {'category_ids', 'category_id'}:
-        return [_rank_text(data.get('categories', {}).get(value, {})) for value in values]
+        named, counted = rank_parts(data.get('categories') or {}, values, ranges=False)
+        return [*named, *counted]
     return [tags[value]['name'] if value in tags else _label(data, collection, value) for value in values]
 
 
@@ -218,11 +198,12 @@ def _compact_labels(data, field, values):
 
 
 def _who_text(data, scope, selected, allowed_categories=()):
+    """Return ``(who, audience)``: whom the rule names, and the same people after a noun ("" for everyone)."""
     values = _scope_values(scope, WHO_FIELDS, positive_only=True)
     people = [_label(data, 'people', value) for value in values.get('person_ids', ())
               if value in data.get('people', {}) and (not selected or value in selected)]
-    ranks = [_rank_text(data.get('categories', {}).get(value, {})) for value in values.get('category_ids', ())
-             if value in data.get('categories', {}) and (not allowed_categories or value in allowed_categories)]
+    ranks = values.get('category_ids', [])
+    ranks = [value for value in ranks if value in allowed_categories] or ranks
     programmes = [f'{_label(data, "programmes", value)} programme'
                   for value in values.get('programme_ids', ()) if value in data.get('programmes', {})]
     rotations = [f'{_label(data, "rotation_types", value)} rotation'
@@ -231,21 +212,19 @@ def _who_text(data, scope, selected, allowed_categories=()):
     for field in sorted(values.keys() & TAG_FIELDS.keys()):
         collection = data.get(_COLLECTIONS[field], {})
         tags.extend(_value_labels(data, field, [value for value in values[field] if value not in collection]))
-    rank = _rank_group(ranks) if ranks else ''
     memberships = [*programmes, *rotations]
-    if rank and memberships and not people and not tags:
-        return f'{rank} on {_join(memberships)}'
-    parts = [part for part in [*people, rank, *memberships, *tags] if part]
-    if parts:
-        return _join(parts)
-    if allowed_categories:
-        requested = [_rank_text(data.get('categories', {}).get(value, {}))
-                     for value in allowed_categories if value in data.get('categories', {})]
-        if requested:
-            return _rank_group(requested)
-    if len(selected) == 1:
-        return _label(data, 'people', next(iter(selected)))
-    return 'Everyone'
+    if not (people or ranks or memberships or tags):
+        ranks = [value for value in data.get('categories', {}) if value in allowed_categories]
+    if ranks and not people and not tags:
+        named, counted = rank_parts(data.get('categories') or {}, ranks)
+        on = f' on {_join(memberships)}' if memberships else ''
+        return (f'{_join([*named, *counted])}{on}',
+                f"with {'rank ' if named else ''}{_join([*named, *counted], 'or')}{on}")
+    named, counted = rank_parts(data.get('categories') or {}, ranks)
+    who = _join([*people, *named, *memberships, *tags, *counted])
+    if not who and len(selected) == 1:
+        who = _label(data, 'people', next(iter(selected)))
+    return (who, f'from {who}') if who else ('Everyone', '')
 
 
 def _restriction_allowed(data, scope, kind):
@@ -388,7 +367,7 @@ def _condition_leaf_text(data, node, *, complete=False):
         return f'{noun} {wording} {", ".join(labels)}{counting}'
     value_text = (_compact_labels(data, field, values)
                   if field in WHERE_FIELDS | {'eligible_service_ids'}
-                  else _rank_group(labels) if field in {'category_ids', 'category_id'}
+                  else _rank_group(data, values) if field in {'category_ids', 'category_id'}
                   else _join(labels))
     if op in {'any', 'is'}:
         return f'{noun} are {value_text}'
@@ -485,7 +464,9 @@ def _when_text(copy, workspace, zone, source_line=None, source_rule=None, *, rot
             # Catalogue policy activation is lifecycle metadata; the authored line owns the rule's dates.
             from packages.domain.rule_lines import when
             starts_on, ends_on = when(rule, source_line)
-            block = (source_line.get('settings') or {}).get('block_quota') or {}
+            source_settings = source_line.get('settings') if isinstance(source_line, dict) else None
+            block = source_settings.get('block_quota') if isinstance(source_settings, dict) else None
+            block = block if isinstance(block, dict) else {}
             if (starts_on and not ends_on and block.get('repeat')
                     and str(starts_on) == str(copy.get('starts_on'))):
                 # This start is also the block anchor; rule.propose auto-filled it, so it will show in the counting-period field once that field exists.
@@ -529,8 +510,11 @@ def _period_words(rule, line):
     settings = dict(measured[kind])
     if entry:
         settings.update(entry.get('default_settings', {}).get(kind, {}))
-        settings.update((rule.get('settings') or {}).get(kind, {}))
-        settings.update((line.get('settings') or {}).get(kind, {}))
+        for holder in (rule, line):
+            holder_settings = holder.get('settings') if isinstance(holder, dict) else None
+            block = holder_settings.get(kind) if isinstance(holder_settings, dict) else None
+            if isinstance(block, dict):
+                settings.update(block)
         keys = list(line.get('numbers') or {})
         for key in keys:
             slot = slot_for_number(entry, key, rule, line, keys)
@@ -544,12 +528,16 @@ def _period_words(rule, line):
         return 'a month'
     if alignment == 'calendar_week' or window == 'week':
         return 'a week'
-    if alignment == 'day' or window == 'day' or days == 1:
+    if alignment == 'day' or window == 'day' or days == 1 and kind == 'block_quota' and alignment != 'fixed':
+        return 'a calendar day'
+    if days == 1 and window == 'rolling':
+        return 'in any 24 hours'
+    if days == 1:
         return 'a day'
     if alignment == 'fixed' or window == 'fixed':
         return f'per {days}-day block' if days else 'a period'
     if (alignment == 'rolling' or window == 'rolling' or days) and days:
-        return f'in any {days} days'
+        return f"in any {days} {'calendar ' if kind == 'block_quota' else ''}days"  # a quota counts whole calendar days
     if alignment == 'block':
         return 'a period'
     return ''
@@ -592,7 +580,6 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
     if kind == 'supervision_limit':
         maximum = rule.get('maximum')
         ranks = rule.get('trainee_category_ids') or ()
-        labels = _value_labels(data or {}, 'category_ids', ranks)
         if maximum is not None:
             limit = f'at most {maximum:g} {_singular("trainees", maximum)}'
             if complete:
@@ -605,9 +592,7 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
         if complete and ranks:
             return f'supervision applies to {_review_rank_names(data, ranks)}'
         if ranks and data:
-            labels = [label for label in labels if label]
-            if labels:
-                return f'supervision applies to {_rank_group(labels)}'
+            return f'supervision applies to {_rank_group(data, ranks)}'
         return 'supervision applies'
     if kind == 'team_lead_requirement':
         limits = []
@@ -616,6 +601,16 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
             if value is not None:
                 limits.append(f'{direction} {value:g} {_singular("team leads", value)}')
         return ' and '.join(limits) or 'the team-lead requirement applies'
+    if kind in {'run_length', 'days_off_run'}:
+        # This copy's own bounds: a line's other number can belong to another rule kind and level.
+        unit, low, high = _KIND_LABELS[kind][0], rule.get('minimum'), rule.get('maximum')
+        if low is not None and high is not None:
+            return (f'exactly {low:g} {_singular(unit, low)}' if low == high
+                    else f'between {low:g} and {high:g} {_singular(unit, high)}')
+        if low is not None:
+            return f'at least {low:g} {_singular(unit, low)}'
+        if high is not None:
+            return f'at most {high:g} {_singular(unit, high)}'
     number = rule_number(rule) or {}
     value = number.get('value')
     if complete and kind in {'balance_goal', 'allocation_preference'}:
@@ -741,25 +736,11 @@ def _singular(unit, value):
         return unit
     return {'duties': 'duty', 'people': 'person', 'hours': 'hour', 'minutes': 'minute', 'trainees': 'trainee',
             'team leads': 'team lead', 'days in a row': 'day in a row',
+            'working days in a row': 'working day in a row',
             'weekends in a row': 'weekend in a row', 'session units': 'session unit'}.get(unit, unit)
 
 
-def _person_noun(who, *, singular=False):
-    text = who.strip()
-    if text.casefold().startswith('resident '):
-        rank = text.split(' ', 1)[1]
-        return f'resident {rank}' if singular else f'residents {rank}'
-    if text.casefold().startswith('residents ('):
-        ranks = text[text.find('(') + 1:text.rfind(')')]
-        return f'resident from {ranks}' if singular else f'residents from {ranks}'
-    if text.casefold().startswith('fellow'):
-        return 'fellow or above' if text.casefold() == 'fellow and above' else text[0].lower() + text[1:]
-    if text.casefold().startswith('everyone'):
-        return 'person'
-    return f"{'person' if singular else 'people'} from {text}"
-
-
-def _text(copy, who, where, when, number, *, condition='', level='mandatory', weight=None,
+def _text(copy, who, where, when, number, *, audience='', condition='', level='mandatory', weight=None,
           restriction_allowed='', period=''):
     kind = copy['definition']['rule'].get('kind')
     subject = who if where == 'All clinics and duties' else f'{who} at {where}'
@@ -772,10 +753,10 @@ def _text(copy, who, where, when, number, *, condition='', level='mandatory', we
             phrase = 'must have no duties'
     elif kind in {'forbidden_transition', 'shift_succession'}:
         phrase = number if kind == 'forbidden_transition' else f'must follow {number}'
+        if copy['definition']['rule'].get('from_where') or copy['definition']['rule'].get('to_where'):
+            phrase = f'after the configured from-scope, block the configured to-scope ({phrase})'
     elif kind == 'minimum_cover':
-        cover_number = number.removesuffix(' person').removesuffix(' people')
-        singular = cover_number.startswith(('at least 1', 'at most 1'))
-        phrase = f'{cover_number} {_person_noun(who, singular=singular)} per session'
+        phrase = ' '.join(part for part in (number, audience, 'per session') if part)
         subject = f'{who} across all clinics and duties' if where == 'All clinics and duties' else where
     elif kind in {'supervision_limit', 'team_lead_requirement'}:
         phrase = number
@@ -791,7 +772,8 @@ def _text(copy, who, where, when, number, *, condition='', level='mandatory', we
 
 def _summary_short(sentence):
     """Keep the rule's core wording while dropping dates and preference qualifiers."""
-    core = sentence['text'].removesuffix('.').rsplit(' (', 1)[0]
+    # Cut at the dates themselves: the condition after them can hold brackets of its own.
+    core = sentence['text'].removesuffix('.').rsplit(f" ({sentence['when']}", 1)[0]
     core = re.sub(r'\s+\(preference, [^)]+\)', '', core).replace('(', '').replace(')', '')
     number, cell = sentence.get('number'), sentence.get('cell')
     if number and cell and number in cell:
@@ -811,10 +793,13 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     catalogue_id = rule.get('id')
     version = rule.get('catalogue_version', 1)
     entry = question_group_entry(catalogue_id, version)
-    values = _scope_values(scope, WHO_FIELDS, positive_only=True)
-    scope_kind = 'person' if values.get('person_ids') or values.get('person_id') else 'group'
+
+    def names_people():
+        return any(_scope_values(scope, {'person_ids', 'person_id'}, positive_only=True).values())
+
     if not entry:
-        return (question_group_for_effective_kind(effective_kind, severity=effective_severity, scope=scope_kind)
+        return (question_group_for_effective_kind(effective_kind, severity=effective_severity,
+                                                  scope='person' if names_people() else 'group')
                 or QUESTION_GROUPS['who_where'])
     aliases = entry.get('question_group_aliases') or {}
     if rule.get('id') in aliases:
@@ -825,13 +810,7 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     group = entry.get('question_group')
     by_scope = entry.get('question_group_by_scope') or {}
     if by_scope:
-        if values.get('person_ids') or values.get('person_id'):
-            return by_scope.get('person', group)
-        if any(values.get(field) for field in ('category_ids', 'category_id', 'programme_ids', 'programme_id',
-                                                'rotation_type_ids', 'rotation_type_id', 'cohort_ids', 'cohort_id',
-                                                'tags', 'capability_ids')):
-            return by_scope.get('group', group)
-        return by_scope.get('group', group)
+        return by_scope.get('person' if names_people() else 'group', group)
     return group or QUESTION_GROUPS['who_where']
 
 
@@ -935,15 +914,18 @@ def _scope_reaches_person(data, scope, person_id, first, last):
     last = person_active_end(data['people'].get(person_id), last, data['organisation']['timezone'])
     if last is None or first >= last:
         return False
-    if not has_session_lines(scope_tree(scope)):
-        return scope_applies(data, scope, person_id, None, first, last)
-    try:
-        return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
-    except ValueError:
-        # A malformed or unsupported session projection cannot make a configured
-        # person line disappear from an explanation; the checker remains the
-        # authority for validation of that scope.
-        return scope_applies(data, scope, person_id, None, first, last)
+
+    def reached(scope):
+        if not has_session_lines(scope_tree(scope)):
+            return scope_applies(data, scope, person_id, None, first, last)
+        try:
+            return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
+        except ValueError:
+            # A malformed or unsupported session projection cannot make a configured
+            # person line disappear from an explanation; the checker remains the
+            # authority for validation of that scope.
+            return scope_applies(data, scope, person_id, None, first, last)
+    return any(reached(one) for one in choice_scopes(data, scope))
 
 
 def _effective_scope(copy, source_line):
@@ -1113,8 +1095,7 @@ def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, 
         line_idx = line_index_by_id.get(line_id)
         if line_idx is None:
             continue
-        start = max(first, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else first
-        end = min(last, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else last
+        start, end = dated_span(copy, first, last, zone)
         if start >= end:
             continue
         listed = scope_named_people(scope)
@@ -1228,6 +1209,80 @@ def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, 
     return bindings
 
 
+def _allocation_priority_explanations(data, policies, *, shift=None, pid=None, people_ids=None):
+    """Trace additive ancestor-location preferences that match a real allocation evaluation.
+
+    The allocator is the authority for applicability and weighting.  Running its
+    contribution tracer for each evaluated shift/person keeps this explanation in
+    lockstep with service, assignment type, dates, person conditions, and strength
+    resolution.  ``shift`` and ``pid`` are useful for a focused explanation and are
+    also used by regression tooling.  The rota view evaluates every shift against
+    every visible person when they are omitted.
+    """
+    preferences = [p for p in policies
+                   if ((p.get('definition') or {}).get('rule') or {}).get('kind') == 'allocation_preference']
+    by_id = {}
+    for policy in preferences:
+        scope = (policy.get('definition') or {}).get('scope') or {}
+        selected = tuple(scope.get('location_ids') or ((scope['location_id'],) if scope.get('location_id') else ()))
+        if not selected:
+            continue
+        by_id[policy.get('id')] = (policy, selected)
+
+    shifts = [shift] if shift is not None else list(data.get('shifts') or ())
+    if not shifts:
+        return {}
+
+    from .generation import allocation_priority_contributions
+
+    # The allocator index intentionally expands all allocation rules.  Keep
+    # malformed or unrelated catalogue rows out of this presentation-only trace
+    # so one broken explanation line cannot make the whole view fail.
+    evaluation_data = {**data, 'policies': preferences, '_allocation_index': None}
+    if people_ids is None:
+        people_ids = set(data.get('people') or ())
+        people_ids.update(p.get('person_id') for current in shifts for p in current.get('participants') or ()
+                          if p.get('person_id'))
+    else:
+        people_ids = set(people_ids)
+    evaluations = [(current, pid_value) for current in shifts for pid_value in people_ids]
+    if shift is not None and pid is not None:
+        evaluations = [(shift, pid)]
+    related = defaultdict(dict)
+    for current, person_id in evaluations:
+        trace = allocation_priority_contributions(evaluation_data, current, person_id)
+        trace = [item for item in trace if item['policy_id'] in by_id]
+        for index, left_item in enumerate(trace):
+            left_id = left_item['policy_id']
+            for right_item in trace[index + 1:]:
+                right_id = right_item['policy_id']
+                left_locations, right_locations = by_id[left_id][1], by_id[right_id][1]
+                if not any(
+                        (parent in ancestor_ids(data, child) and parent != child)
+                        or (child in ancestor_ids(data, parent) and child != parent)
+                        for parent in left_locations for child in right_locations):
+                    continue
+                for item in (left_item, right_item):
+                    contribution = item.get('contribution', item.get('priority', 0))
+                    if hasattr(contribution, 'denominator'):
+                        contribution = float(contribution)
+                    weight = item.get('weight', 1)
+                    if hasattr(weight, 'denominator'):
+                        weight = float(weight)
+                    related[left_id][item['policy_id']] = {
+                        **item, 'contribution': contribution, 'weight': weight,
+                        'strength': by_id[item['policy_id']][0].get('definition', {}).get('strength', 'medium'),
+                        'location_ids': by_id[item['policy_id']][1],
+                    }
+                    related[right_id][item['policy_id']] = {
+                        **item, 'contribution': contribution, 'weight': weight,
+                        'strength': by_id[item['policy_id']][0].get('definition', {}).get('strength', 'medium'),
+                        'location_ids': by_id[item['policy_id']][1],
+                    }
+    return {rid: sorted(values.values(), key=lambda item: (item['location_ids'], item['policy_id'] or ''))
+            for rid, values in related.items() if len(values) > 1}
+
+
 def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=None):
     """Return the API's explained-rule contract for a snapshot.
 
@@ -1252,7 +1307,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     selected = _people_for_who({**data, 'people': people, '_person_rows': person_rows}, tokens, first, last)
     allowed_categories = {token.partition(':')[2] for token in tokens if token.startswith('rank:')}
     where_tokens = _where_tokens(where)
-    runtime = {**data, 'policies': active_rules(data.get('policies') or [], context=data),
+    runtime = {**data, 'policies': active_rules(data.get('policies') or [], context=data, counting=False),
                '_person_rows': person_rows,
                '_person_dates_cache': {}, '_line_index_cache': {}, '_scope_matches_cache': {},
                '_scope_interval_cache': {}, '_scope_membership_index': data.get('_scope_membership_index')}
@@ -1260,6 +1315,35 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     current = safety_scope_inputs(runtime, {'_current_safety_scope': True})
     current_labels = captured_labels if current is runtime else _sentence_labels(current, department, people)
     originals = {p['id']: p for p in data.get('policies') or []}
+    # A converted line is projected back through its retired source policy for
+    # explanation.  Its effective catalogue identity lives on the destination
+    # policy (or the binding's mapped v2 catalogue id once bound_policies has
+    # replaced the destination policy with its projected source), so resolve
+    # that identity before grouping or assigning a question.
+    from packages.contracts.rule_catalogue import CATALOGUE_MAPPING
+    destinations = {p['id']: p for p in data.get('policies') or ()}
+    source_catalogues = {}
+    for binding in data.get('source_bindings') or ():
+        source_id = binding.get('source_policy_id')
+        for destination in binding.get('destinations') or ():
+            if destination.get('kind') != 'policy':
+                continue
+            target = destinations.get(destination.get('id'))
+            rule = (target or {}).get('definition', {}).get('rule', {})
+            if not rule.get('id'):
+                source_catalogue_id = (
+                    binding.get('source_catalogue_id')
+                    or (binding.get('rule_shape') or {}).get('id')
+                )
+                mapped = destination.get('catalogue_id') or (
+                    CATALOGUE_MAPPING.get(source_catalogue_id, source_catalogue_id)
+                    if source_catalogue_id else None
+                )
+                if mapped:
+                    rule = {'kind': 'catalogue', 'id': mapped, 'catalogue_version': 2}
+            if rule.get('id'):
+                source_catalogues[source_id] = rule
+                break
     policy_order = {policy_id: index for index, policy_id in enumerate(originals)}
     authored_lines = _authored_line_index(data.get('policies') or ())
     grouped = {}
@@ -1267,7 +1351,12 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     rendered_copies = defaultdict(list)
     for copy in sorted(runtime['policies'], key=lambda copy: (
             policy_order.get(copy['id'], len(originals)), safety_display_key(copy))):
-        original = originals.get(copy['id'])
+        source_policy_id = str(copy.get('_catalogue_source_id') or copy.get('id') or '').split(':', 1)[0]
+        original = originals.get(copy['id']) or originals.get(source_policy_id)
+        destination_rule = source_catalogues.get(source_policy_id)
+        if original is None and destination_rule:
+            original = {'id': source_policy_id, 'name': copy.get('name') or 'Rule',
+                        'definition': {'rule': destination_rule}}
         if (original is None or department and original.get('department_id') not in (None, department)
                 or not within_dates(copy, first, last, zone)):
             continue
@@ -1278,14 +1367,13 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
         if not _where_matches(data, scope, where_tokens):
             continue
         if tokens:
-            start = max(first, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else first
-            end = min(last, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else last
+            start, end = dated_span(copy, first, last, zone)
             matches = {pid for pid in selected if _scope_reaches_person(runtime, scope, pid, start, end)}
             if not matches:
                 continue
         else:
             matches = set()
-        original_rule = (original.get('definition') or {}).get('rule') or {}
+        original_rule = destination_rule or (original.get('definition') or {}).get('rule') or {}
         definition = copy['definition']
         rule = definition['rule']
         kind = rule.get('kind')
@@ -1303,7 +1391,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
                 raise safety_error
             labels = current_labels if scope.get('_current_safety_scope') else captured_labels
             display_scope = copy.get('_authored_scope', scope)
-            sentence_who = _who_text(labels, display_scope, matches, allowed_categories)
+            sentence_who, audience = _who_text(labels, display_scope, matches, allowed_categories)
             restriction_allowed = _restriction_allowed(labels, display_scope, kind)
             sentence_when = _when_text(copy, workspace, zone, source_line, original_rule, rota=rota)
             sentence_where = _where_text(labels, display_scope, kind=kind)
@@ -1315,10 +1403,12 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             display_line = source_line if source_line is not None else template_line
             period = _period_words(display_rule, display_line)
             condition = _condition_text(labels, display_scope.get('conditions'), restriction_allowed=restriction_allowed)
-            question_group = _question_group(data, original, scope, kind, sentence_level)
+            question_original = ({**original, 'definition': {**(original.get('definition') or {}), 'rule': original_rule}}
+                                 if destination_rule else original)
+            question_group = _question_group(data, question_original, scope, kind, sentence_level)
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
-                                      condition=condition, level=level, weight=weight,
+                                      audience=audience, condition=condition, level=level, weight=weight,
                                       restriction_allowed=restriction_allowed, period=period),
                         'question_group': question_group, 'who': sentence_who, 'where': sentence_where, 'when': sentence_when,
                         'number': number, 'level': level, 'weight': weight,
@@ -1412,6 +1502,19 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
                 runtime, original, rendered_copies[row['rule_id']], dept_people, first, last, zone)
         else:
             row['person_bindings'] = {}
+    priority_explanations = _allocation_priority_explanations(runtime, runtime['policies'])
+    for row in rows:
+        contributions = priority_explanations.get(row['rule_id'])
+        if not contributions:
+            continue
+        total = sum(item.get('contribution', item['priority']) for item in contributions)
+        row['priority_contributions'] = contributions
+        row['priority_sum'] = total
+        row['combining_operator'] = COMBINING_OPERATOR_BY_KIND['allocation_preference']
+        detail = ' + '.join(str(item.get('contribution', item['priority'])) for item in contributions)
+        explanation = f'Combined ancestor-location priority: {detail} = {total}.'
+        row['summary_sentence'] = f'{row["summary_sentence"]} {explanation}' if row.get('summary_sentence') else explanation
+
     # Safety obligations are easiest to audit first, followed by other Must rules and
     # finally Prefer rules.  This is presentation ordering only; active_rules remains
     # the authority for precedence and applicability.

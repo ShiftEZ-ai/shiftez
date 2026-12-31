@@ -331,13 +331,13 @@ def test_an_event_that_ends_in_between_no_longer_blocks(h, monkeypatch):
 def test_sessions_inspected_before_the_writer_are_not_inspected_again(h, world, monkeypatch):
     """Formats this version only reads are refused in every save. The saved sessions were inspected with the preparation."""
     w, shift, _, _, _, _ = world
-    inspected, inspect_value = [], errors.incompatible_supervision
+    inspected, inspect_value = [], errors.may_hold_new_format
 
     def inspecting(value):
         inspected.append(value)
         return inspect_value(value)
 
-    monkeypatch.setattr(errors, 'incompatible_supervision', inspecting)
+    monkeypatch.setattr(errors, 'may_hold_new_format', inspecting)
     edit(h, w, shift, [])
     lists = [value for value in inspected if isinstance(value, list) and 'participants' in value[0]]
     # Under the writer: the change set without them, then the receipt with the one session of the reply.
@@ -345,9 +345,14 @@ def test_sessions_inspected_before_the_writer_are_not_inspected_again(h, world, 
     assert [len(rows) for rows in lists] == [2]
     assert written[0] is None and [[row['id'] for row in rows] for rows in written[1:]] == [[shift['id']]]
     with transaction(h.app.state.engine) as db:
+        from apps.api.change_snapshots import DELTA_FORMAT, materialize_before_snapshot
+        from apps.api.snapshots import workspace_content
         change = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == w['id'])
                             .order_by(m.ChangeSet.resulting_content_revision.desc())).first()
-        assert change.before_snapshot['shifts'] == lists[0]
+        assert change.before_snapshot['_snapshot_format'] == DELTA_FORMAT
+        assert [row['id'] for row in change.before_snapshot['shifts']] == [shift['id']]
+        restored = materialize_before_snapshot(change.before_snapshot, workspace_content(db, db.get(m.Workspace, w['id'])))
+        assert restored['shifts'] == lists[0]
 
 
 @BOTH

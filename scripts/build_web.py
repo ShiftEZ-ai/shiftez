@@ -12,7 +12,7 @@ from preload_web import add_preloads
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps/web"
 # tsc skips the modules its build info calls current without looking whether they exist, and every build empties dist.
-# So the build info and the modules it describes stay together here, and dist gets a copy. The options are passed below,
+# So the build info and the modules it describes stay together here, and dist gets the bundle. The options are passed below,
 # not set in tsconfig.json: the typecheck, the image and compiled_client.py use that file with other outputs.
 CACHE = ROOT / ".run/web-build"
 MODULES, BUILD_INFO, COMPLETE = CACHE / "modules", CACHE / "tsconfig.tsbuildinfo", CACHE / "complete.sha256"
@@ -33,7 +33,7 @@ def cache_usable(version: str) -> bool:
                     for path in MODULES.rglob("*.js")))
 
 
-parser = argparse.ArgumentParser(description="Build apps/web/dist with the pinned TypeScript compiler.")
+parser = argparse.ArgumentParser(description="Build apps/web/dist with the pinned TypeScript compiler and bundler.")
 parser.add_argument("--skip-contracts", action="store_true",
                     help="skip generate_contracts.py --check; CI shards rely on the required Static checks job")
 if not parser.parse_args().skip_contracts:
@@ -52,9 +52,10 @@ if CACHE.exists() and not cache_usable(version): shutil.rmtree(CACHE)
 subprocess.run([*executable, "-p", str(WEB / "tsconfig.json"), "--incremental", "--tsBuildInfoFile", str(BUILD_INFO),
                 "--outDir", str(MODULES)], cwd=ROOT, check=True)
 COMPLETE.write_text(cache_state(version), encoding="utf-8")
-shutil.copytree(MODULES, WEB / "dist/assets")
-if cycles := import_cycles(WEB / "dist/assets"):
+if cycles := import_cycles(MODULES):
     raise SystemExit("Web import-cycle check failed:\n" + "\n".join(cycles))
-shutil.copytree(WEB / "public", WEB / "dist", dirs_exist_ok=True)
+shutil.copytree(WEB / "public", WEB / "dist")
+subprocess.run([node, str(ROOT / "scripts/bundle_web.mjs"), "--module-files", str(MODULES), str(WEB / "dist")],
+               cwd=ROOT, check=True)
 add_preloads(WEB / "dist")
 print("Frontend built to apps/web/dist; no runtime CDN or npm dependency")

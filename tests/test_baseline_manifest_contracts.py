@@ -20,7 +20,7 @@ import uuid
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import event, func, select, text
 
 from apps.api import baseline_manifest, models as m
 from apps.api.db import transaction
@@ -786,3 +786,17 @@ def test_end_to_end_draft_change_refresh_decision_undo_redo_and_restore(h):
         assert all(baseline_manifest.manifest_is_intact(db, row) for row in manifests)
         current = latest_baseline(db, draft["id"])
         assert current is not None and current.id == page_restored.manifest.baseline_id
+
+
+def test_a_manifest_adds_its_rows_in_one_statement_whatever_they_leave_empty(h):
+    seen = []
+    event.listen(h.app.state.engine, "before_cursor_execute", lambda _c, _cur, statement, *_: seen.append(statement))
+    workspace = h.workspace("Synthetic manifest batch")
+    row = m.WorkspaceBaselineDependency
+    with transaction(h.app.state.engine) as db:
+        kept = db.scalar(select(func.count()).select_from(row).where(row.field_scope.is_not(None)))
+        empty = db.scalar(select(func.count()).select_from(row).where(row.field_scope.is_(None)))
+    assert workspace and kept and empty  # SQL NULL, not a JSON null
+    manifests, batches = (sum(statement.startswith(f"INSERT INTO {table.__tablename__} ") for statement in seen)
+                          for table in (m.WorkspaceBaselineManifest, row))
+    assert batches == manifests > 0

@@ -7,7 +7,7 @@ import {dockPanel,rowMark} from './side_panel.js';
 import {skeleton} from './loading.js';
 import type {Context} from './forms.js';
 import type {DateSetMarker,Row} from './types.js';
-import type {DateSetEntry,ResolvedDateSetEntry} from './generated.js';
+import {DATE_SET_IMPORT_CHARACTERS,type DateSetEntry,type ResolvedDateSetEntry} from './generated.js';
 
 
 /** Department date sets (Configuration › Holidays & dates off). Dates are worked out by the
@@ -182,7 +182,7 @@ export function dateSetDates(ctx:Context,set:Row){
 /** Append entries from a CSV (name, first_day, last_day, optional repeat and last_day_of_month) or an iCalendar file of
  *  all-day events. Nothing is saved unless every entry is valid. */
 export function importDateSet(ctx:Context,set:Row){
-  const file=textFile('File',{accept:'.csv,.ics,.ical,text/csv,text/calendar',limit:1024*1024,tooLarge:'Choose a file of at most 1 MB.'});
+  const file=textFile('File',{accept:'.csv,.ics,.ical,text/csv,text/calendar',limit:DATE_SET_IMPORT_CHARACTERS,tooLarge:`Choose a file of at most ${DATE_SET_IMPORT_CHARACTERS/1024/1024} MB.`});
   const format=select('Format',[{value:'csv',label:'CSV'},{value:'ical',label:'iCalendar (.ics)'}],'csv');
   const input=file.input;
   input.addEventListener('change',()=>{const n=input.files?.[0]?.name.toLowerCase()||'';if(/\.(ics|ical)$/.test(n))format.input.value='ical';else if(n.endsWith('.csv'))format.input.value='csv';format.input.dispatchEvent(new Event('change'));});

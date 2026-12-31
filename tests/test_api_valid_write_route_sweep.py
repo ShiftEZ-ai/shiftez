@@ -4,7 +4,7 @@ The command endpoint has its own sweep, one case per command kind (test_api_comm
 import pytest
 
 from .api_refusal_sweep import Expected, headers, older, prepared, refuse_then_accept, worlds  # noqa: F401
-from .api_reviewed_roles import ADMIN, ALL, roles
+from .api_reviewed_roles import ADMIN, ALL, OPERATOR, roles
 from .api_route_cases import ROUTES
 from .api_security_support import enumerate_routes
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
@@ -13,11 +13,14 @@ from .test_api_write_and_command_sweep import WRITE_ROUTE_EXPECTATIONS
 # Write routes without a valid request here, each with its reason. A route in neither list fails the first test below.
 UNEXERCISED_WRITE_ROUTES = {
     ('POST', '/api/commands'): 'One case per command kind in test_api_command_sweep_*.py',
+    ('POST', '/api/support-access/leave'): 'It takes a support session, which no role signs in to: tests/test_support_access.py',
 }
 # What each route answers where that is not the usual refusal (see Expected).
 NEIGHBOURS = ('organisation', 'sibling')
 ELSEWHERE = {'own_scope': {}}  # names no stored record; the same request works in the neighbour's own department
 INSTALLATION = {'installation': True}
+# The world of this sweep holds two organisations, so what they share takes the operator (access.shared_settings_role).
+SHARED = {**INSTALLATION, 'allowed': OPERATOR}
 # People of another department are left out of the answer, as if they did not exist; the sweep checks that no name appears.
 LEFT_OUT = {'neighbours': dict.fromkeys(NEIGHBOURS, (200, None)), 'single': dict.fromkeys(('people', 'leave_types'), (200, None))}
 EXPECTED = {
@@ -26,27 +29,49 @@ EXPECTED = {
                      ('POST', '/api/conditions/resolve-operand'), ('POST', '/api/conditions/resolve-operands'),
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
-                     ('POST', '/api/admin/auth-config/test-connection')), INSTALLATION),
-    ('POST', '/api/admin/branding/images'): {**INSTALLATION, 'role_refusal': (403, 'APPLICATION_ADMIN_REQUIRED')},
+                     ('POST', '/api/admin/auth-config/test-connection')), SHARED),
+    # The whole organisation's balance, its other departments included (test_billing_online_payment.py).
+    **dict.fromkeys((('POST', '/api/billing/checkout'), ('POST', '/api/billing/checkout/refresh')), INSTALLATION),
+    **dict.fromkeys((key for key in ROUTES if key[1].startswith(('/api/platform/', '/api/releases/', '/api/feature-rollouts/'))), INSTALLATION),
+    ('POST', '/api/admin/branding/images'): SHARED,
     # Only these roles have a list of people to select from.
     **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),
-                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin'})}),
+                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin', 'billing'})}),
     **dict.fromkeys((('POST', '/api/bulk/leave-file/check'), ('POST', '/api/people/properties'), ('POST', '/api/account-onboarding/preview'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/check'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/effect')), LEFT_OUT),
     # A preview reports what each line would do; another revision and unknown people are findings, not refusals.
     ('POST', '/api/commands/preview'): {**LEFT_OUT, 'stale': (200, None), 'limited': ALL - roles('coordinator')},
     ('POST', '/api/account/password'): {'own_scope': dict.fromkeys(NEIGHBOURS, (409, 'ACCOUNT_NOT_MANAGED'))},
+    ('POST', '/api/ui-preference'): ELSEWHERE,
     ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit
     ('POST', '/api/schedule/export'): {'limited': frozenset({'staff'})},  # a draft; staff download published rotas
     ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme
     # A staged change is its author's.
     ('POST', '/api/bulk/staged/{staged_id}/reopen'): {'limited': ALL},
+    # A bulk job is its requester's, with administrators allowed to cancel within the department.
+    ('POST', '/api/bulk/jobs/{job_id}/cancel'): {'allowed': roles('coordinator', 'admin'), 'role_refusal': (404, 'NOT_FOUND')},
     # The review stamp belongs to the reviewer's department, whose own preview does not know these people.
     ('POST', '/api/account-onboarding/apply'): {'neighbours': dict.fromkeys(NEIGHBOURS, (409, 'STALE_PREVIEW'))},
     # An organisation-wide switch needs an administrator who also holds the installation role there.
     ('PUT', '/api/organisation/feature-flags/{flag_key}'): {**ELSEWHERE, 'together': True,
         'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
+    ('POST', '/api/organisation/compliance-floors'): ELSEWHERE,
+    # Organisation compliance floors are org-owned; the sibling installation admin proposed this row so cannot self-approve.
+    **dict.fromkeys((('POST', '/api/organisation/compliance-floors/{floor_id}/activate'),
+                     ('POST', '/api/organisation/compliance-floors/{floor_id}/retire'),
+                     ('POST', '/api/organisation/compliance-floors/{floor_id}/restore')),
+                    {'neighbours': {'sibling': (409, 'INDEPENDENT_APPROVAL')}}),
+    ('POST', '/api/organisation/policy-blueprints'): {**ELSEWHERE, 'together': True,
+        'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
+    **dict.fromkeys((
+        ('PUT', '/api/organisation/policy-blueprints/{blueprint_id}'),
+        ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/publish'),
+        ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/archive'),
+    ), {'together': True, 'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED'),
+        'neighbours': {'sibling': (403, 'ORGANISATION_ADMIN_REQUIRED')}}),
+    ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt'): {'neighbours': {'sibling': (200, None)}},
+    ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/adopt'): {'neighbours': {'sibling': (409, 'ALREADY_ADOPTED')}},
 }
 
 

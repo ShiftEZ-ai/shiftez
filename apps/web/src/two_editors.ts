@@ -35,7 +35,7 @@ const DATES=['starts_on','ends_on','active','inactive_from'];
  *  the dates and the switch are one group, and so are the definition's fields that no group here names. */
 const TOGETHER:Record<string,string[][]>={
   people:[['work_phone','work_extension'],['rota_name','rota_aliases'],['directory_section','directory_order']],
-  rotations:[['person_id','cohort_id','rotation_type_id','service_id','department_available',...DATES]],
+  rotations:[['person_id','cohort_id','rotation_type_id','service_id','include_service_ids','exclude_service_ids','department_available',...DATES]],
   mentorships:[['person_id','mentor_id','programme_id','assignment_type_ids','service_ids','strength',...DATES]],
   programme_memberships:[['person_id','programme_id','external','home_programme',...DATES]],
   programme_calendar_entries:[['programme_id','kind',...DATES]],

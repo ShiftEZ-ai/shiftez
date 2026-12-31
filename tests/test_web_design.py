@@ -126,7 +126,9 @@ def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
     empty-view toolbar rule covers every Schedule view, and table selection checkboxes share one left edge."""
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
     assert re.search(r'\.dt-search-wrap\{[^}]*var\(--ph', css)
-    assert 'body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{display:none}' in css
+    assert '.planner-bar.has-empty-primary .add-session{display:none}' in css
+    assert 'body:has(#schedule-view .empty-state .button.primary)' not in css
+    assert 'has-empty-primary' in (SRC / 'app.ts').read_text(encoding='utf-8')
     assert re.search(r'\.dt-check\{[^}]*padding-left:var\(--space-2\);[^}]*text-align:left', css)
     assert '--space-2:8px' in css
     assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css
@@ -212,7 +214,7 @@ def test_phone_planner_topbar_keeps_rota_title_readable_on_row_one():
         block,
     ), block
     assert re.search(
-        r'\.topbar \.planner-bar>\.rota-switcher h1\{[^}]*white-space:normal;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:break-word',
+        r'\.topbar \.planner-bar>\.rota-switcher \.rota-name\{[^}]*white-space:normal;[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:break-word',
         block,
     ), block
     # Line break at order 4 stays active whenever a rota switcher or status pill is present.
@@ -375,12 +377,11 @@ def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
 
 
 def test_configuration_is_desktop_only_on_a_phone_in_one_place():
-    """Configuration (every section) is desktop-only on a phone (<= 720px): its route has no `phone` test, so the one
-    route table keeps it out of phone navigation, search and deep links; no per-section phone split remains."""
+    """Configuration is desktop-only on a phone except for the billing-only Plan & billing page."""
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
     kinds = (SRC / 'config_kinds.ts').read_text(encoding='utf-8')
     route = re.search(r"\n  configuration:\{title:'Configuration',[^\n]*", app).group(0)
-    assert 'phone:' not in route, route
+    assert "phone:()=>billingOnly()" in route, route
     assert "for(const kind of !inPalette('configuration')?[]:configSections()" in app
     assert 'const sections=configSections();' in app
     for gone in ('isPhoneConfigKind', 'configurationFitsPhone', 'shownConfigSections', 'desktopOnly:', 'desktopOnly?'):
@@ -402,7 +403,7 @@ def test_design_records_desktop_only_configuration_and_p75_page_budgets():
     assert 'all of Configuration' in phone
     assert re.search(r'p75[^.]*LCP < 2\.5 s[^.]*INP < 200 ms', flat), 'DESIGN.md must record the p75 LCP/INP budgets'
     assert ('Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, '
-            'calendar sync); configuration, rules authoring and auto-scheduling are desktop-only.') in agents
+            'calendar sync); configuration, rules authoring and auto-scheduling are desktop-only (billing-only accounts may open Plan & billing on a phone).') in agents
 
 
 def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:

@@ -135,9 +135,9 @@ def test_validated_clinic_coverage_labels_preserve_absence_and_gap_kinds():
     assert by_case['headcount'] == 'Mandatory headcount gap'
     assert by_case['scoped'] == 'Mandatory headcount gap'
     assert by_case['qualification'] == 'Mandatory qualification gap'
-    assert by_case['combined'] == 'Mandatory headcount gap | Mandatory qualification gap | Advisory target gap'
-    assert by_case['advisory'] == 'Advisory target gap'
-    assert by_case['extra'] == 'Advisory target gap'
+    assert by_case['combined'] == 'Mandatory headcount gap | Mandatory qualification gap | Advisory gap'
+    assert by_case['advisory'] == 'Advisory gap'
+    assert by_case['extra'] == 'Advisory gap'
     assert by_case['empty'] == 'Unknown'
     assert by_case['partial'] == 'Unknown'
     assert by_case['closure'] == ''
@@ -149,9 +149,9 @@ def test_team_schedule_keeps_unknown_coverage_separate_from_assignment_status():
     rows = presence_rows(clinic_rows()['shifts'], PEOPLE, {}, {}, 'UTC')
     reader = csv.DictReader(StringIO(schedule_csv(rows, 'day').decode('utf-8-sig')))
     assert reader.fieldnames == [
-        'Date', 'Session ID', 'Duty', 'Location', 'Services', 'Status', 'Session start', 'Session end',
+        'Date', 'Duty', 'Location', 'Services', 'Status', 'Session start', 'Session end',
         'Person', 'Role', 'Reserved start', 'Reserved end', 'Presence start', 'Presence end', 'Presence interval',
-        'Supervisor', 'Supervisor count', 'Trainee count', 'Pairing credit', 'Session units', 'Coverage',
+        'Supervisor', 'Supervisor count', 'Trainee count', 'Pairing credit', 'Session units', 'Coverage', 'Session ID',
     ]
     for row in reader:
         if row['Status'] == 'Scheduled':

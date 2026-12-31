@@ -5,12 +5,13 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import bulk_staged
+from . import once_a_minute
 from .governance_support import identity
 from .test_bulk_selection import actor
 
@@ -355,11 +356,11 @@ def test_reviewer_listing_batches_owner_and_target_reads(staged_h, request):
         elif normalized.startswith("select"):
             queries.append(normalized)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         result = h.get("linked_reviewer", "/api/bulk/staged")
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     request.node.user_properties.extend((("staged_listing_data_selects", len(queries)),
         ("staged_listing_lock_selects", len(lock_queries)), ("staged_listing_selects", queries)))
     assert result["count"] == 30

@@ -212,6 +212,8 @@ def test_menus_open_inside_dialogs_and_a_lookup_dialog_closes_without_asking(bro
 
 def test_activation_review_shows_the_rule_and_offers_no_checks_without_rotas(browser, live_server, h):
     propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties')
+    ranks = [h.configure('categories', {'name': f'Synthetic rank {n}', 'starts_on': '2020-01-01'})['record']['id'] for n in 'ABC']
+    propose(h, {'kind': 'maximum_participants', 'maximum': 2, 'aggregation': 'assignment'}, {'category_ids': ranks}, name='Few of these ranks')
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
@@ -222,6 +224,12 @@ def test_activation_review_shows_the_rule_and_offers_no_checks_without_rotas(bro
         expect(review.get_by_role('button', name='Check all affected rotas')).to_have_count(0)
         expect(review.get_by_role('button', name='Refresh checks')).to_have_count(0)
         expect(review.get_by_role('button', name='Activate', exact=True)).to_be_visible()
+        page.keyboard.press('Escape')
+        # The row counts the ranks beside its Who column; whoever decides reads each of them.
+        row = page.locator('.rule-item').filter(has_text='Few of these ranks')
+        expect(row.locator('.rl-text')).to_contain_text('with rank Synthetic rank A, Synthetic rank B +1')
+        row.get_by_role('button', name='Review', exact=True).click()
+        expect(page.locator('.rule-review-summary')).to_contain_text('with rank Synthetic rank A, Synthetic rank B & Synthetic rank C')
     finally:
         context.close()
 

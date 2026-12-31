@@ -20,18 +20,20 @@ from .test_browser_rule_catalogue import flag, rule_action
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_duty_relative_dates import NEVER, cover, store, where  # noqa: F401
 from .test_home import identity
+from .test_session_edit_preview_currency import SHIFT_FIELDS
 
 pytestmark = pytest.mark.browser
 
 # Every pulse the event stream delivers (`came`), as the app receives it (`seen`); while `held`, it waits.
-PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, came: [], waiting: [], seen: [], app: null};
+PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, came: [], waiting: [], seen: [], app: null, streams: 0, heard: 0};
   EventSource.prototype.addEventListener = function (type, listener, options) {
     if (type !== 'pulse') return add.call(this, type, listener, options);
     live.app = data => {live.seen.push(JSON.parse(data)); listener({data});};
-    return add.call(this, type, e => {live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
+    const stream = ++live.streams;  // `heard`: the newest one that has said something
+    return add.call(this, type, e => {live.heard = stream; live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
   live.release = () => {live.held = false; live.waiting.splice(0).forEach(live.app);};})()"""
 # A command of the page's own, sent by the page's own code.
-SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'))).command(...args)"""
+SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'api.js'))).command(...args)"""
 CLOSE = SEND.replace('command(...args)', 'reconcileClosures(args[0], new URLSearchParams({expected_revision: args[1]}))')
 RULE, ABSENCE, DRAFT = 'a_rule_retired', 'an_absence', 'a_new_draft'
 
@@ -552,6 +554,37 @@ def test_ones_own_edits_read_no_more_than_the_draft(desk):
     assert not d.reads[drawn:]
 
 
+def test_a_colleagues_edit_reads_only_the_sessions_it_changed(desk):
+    """An open week that nobody touched yet holds its days alone: a colleague's edit is one small read, and then the page
+    shows what a page opened now shows."""
+    d = desk()
+    [first, second, *_] = d.h.detail(d.id)['shifts']
+    def add(session, person):
+        seat = {'person_id': person, 'start': session['start'], 'end': session['end']}
+        d.colleague_saves('workspace', 'shift.update', {'workspace_id': d.id, 'shift_id': session['id'], **{key: session[key] for key in SHIFT_FIELDS},
+                                                        'participants': [seat]}, None, d.h.detail(d.id)['workspace']['revision'])
+    shown = lambda page: page.locator('#schedule-view').inner_text(), lambda page: page.locator('.app-footer .health-pill').all_inner_texts()
+    d.reads.clear()
+    add(second, d.h.seed['people'][1])
+    d.settle()
+    rota = [path for path in d.reads if path.startswith('/api/workspaces')]
+    print('READS a colleague\'s edit', sorted(d.reads))
+    assert rota == ['/api/workspaces/{rota}/parts']
+    d.hold()  # two in a row, heard together
+    add(first, d.h.seed['people'][1])
+    add(second, d.h.seed['people'][0])
+    d.reads.clear()
+    d.release()
+    d.settle()
+    assert [path for path in d.reads if path.startswith('/api/workspaces')] == ['/api/workspaces/{rota}/parts']
+    now = [read(d.page) for read in shown]
+    d.page.reload()
+    open_rota(d.page, d.id)
+    d.settle()
+    assert now == [read(d.page) for read in shown]
+
+
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('screen', ['rules', 'people'])
 def test_ones_own_save_on_rules_or_people_is_read_once_more_at_most(browser, live_server, h, screen):
     """Such a save moves what the rules are judged by, and its pulse cannot say that nobody else moved it too."""

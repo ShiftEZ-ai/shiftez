@@ -109,7 +109,8 @@ SESSIONS = {'idle_minutes': 60, 'max_hours': 24, 'idle_unlimited': False, 'max_u
             'inherited': dict.fromkeys(('idle_minutes', 'max_hours', 'agent_idle_days', 'agent_max_days'), True),
             'defaults': {'idle_minutes': 60, 'max_hours': 24, 'agent_idle_days': 14, 'agent_max_days': 90},
             'limits': {'idle_minutes': {'min': 5, 'max': 1440}, 'max_hours': {'min': 1, 'max': 720}}}
-BULK = {'bulk_max_items': 500, 'bulk_direct_max': 25, 'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30}
+BULK = {'bulk_max_items': 500, 'bulk_direct_max': 25, 'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30,
+        'bulk_resolve_max': 50000, 'bulk_page_size': 200, 'bulk_chunk_size': 250, 'bulk_async_threshold': 1000}
 # What Department settings sent for an untouched department before its tabs became sections.
 UNTOUCHED = {
     'department_name': 'Clinical Unit', 'department_revision': 7, 'organisation_name': 'Synthetic Health', 'timezone': 'UTC', 'week_start': 6,
@@ -120,7 +121,7 @@ UNTOUCHED = {
     'cover_alert_lead_hours': [24, 2], 'policy_retire_approvals_required': 1}
 # Sent only when changed, as before.
 WHEN_CHANGED = {'operating_calendar_id', 'swap_review_route_id', 'share_people_between_departments', 'print_min_scale',
-                'offline_duties_ttl_hours', 'bulk_settings'}
+                'offline_duties_ttl_hours', 'bulk_settings', 'older_problems_stop', 'absence_can_publish_uncovered'}
 
 
 def run_section(client_modules, kind, body, *, organisation=True, may=True, department=None, sessions=None):
@@ -134,6 +135,7 @@ N.prototype.setCustomValidity = function (m) {{ this._problem = m; }};
 const _valid = N.prototype.checkValidity;
 N.prototype.checkValidity = function () {{ return !this._problem && _valid.call(this); }};
 N.prototype.reportValidity = N.prototype.checkValidity;
+Object.defineProperty(N.prototype, 'placeholder', {{configurable: true, get() {{ return this.getAttribute('placeholder') || ''; }}, set(v) {{ this.setAttribute('placeholder', v); }}}});
 let me = {{
   can_edit_organisation_settings: {json.dumps(organisation)},
   organisation: {{id: 'org-1', name: 'Synthetic Health', revision: 4, timezone: 'UTC', week_start: 6, share_people_between_departments: false}},
@@ -154,6 +156,10 @@ globalThis.fetch = async (url, opts) => {{
   if (path === '/api/access') return reply({{sessions: {json.dumps(sessions or SESSIONS)}}});
   if (path.startsWith('/api/review-routes')) return reply({{routes: [], has_more: false}});
   if (path === '/api/bulk/settings') return reply({{settings: {json.dumps(BULK)}}});
+  if (path === '/api/organisation') return reply({{settings: {{invitation_days: 3, password_reset_hours: 24, invitation_email_domains: [], clear_leaver_absence_notes: true}},
+    departments: [{{id: 'dept-1', name: 'Clinical Unit', people: 4, admins: ['Synthetic admin']}}, {{id: 'dept-2', name: 'Front desk', people: 0, admins: []}}]}});
+  if (path === '/api/organisation/members') return reply({{members: [{{id: 'i-1', name: 'Synthetic member', disabled: false,
+    roles: [{{id: 'b-1', revision: 1, department_id: 'dept-2', role: 'coordinator', starts_on: '2020-01-01', ends_on: null}}]}}]}});
   if (path === '/api/me') return reply(me);
   return reply({{}});
 }};
@@ -169,6 +175,7 @@ document.body.append(target);
 const draw = async kind => {{ target.replaceChildren();
   if (kind === 'display') pages.displaySection(target, host);
   else if (kind === 'sign_in_sessions') await pages.sessionsSection(target, host, () => true);
+  else if (kind === 'organisation') await pages.organisationSection(target, host, () => true);
   else await pages.departmentSection(target, kind, host, () => true); }};
 const rowOf = key => target.querySelectorAll('[data-setting]').find(r => r.getAttribute('data-setting') === key);
 const named = (key, words) => rowOf(key).querySelectorAll('button').find(b => (b.getAttribute('aria-label') || b.textContent).startsWith(words));
@@ -206,7 +213,8 @@ out.untouched = defs.settingsPayload(saved, saved, 7, 'x');
     placed = [key for keys in out['keys'].values() for key in keys]
     assert out['missing'] == [] and len(placed) == len(set(placed))
     sent = (set(UNTOUCHED) | WHEN_CHANGED) - {'department_revision', 'bulk_settings'} | set(BULK)
-    assert set(placed) == sent
+    organisation = {'organisation_name', 'timezone', 'week_start', 'share_people_between_departments'}
+    assert set(placed) == sent - organisation  # on the Organisation page
     assert out['untouched'] == {**UNTOUCHED, 'reason': 'x'}
 
 
@@ -214,10 +222,11 @@ out.untouched = defs.settingsPayload(saved, saved, 7, 'x');
     ('department', 'department_name', 'Renamed Unit', {'department_name': 'Renamed Unit'}),
     ('department', 'print_min_scale', 85, {'print_min_scale': 0.85}),
     ('department', 'offline_duties_ttl_hours', 0, {'offline_duties_ttl_hours': 0}),
-    ('department', 'share_people_between_departments', True, {'share_people_between_departments': True}),
     ('swaps', 'swap_offer_window_days', 10, {'swap_offer_window_days': 10}),
     ('swaps', 'swap_auto_publish', False, {'swap_auto_publish': False}),
     ('changes', 'policy_retire_approvals_required', 2, {'policy_retire_approvals_required': 2}),
+    ('changes', 'older_problems_stop', True, {'older_problems_stop': True}),
+    ('changes', 'absence_can_publish_uncovered', False, {'absence_can_publish_uncovered': False}),
     ('changes', 'bulk_direct_max', 12, {'bulk_settings': {**BULK, 'bulk_direct_max': 12}}),
     ('reminders', 'announcement_send_time', '06:30', {'announcement_send_time': '06:30'}),
     ('reminders', 'announcement_auto_reminder_days', 3, {'announcement_auto_reminder_days': 3}),
@@ -271,6 +280,26 @@ out.sent = commands[0].payload.swap_offer_window_days;
     assert out['sent'] == 7
 
 
+def test_a_switch_put_back_to_default_updates_the_save_bar(client_modules):
+    out = run_section(client_modules, 'swaps', """
+put('swap_open_offers', false);
+out.changed = [
+    bar().hidden,
+    saveButton().dataset.changes,
+    target.querySelectorAll('.set-row.edited').map(r => r.getAttribute('data-setting')),
+];
+named('swap_open_offers', 'Use default').click();
+out.restored = [
+    control('swap_open_offers').checked,
+    bar().hidden,
+    saveButton().dataset.changes,
+    target.querySelectorAll('.set-row.edited').map(r => r.getAttribute('data-setting')),
+];
+""", department={'swap_open_offers': True})
+    assert out['changed'] == [False, 'Open swap offers', ['swap_open_offers']]
+    assert out['restored'] == [True, True, '', []]
+
+
 def test_lead_times_are_added_and_removed_never_formatted_by_hand(client_modules):
     out = run_section(client_modules, 'reminders', """
 const removes = () => row.querySelectorAll('button').filter(b => (b.getAttribute('aria-label') || '').startsWith('Remove '));
@@ -294,13 +323,47 @@ out.sent = commands[0].payload.cover_alert_lead_hours;
 
 
 def test_organisation_settings_say_who_may_change_them(client_modules):
-    out = run_section(client_modules, 'department', """
+    out = run_section(client_modules, 'organisation', """
 const keys = ['organisation_name', 'timezone', 'week_start', 'share_people_between_departments'];
 out.locked = keys.map(k => control(k).disabled);
 out.why = keys.map(k => described(control(k)).includes('Ask an Installation admin to change organisation-wide settings.'));
-out.own = control('department_name').disabled;
+out.rest = !!rowOf('invitation_days'); out.reads = reads;
 """, organisation=False)
-    assert out == {'locked': [True] * 4, 'why': [True] * 4, 'own': False}
+    assert out == {'locked': [True] * 4, 'why': [True] * 4, 'rest': False, 'reads': []}
+
+
+def test_the_organisation_page_sends_only_what_changed(client_modules):
+    out = run_section(client_modules, 'organisation', """
+out.missing = defs.settingsOf('organisation').map(([k]) => k).filter(k => !rowOf(k));
+out.said = target.textContent;
+put('week_start', '1'); put('invitation_email_domains', 'Example.org, clinic.example.org'); put('invitation_days', 7);
+put('clear_leaver_absence_notes', false);
+await save('A synthetic reason');
+out.sent = commands;
+""")
+    assert out['missing'] == []
+    assert 'Synthetic member' in out['said'] and 'Coordinator · Front desk' in out['said']
+    assert 'Front desk' in out['said'] and 'No active admin' in out['said']
+    [command] = out['sent']
+    assert (command['kind'], command['target_id'], command['expected_revision']) == ('organisation.settings', 'org-1', 4)
+    assert command['payload'] == {'week_start': 1, 'reason': 'A synthetic reason', 'settings': {
+        'invitation_days': 7, 'invitation_email_domains': ['Example.org', 'clinic.example.org'],
+        'clear_leaver_absence_notes': False}}
+
+
+def test_the_removal_dialog_says_what_the_organisation_setting_does(client_modules):
+    out = run_section(client_modules, 'department', f"""
+const {{removeDetailsText}} = await import({json.dumps((client_modules / 'terms.js').as_uri())});
+out.cleared = removeDetailsText(true); out.kept = removeDetailsText(false);
+""")
+    texts = 'the notes and document references on their absence reports'
+    removed, _, rest = out['cleared'].partition('are removed for good')
+    assert texts in removed and texts not in rest.lower()
+    removed, _, rest = out['kept'].partition('are removed for good')
+    assert texts not in removed and f'{texts} are kept' in rest.lower()
+    for said in (out['cleared'], out['kept']):
+        assert 'private leave reasons and notes' in said and 'Rotas, publications and the audit log keep what they recorded' in said
+        assert 'The dates and kinds of their leave and absences stay' in said
 
 
 @pytest.mark.parametrize('on,may,locked', [(False, False, True), (True, False, False), (False, True, False)])
@@ -410,7 +473,7 @@ def test_pictures_say_what_the_server_does(client_modules):
     settings (services/announcements.py), never simply at the hours between reminders."""
     week = run_section(client_modules, 'department', """
 const cells = () => rowOf('weekend_days').querySelectorAll('input').map(i => Number(i.value));
-out.saved = cells(); put('week_start', 0); out.monday = cells();
+out.saved = cells(); me.organisation.week_start = 0; await draw('department'); out.monday = cells();
 """)
     assert week['saved'] == [6, 0, 1, 2, 3, 4, 5] and week['monday'] == [0, 1, 2, 3, 4, 5, 6]
     swaps = run_section(client_modules, 'swaps', """
@@ -476,9 +539,9 @@ out.said = said(); out.hidden = box().hidden; out.values = [control('swap_review
 """, department={'swap_review_route_id': 'r1'})
     assert gone['said'] == ['“Who approves swaps” no longer offers your entry “Second route”; it was not saved.']
     assert gone['hidden'] is False and gone['values'] == ['r1', '9']  # what still has its place is put back
-    locked = run_section(client_modules, 'department', RELOAD + """
+    locked = run_section(client_modules, 'organisation', RELOAD + """
 put('organisation_name', 'My name for it');
-await reloaded('department', () => { me = {...me, can_edit_organisation_settings: false}; });
+await reloaded('organisation', () => { me = {...me, can_edit_organisation_settings: false}; });
 out.said = said(); out.value = control('organisation_name').value;
 """)
     assert locked == {'said': ['“Organisation name” can no longer be changed here; your entry “My name for it” was not saved.'], 'value': 'Synthetic Health'}

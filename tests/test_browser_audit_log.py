@@ -169,3 +169,38 @@ def test_audit_log_copy_buttons_use_roving_focus_and_distinct_names(browser, liv
         assert page.evaluate('() => !document.activeElement?.classList.contains("audit-ref")')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
+def test_an_admin_finds_an_organisation_wide_change_and_opens_its_values(browser, live_server, h, width, scheme):
+    from types import SimpleNamespace
+    from apps.api.services.audit_log import record_event
+    with transaction(h.app.state.engine, write=True) as db:
+        sibling = m.Department(organisation_id=h.seed['organisation_id'], name='Sibling department')
+        db.add(sibling)
+        db.flush()
+        record_event(db, SimpleNamespace(department_id=sibling.id, identity_id=h.seed['identities']['admin']),
+                     'feature_flag.update', reason='Start the pilot', target_label='pilot_planner',
+                     changes={'enabled': (False, True), 'note': (None, 'First group')})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': width, 'height': 900}, color_scheme=scheme)
+    try:
+        navigate(page, 'system/audit')
+        page.get_by_role('button', name=re.compile('^Filter')).click()
+        with page.expect_response(lambda r: 'group=organisation' in r.url):
+            page.get_by_label('Kind of change', exact=True).select_option(label='Organisation-wide')
+        page.keyboard.press('Escape')
+        row = page.locator('.audit-row')
+        expect(row).to_have_count(1)
+        expect(row).to_contain_text('First group')
+        opener = row.get_by_role('button', name=re.compile('^Open '))
+        opener.focus()
+        page.keyboard.press('Enter')
+        panel = page.get_by_role('region', name=re.compile('^Audit entry'))
+        for words in ('Sibling department', 'Start the pilot', 'First group'):
+            expect(panel).to_contain_text(words)
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(opener).to_be_focused()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    finally:
+        context.close()

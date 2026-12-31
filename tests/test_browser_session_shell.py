@@ -35,7 +35,7 @@ def test_idle_expiry_says_why_on_the_sign_in_form_and_returns_to_the_same_page(b
         navigate(page, 'people')
         # The session ran past its idle limit on the server (no request moved it on).
         with h.app.state.engine.begin() as db:
-            db.execute(update(Session).values(expires_at=now() - timedelta(minutes=1)))
+            db.execute(update(Session).values(expires_at=now() - timedelta(minutes=1), last_active_at=now()))
         page.evaluate("location.hash='rules'")
         form = page.locator('.login-form')
         expect(form.get_by_role('status')).to_contain_text('signed out after a period of inactivity')

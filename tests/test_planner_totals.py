@@ -136,3 +136,50 @@ def test_a_totals_accessible_name(client_modules):
     assert run(client_modules, "[t.totalLabel('Hours','hours',12.4),t.totalLabel('Hours','hours',41.6,40,true),"
                "t.totalLabel('Hours','hours',40,40,false),t.totalLabel('Duties','duties',3,4)]") == [
         'Hours: 12 h', 'Hours: 42 h of 40 · over target', 'Hours: 40 h of 40', 'Duties: 3 of 4']
+
+
+def test_partial_window_breach_marks_over_without_a_target_and_ignores_healthy_or_outside_parts(client_modules):
+    rota = {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}
+    part1 = quota(metric='duties', starts_on='2026-10-01', ends_on='2026-10-03', amount=1, actual=2, status='above_maximum')
+    part2 = quota(metric='duties', starts_on='2026-10-03', ends_on='2026-10-08', amount=3, actual=0, status='met')
+    healthy1 = {**part1, 'actual': 1, 'status': 'met'}
+    next_week_breach = {**part1, 'starts_on': '2026-10-08', 'ends_on': '2026-10-10'}
+    month_breach = quota(metric='duties', starts_on='2026-10-01', ends_on='2026-11-01', amount=4, actual=5, status='above_maximum')
+    exact_healthy = quota(metric='duties', starts_on='2026-10-01', ends_on='2026-10-08', amount=6, actual=2, status='met')
+    typed_breach = {**part1, 'assignment_type_ids': ['t1']}
+    ignored_parts = [
+        {**part1, 'comparison': 'minimum', 'status': 'below_minimum'},
+        {**part1, 'status': 'excepted'},
+        {**part1, 'status': 'unresolved'},
+        {**part1, 'metric': 'workload_credit'},
+        {**part1, 'starts_on': '2026-10-03', 'ends_on': '2026-10-03'},  # empty range
+    ]
+    above_target = {**part1, 'comparison': 'target', 'status': 'above_target'}
+    expr = """i.cases.map(([rows,key])=>{
+      const m=t.indexQuotas(rows,i.days,i.rota)('p1',key);
+      return m?[m.row?m.row.amount:null,!!m.over,m.period]:null;
+    })"""
+    cases = [
+        ([part1, part2], 'duties'),
+        ([healthy1, part2], 'duties'),
+        ([next_week_breach], 'duties'),
+        ([month_breach], 'duties'),
+        ([exact_healthy, part1], 'duties'),
+        ([part1, exact_healthy], 'duties'),
+        ([above_target], 'duties'),
+        (ignored_parts, 'duties'),
+        ([typed_breach], 'type:t1'),
+        ([typed_breach], 'duties'),
+    ]
+    assert run(client_modules, expr, {'cases': cases, 'days': DAYS, 'rota': rota}) == [
+        [None, True, ''],
+        None,
+        None,
+        [4, False, '1–31 Oct 2026'],  # rota quota stays paired with its period, not hijacked as a view-part breach
+        [None, True, ''],
+        [None, True, ''],
+        [None, True, ''],
+        None,
+        [None, True, ''],
+        None,
+    ]

@@ -103,11 +103,11 @@ def test_the_browser_fixture_runs_cyclic_gc_only_on_the_test_thread_after_its_co
     context = SimpleNamespace(close=lambda: events.append('context closed'))
     raw = SimpleNamespace(on=lambda *a: None, remove_listener=lambda *a: None, contexts=[context])
     session = SimpleNamespace(ensure=lambda: raw, alive=lambda: True)
-    request = SimpleNamespace(addfinalizer=finalizers.append, fixturenames=[], node=SimpleNamespace(nodeid='t'))
+    request = SimpleNamespace(addfinalizer=finalizers.append, fixturenames=[], node=SimpleNamespace(nodeid='t', get_closest_marker=lambda name: None))
     collect = gc.collect
     try:
         gc.collect = lambda *a: events.append(('collected', gc.isenabled()))
-        fixture = test_browser.browser.__wrapped__(session, request)
+        fixture = test_browser.browser.__wrapped__(session, request, 'earlier')
         next(fixture)
         assert not gc.isenabled()
         with pytest.raises(StopIteration):

@@ -5,7 +5,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 
 from apps.api import models as m
 from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
@@ -15,6 +15,7 @@ from packages.domain.solver_rules import COMPILER_VERSION
 from tests.scheduler_departments import department
 from tests.test_autoschedule_budget_api import budget_h  # noqa: F401
 from tests.test_performance_budget import python_budget
+from . import once_a_minute
 
 
 def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
@@ -139,12 +140,12 @@ def job_history_measurement(h):
 
     # Keep collection of previous fixtures/full-snapshot reference reads outside this request's timing.
     gc.collect()
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     began, cpu = time.perf_counter(), time.process_time()
     try:
         response = h.get('coordinator', '/api/jobs?workspace_id=' + data['workspace']['id'])
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     elapsed, cpu_elapsed = time.perf_counter() - began, time.process_time() - cpu
     print(f'Job history: {elapsed:.3f}s wall / {cpu_elapsed:.3f}s CPU / {len(statements)} SQL statements '
           '/ 12 runs at 163 people, 768 sessions, 2304 assignments')
@@ -218,7 +219,7 @@ def test_job_history_postgres_wall_benchmark(job_history_postgres_scale):
     ("validator", "manual-core-69"), ("validator", "manual-core-70"), ("validator", "manual-core-71"),
     ("fairness", "fairness-v12"), ("fairness", "fairness-v13"), ("score", "score-v13"),
     ("validator", "manual-core-72"), ("fairness", "fairness-v14"), ("score", "score-v14"),
-    ("validator", "manual-core-73"), ("validator", "manual-core-74"),
+    ("validator", "manual-core-73"), ("validator", "manual-core-74"), ("validator", "manual-core-75"),
 ])
 def test_old_overtime_toolchain_invalidates_retained_job(component, version):
     from apps.api.services.jobs import application_recheckable

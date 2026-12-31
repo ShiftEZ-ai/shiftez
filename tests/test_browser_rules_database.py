@@ -15,7 +15,7 @@ from .rules_support import rules_by_family
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection, set_numbers, weekly
 from .browser_acceptance_support import shot
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def entry(h, key, role='approver'):

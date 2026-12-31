@@ -11,7 +11,7 @@ from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
 from .test_rule_catalogue_api import person
 
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 QUOTA = {'starts_on': '2026-10-01', 'ends_on': '2027-01-01', 'window_alignment': 'fixed', 'window_days': 7}
 
 

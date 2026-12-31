@@ -14,7 +14,7 @@ from apps.api.commands import command_roles, dispatch
 from apps.api.db import transaction
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
-from .unit_seed import SqliteScenarioPool
+from .unit_seed import SqliteScenarioPool, restore_scenario
 
 
 REASON = "Independent single and bulk equivalence"
@@ -42,6 +42,80 @@ def h(_bulk_pool):
     return _bulk_pool.prepare_test()
 
 
+def _cached_catalogue(h, family, catalogue, value):
+    """Restore a shared synthetic catalogue prerequisite before building a case-specific command."""
+    key = ("bulk-equivalence-catalogue", family)
+
+    def build(target):
+        return target.command("admin", "catalogue.create", command("catalogue.create", {
+            "catalogue": catalogue, "value": value}).payload)["record"]
+
+    return restore_scenario(h, key, build)
+
+
+def _cached_programme_membership(h):
+    def build(target):
+        programme = target.configure("programmes", {
+            "name": "Equivalence programme", "starts_on": "2026-01-01"})["record"]
+        return target.configure("programme_memberships", {
+            "person_id": target.seed["people"][0], "programme_id": programme["id"],
+            "starts_on": "2028-02-01", "ends_on": "2029-01-01"}, role="coordinator")["record"]
+
+    return restore_scenario(h, ("bulk-equivalence-programme-membership",), build)
+
+
+def _cached_rotation(h):
+    from .test_rotation_withdrawal import future_value
+
+    return restore_scenario(h, ("bulk-equivalence-rotation",),
+                            lambda target: target.configure("rotations", future_value(target),
+                                                            role="coordinator")["record"])
+
+
+def _cached_availability(h):
+    payload = {"person_id": h.seed["people"][0], "kind": "recorded_leave",
+               "start": "2026-11-01T00:00:00+02:00", "end": "2026-11-02T00:00:00+02:00",
+               "private_reason": "Synthetic confidential reason"}
+    return restore_scenario(h, ("bulk-equivalence-availability",), lambda target: target.command(
+        "coordinator", "availability.record", command("availability.record", payload).payload))
+
+
+def _cached_request(h, *, approved=False):
+    payload = {"person_id": h.seed["people"][0], "kind": "leave",
+               "start": "2026-11-01T00:00:00+02:00", "end": "2026-11-02T00:00:00+02:00",
+               "private_reason": "Synthetic confidential request"}
+
+    def build(target):
+        row = target.command("staff", "request.create", command("request.create", payload).payload)["record"]
+        if approved:
+            row = target.command("approver", "request.decide", command("request.decide", {
+                "decision": "approve"}).payload, row["id"], row["revision"])["record"]
+        return row
+
+    return restore_scenario(h, ("bulk-equivalence-request", approved), build)
+
+
+def _cached_availability_pattern(h):
+    payload = {"person_id": h.seed["people"][0], "weekdays": [1], "start_time": "08:00",
+               "end_time": "10:00", "starts_on": "2026-11-01"}
+    return restore_scenario(h, ("bulk-equivalence-availability-pattern",), lambda target: target.command(
+        "staff", "availability_pattern.propose", command("availability_pattern.propose", payload).payload)["pattern"])
+
+
+def _cached_policy_proposal(h):
+    payload = {"catalogue_id": "duties_per_week",
+               "lines": [{"id": str(uuid.uuid4()), "numbers": {"max": {"value": 5}}}]}
+    return restore_scenario(h, ("bulk-equivalence-policy-proposal",), lambda target: target.command(
+        "coordinator", "rule.propose", command("rule.propose", payload).payload)["record"])
+
+
+def _cached_wish(h):
+    payload = {"person_id": h.seed["people"][0], "first_day": "2026-11-01", "last_day": "2026-11-01",
+               "kind": "prefer_off", "points": 1}
+    return restore_scenario(h, ("bulk-equivalence-wish",), lambda target: target.command(
+        "staff", "wish.create", command("wish.create", payload).payload)["wish"])
+
+
 def command(kind, payload=None, row=None):
     return s.Command(kind=kind, payload=payload or {} if kind in REASONLESS else {**(payload or {}), "reason": REASON},
                      target_id=row and row["id"], expected_revision=row and row["revision"])
@@ -54,6 +128,27 @@ def case(h, kind):
                          row and row["id"], row and row["revision"])[key]
 
     person = h.seed["people"][0]
+    if kind.startswith("closure."):
+        value = {"location_id": h.seed["locations"][0], "start": "2026-11-10T08:00:00+00:00",
+                 "end": "2026-11-10T10:00:00+00:00", "reason": REASON}
+        if kind == "closure.create":
+            return "coordinator", command(kind, value)
+        row = h.command("coordinator", "closure.create", value)["record"]
+        return "coordinator", command(kind, value if kind == "closure.update" else {}, row=row)
+    if kind.startswith("planning_group."):
+        from .test_planning_groups_drafts import group
+        row = group(h)
+        target = {"id": row["group_id"], "revision": row["revision"]}
+        if kind == "planning_group.update":
+            payload = {"definition": {**row["definition"], "name": "Equivalence planning group"}}
+        else:
+            updated = h.command("admin", "planning_group.update",
+                                {"definition": {**row["definition"], "name": "Equivalence planning group"},
+                                 "reason": REASON},
+                                row["group_id"], row["revision"])["group"]
+            target = {"id": updated["group_id"], "revision": updated["revision"]}
+            payload = {"version_id": row["id"]}
+        return "admin", command(kind, payload, target)
     if kind == "job.cancel":
         workspace = h.workspace("Bulk equivalence job")
         with transaction(h.app.state.engine, write=True) as db:
@@ -91,7 +186,7 @@ def case(h, kind):
                "eligibility": ("services", "service_id", {"name": "Synthetic equivalence service"}),
                "grant": ("capabilities", "capability_id", {"name": "Synthetic equivalence skill"})}[family]
         catalogue, key, value = ref
-        ref_row = run("admin", "catalogue.create", {"catalogue": catalogue, "value": {**value, "starts_on": "2026-01-01"}})
+        ref_row = _cached_catalogue(h, family, catalogue, {**value, "starts_on": "2026-01-01"})
         payload[key] = ref_row["id"]
         if family == "grant":
             payload["evidence"] = "Synthetic reviewed competence evidence"
@@ -124,14 +219,12 @@ def case(h, kind):
             dates["starts_on"] = "2027-01-01"
         return role, command(kind, dates, row)
     if kind.startswith("programme_membership."):
-        from .test_future_record_withdrawal import _programme
-        row = _programme(h, "2028-02-01")
+        row = _cached_programme_membership(h)
         if kind.endswith(".restore"):
             row = run("coordinator", "programme_membership.withdraw", row=row)
         return "coordinator", command(kind, row=row)
     if kind.startswith("rotation."):
-        from .test_rotation_withdrawal import future_value
-        row = h.configure("rotations", future_value(h), role="coordinator")["record"]
+        row = _cached_rotation(h)
         payload = {"items": [{"id": row["id"], "revision": row["revision"]}]}
         if kind == "rotation.restore":
             payload = run("coordinator", "rotation.remove", payload, key="undo")["payload"]
@@ -141,7 +234,7 @@ def case(h, kind):
                    "end": "2026-11-02T00:00:00+02:00", "private_reason": "Synthetic confidential reason"}
         if kind == "availability.record":
             return "coordinator", command(kind, payload)
-        created = h.command("coordinator", "availability.record", command("availability.record", payload).payload)
+        created = _cached_availability(h)
         row = created["record"]
         if kind == "availability.undo_create":
             return "coordinator", command(kind, created["undo"]["payload"], row)
@@ -152,10 +245,9 @@ def case(h, kind):
             row = run("coordinator", "availability.retract", row=row)
         return "coordinator", command(kind, {"kind": "off_duty"} if kind.endswith("update") else {}, row)
     if kind.startswith("request."):
-        row = run("staff", "request.create", {"person_id": person, "kind": "leave", "start": "2026-11-01T00:00:00+02:00",
-                                              "end": "2026-11-02T00:00:00+02:00", "private_reason": "Synthetic confidential request"})
+        row = _cached_request(h, approved=kind == "request.undo")
         if kind == "request.undo":
-            row = run("approver", "request.decide", {"decision": "approve"}, row)
+            return "approver", command(kind, {}, row)
         payload = {"decision": "approve"}
         if kind == "request.decide_many":
             payload["items"] = [{"source": "request", "id": row["id"], "expected_revision": row["revision"]}]
@@ -165,7 +257,7 @@ def case(h, kind):
         payload = {"person_id": person, "weekdays": [1], "start_time": "08:00", "end_time": "10:00", "starts_on": "2026-11-01"}
         if kind.endswith("propose"):
             return "coordinator", command(kind, payload)
-        row = run("staff", "availability_pattern.propose", payload, key="pattern")
+        row = _cached_availability_pattern(h)
         if kind.endswith(("end", "undo", "restore")):
             row = run("coordinator", "availability_pattern.decide", {"decision": "approve"}, row, key="pattern")
         if kind.endswith("restore"):
@@ -175,7 +267,7 @@ def case(h, kind):
         payload = {"catalogue_id": "duties_per_week", "lines": [{"id": str(uuid.uuid4()), "numbers": {"max": {"value": 5}}}]}
         if kind == "rule.propose":
             return "coordinator", command(kind, payload)
-        row = run("coordinator", "rule.propose", payload)
+        row = _cached_policy_proposal(h)
         if kind == "policy.activate_many":
             return "approver", command(kind, {"items": [{"policy_id": row["id"], "expected_revision": row["revision"]}]})
         if kind == "policy.restore_proposal":
@@ -218,7 +310,7 @@ def case(h, kind):
         payload = {"person_id": person, "first_day": "2026-11-01", "last_day": "2026-11-01", "kind": "prefer_off", "points": 1}
         if kind == "wish.create":
             return "staff", command(kind, payload)
-        row = run("staff", "wish.create", payload, key="wish")
+        row = _cached_wish(h)
         if kind == "wish.restore":
             row = run("staff", "wish.withdraw", row=row, key="wish")
         return "staff", command(kind, {**payload, "note": "A revised wish"} if kind == "wish.update" else {}, row)

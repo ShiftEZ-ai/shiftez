@@ -34,6 +34,10 @@ SCRIPT = b"/* synthetic script */"
 PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     # SPA shell, static bundle, PWA manifest/icons
     ("MOUNT", "/assets"): "asset",
+    ("GET", "/assets-v2"): "asset_missing",
+    ("GET", "/assets-v2/{asset_path:path}"): "asset_missing",
+    ("GET", "/v2"): "v2_missing",
+    ("GET", "/v2/{rest:path}"): "v2_missing",
     ("GET", "/"): "shell",
     ("GET", "/n/{token}"): "shell",
     ("GET", "/invite/{token}"): "shell",
@@ -75,6 +79,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("DELETE", AGENT_PATH): "agent_disabled_empty",
     # External monitor webhook (requires configured shared secret token; 404/401 when unconfigured/wrong)
     ("POST", "/api/system/monitor-events"): "monitor_webhook",
+    # A payment provider's notice: its unguessable address is not found, and what was paid is asked of the provider.
+    ("POST", "/api/billing/notices/{organisation_id}/{token}"): "public_404",
 }
 
 QUERY_SAMPLES: dict[str, dict[str, str]] = {
@@ -98,6 +104,7 @@ QUERY_SAMPLES: dict[str, dict[str, str]] = {
 # Routes that bypass the browser same-origin header check by design.
 ORIGIN_EXEMPT_NON_SAFE = frozenset({
     ("POST", "/api/system/monitor-events"),
+    ("POST", "/api/billing/notices/{organisation_id}/{token}"),
     ("POST", AGENT_PATH),
     ("DELETE", AGENT_PATH),
     ("POST", TOKEN),
@@ -135,20 +142,27 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
 
     samples = {
         **dict.fromkeys((
-            "batch_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
-            "event_id", "exception_id", "fact_id", "image_id", "import_id", "job_id", "notification_id",
+            "batch_id", "blueprint_id", "closure_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
+            "event_id", "exception_id", "fact_id", "floor_id", "grant_id", "image_id", "import_id", "job_id", "notification_id",
             "observation_id", "occurrence_id", "policy_id", "publication_id", "report_id", "request_id",
             "result_id", "sequence_id", "series_id", "staged_id", "swap_id", "tag_id",
         ), MISSING_ID),
         "catalogue_id": "people_per_session",
+        "organisation_id": h.seed["organisation_id"],
+        "decision": "approve",
         "flag_key": "pilot_planner",
+        "version": "0.0.1",
+        "day": "2026-10-05",
         "kind": "services",
         "object_id": h.seed["services"][0],
         "operation_key": MISSING_ID,
         "person_id": person_id,
         "shift_id": shift_id,
         "token": MISSING_TOKEN,
+        "organisation_id": h.seed["organisation_id"],
         "workspace_id": workspace["id"],
+        "asset_path": "missing.js",
+        "rest": "missing",
     }
     queries = {
         **QUERY_SAMPLES,
@@ -178,7 +192,11 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
     with TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as client:
         for method, template, route in ordered:
             key = (method, template)
-            path = "/assets/sample.js" if isinstance(route, Mount) else template.format_map(samples)
+            path = "/assets/sample.js" if isinstance(route, Mount) else (
+                template.replace("{asset_path:path}", "{asset_path}")
+                .replace("{rest:path}", "{rest}")
+                .format_map(samples)
+            )
             params = queries.get(template) if method == "GET" else None
             http_method = "GET" if method == "MOUNT" else method
 
@@ -215,6 +233,16 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             kind = PUBLIC_ROUTES[key]
             if kind == "asset":
                 assert response.status_code == 200 and response.content == SCRIPT, key
+            elif kind == "asset_missing":
+                assert (
+                    response.status_code == 404
+                    and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
+                ), key
+            elif kind == "v2_missing":
+                assert (
+                    response.status_code == 404
+                    and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
+                ), key
             elif kind == "shell":
                 assert response.status_code == 200 and response.content == SHELL, key
             elif kind == "script":

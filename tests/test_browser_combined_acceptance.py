@@ -93,6 +93,7 @@ def test_people_search_exact_tokens_saved_view_and_keyboard(browser, live_server
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rule_level_tag_reference_matches_the_real_rules_tree(browser, live_server, h):
     flag(h, legacy=False)
     record = v2_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}},
@@ -450,6 +451,7 @@ def test_two_pass_group_preserves_supervisor_fields_and_normal_review_guards(bro
         gap = page.locator('#schedule-view .wk-grid .pchip.gap').first
         expect(gap).to_be_visible()
         assert gap.evaluate("g => {const s = getComputedStyle(g); return s.overflowX === 'hidden' && s.textOverflow === 'ellipsis';}")
+        assert 'open place' in (gap.get_attribute('aria-label') or '')
         apply_pass(page, h)
         current = h.detail(w)
         original = deepcopy(current['shifts'][0]['participants'])

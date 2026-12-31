@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import flag
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 UPDATING = json.dumps({'state': 'updating', 'projection': 'rule_catalogue', 'stamp': 'held', 'job_id': None,
                        'retry_after_seconds': 2})

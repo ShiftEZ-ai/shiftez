@@ -181,6 +181,16 @@ def test_page_skeleton_gives_way_to_content(browser, live_server, width, scheme)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
     try:
         page.emulate_media(color_scheme=scheme)
+        # Record polite live-region announcements as they occur so slow CI load cannot miss
+        # 'Loading Requests…' after LIVE_CLEAR_MS clears it or RETRY_AFTER replaces it with 'Still loading'.
+        page.evaluate("""() => {
+          window.__loadingLive = [];
+          let last = document.getElementById('loading-live')?.textContent || '';
+          new MutationObserver(() => {
+            const text = document.getElementById('loading-live')?.textContent || '';
+            if (text !== last) { last = text; if (text) window.__loadingLive.push(text); }
+          }).observe(document.body, {childList: true, subtree: true, characterData: true});
+        }""")
         held = []
         page.route('**/api/requests/all*', lambda route: held.append(route))
         page.evaluate("location.hash='requests'")
@@ -189,7 +199,11 @@ def test_page_skeleton_gives_way_to_content(browser, live_server, width, scheme)
         expect(skeleton).to_be_visible()
         expect(skeleton).not_to_have_class(re.compile(r'\bsk-wait\b'))
         expect(page.locator('.topbar .top-progress.on')).to_have_count(1)
-        expect(page.locator('#loading-live')).to_have_text('Loading Requests…')
+        page.wait_for_function("() => window.__loadingLive.includes('Loading Requests…')")
+        said = page.evaluate('() => window.__loadingLive')
+        if 'Still loading' in said:
+            assert said.index('Loading Requests…') < said.index('Still loading'), said
+        expect(page.locator('#loading-live')).to_have_attribute('aria-live', 'polite')
         # Header stays usable while the page loads.
         expect(page.get_by_role('button', name='Inbox')).to_be_enabled()
         page.route('**/api/requests/all*', lambda route: route.continue_())
@@ -300,15 +314,16 @@ def test_long_job_progress_reads_percent_steps_and_time_used(browser, live_serve
         context.close()
 
 
-@pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
-def test_schedule_forward_action_applies_in_place_with_two_requests(browser, live_server, h, width, scheme):
+@pytest.mark.parametrize('width,scheme,todays', [(1440, 'light', True), (390, 'dark', True), (1440, 'light', False)],
+                         ids=['desktop-light', 'phone-dark', 'new-look'])
+def test_schedule_forward_action_applies_in_place_with_two_requests(browser, live_server, h, width, scheme, todays):
     """Remove a person from a session (the footer's blocking list): the whole rota on the first session action (the draft
     opens on its window), then the command, whose delta patches the draft held — no session, lists in memory, rota list,
     published days or jobs; the grid is patched without a reload, scroll and selection kept."""
     from .test_leave_disclosure import rota
     from .test_browser_qa_planner_a2 import settled
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, todays_look=todays)
     scroll_states = []
 
     def record_scroll(stage):
@@ -501,7 +516,7 @@ def test_the_page_that_cannot_be_reached_is_seen_even_when_its_fade_never_runs(b
 START = "() => {const m=document.querySelector('#main.boot');return m&&{opacity:getComputedStyle(m.querySelector('h1')).opacity,logo:getComputedStyle(m.querySelector('.brand-logo')).opacity,words:m.querySelector('h1').textContent,moving:m.getAnimations().length};}"
 
 
-@pytest.mark.parametrize('lost', [('app.js',), ('app.js', 'startup.js'), ()])
+@pytest.mark.parametrize('lost', [('start.js',), ('start.js', 'startup.js'), ()])
 def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(browser, live_server, lost):
     """Its first 300 ms show only the logo. A timer ends them, never an animation; with no script it shows at once."""
     context = new_context(browser)
@@ -520,8 +535,8 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
         page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?startup\.js$'), lambda route: route.abort())
     # The app's own code waits for that look: running or failing sooner, it would have changed the screen.
     waiting, looked = [], []
-    settle = lambda route: route.abort() if 'app.js' in lost else route.continue_()
-    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: settle(route) if looked else waiting.append(route))
+    settle = lambda route: route.abort() if 'start.js' in lost else route.continue_()
+    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?start\.js$'), lambda route: settle(route) if looked else waiting.append(route))
     page.route('**/api/me*', lambda route: None)  # never answers: the screen stays
     page.route('**/auth/config*', lambda route: None)
     try:
@@ -535,7 +550,7 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
         assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
         wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
         page.evaluate("() => document.documentElement.classList.add('starting')")  # the wait, set again by hand
-        if lost == ('app.js',):  # a start that failed says so at once: it never waits
+        if lost == ('start.js',):  # a start that failed says so at once: it never waits
             expect(page.locator('#main.boot-failed')).to_have_count(1)
             assert page.evaluate(START)['opacity'] == '1'
             return
@@ -553,7 +568,7 @@ def test_a_failed_start_never_names_the_default_brand_first(browser, live_server
     page = context.new_page()
     page.add_init_script("""window.__seen=[];new MutationObserver(()=>{const m=document.querySelector('#main.boot'),t=m?.querySelector('h1')?.textContent;
       if(m&&getComputedStyle(m.querySelector('h1')).opacity!=='0'&&__seen.at(-1)!==t)__seen.push(t);}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});""")
-    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: route.fulfill(status=502, body=''))
+    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?start\.js$'), lambda route: route.fulfill(status=502, body=''))
     page.route('**/api/branding', lambda route: route.fulfill(json={'short_name': 'Cedar', 'app_name': 'Cedar clinical rota'}))
     try:
         page.goto(live_server, wait_until='commit')

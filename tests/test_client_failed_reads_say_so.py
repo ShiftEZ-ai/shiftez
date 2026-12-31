@@ -30,6 +30,7 @@ def test_the_rota_coordinators_are_unknown_not_none_after_a_failed_read(client_m
     run_dom(client_modules, r"""
 const drafts=await mod('drafts.js'),{NO_ROTA_COORDINATORS}=await mod('scheduling_groups.js');let calls=0;
 globalThis.fetch=async()=>{calls++;return calls===1?fail():json({definition:{coordinator_identity_ids:[]}});};
+const onSessionReset=()=>{};
 """ + blocked + r"""
 await assert.rejects(drafts.rotaCoordinators());
 assert.doesNotMatch(mergeBlocked(),/No Rota Coordinators yet/);assert.equal(noCoordinators(),false);
@@ -109,7 +110,7 @@ def test_a_count_that_could_not_be_read_again_stays(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     badges = cut(source, r'\n(async function loadNavBadges\(.*?\n\})\n').replace('ctx()', 'ctx')  # the harness holds the context itself
     run_dom(client_modules, r"""
-const CAPABILITY={COORDINATOR:'c',APPROVER:'a',PROGRAMME_LEAD:'p',STAFF:'s',ADMIN:'ad'},permits=(...k)=>k.includes('c');
+const CAPABILITY={COORDINATOR:'c',APPROVER:'a',PROGRAMME_LEAD:'p',STAFF:'s',ADMIN:'ad'},permits=(...k)=>k.includes('c'),allowed=()=>true;
 let me={person_id:'p1'},badgesLoading=false,badgesOwed=null,badgesLoaded=0,badgesRun=0,unreadShown=null,rotaTotal=0,view='home',seenUnread=null,down=false;
 let navBadges={};const BADGE_SOURCES={},applyNavBadges=()=>{},setScheduleReviews=()=>{},reviewAttention=()=>null,setupCounts=async()=>null,unreadCount=n=>({text:String(n),label:n+' unread'}),
   scheduleBadge=()=>({text:'2',label:'2 rotas'}),showUnread=()=>{},setUnreadBaseline=()=>{},sessionChanged=()=>false;

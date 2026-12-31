@@ -1,6 +1,21 @@
 {
   "releases": [
     {
+      "version": "0.1.10",
+      "title": "Faster rota planning and more accurate staffing checks",
+      "summary": "Large departments can create workspaces and expand recurring sessions faster. Planning now accounts for calendar exceptions and individual places closed by absence.",
+      "published_at": "2026-12-31T15:31:41Z",
+      "items": [
+        {"kind": "new", "text": "An absence can close one place in a session while leaving the other places open."},
+        {"kind": "improved", "text": "Requests and leave records retain their original source when edited."},
+        {"kind": "improved", "text": "Creating a workspace and expanding a series of recurring sessions take less time in large departments."},
+        {"kind": "improved", "text": "Auto-scheduling reserves separate time for the search and the results summary, and generates summaries faster."},
+        {"kind": "fixed", "text": "Recurring sessions respect closed days and partial-day changes to operating hours, including overnight hours."},
+        {"kind": "fixed", "text": "Team lead rules now check who the rule applies to and who can fill the role across the relevant clinics and dates."},
+        {"kind": "fixed", "text": "The Rules inspector shows who each rule covers, including future changes, and displays the correct quota measure and period."}
+      ]
+    },
+    {
       "version": "0.1.9",
       "title": "Interactive exported schedules, safety accuracy, and faster planning",
       "summary": "Exported web schedules are now interactive, clinical safety and auto-scheduling checks handle partial absences and cross-rota travel more accurately, and schedule editing and reporting are faster.",

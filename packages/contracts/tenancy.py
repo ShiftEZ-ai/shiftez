@@ -101,6 +101,7 @@ WORKSPACE = via("workspace_id", "workspaces")
 TABLES = {
     "absence_report_settings": Table(DEPARTMENT),
     "account_links": Table(DEPARTMENT),
+    "accounting_calendars": Table(DIRECT),
     "accounts": Table(platform("Sign-in accounts")),
     "agent_calls": Table(via("grant_id", "agent_grants")),
     "agent_clients": Table(platform("Registered client metadata"), "redirect_uris"),

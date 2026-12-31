@@ -2,16 +2,42 @@
 from collections import Counter
 import uuid
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import Column, MetaData, String, Table, create_engine, event, func, select
 from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .governance_support import add_department_people, second_department
 from .test_bulk_single_commands import relationship
 
 
 REASON = "Department bulk change test"
+
+
+@pytest.mark.parametrize(('count', 'queries'), [(500, 1), (2_000, 1), (5_001, 2)])
+def test_read_preload_chunks_use_the_sql_read_limit(count, queries):
+    """Ordinary reads stay single-query through 5,000 IDs and split above that limit."""
+    from apps.api.services.common import query_in_chunks
+
+    engine = create_engine('sqlite://')
+    table = Table('synthetic_targets', MetaData(), Column('id', String, primary_key=True))
+    table.create(engine)
+    statements = []
+
+    def counted(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', counted)
+    try:
+        with Session(engine) as db:
+            query_in_chunks(db, select(table), table.c.id, [str(index) for index in range(count)])
+    finally:
+        event.remove(engine, 'before_cursor_execute', counted)
+        engine.dispose()
+
+    assert len(statements) == queries
 
 
 def preview(h, role, payload):
@@ -28,6 +54,28 @@ def people_change(h, **extra):
                        "changes": [{"field": "title", "value": "Bulk title"},
                                    {"field": "directory_section", "value": "Bulk section"}]} for p in people],
             "reason": REASON, **extra}
+
+
+def test_a_directory_edit_checks_each_rota_once_and_a_person_who_stops_is_checked_again(h, monkeypatch):
+    from apps.api.services import catalogue_preview
+    draft = h.shift(h.workspace())["workspace"]
+    calls, real = [], catalogue_preview.evaluate
+    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+    payload = people_change(h)
+    once = preview(h, "coordinator", payload)
+    assert len(calls) == 1
+    # The comparison is the one two whole checks give.
+    monkeypatch.setattr(catalogue_preview, "check_inputs", lambda data: object())
+    twice = preview(h, "coordinator", payload)
+    assert len(calls) == 3
+    assert [impact["workspace_id"] for impact in once["impacts"]] == [draft["id"]]
+    assert once["impacts"] == twice["impacts"] and once["rows"] == twice["rows"] and once["warnings"] == twice["warnings"]
+    monkeypatch.undo()
+    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+    calls.clear()
+    payload["items"][0]["changes"] = [{"field": "active", "value": False}]
+    preview(h, "coordinator", payload)
+    assert len(calls) >= 2
 
 
 def test_bulk_preview_rollback_apply_idempotency_and_undo(h):
@@ -94,7 +142,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         if session.info.get('bulk'):
             flushes.append(1)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', read)
+    once_a_minute.listen(h.app.state.engine, read)
     event.listen(Session, 'after_flush', flushed)
     try:
         checked = preview(h, 'admin', payload)
@@ -132,7 +180,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         assert undone['counts']['changed'] == len(items)
     finally:
         event.remove(Session, 'after_flush', flushed)
-        event.remove(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.remove(h.app.state.engine, read)
     with transaction(h.app.state.engine) as db:
         restored = [db.get(m.Person, person_id) for person_id in ids]
         assert all(person.active and person.inactive_from is None for person in restored)
@@ -386,7 +434,9 @@ def test_rule_line_selection_groups_changes_into_governed_rule_proposal(h):
     payload = {"item_kind": "rule.propose", "selection": {"collection": "policy_lines",
         "where": {"filters": {"status": ["active"], "policy_id": [active["id"]]}}}, "changes": [{"field": "numbers", "value": {"max": {"value": 7}}}], "reason": REASON}
     check = preview(h, "coordinator", payload)
+    s.BulkPreview.model_validate(check)
     assert check["count"] == 1 and check["counts"]["waiting"] == 1
+    assert check["items"][0]["leavers"]["complete"] is True
     response = h.client("coordinator").post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
         json={"kind": "bulk.apply", "payload": payload, "expected_fingerprint": check["source_fingerprint"]})
     assert response.status_code == 200, response.text
@@ -479,6 +529,29 @@ def test_bulk_mandatory_impact_is_attributed_to_indirect_configuration(h, collec
     assert {resolution["id"] for resolution in issue["resolutions"]} == {"skip"}
     refused = h.command("admin", "bulk.apply", value, status=409)
     assert refused["error"]["code"] == code
+
+
+@pytest.mark.parametrize("collection", ["services", "locations", "assignment_types"])
+def test_mixed_person_and_shift_configuration_batch_attributes_mandatory_finding_to_both(h, collection):
+    tag = h.configure("tags", {"name": "Mixed safety tag", "labels": ["people"]})["record"]
+    person_id = h.seed["people"][0]
+    cap = h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, {"tags": [tag["name"]]})
+    h.shift(h.workspace(), people=[person_id])
+    catalogue = h.get("admin", "/api/catalogues")[collection]
+    target_id = h.seed["type"] if collection == "assignment_types" else h.seed[collection][0]
+    target = next(row for row in catalogue if row["id"] == target_id)
+    person = next(row for row in h.get("admin", "/api/catalogues")["people"] if row["id"] == person_id)
+    value = {"item_kind": "catalogue.update", "reason": REASON,
+             "items": [
+                 {"payload": {"catalogue": "people"}, "target_id": person_id, "expected_revision": person["revision"],
+                  "changes": [{"field": "tags", "how": "add", "value": [tag["name"]]}]},
+                 {"payload": {"catalogue": collection}, "target_id": target["id"], "expected_revision": target["revision"],
+                  "changes": [{"field": "name", "value": "Synthetic mixed safety rename"}]},
+             ]}
+    check = preview(h, "admin", value)
+    assert check["counts"]["problem"] == 2
+    assert all(any(issue["code"] == "MAX_DUTIES" for issue in item["issues"])
+               for item in check["items"])
 
 
 def test_single_record_and_bulk_pool_capacity_previews_match(h):
@@ -594,3 +667,25 @@ def test_action_only_source_revision_is_checked_before_related_writes(h, action)
     with transaction(h.app.state.engine) as db:
         assert not db.scalar(select(m.TagMember.id).where(m.TagMember.tag_id == tag["id"], m.TagMember.member_id == person["id"]))
         assert not db.scalar(select(m.Membership.id).where(m.Membership.category_id == rank["id"], m.Membership.person_id == person["id"]))
+
+
+@pytest.mark.parametrize('type_changes', [{'active': False}, {'visibility': {'mode': 'self_and_admins'}}],
+                         ids=['switched-off', 'hidden'])
+def test_bulk_people_undo_survives_a_hidden_builtin_contact_type(h, type_changes):
+    pager = next(typ for typ in h.get('admin', '/api/contact-types')['contact_types']
+                 if typ['legacy_field'] == 'pager')
+    h.configure('contact_types', {**{key: pager[key] for key in s.ContactTypeInput.model_fields},
+                                  **type_changes}, pager['id'], pager['revision'])
+    payload = people_change(h)
+    before = h.get('coordinator', '/api/catalogues')['people']
+
+    applied = h.command('coordinator', 'bulk.apply', payload)
+    undone = h.command('coordinator', **applied['undo'])
+
+    assert undone['counts']['changed'] == len(payload['items'])
+    after = h.get('coordinator', '/api/catalogues')['people']
+    by_id = {person['id']: person for person in before}
+    assert [(person['id'], person['title'], person['directory_section'])
+            for person in after if person['id'] in by_id] == [
+                (person['id'], person['title'], person['directory_section'])
+                for person in before if person['id'] in by_id]

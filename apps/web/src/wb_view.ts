@@ -4,7 +4,8 @@
 import {joinFilter,splitFilter,type TableColumns} from './table_view.js';
 import {normalSearch} from './search.js';
 import {DIMENSIONS,isDim,isTime,type Dim,type TimeAxis} from './schedule_dimensions.js';
-import {RANGE_NAMES,type SchedRange} from './schedule.js';
+import {RANGE_NAMES} from './schedule_data.js';
+import type {SchedRange} from './schedule.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,PLANNER_PERSON_DISPLAY_DEFAULT,type Conditions,type PersonLabel,type PlannerTotal,type PlannerViewSettings,type SearchOptions,type TableViewDefinition,type ViewProperty} from './generated.js';
 import {isWbIcon,type WbIcon} from './wb_icons.js';
 
@@ -261,6 +262,14 @@ export function setLayout(v:ScheduleView,layout:Layout){
   if(!kept&&only&&!wide&&layout!=='hours')v.range=layout==='list'?'month':'week';
   if(v.group!==group){v.ownOrder=[];v.hiddenGroups=[];v.flipped=[];}
   tidy(v);
+}
+/** Turns the view back to the layout it was `saved` with. The rows, columns and groups it was left with there come back,
+ *  or the saved ones; the other layout, with the order of its people, was the change that ends. */
+export function ownLayout(v:ScheduleView,saved:ScheduleView){
+  const {layout,rows,columns,group,then,cells,range}=saved,was=v.layout,by=v.group;if(layout===was)return;
+  v.axes={[layout]:{rows,columns,group,then,cells,range},...v.axes};setLayout(v,layout);delete v.axes[was];
+  if(was==='people')v.sort=structuredClone(saved.sort);
+  if(v.group!==by&&v.group===group)Object.assign(v,structuredClone({ownOrder:saved.ownOrder,hiddenGroups:saved.hiddenGroups,flipped:saved.flipped}));
 }
 /** No two of rows, columns, group and Then by are the same thing, and a grid always has something to draw. */
 function tidy(v:ScheduleView,last?:'rows'|'columns'|'group'|'then'){

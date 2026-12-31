@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 import json
 import uuid
 from typing import get_args
-from sqlalchemy import (Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
                         Integer, JSON, LargeBinary, String, Table, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column, object_session, relationship
@@ -117,6 +117,7 @@ class Organisation(Record, Base):
     # Paused by a platform operator while set (services/organisation_pause.py). No rota reads either column.
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_reason: Mapped[str | None] = mapped_column(String(500))
+    pause_billed: Mapped[bool | None] = mapped_column(Boolean)  # None: as the invoice settings say (services/invoices.py)
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
@@ -126,6 +127,53 @@ class OrganisationSettings(Record, Base):
     __tablename__ = "organisation_settings"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+
+
+class OrganisationComplianceFloor(Record, Base):
+    """An organisation-owned mandatory rule that is projected into every department snapshot."""
+    __tablename__ = "organisation_compliance_floors"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    kind: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(16), default="proposed", server_default="proposed")
+    definition: Mapped[dict] = mapped_column(JSON, nullable=False)
+    starts_on: Mapped[date] = mapped_column(Date, nullable=False)
+    ends_on: Mapped[date | None] = mapped_column(Date)
+    proposed_by: Mapped[str] = mapped_column(ForeignKey("identities.id"), nullable=False)
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("status IN ('proposed','active','retired')"),
+        CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
+        Index("ix_org_compliance_floors_active", "organisation_id", "status", "starts_on"),
+    )
+
+
+class OrganisationPolicyBlueprint(Record, Base):
+    """An organisation-owned copy-on-adopt rule template with immutable provenance hashing."""
+    __tablename__ = "organisation_policy_blueprints"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), default="", server_default="", nullable=False)
+    rule_kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    definition_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft", nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    published_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    published_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"), nullable=False)
+    updated_by: Mapped[str] = mapped_column(ForeignKey("identities.id"), nullable=False)
+    published_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "id", name="uq_org_policy_blueprints_org_id"),
+        CheckConstraint("status IN ('draft','published','archived')", name="ck_org_policy_blueprints_status"),
+        CheckConstraint("revision >= 1", name="ck_org_policy_blueprints_revision"),
+        Index("ix_org_policy_blueprints_org_status", "organisation_id", "status", "name"),
+    )
 
 
 class OrganisationFeatureFlag(Record, Base):
@@ -139,6 +187,164 @@ class OrganisationFeatureFlag(Record, Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
     __table_args__ = (UniqueConstraint("organisation_id", "flag_key",
                                        name="uq_organisation_feature_flags_organisation_id_flag_key"),)
+
+
+class ReleaseNote(Record, Base):
+    """What one version of the product changed, for every organisation (services/releases.py)."""
+    __tablename__ = "release_notes"
+    version: Mapped[str] = mapped_column(String(20), unique=True)
+    title: Mapped[str] = mapped_column(String(120))
+    summary: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    items: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The first publication, kept while the notes are taken back so that Undo restores the date readers saw.
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+
+
+class FeatureRollout(Record, Base):
+    """How far one optional feature has been rolled out across organisations (services/feature_flags.py)."""
+    __tablename__ = "feature_rollouts"
+    flag_key: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    stage: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
+    percent: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    organisation_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (CheckConstraint("stage IN ('off', 'gradual', 'everyone')", name="ck_feature_rollouts_stage"),
+                      CheckConstraint("percent BETWEEN 0 AND 100", name="ck_feature_rollouts_percent"))
+
+
+class BillingPlan(Record, Base):
+    """A plan organisations can choose. Money is in the currency's smallest unit; a missing limit is no limit."""
+    __tablename__ = "billing_plans"
+    name: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    currency: Mapped[str] = mapped_column(String(3))
+    interval: Mapped[str] = mapped_column(String(8))
+    price_minor: Mapped[int] = mapped_column(Integer)
+    person_price_minor: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    trial_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    limits: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    available: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    __table_args__ = (CheckConstraint("interval IN ('month','year')", name="ck_billing_plans_interval"),
+                      CheckConstraint("price_minor >= 0 AND person_price_minor >= 0 AND trial_days >= 0",
+                                      name="ck_billing_plans_amounts"))
+
+
+class OrganisationSubscription(Record, Base):
+    """The plan one organisation is on; no row means none, and no limits (services/billing.py)."""
+    __tablename__ = "organisation_subscriptions"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    plan_id: Mapped[str] = mapped_column(ForeignKey("billing_plans.id"))
+    # The terms agreed to, copied from the plan when it was chosen.
+    terms: Mapped[dict] = mapped_column(JSON)
+    started_on: Mapped[date] = mapped_column(Date)
+    trial_ends_on: Mapped[date | None] = mapped_column(Date)
+    # The first day of the first paid period; null while only a trial was taken.
+    activated_on: Mapped[date | None] = mapped_column(Date)
+    ends_on: Mapped[date | None] = mapped_column(Date)
+    # How many times a paid plan was agreed to: with a period's first day, it names the period an invoice is for.
+    agreement: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # The first day not invoiced yet under this agreement; null until its first period is.
+    invoiced_until: Mapped[date | None] = mapped_column(Date)
+    __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
+                                      name="ck_organisation_subscriptions_state"),)
+
+
+class InvoiceSettings(Record, Base):
+    """The seller, tax and numbering of every invoice (one row). None is issued before it is saved."""
+    __tablename__ = "invoice_settings"
+    singleton: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    address: Mapped[str] = mapped_column(String(500))
+    tax_number: Mapped[str] = mapped_column(String(40))
+    tax_name: Mapped[str] = mapped_column(String(20))
+    tax_rate_bp: Mapped[int] = mapped_column(Integer)
+    due_days: Mapped[int] = mapped_column(Integer)
+    bill_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    number_prefix: Mapped[str] = mapped_column(String(12))
+    next_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    __table_args__ = (CheckConstraint("singleton", name="ck_invoice_settings_singleton"),)
+
+
+class BillingDetails(Record, Base):
+    """Who an organisation's invoices are made out to."""
+    __tablename__ = "billing_details"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    address: Mapped[str] = mapped_column(String(500))
+    tax_number: Mapped[str] = mapped_column(String(40))
+
+
+class BillingInvoice(Record, Base):
+    """One paid period's invoice, as issued. Money is in the currency's smallest unit; a negative total is a credit."""
+    __tablename__ = "billing_invoices"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    number: Mapped[str] = mapped_column(String(32), unique=True)
+    agreement: Mapped[int] = mapped_column(Integer)
+    period_starts_on: Mapped[date] = mapped_column(Date)
+    period_ends_on: Mapped[date] = mapped_column(Date)
+    issued_on: Mapped[date] = mapped_column(Date)
+    due_on: Mapped[date] = mapped_column(Date)
+    currency: Mapped[str] = mapped_column(String(3))
+    lines: Mapped[list] = mapped_column(JSON)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger)
+    tax_name: Mapped[str] = mapped_column(String(20))
+    taxes: Mapped[list] = mapped_column(JSON)
+    tax_minor: Mapped[int] = mapped_column(BigInteger)
+    total_minor: Mapped[int] = mapped_column(BigInteger)
+    seller: Mapped[dict] = mapped_column(JSON)
+    buyer: Mapped[dict] = mapped_column(JSON)
+    # A period is invoiced once, however often issuing runs.
+    __table_args__ = (UniqueConstraint("organisation_id", "agreement", "period_starts_on",
+                                       name="uq_billing_invoices_organisation_id_agreement_period_starts_on"),)
+
+
+class PaymentProviderSettings(Record, Base):
+    """The company that takes card payments (one row). Its key is encrypted and never shown again."""
+    __tablename__ = "payment_provider_settings"
+    singleton: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), unique=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    secret_ciphertext: Mapped[str] = mapped_column(Text, deferred=True)
+    key_hint: Mapped[str] = mapped_column(String(4))
+    live: Mapped[bool] = mapped_column(Boolean)
+    __table_args__ = (CheckConstraint("singleton", name="ck_payment_provider_settings_singleton"),)
+
+
+class BillingCheckout(Record, Base):
+    """One payment page opened with a provider. It only says where to ask: what was paid is the provider's answer."""
+    __tablename__ = "billing_checkouts"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    live: Mapped[bool] = mapped_column(Boolean)  # opened with a live key: a test key knows nothing of it, nor the reverse
+    # Part of the address the provider calls; it proves nothing about a payment.
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    reference: Mapped[str] = mapped_column(String(120))
+    url: Mapped[str] = mapped_column(String(2000))
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    opened_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class BillingPayment(Record, Base):
+    """Money received for an organisation's account; negative for a refund or a correction."""
+    __tablename__ = "billing_payments"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    received_on: Mapped[date] = mapped_column(Date)
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    # Who reported it and that party's own reference: a repeated or late report finds the payment already here.
+    source: Mapped[str] = mapped_column(String(32))
+    reference: Mapped[str] = mapped_column(String(120))
+    __table_args__ = (UniqueConstraint("organisation_id", "source", "reference",
+                                       name="uq_billing_payments_organisation_id_source_reference"),
+                      CheckConstraint("amount_minor <> 0", name="ck_billing_payments_amount"))
 
 
 class Department(Record, Base):
@@ -257,7 +463,9 @@ class RoleBinding(Record, Base):
     starts_on: Mapped[date] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
     __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
-                     CheckConstraint("role IN (" + ",".join(f"'{r}'" for r in ROLE_NAMES) + ")"))
+                     CheckConstraint("role IN (" + ",".join(f"'{r}'" for r in ROLE_NAMES) + ")"),
+                     Index("ix_role_bindings_department_role_live",
+                           "department_id", "role", "revoked", "starts_on", "ends_on", "identity_id"))
 
 
 class Session(InsertionOrdered, Record, Base):
@@ -276,6 +484,8 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    # The SupportGrant this session works under: read only, in the grant's department (services/support_access.py).
+    support_grant_id: Mapped[str | None] = mapped_column(String(36))
 
 
 SessionActivity = Table('session_activity', Base.metadata,
@@ -295,6 +505,9 @@ class AgentClient(Base):
 
 class AgentConsent(Base):
     __tablename__ = "agent_consents"
+    __table_args__ = (
+        Index("ix_agent_consents_scope", "organisation_id", "department_id", "identity_id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     client_id: Mapped[str] = mapped_column(ForeignKey("agent_clients.id"))
     redirect_uri: Mapped[str] = mapped_column(String(2048))
@@ -303,6 +516,9 @@ class AgentConsent(Base):
     challenge: Mapped[str] = mapped_column(String(43))
     state: Mapped[str | None] = mapped_column(Text)
     session_id: Mapped[str | None] = mapped_column(String(36))
+    organisation_id: Mapped[str | None] = mapped_column(String(36))
+    department_id: Mapped[str | None] = mapped_column(String(36))
+    identity_id: Mapped[str | None] = mapped_column(String(36))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -426,6 +642,20 @@ class Effective:
 
 class DepartmentRecord:
     department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), index=True)
+
+
+class SupportGrant(Record, DepartmentRecord, Base):
+    """A platform operator's request to read one department, and the organisation's answer (services/support_access.py)."""
+    __tablename__ = "support_grants"
+    requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    reason: Mapped[str] = mapped_column(String(500))
+    hours: Mapped[int] = mapped_column(Integer)
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set by an approval alone
+    ended_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("expires_at IS NULL OR decided_at IS NOT NULL", name="ck_support_grants_decided"),)
 
 
 class IntegrationCredential(DepartmentRecord, Base):
@@ -610,7 +840,8 @@ class Service(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
     calendar_id: Mapped[str | None] = mapped_column(ForeignKey("operating_calendars.id"))
     colour: Mapped[str] = mapped_column(String(16), default="", server_default="")
     short_code: Mapped[str] = mapped_column(String(6), default="", server_default="")
-    __table_args__ = (CheckConstraint("mode IN ('unspecified','physical','virtual')"),)
+    __table_args__ = (CheckConstraint("mode IN ('unspecified','physical','virtual')"),
+                      Index("uq_services_department_id_id", "department_id", "id", unique=True))
 
 
 class ContactType(Record, Effective, DepartmentRecord, Base):
@@ -853,9 +1084,14 @@ class Eligibility(Withdrawable, InsertionOrdered, Record, DepartmentRecord, Base
     __tablename__ = "eligibilities"
     person_id: Mapped[str] = mapped_column(ForeignKey("people.id"), index=True)
     service_id: Mapped[str] = mapped_column(ForeignKey("services.id"))
+    # Empty means the legacy service grant. A non-empty value is an exact,
+    # department-scoped composite-service grant and is never a standalone grant.
+    scope_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    duty_mode: Mapped[str] = mapped_column(String(16), default="any", server_default="any")
     starts_on: Mapped[date] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
-    __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),)
+    __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
+                      CheckConstraint("duty_mode IN ('any', 'regular', 'overtime')"),)
 
 
 class CapabilityGrant(InsertionOrdered, Record, DepartmentRecord, Base):
@@ -902,7 +1138,37 @@ class Policy(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
     source: Mapped[str] = mapped_column(String(500))
     created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     approved_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
-    __table_args__ = (CheckConstraint("status IN ('proposed','active','retired')"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('proposed','active','retired')"),
+        Index("uq_policies_department_id_id", "department_id", "id", unique=True),
+    )
+
+
+class PolicyBlueprintAdoption(DepartmentRecord, Base):
+    """Immutable copy-on-adopt provenance linking a department policy to its organisation blueprint revision."""
+    __tablename__ = "policy_blueprint_adoptions"
+    policy_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    blueprint_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    blueprint_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    blueprint_content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "department_id", "policy_id",
+                         name="uq_policy_blueprint_adoptions_org_dept_policy"),
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"],
+                             name="fk_policy_blueprint_adoptions_department"),
+        ForeignKeyConstraint(["department_id", "policy_id"],
+                             ["policies.department_id", "policies.id"],
+                             ondelete="CASCADE", name="fk_policy_blueprint_adoptions_policy"),
+        ForeignKeyConstraint(["organisation_id", "blueprint_id"],
+                             ["organisation_policy_blueprints.organisation_id", "organisation_policy_blueprints.id"],
+                             ondelete="CASCADE", name="fk_policy_blueprint_adoptions_blueprint"),
+        CheckConstraint("blueprint_revision >= 1", name="ck_policy_blueprint_adoptions_revision"),
+        Index("ix_policy_blueprint_adoptions_dept_blueprint", "department_id", "blueprint_id"),
+    )
 
 
 Index('ix_policy_catalogue_history', Policy.department_id,
@@ -989,7 +1255,8 @@ class SchedulingFact(InsertionOrdered, Record, DepartmentRecord, Base):
                      CheckConstraint("kind = 'protected_time' OR person_id IS NOT NULL"),
                      CheckConstraint("kind <> 'protected_time' OR person_id IS NOT NULL OR calendar_entry_id IS NOT NULL"),
                      CheckConstraint("ends_on IS NULL OR starts_on IS NULL OR ends_on > starts_on"),
-                     Index("ix_scheduling_facts_department_status", "department_id", "status"))
+                     Index("ix_scheduling_facts_department_status", "department_id", "status"),
+                     Index("ix_scheduling_facts_department_person_status", "department_id", "person_id", "status"))
 
 
 class RuleSourceBinding(Record, DepartmentRecord, Base):
@@ -1065,12 +1332,36 @@ class RotationType(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
     __table_args__ = (CheckConstraint("leave_policy IN ('not_allowed','needs_approval','allowed')"),)
 
 
+class RotationTypeServiceGrant(InsertionOrdered, Record, Base):
+    """Organisation-owned additive service authorisation for a rotation type."""
+    __tablename__ = "rotation_type_service_grants"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    rotation_type_id: Mapped[str] = mapped_column(ForeignKey("rotation_types.id"), nullable=False, index=True)
+    programme_id: Mapped[str | None] = mapped_column(ForeignKey("programmes.id"), index=True)
+    service_id: Mapped[str] = mapped_column(ForeignKey("services.id"), nullable=False, index=True)
+    duty_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    duty_mode: Mapped[str] = mapped_column(String(16), default="any", server_default="any", nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"]),
+        CheckConstraint("duty_mode IN ('any','regular','overtime')", name="ck_rotation_type_service_grants_duty_mode"),
+        UniqueConstraint("organisation_id", "id", name="uq_rotation_type_service_grants_organisation_id_id"),
+        Index("ix_rotation_type_service_grants_lookup",
+              "organisation_id", "department_id", "rotation_type_id", "programme_id", "service_id"),
+    )
+
+
 class Rotation(Withdrawable, InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "rotations"
     rotation_type_id: Mapped[str | None] = mapped_column(ForeignKey("rotation_types.id"), index=True)
     person_id: Mapped[str] = mapped_column(ForeignKey("people.id"))
     cohort_id: Mapped[str] = mapped_column(ForeignKey("cohorts.id"))
     service_id: Mapped[str | None] = mapped_column(ForeignKey("services.id"))
+    # Canonical rotation scope. ``service_id`` remains for old clients and is kept in
+    # sync with a one-service include scope by the contract/service writers.
+    include_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")  # noqa: E501
+    exclude_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")  # noqa: E501
     # Retained for old database/snapshot readers; live mentors come from the attachment.
     mentor_id: Mapped[str | None] = mapped_column(ForeignKey("people.id"), deferred=True)
     attachment_link: Mapped["RotationAttachment | None"] = relationship(lazy="selectin", viewonly=True)
@@ -1167,6 +1458,7 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     # in force only until then (Publication.effective_until).
     replaces_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id", use_alter=True))
     __table_args__ = (Index("ix_workspaces_archived_id", "archived_at", "id"),
+                     Index("uq_workspaces_department_id_id", "department_id", "id", unique=True),
                      CheckConstraint("ends_on > starts_on"),
                      CheckConstraint("origin IN ('planner','auto','import')", name="ck_workspaces_origin"),
                      CheckConstraint("status IN ('draft','submitted','approved','published','superseded')"))
@@ -1433,6 +1725,45 @@ class Shift(Record, Base):
                      Index("ix_shifts_occurrence_series", "occurrence_on", "series_id"))
 
 
+class CapacitySlotAbsenceClosure(Record, Base):
+    """Evidence that one session capacity slot was closed by absence. A row is retired, never deleted, while its session
+    exists; it goes with a deleted draft session, as assignments do, and its audit events stay."""
+    __tablename__ = "capacity_slot_absence_closures"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
+    department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), nullable=False)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
+    shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id", ondelete="CASCADE"), nullable=False)
+    service_id: Mapped[str | None] = mapped_column(ForeignKey("services.id"))
+    person_id: Mapped[str | None] = mapped_column(String(36))
+    capacity_slot_key: Mapped[str | None] = mapped_column(String(160))
+    closure_scope: Mapped[str] = mapped_column(String(24))
+    reason: Mapped[str] = mapped_column(String(500))
+    source_leave_id: Mapped[str | None] = mapped_column(String(36))
+    effective_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    effective_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["department_id", "workspace_id"],
+                             ["workspaces.department_id", "workspaces.id"],
+                             name="fk_capacity_slot_closures_workspace_department"),
+        ForeignKeyConstraint(["department_id", "service_id"],
+                             ["services.department_id", "services.id"],
+                             name="fk_capacity_slot_closures_service_department"),
+        ForeignKeyConstraint(["organisation_id", "person_id"],
+                             ["people.organisation_id", "people.id"]),
+        CheckConstraint("closure_scope IN ('whole_session','person_capacity')"),
+        CheckConstraint("status IN ('active','ended','superseded')"),
+        CheckConstraint("effective_end > effective_start"),
+        CheckConstraint("person_id IS NOT NULL OR capacity_slot_key IS NOT NULL"),
+        Index("ix_capacity_slot_closures_shift", "shift_id", "effective_start"),
+        Index("ix_capacity_slot_closures_workspace", "workspace_id", "effective_start"),
+        Index("ix_capacity_slot_closures_org_person", "organisation_id", "person_id", "status"),
+    )
+
+
 class ShiftService(Base):
     __tablename__ = "shift_services"
     shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id", ondelete="CASCADE"), primary_key=True)
@@ -1515,9 +1846,27 @@ class Availability(InsertionOrdered, Record, Base):
     private_reason: Mapped[str] = mapped_column(String(1000))
     recorded_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     request_id: Mapped[str | None] = mapped_column(ForeignKey("requests.id"))
+    # Durable source evidence. These fields are nullable/defaulted so pre-0193 rows remain readable.
+    source_kind: Mapped[str] = mapped_column(String(32), default="manual", server_default="manual", nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(String(500))
+    import_batch_id: Mapped[str | None] = mapped_column(String(36))
+    import_row_no: Mapped[int | None] = mapped_column(Integer)
+    category: Mapped[str] = mapped_column(String(32), default="leave", server_default="leave", nullable=False)
+    effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    effective_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(24), default="approved", server_default="approved", nullable=False)
+    unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     retracted: Mapped[bool] = mapped_column(Boolean, default=False)
     __table_args__ = (CheckConstraint('"end" > start'),
                      CheckConstraint("kind IN ('recorded_leave','approved_leave','actual_absence','external_commitment','protected_time','off_duty')"),
+                     CheckConstraint("status IN ('approved','unresolved','retired')", name="ck_availability_provenance_status"),
+                     CheckConstraint("source_kind IN ('manual','import','roster_feed','api','unresolved_source')", name="ck_availability_provenance_source_kind"),
+                     CheckConstraint("category IN ('request','leave','break','absence','availability')", name="ck_availability_provenance_category"),
+                     CheckConstraint("NOT unresolved OR status = 'unresolved'", name="ck_availability_unresolved_status"),
+                     ForeignKeyConstraint(["department_id", "import_batch_id"], ["import_batches.department_id", "import_batches.id"], name="fk_availability_import_batch_department"),
+                     CheckConstraint("effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from",
+                                     name="ck_availability_effective_interval"),
+                     CheckConstraint("import_row_no IS NULL OR import_row_no >= 0", name="ck_availability_import_row_no"),
                      Index("ix_availability_department_person_window", "department_id", "person_id", "start", "end", "retracted"))
 
 
@@ -1541,9 +1890,27 @@ class RequestRecord(InsertionOrdered, Record, DepartmentRecord, Base):
     # A rotation change: the rotation it changes and {proposed: {...}, before: {...}} (apps/api/services/training.py).
     rotation_id: Mapped[str | None] = mapped_column(ForeignKey("rotations.id"), index=True)
     details: Mapped[dict | None] = mapped_column(JSON)
+    # Durable source evidence. Existing requests intentionally keep NULL provenance references.
+    source_kind: Mapped[str] = mapped_column(String(32), default="manual", server_default="manual", nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(String(500))
+    import_batch_id: Mapped[str | None] = mapped_column(String(36))
+    import_row_no: Mapped[int | None] = mapped_column(Integer)
+    category: Mapped[str] = mapped_column(String(32), default="request", server_default="request", nullable=False)
+    effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    effective_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     __table_args__ = (CheckConstraint('"end" > start'),
-                     CheckConstraint("status IN ('submitted','approved','rejected','withdrawn')"),
-                     Index("ix_requests_person_status_end", "person_id", "status", "end"))
+                     CheckConstraint("status IN ('submitted','approved','rejected','withdrawn','unresolved','retired')"),
+                     CheckConstraint("source_kind IN ('manual','import','roster_feed','api','unresolved_source')", name="ck_requests_provenance_source_kind"),
+                     CheckConstraint("category IN ('request','leave','break','absence','availability')", name="ck_requests_provenance_category"),
+                     CheckConstraint("NOT unresolved OR status = 'unresolved'", name="ck_requests_unresolved_status"),
+                     ForeignKeyConstraint(["department_id", "import_batch_id"], ["import_batches.department_id", "import_batches.id"], name="fk_requests_import_batch_department"),
+                     CheckConstraint("effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from",
+                                     name="ck_requests_effective_interval"),
+                     CheckConstraint("import_row_no IS NULL OR import_row_no >= 0", name="ck_requests_import_row_no"),
+                     Index("ix_requests_person_status_end", "person_id", "status", "end"),
+                     Index("ix_requests_department_status_start", "department_id", "status", "start", "id"),
+                     Index("ix_requests_department_person_status_end", "department_id", "person_id", "status", "end"))
 
 
 class PublicationChangeList(Record, DepartmentRecord, Base):
@@ -1592,6 +1959,42 @@ class BulkStaged(InsertionOrdered, Record, DepartmentRecord, Base):
                      Index("ix_bulk_staged_owner_status", "department_id", "owner_id", "status", "expires_at"))
 
 
+class BulkJob(InsertionOrdered, Record, DepartmentRecord, Base):
+    """Durable, department-scoped execution state for a chunk-safe bulk change."""
+    __tablename__ = "bulk_jobs"
+    organisation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), default="queued", server_default="queued")
+    total_items: Mapped[int] = mapped_column(Integer)
+    processed_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    changed_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    unchanged_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    failed_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    chunk_size: Mapped[int] = mapped_column(Integer)
+    current_chunk: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    total_chunks: Mapped[int] = mapped_column(Integer)
+    request_payload: Mapped[dict] = mapped_column(JSON)
+    result_summary: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    worker_id: Mapped[str | None] = mapped_column(String(120))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"],
+                             name="fk_bulk_jobs_department"),
+        CheckConstraint("status IN ('queued','running','completed','partial','failed','cancelled')"),
+        CheckConstraint("total_items >= 1 AND processed_items >= 0 AND changed_items >= 0 AND unchanged_items >= 0 AND failed_items >= 0"),
+        UniqueConstraint("department_id", "idempotency_key", name="uq_bulk_jobs_department_idempotency"),
+        Index("ix_bulk_jobs_department_status_created", "department_id", "status", "created_at"),
+        Index("ix_bulk_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")),
+    )
+
+
 class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "audit_events"
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
@@ -1603,7 +2006,8 @@ class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     correlation_id: Mapped[str] = mapped_column(String(64))
     __table_args__ = (Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
                      Index("ix_audit_events_department_at", "department_id", text("created_at DESC"), text("id DESC")),
-                     Index("ix_audit_events_department_actor", "department_id", "actor_id"))
+                     Index("ix_audit_events_department_actor", "department_id", "actor_id"),
+                     Index("ix_audit_events_department_action_at", "department_id", "action", "created_at", "target_id"))
 
 
 class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
@@ -1840,7 +2244,9 @@ class ImportBatch(InsertionOrdered, Record, DepartmentRecord, Base):
     status: Mapped[str] = mapped_column(String(24), default="preview")
     created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     workspace_revision: Mapped[int] = mapped_column(Integer)
-    __table_args__ = (UniqueConstraint("workspace_id", "source_hash"),)
+    # Requests and absences name the batch they came from together with its department.
+    __table_args__ = (UniqueConstraint("workspace_id", "source_hash"),
+                      Index("uq_import_batches_department_id_id", "department_id", "id", unique=True))
 
 
 class AiProviderProfile(Record, DepartmentRecord, Base):
@@ -2247,7 +2653,8 @@ class SwapRequest(InsertionOrdered, Record, DepartmentRecord, Base):
                      CheckConstraint("recipient_person_id IS NOT NULL OR (open_offer AND status IN ('offered','withdrawn','rejected'))"),
                      CheckConstraint("kind IN (" + ",".join(f"'{kind}'" for kind in SWAP_KINDS) + ")"),
                      CheckConstraint("kind != 'give' OR second_assignment_id IS NULL"),
-                     CheckConstraint("status IN ('offered','counteroffered','accepted','reviewing','published','withdrawn','rejected')"))
+                     CheckConstraint("status IN ('offered','counteroffered','accepted','reviewing','published','withdrawn','rejected')"),
+                     Index("ix_swap_requests_department_status_expires", "department_id", "status", "expires_at", "id"))
 
 
 class SwapOfferAudience(Base):
@@ -2284,7 +2691,9 @@ class AvailabilityPattern(InsertionOrdered, Record, DepartmentRecord, Base):
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (Index("ix_availability_patterns_department_person_window",
-                             "department_id", "person_id", "starts_on", "ends_on", "status"),)
+                             "department_id", "person_id", "starts_on", "ends_on", "status"),
+                     Index("ix_availability_patterns_department_status_starts",
+                             "department_id", "status", "starts_on", "id"))
 
 
 class CalendarFeed(Record, DepartmentRecord, Base):
@@ -2435,7 +2844,10 @@ class StaffWish(InsertionOrdered, Record, DepartmentRecord, Base):
                       CheckConstraint(f"points BETWEEN 1 AND {MAX_WISH_POINTS}", name="staff_wishes_points"),
                       CheckConstraint("status IN ('open','withdrawn')"),
                       CheckConstraint("kind IN (" + ','.join(repr(kind) for kind in WISH_KINDS) + ")"),
-                      Index("ix_staff_wishes_department_days", "department_id", "first_day"))
+                      Index("ix_staff_wishes_department_days", "department_id", "first_day"),
+                      Index("ix_staff_wishes_department_status_days", "department_id", "status", "first_day", "id"),
+                      Index("ix_staff_wishes_department_person_status_days",
+                            "department_id", "person_id", "status", "first_day", "outcome", "id"))
 
 
 class WishOverride(Record, DepartmentRecord, Base):

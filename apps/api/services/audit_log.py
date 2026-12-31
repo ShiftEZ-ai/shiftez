@@ -1,6 +1,7 @@
 """Bounded audit runs; raw history and export retain every immutable event."""
 import base64
 import binascii
+from collections import Counter
 from dataclasses import dataclass
 import hmac
 import re
@@ -9,8 +10,9 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
+from sqlalchemy import Date, Text, and_, case, cast, func, literal, or_, select, true, tuple_, union_all
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import aliased
 
@@ -18,13 +20,15 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
-from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
+from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
 from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
                                       SYSTEM_ROLE_GRANT_LABELS, audit_summary)
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 AUDIT_CURSOR_OVERLAP_SECONDS = 60
+AUDIT_INPUT_CHANGES_PAGE_LIMIT = 100
+AUDIT_SIEM_LINE_MAX_BYTES = 64 * 1024
 _AUDIT_EXPORT_CURSOR_VERSION = "v1"
 _AUDIT_EXPORT_CURSOR_PURPOSE = b"audit-export-cursor:v1"
 FORMER_STAFF_MEMBER = "Former staff member"
@@ -210,7 +214,15 @@ _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_de
 
 
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity."""
+    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
+    if actor.support_grant_id is not None:
+        e = m.AuditEvent
+        said = [func.coalesce(value, '') for value in (e.detail['command_kind'].as_string(), e.detail['item_kinds'].as_string(),
+                                                        e.detail['error_code'].as_string())]
+        return and_(~e.action.startswith('billing.', autoescape=True), ~e.action.startswith('organisation.payment.', autoescape=True),
+                    ~said[0].startswith('billing.', autoescape=True),
+                    ~said[1].contains('"billing.', autoescape=True), ~said[2].startswith('PLAN_', autoescape=True))
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
@@ -679,34 +691,61 @@ def hidden_withdrawal_reason(db, actor, event):
 
 
 def displayed_reason(db, actor, event):
-    return masked_reason(event, hidden_withdrawal_reason(db, actor, event))
+    return masked_reason(event, hidden_withdrawal_reason(db, actor, event), actor=actor)
+
+
+def _relevant_withdrawal_receipt_clause(db, receipt, event=None):
+    """Prefilter receipts that could ever produce a non-NULL `hidden_withdrawal_reason`."""
+    if db.bind.dialect.name == 'postgresql':
+        result = cast(receipt.result, JSONB)
+        transitions = result.path_exists(cast(literal(
+            'lax $.*[*] ? (@.before.status == "withdrawn" || exists(@.results[*] ? ('
+            '@.record.status == "withdrawn" || @.authorization_command.kind == "request.undo")))'), JSONPATH))
+        single = [receipt.command_kind == 'request.decide', receipt.result['record']['status'].as_string() == 'withdrawn']
+        if event is not None:
+            single.append(event.action == 'request.decide')
+        return or_(
+            and_(*single),
+            and_(receipt.command_kind == 'bulk.apply', or_(transitions,
+                and_(result.has_key('staged_count'), receipt.result['staged_count'].as_integer() > 0))))
+    raw_result = cast(receipt.result, Text)
+    single = [receipt.command_kind == 'request.decide', receipt.result['record']['status'].as_string() == 'withdrawn']
+    if event is not None:
+        single.append(event.action == 'request.decide')
+    return or_(
+        and_(*single),
+        and_(receipt.command_kind == 'bulk.apply', or_(
+            raw_result.contains('"status":"withdrawn"', autoescape=True),
+            raw_result.contains('"status": "withdrawn"', autoescape=True),
+            raw_result.contains('"request.undo"', autoescape=True),
+            receipt.result['staged_count'].as_integer() > 0)))
 
 
 def with_displayed_reason(db, actor, query):
     """Project historical overrides once for the scoped audit query."""
     event = m.AuditEvent
-    if db.bind.dialect.name != 'postgresql':
-        return query, displayed_reason(db, actor, event)
-
     receipt = m.CommandReceipt
     linked = and_(receipt.id == event.detail['receipt_id'].as_string(),
                   receipt.department_id == event.department_id, receipt.actor_id == event.actor_id)
-    result = cast(receipt.result, JSONB)
-    # The path is a prefilter for the retained result envelopes. The projection below still
-    # checks the exact aliases, transitions, execution events and viewer permissions.
-    transitions = result.path_exists(cast(literal(
-        'lax $.*[*] ? (@.before.status == "withdrawn" || exists(@.results[*] ? ('
-        '@.record.status == "withdrawn" || @.authorization_command.kind == "request.undo")))'), JSONPATH))
-    relevant = or_(
-        and_(receipt.command_kind == 'request.decide', event.action == 'request.decide',
-             receipt.result['record']['status'].as_string() == 'withdrawn'),
-        and_(receipt.command_kind == 'bulk.apply', or_(transitions,
-            and_(result.has_key('staged_count'), receipt.result['staged_count'].as_integer() > 0))))
-    # Keep PostgreSQL from expanding the receipt subqueries separately in search, sort and output.
+    relevant = _relevant_withdrawal_receipt_clause(db, receipt, event)
+    # Skip building and compiling the full withdrawal-override SQL AST when no receipt in this organisation can match.
+    depts = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
+    has_relevant = db.scalar(
+        select(receipt.id).where(
+            receipt.department_id.in_(depts),
+            receipt.command_kind.in_(('request.decide', 'bulk.apply')),
+            _relevant_withdrawal_receipt_clause(db, receipt),
+        ).limit(1)
+    ) is not None
+    if not has_relevant:
+        return query, masked_reason(event, actor=actor)
     overrides = (query.order_by(None).join(receipt, linked).where(relevant)
         .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
-        .cte().prefix_with('MATERIALIZED'))
-    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason)
+        .cte())
+    if db.bind.dialect.name == 'postgresql':
+        # Keep PostgreSQL from expanding the receipt subqueries separately in search, sort and output.
+        overrides = overrides.prefix_with('MATERIALIZED')
+    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason, actor=actor)
 
 
 def read_scope(actor):
@@ -751,15 +790,32 @@ def expand(query, run_id):
         or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
 
 
-def masked_reason(event, withdrawal=None):
-    """Use the displayed reason for audit rows, grouping, searches and export."""
+# What somebody types while recording, deciding or covering an absence can say why the person is away. So can a swap
+# note, which the swap form promises only to the colleague and the reviewers, and the reason of an event's answer or change.
+# Adding or changing an event or an announcement is a catalogue command, so its entry is told by the catalogue it names.
+ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'swap.',
+                          'bulk.', 'event.')
+ABSENCE_REASON_CATALOGUES = ('events', 'department_content')
+
+
+def tells_why_away(event):
+    """An entry whose typed reason may say why somebody is away. Every change of a bulk change carries the same text."""
+    return or_(event.detail['batch_id'].as_string().is_not(None),
+               event.detail['catalogue'].as_string().in_(ABSENCE_REASON_CATALOGUES),
+               *(event.action.startswith(prefix, autoescape=True) for prefix in ABSENCE_REASON_ACTIONS))
+
+
+def masked_reason(event, withdrawal=None, *, actor=None):
+    """Use the displayed reason for audit rows, grouping, searches and export. Support access never reads why somebody
+    is away, so it gets no reason for those entries (leave_disclosure.leave_setting hides the records themselves)."""
     fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
     absence = or_(and_(event.action == 'request.create', or_(
         event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
         and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
         and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
     reason = case((absence, literal('')), else_=event.reason)
-    return reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    shown = reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    return shown if actor is None or actor.support_grant_id is None else case((tells_why_away(event), literal('')), else_=shown)
 
 
 def system_role_grant_source(event):
@@ -807,6 +863,32 @@ def mask_absence_category(db, actor, events):
             event['detail'] = {key: value for key, value in event['detail'].items() if key != 'absence_category'}
 
 
+def bound_input_changes(events, *, limit=AUDIT_INPUT_CHANGES_PAGE_LIMIT):
+    """Bound only the list projection while retaining an explicit summary of omitted references.
+
+    Audit rows are append-only evidence. This copy-on-write projection deliberately never mutates the ORM detail or
+    the event dictionaries used by any attribution query, so a later full event read still returns every reference.
+    """
+    for event in events:
+        detail = event.get('detail')
+        changes = detail.get('input_changes') if isinstance(detail, dict) else None
+        if not isinstance(changes, list) or len(changes) <= limit:
+            continue
+        counts = Counter(
+            (item.get('kind') or 'unknown') if isinstance(item, dict) and isinstance(item.get('kind') or 'unknown', str)
+            else 'unknown'
+            for item in changes
+        )
+        event['detail'] = {
+            **detail,
+            'input_changes': changes[:limit],
+            'input_changes_truncated': True,
+            'input_changes_total': len(changes),
+            'input_changes_counts_by_kind': dict(sorted(counts.items())),
+        }
+    return events
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -819,7 +901,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
         day = cast(func.timezone(zone.key, e.created_at), Date)
     source = query.order_by(None).with_only_columns(e.id, e.seq, e.created_at, e.action, e.actor_id,
         system_role_grant_source(e).label('actor_source'),
-        (masked_reason(e) if reason is None else reason).label('reason'),
+        (masked_reason(e, actor=actor) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
         case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None), e.detail['changes'].as_string().is_not(None),
                   e.action.in_(RULE_SUBJECT_ACTIONS)), e.id), else_='').label('separate_event')).subquery()
@@ -923,20 +1005,30 @@ RELATIONSHIP_ITEMS = {'membership': 'category_id', 'eligibility': 'service_id', 
 SUBJECT_FIELDS = ('person_id', 'category_id', 'service_id', 'capability_id', 'programme_id', 'starts_on', 'ends_on')
 
 
-def _names(db, department_id, values):
-    """Display names for every account, person and catalogue item these subjects mention, one query per table."""
-    ids = {value[key] for value in values if value for key in
-           ('identity_id', 'delegator_id', 'delegate_id', 'person_id', *RELATIONSHIP_ITEMS.values()) if value.get(key)}
-    if not ids:
+def _names(db, department_id, values, *, org_id=None):
+    """Display names for every account, person and catalogue item these subjects mention, in one batched read."""
+    identity_ids = {value[key] for value in values if value for key in ('identity_id', 'delegator_id', 'delegate_id') if value.get(key)}
+    person_ids = {value['person_id'] for value in values if value and value.get('person_id')}
+    category_ids = {value['category_id'] for value in values if value and value.get('category_id')}
+    service_ids = {value['service_id'] for value in values if value and value.get('service_id')}
+    capability_ids = {value['capability_id'] for value in values if value and value.get('capability_id')}
+    programme_ids = {value['programme_id'] for value in values if value and value.get('programme_id')}
+    arms = []
+    if identity_ids:
+        arms.append(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(identity_ids)))
+    if person_ids:
+        if org_id is None:
+            org_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
+        arms.append(select(m.Person.id, m.Person.display_name).where(
+            m.Person.organisation_id == org_id, m.Person.id.in_(person_ids)))
+    for ids, model in ((category_ids, m.Category), (service_ids, m.Service),
+                       (capability_ids, m.Capability), (programme_ids, m.Programme)):
+        if ids:
+            arms.append(select(model.id, model.name).where(model.department_id == department_id, model.id.in_(ids)))
+    if not arms:
         return {}
-    names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all())
-    for model, label in ((m.Person, m.Person.display_name), (m.Category, m.Category.name),
-                         (m.Service, m.Service.name), (m.Capability, m.Capability.name), (m.Programme, m.Programme.name)):
-        query = select(model.id, label).where(model.id.in_(ids))
-        query = query.where(model.organisation_id == db.get(m.Department, department_id).organisation_id) \
-            if model is m.Person else query.where(model.department_id == department_id)
-        names.update(db.execute(query).all())
-    return names
+    query = arms[0] if len(arms) == 1 else union_all(*arms)
+    return dict(db.execute(query).all())
 
 
 def _result_value(result):
@@ -998,13 +1090,16 @@ def _rule_history_labels(db, department_id, event_ids):
             for ident, old_name, revision, name, initial_revision in rows}
 
 
-def _historical_rule_labels(db, department_id, events):
+def _historical_rule_labels(db, department_id, events, *, receipts=None):
     """Resolve event-time names in page-sized batches. A current record alone cannot prove a past revision."""
-    receipt_ids = {event['detail']['receipt_id'] for event in events if (event.get('detail') or {}).get('receipt_id')}
-    r = m.CommandReceipt
-    receipts = {(ident, actor_id): (result, kind) for ident, actor_id, result, kind in db.execute(
-        select(r.id, r.actor_id, r.result, r.command_kind).where(r.department_id == department_id,
-            r.id.in_(receipt_ids)))} if receipt_ids else {}
+    if not events:
+        return {}
+    if receipts is None:
+        receipt_ids = {event['detail']['receipt_id'] for event in events if (event.get('detail') or {}).get('receipt_id')}
+        r = m.CommandReceipt
+        receipts = {(ident, actor_id): (result, kind) for ident, actor_id, result, kind in db.execute(
+            select(r.id, r.actor_id, r.result, r.command_kind).where(r.department_id == department_id,
+                r.id.in_(receipt_ids)))} if receipt_ids else {}
     bulk_labels = {key: _bulk_rule_labels(result) for key, (result, kind) in receipts.items() if kind == 'bulk.apply'}
     labels, unresolved = {}, set()
     for event in events:
@@ -1160,29 +1255,27 @@ def _erased_event_context(db, department_id, events, receipts, erased_ids):
         ):
             if identity_id in erased_identity_person:
                 target_erased_pid[('notification', row_id)] = erased_identity_person[identity_id]
-        for source_outbox_id, person_id, identity_id in db.execute(
-            select(m.EmailDelivery.source_outbox_id, m.EmailDelivery.person_id, m.EmailDelivery.identity_id)
-            .where(m.EmailDelivery.department_id == department_id,
-                   m.EmailDelivery.source_outbox_id.in_(notification_ids))
-        ):
-            pid = _erased_person_for_id(person_id, erased_ids, erased_identity_person) \
-                or _erased_person_for_id(identity_id, erased_ids, erased_identity_person)
-            if pid is not None:
-                target_erased_pid[('notification', source_outbox_id)] = pid
-    if outbox_ids:
+    delivery_source_ids = notification_ids | outbox_ids
+    if delivery_source_ids:
+        delivery_filter = (
+            or_(m.EmailDelivery.outbox_id.in_(outbox_ids), m.EmailDelivery.source_outbox_id.in_(delivery_source_ids))
+            if outbox_ids else m.EmailDelivery.source_outbox_id.in_(delivery_source_ids)
+        )
         for outbox_id, source_outbox_id, person_id, identity_id in db.execute(
             select(m.EmailDelivery.outbox_id, m.EmailDelivery.source_outbox_id,
                    m.EmailDelivery.person_id, m.EmailDelivery.identity_id)
-            .where(m.EmailDelivery.department_id == department_id,
-                   or_(m.EmailDelivery.outbox_id.in_(outbox_ids), m.EmailDelivery.source_outbox_id.in_(outbox_ids)))
+            .where(m.EmailDelivery.department_id == department_id, delivery_filter)
         ):
             pid = _erased_person_for_id(person_id, erased_ids, erased_identity_person) \
                 or _erased_person_for_id(identity_id, erased_ids, erased_identity_person)
             if pid is not None:
+                if source_outbox_id in notification_ids:
+                    target_erased_pid[('notification', source_outbox_id)] = pid
                 if outbox_id in outbox_ids:
                     target_erased_pid[('outbox', outbox_id)] = pid
                 if source_outbox_id in outbox_ids:
                     target_erased_pid[('outbox', source_outbox_id)] = pid
+    if outbox_ids:
         for row_id, payload in db.execute(
             select(m.Outbox.id, m.Outbox.payload)
             .where(m.Outbox.department_id == department_id, m.Outbox.id.in_(outbox_ids))
@@ -1239,41 +1332,65 @@ def subjects(db, department_id, events):
     if not events:
         return events
     pending = [event for event in events if not (event.get('detail') or {}).get('target_label') and not _stored(event)]
-    rule_labels = _historical_rule_labels(db, department_id, [event for event in pending
-        if event['action'] in RULE_SUBJECT_ACTIONS])
-    receipt_ids = {(event.get('detail') or {}).get('receipt_id') for event in pending if event['kind'] in SUBJECT_MODELS}
-    # Check for removed people once per batch; when present, also inspect receipts on events carrying stored labels.
-    org_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
-    erased_ids = set(db.scalars(erased_people(org_id))) if org_id is not None else set()
+    rule_events = [event for event in pending if event['action'] in RULE_SUBJECT_ACTIONS]
+    # Check organisation scope and removed people once per batch; when present, also inspect receipts on labelled events.
+    d1, d2, ae = aliased(m.Department), aliased(m.Department), aliased(m.AuditEvent)
+    erased_rows = db.execute(
+        select(d1.organisation_id, ae.target_id)
+        .select_from(d1)
+        .outerjoin(d2, d2.organisation_id == d1.organisation_id)
+        .outerjoin(ae, and_(ae.department_id == d2.id, ae.action == 'person.anonymise', ae.target_id.is_not(None)))
+        .where(d1.id == department_id)
+    ).all()
+    org_id = erased_rows[0][0] if erased_rows else None
+    erased_ids = {target_id for _, target_id in erased_rows if target_id is not None}
+    receipt_ids = {(event.get('detail') or {}).get('receipt_id') for event in pending
+                   if event['kind'] in SUBJECT_MODELS or event['action'] in RULE_SUBJECT_ACTIONS}
     if erased_ids:
         for event in events:
             detail = event.get('detail') or {}
             if detail.get('receipt_id') and (detail.get('target_label') or any(k in detail for k in _PERSON_NAME_DETAIL_KEYS)):
                 receipt_ids.add(detail['receipt_id'])
     receipt_ids.discard(None)
-    receipts = {ident: _result_value(result) for ident, result in db.execute(
-        select(m.CommandReceipt.id, m.CommandReceipt.result).where(m.CommandReceipt.department_id == department_id,
-            m.CommandReceipt.id.in_(receipt_ids)))} if receipt_ids else {}
-    records = {}
+    r = m.CommandReceipt
+    receipt_rows = list(db.execute(
+        select(r.id, r.actor_id, r.result, r.command_kind)
+        .where(r.department_id == department_id, r.id.in_(receipt_ids))
+    )) if receipt_ids else []
+    receipts = {ident: _result_value(result) for ident, _, result, _ in receipt_rows}
+    rule_receipts = {(ident, actor_id): (result, kind) for ident, actor_id, result, kind in receipt_rows}
+    rule_labels = _historical_rule_labels(db, department_id, rule_events, receipts=rule_receipts) if rule_events else {}
+    subject_sources, kind_to_source, identity_ids = {}, {}, set()
     for kind, model in SUBJECT_MODELS.items():
         ids = {event['target_id'] for event in pending if event['kind'] == kind and event.get('target_id')
-            and not receipts.get((event.get('detail') or {}).get('receipt_id'))}
+               and not receipts.get((event.get('detail') or {}).get('receipt_id'))}
         if not ids:
             continue
-        query = select(model).where(model.id.in_(ids))
         if model is m.Identity:
-            query = query.where(model.id.in_(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id == department_id)))
+            identity_ids.update(ids)
+            kind_to_source[kind] = '_identity'
         else:
-            query = query.where(model.department_id == department_id)
-        for row in db.scalars(query):
-            records[kind, row.id] = record(row, exclude=('password_hash',))
+            subject_sources[kind] = (model, and_(model.department_id == department_id, model.id.in_(ids)))
+            kind_to_source[kind] = kind
+    if identity_ids:
+        subject_sources['_identity'] = (
+            m.Identity,
+            and_(m.Identity.id.in_(identity_ids),
+                 m.Identity.id.in_(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id == department_id))),
+        )
+    records = {}
+    if subject_sources:
+        fetched = records_many(db, subject_sources, exclude={'_identity': ('password_hash',)})
+        for kind, source_key in kind_to_source.items():
+            for row in fetched[source_key]:
+                records[kind, row['id']] = row
     erased_identity_person, erased_records, event_erased_pid = (
         _erased_event_context(db, department_id, events, receipts, erased_ids) if erased_ids else ({}, {}, {})
     )
     values = {id(event): _stored(event) or erased_records.get((event['kind'], event.get('target_id')))
               or receipts.get((event.get('detail') or {}).get('receipt_id'))
               or records.get((event['kind'], event.get('target_id'))) for event in events}
-    names = _names(db, department_id, values.values())
+    names = _names(db, department_id, values.values(), org_id=org_id)
     for pid in erased_ids:
         names[pid] = former_staff_label(pid)
     for iid, pid in erased_identity_person.items():
@@ -1317,6 +1434,22 @@ def event_action(kind, result):
     return f"{kind}_pending" if kind in {"policy.retire", "policy.restore"} and approval and not approval["complete"] else kind
 
 
+def _closure_detail(db, result):
+    """Which location was shut, when and why, before and after: a removed closure is kept nowhere else."""
+    before, after = result.get('previous_value') or {}, result.get('record') or {}
+    places = {row.id: row for row in db.scalars(select(m.Location).where(
+        m.Location.id.in_({value['location_id'] for value in (before, after) if value})))}
+    said = lambda value, field: (places[value['location_id']].name if field == 'location' else value[field]) if value else None  # noqa: E731
+    changes = change_list({field: (said(before, field), said(after, field)) for field in ('location', 'start', 'end', 'reason')})
+    shown = after or before
+    location = places[shown['location_id']]
+    zone = ZoneInfo(db.scalar(select(m.Organisation.timezone).join(
+        m.Department, m.Department.organisation_id == m.Organisation.id).where(m.Department.id == location.department_id)))
+    when = [datetime.fromisoformat(shown[key]).astimezone(zone) for key in ('start', 'end')]
+    return {'target_label': f"{location.name}, {' – '.join(f'{at.day} {at:%b %Y %H:%M}' for at in when)}",
+            'changes': changes}
+
+
 def subject_detail(db, kind, result, *, department_id=None):
     """Persist only the subject and selected evidence needed to describe the change, never account credentials or private request text."""
     for key in ('staffing_proposal', 'staffing_decision', 'staffing_proposals'):
@@ -1325,6 +1458,8 @@ def subject_detail(db, kind, result, *, department_id=None):
             return {key: [{k: v for k, v in entry.items() if k != 'reason'} for entry in entries]}
     if kind == 'department.leave_balance_settings' and result.get('leave_allowance_changes'):
         return {'leave_allowance_changes': result['leave_allowance_changes']}
+    if kind.startswith('closure.'):
+        return _closure_detail(db, result)
     if kind == 'department.create':
         return {'target_label': result['department']['name'],
                 'first_admin_binding_id': result['first_admin_binding']['id'], 'created': result['created']}
@@ -1529,5 +1664,133 @@ def siem_lines(db, actor, batch):
             'correlation_id': e.correlation_id,
             'detail': detail,
         }
-        lines.append(json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n')
+        encoded = json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n'
+        if len(encoded.encode('utf-8')) <= AUDIT_SIEM_LINE_MAX_BYTES:
+            lines.append(encoded)
+            continue
+        changes = detail.get('input_changes') if isinstance(detail, dict) else None
+        lines.extend(_siem_chunk_lines(payload, changes if isinstance(changes, list) else []))
+    return lines
+
+
+def _siem_chunk_lines(payload, changes):
+    """Split input_changes with pre-serialized byte accounting in a single pass."""
+    detail = payload['detail']
+    item_bytes = [json.dumps(item, separators=(',', ':'), ensure_ascii=False).encode('utf-8') for item in changes]
+    if not item_bytes:
+        return _siem_fragment_lines(payload, changes)
+
+    def pack(marker_width):
+        marker = 10 ** marker_width - 1
+        probe = {**payload, 'part': marker, 'parts': marker,
+                 'detail': {**detail, 'input_changes': []}}
+        fixed = len(json.dumps(probe, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) - 1
+        capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed - 2
+        if capacity < len(item_bytes[0]):
+            return None
+        chunks, current, used = [], [], 0
+        for raw, item in zip(item_bytes, changes):
+            needed = len(raw) + (1 if current else 0)
+            if current and used + needed > capacity:
+                chunks.append(current)
+                current, used = [], 0
+            current.append(item)
+            used += len(raw) + (1 if len(current) > 1 else 0)
+        if current:
+            chunks.append(current)
+        return chunks
+
+    marker_width = 1
+    for _ in range(3):
+        chunks = pack(marker_width)
+        if chunks is None:
+            return _siem_fragment_lines(payload, changes)
+        actual_width = max(1, len(str(len(chunks))))
+        if actual_width <= marker_width:
+            break
+        marker_width = actual_width
+    parts = len(chunks)
+    lines = []
+    for index, chunk in enumerate(chunks, 1):
+        part = {**payload, 'part': index, 'parts': parts,
+                'detail': {**detail, 'input_changes': chunk}}
+        encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
+        if len(encoded.encode('utf-8')) > AUDIT_SIEM_LINE_MAX_BYTES:
+            return _siem_fragment_lines(payload, changes)
+        lines.append(encoded)
+    return lines
+
+def _siem_fragment_lines(payload, changes):
+    """Fallback that preserves exact serialized input_changes text in bounded NDJSON fragments."""
+    detail = payload.get('detail') or {}
+    receipt_id = str(payload.get('correlation_id') or payload.get('id'))
+    raw_items = [json.dumps(item, separators=(',', ':'), ensure_ascii=False) for item in changes]
+    if not raw_items:
+        raw_items = ['']
+
+    def char_cost(char):
+        # raw is already JSON text, then it is encoded again as a JSON string field
+        return max(4, len(char.encode('utf-8')) * 4)
+
+    fragment_detail = {key: value for key, value in detail.items() if key != 'input_changes'}
+
+    def truncated_detail():
+        summary = {
+            'siem_detail_truncated': True,
+            'siem_detail_summary': 'Oversized audit detail omitted from SIEM fragment envelope',
+        }
+        if changes:
+            summary.update(input_changes_truncated=True, input_changes_total=len(changes))
+        return summary
+
+    def split(width):
+        nonlocal fragment_detail
+        marker = 10 ** width - 1
+        item_index_marker = max(0, len(raw_items) - 1)
+        base = {**payload, 'receipt_id': receipt_id, 'part': marker, 'parts': marker,
+                'detail': fragment_detail,
+                'input_changes_item_index': item_index_marker, 'input_changes_item_fragment': '',
+                'input_changes_item_fragment_index': marker, 'input_changes_item_fragments': marker}
+        fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
+        if fixed > AUDIT_SIEM_LINE_MAX_BYTES or AUDIT_SIEM_LINE_MAX_BYTES - fixed < (16 if changes else 0):
+            # Preserve the event as bounded fragment records even when its non-input envelope is itself oversized.
+            fragment_detail = truncated_detail()
+            base['detail'] = fragment_detail
+            fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
+        capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed
+        out = []
+        for item_index, raw in enumerate(raw_items):
+            start, used = 0, 0
+            for offset, char in enumerate(raw):
+                cost = char_cost(char)
+                if used and used + cost > capacity:
+                    out.append((item_index, raw[start:offset]))
+                    start, used = offset, 0
+                used += cost
+            out.append((item_index, raw[start:]))
+        return out
+
+    width = 1
+    for _ in range(3):
+        fragments = split(width)
+        actual_width = max(1, len(str(len(fragments))))
+        if actual_width <= width:
+            break
+        width = actual_width
+    parts = len(fragments)
+    counts = Counter(index for index, _ in fragments)
+    lines = []
+    seen = Counter()
+    for part_index, (item_index, fragment) in enumerate(fragments, 1):
+        seen[item_index] += 1
+        part = {**payload, 'receipt_id': receipt_id, 'part': part_index, 'parts': parts,
+                'detail': fragment_detail,
+                'input_changes_item_index': item_index,
+                'input_changes_item_fragment_index': seen[item_index],
+                'input_changes_item_fragment': fragment,
+                'input_changes_item_fragments': counts[item_index]}
+        encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
+        require(len(encoded.encode('utf-8')) <= AUDIT_SIEM_LINE_MAX_BYTES, 'AUDIT_EXPORT_ROW_TOO_LARGE',
+                'An audit event is too large to export safely', 413)
+        lines.append(encoded)
     return lines

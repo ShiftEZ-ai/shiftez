@@ -31,7 +31,7 @@ def _run_node(client_modules, body: str):
     dom_module_url = (client_modules / 'dom.js').as_uri()
     tree_module_url = (client_modules / 'rules_tree.js').as_uri()
     catalogue_module_url = (client_modules / 'rule_catalogue.js').as_uri()
-    generated_module_url = (client_modules / 'generated.js').as_uri()
+    generated_module_url = (client_modules / 'generated_tables.js').as_uri()
     script = (
         PREAMBLE
         + f"const ui = await import({json.dumps(dom_module_url)});\n"

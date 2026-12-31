@@ -9,7 +9,7 @@ from itertools import combinations
 from .conditions import (ScopeContextLimit, SubjectContextBudgetExhausted, _requirements, absolute_values, scope_applies,
                          selector_scopes)
 from .time import LocalTimeUnresolved, aware, zone_info
-from .validation import (ancestor_ids, applicable_restriction_intervals, person_rows, policy_applies, scope_intervals,
+from .validation import (ancestor_ids, applicable_restriction_intervals, duty_room, person_rows, policy_applies, scope_intervals,
                          within_dates)
 
 CLOCK_FIELDS = ('weekdays', 'start_time', 'end_time')
@@ -54,7 +54,7 @@ def _possible_sessions(data, scope, person_id, department_id, a, b, kind=None, c
     def distinct(rows, field, more, held=lambda rid: {rid}):
         found = {}
         for rid, row in sorted(data.get(rows, {}).items()):
-            if row.get('department_id') == department_id:
+            if department_id is None or row.get('department_id') == department_id:
                 found.setdefault((tuple(bool(held(rid) & names) for names in named[field]), more(rid, row)), rid)
         return list(found.values())
 
@@ -63,19 +63,34 @@ def _possible_sessions(data, scope, person_id, department_id, a, b, kind=None, c
         return (definition.get('purpose', 'staffed'), bool(definition.get('allow_shared_services')),
                 tuple(sorted(definition.get('allowed_location_type_ids') or ())), str([definition.get(field) for field in counted]))
     types = [(tid, *setup(data['types'][tid])) for tid in [kind] * bool(kind) or distinct('types', 'assignment_type_ids', lambda _, row: setup(row))]
-    places = distinct('locations', 'location_ids', lambda _, row: row.get('location_type_id'), lambda lid: set(ancestor_ids(data, lid)))
+    places = distinct('locations', 'location_ids', lambda lid, _: duty_room(data, lid)[0], lambda lid: set(ancestor_ids(data, lid)))
     clinics = distinct('services', 'service_ids', lambda sid, _: frozenset(skills.get(sid, ())))
     for size in range(min(MAX_CLINICS, len(clinics)) + 1):
         for tid, purpose, shared, permitted, _ in types:
             if size == 0 and purpose == 'staffed' or size > 1 and not shared:
                 continue
             for lid in places:
-                if permitted and data['locations'][lid].get('location_type_id') not in permitted:
+                if permitted and duty_room(data, lid)[0] not in permitted:
                     continue
                 for service_ids in combinations(clinics, size):
                     # Nobody is known yet as the usual person of a session that does not exist.
-                    yield {'id': 'possible-session', '_quota_subject_context': True, 'assignment_type_id': tid,
-                           'location_id': lid, 'service_ids': service_ids, 'start': a, 'end': b}
+                    session = {'id': 'possible-session', '_quota_subject_context': True, 'assignment_type_id': tid,
+                               'location_id': lid, 'service_ids': service_ids, 'start': a, 'end': b}
+                    wanted = data.get('_applies_context') or {}
+                    if wanted.get('assignment_type_id') and tid != wanted['assignment_type_id']:
+                        continue
+                    if wanted.get('service_id') and wanted['service_id'] not in service_ids:
+                        continue
+                    if wanted.get('location_id') and wanted['location_id'] not in ancestor_ids(data, lid):
+                        continue
+                    if wanted.get('time'):
+                        hour, minute = (int(value) for value in wanted['time'].split(':')[:2])
+                        local = a.astimezone(zone_info(data['organisation']['timezone']))
+                        start = datetime.combine(local.date(), time(hour, minute), zone_info(data['organisation']['timezone']))
+                        if not a <= start < b:
+                            continue
+                        session['start'], session['end'] = start, start + timedelta(hours=1)
+                    yield session
 
 
 def _sessions_to_try(data, *of):
@@ -134,7 +149,7 @@ def holds_on_day(data, copy, person_id, a, b):
             return False
         return any(scope_applies(data, scope, person_id, shift, *windows[0]) and (
                        not commitment or any(session_contributes(data, periods, person_id, shift, *window) for window in windows))
-                   for shift in _sessions_to_try(data, scope, person_id, copy['department_id'], a, b, None, commitment))
+                   for shift in _sessions_to_try(data, scope, person_id, copy.get('department_id'), a, b, None, commitment))
     except LocalTimeUnresolved:  # its hours begin or end at a time that the clocks skip or repeat
         day = a.astimezone(zone_info(zone)).weekday()
         return all(day in clock.get('weekdays', range(7)) for clock in clocks)
@@ -171,7 +186,7 @@ def night_duty(data, copy, person_id, duties):
         if not _in_period(copy['definition']['rule'], start, end, zone) or commitment and not within_dates(copy, start, end, zone):
             continue
         sessions = [duty] if 'service_ids' in duty else _sessions_to_try(
-            data, copy['definition']['scope'], person_id, copy['department_id'], start, end,
+            data, copy['definition']['scope'], person_id, copy.get('department_id'), start, end,
             duty['assignment_type_id'], commitment)
         try:
             days = tuple(at.astimezone(zone_info(zone)).date() for at in (start, end - timedelta(microseconds=1)))

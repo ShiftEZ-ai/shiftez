@@ -5,7 +5,7 @@ import uuid
 from unittest.mock import ANY
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api.db import transaction
 from apps.api import models as m
@@ -13,7 +13,9 @@ from apps.api.services import staffing, issues
 from packages.contracts import schemas as s
 from packages.domain.conditions import active_rules
 from packages.domain.validation import evaluate, index_person_rows
+from packages.domain.supervision_teams import staff_places
 from packages.domain.time import aware
+from . import once_a_minute
 from .test_fill_options import options
 from .test_planner_why import why
 from .governance_support import identity
@@ -335,7 +337,9 @@ def test_dated_grant_change_rejects_preview_and_old_client_never_bypasses_check(
         grant.revoked = True
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     original = h.detail(w)
-    assert original['shifts'] == original_shifts
+    # The role shown follows the skill, which is gone; nothing stored has changed.
+    assert staff_places(original['shifts']) == staff_places(original_shifts)
+    assert {p['person_id']: p.get('role_on_duty') for p in original['shifts'][0]['participants']}.get(supervisor) is None
     stale = h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
         json={**command, 'expected_fingerprint': preview.json()['source_fingerprint']})
     assert stale.status_code == 409 and stale.json()['error']['code'] == 'STALE_PREVIEW'
@@ -371,7 +375,7 @@ def test_no_per_candidate_sql_and_why_score_trials_use_same_proposal(h, monkeypa
     calls = []
     def sql(*args):
         calls.append(1)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         h.client('coordinator')
         options(h, w, shift['id'])  # warm the staffing cache so both measured calls compare warm vs warm
@@ -390,7 +394,7 @@ def test_no_per_candidate_sql_and_why_score_trials_use_same_proposal(h, monkeypa
         options(h, w, shift['id'])
         assert len(calls) == first
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     result = why(h, w, [shift['id']], person_id=trainee)
     row = result['sessions'][0]['rows'][0]
     assert row['supervision']['proposal']['supervisor_person_id'] == supervisor

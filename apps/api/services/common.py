@@ -9,8 +9,51 @@ from weakref import WeakKeyDictionary
 from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import TYPED_LEAVE_TEXT, record
 from packages.domain.time import local_midnight
+
+
+SQL_IN_READ_CHUNK_SIZE = 5_000
+
+def sql_in_read_chunk_size(db=None):
+    """Return a safe, large batch size for read-only IN queries.
+
+    Write workers keep their configured batch size. Read queries can use one
+    statement for ordinary pages while staying below SQLite/PostgreSQL bind limits.
+    """
+    return SQL_IN_READ_CHUNK_SIZE
+
+
+def chunked_ids(values, size=None, *, db=None):
+    """Yield bounded ID batches, respecting the configured write chunk size."""
+    values = list(dict.fromkeys(values))
+    if not values:
+        return
+    explicit_size = size is not None
+    if size is None:
+        settings = db.get_bind().get_execution_options().get("rota_write_settings") if db is not None else None
+        size = getattr(settings, "bulk_chunk_size", 500)
+    if not explicit_size and db is not None and db.get_bind().dialect.name == "sqlite":
+        # bulk_chunk_size is a write/worker setting. SQLite 3.32+ accepts up to
+        # 32,766 bound parameters, so ordinary reads use an explicit size when
+        # they need large IN lists rather than shrinking all callers here.
+        size = min(size, 500)
+    size = max(1, int(size))
+    for index in range(0, len(values), size):
+        yield values[index:index + size]
+
+
+def query_in_chunks(db, query, column, values, *, size=None):
+    """Execute a query with an IN predicate in dialect-safe batches and concatenate rows."""
+    if size is None:
+        size = sql_in_read_chunk_size(db)
+    rows = []
+    for batch in chunked_ids(values, size, db=db):
+        rows.extend(db.execute(query.where(column.in_(batch))))
+    return rows
+
+# A statement takes 65,535 values. One rota holds at most 1,500 sessions, but any number of rotas can lie around it.
+NAMED_PER_READ = 10_000
 
 CATALOGUES = {
     "contact_types": m.ContactType,
@@ -27,10 +70,11 @@ CATALOGUES = {
     "mentorships": m.Mentorship,
     "programme_calendar_entries": m.ProgrammeCalendarEntry,
     "rotation_templates": m.RotationTemplate,
+    "rotation_type_service_grants": m.RotationTypeServiceGrant,
 }
 # Training records: admins, coordinators and programme leads keep them (commands.command_roles, catalogue.write_catalogue).
 PROGRAMME_CATALOGUES = frozenset({"rotation_types", "programmes", "cohorts", "rotations", "programme_memberships", "mentorships",
-                                  "programme_calendar_entries", "rotation_templates"})
+                                  "programme_calendar_entries", "rotation_templates", "rotation_type_service_grants"})
 
 
 def is_department_content_write(kind, payload):
@@ -156,8 +200,8 @@ def scoped(db, cls, object_id, actor, *, options=(), include_withdrawn=False, de
             require(db.scalar(select(cls.id).where(cls.id == row.id, visible)) is not None,
                     "NOT_FOUND", "Record not found", 404)
     if isinstance(row, m.Workspace):
-        from .workspace_access import require_visible
-        require_visible(db, actor, row)
+        from .workspace_access import check_visible
+        check_visible(db, actor, row)
     if isinstance(row, m.Job) and row.kind in {'merge_preview', 'merge_apply'}:
         require(row.requested_by == actor.identity_id, 'NOT_FOUND', 'Record not found', 404)
     return row
@@ -262,7 +306,7 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
 
 
 def _history_snapshot(row):
-    return record(row, exclude=("private_reason",) if isinstance(row, m.Availability) else ())
+    return record(row, exclude=TYPED_LEAVE_TEXT if isinstance(row, m.Availability) else ())
 
 
 def history_version(db, actor, kind, object_id, revision=None):
@@ -297,15 +341,15 @@ def materialise_defaults(row):
 UNDO_GRACE_SECONDS = 10
 
 
-def supersede_outbox(db, actor, keys, *, prefixes=()):
+def supersede_outbox(db, actor, keys, *, prefixes=(), states=("queued", "retry")):
     """An inverse can cancel only undispatched events, retaining their outbox evidence."""
     keys = {keys} if isinstance(keys, str) else set(keys)
     with db.no_autoflush:
         stored = list(db.scalars(select(m.Outbox).where(m.Outbox.department_id == actor.department_id,
             or_(m.Outbox.event_key.in_(keys), *(m.Outbox.event_key.startswith(prefix) for prefix in prefixes)),
-            m.Outbox.state.in_(["queued", "retry"])))) if keys or prefixes else []
+            m.Outbox.state.in_(states)))) if keys or prefixes else []
     rows = [row for row in [*stored, *db.new] if isinstance(row, m.Outbox)
-        and row.department_id == actor.department_id and row.state in (None, "queued", "retry")
+        and row.department_id == actor.department_id and row.state in (None, *states)
         and (row.event_key in keys or row.event_key.startswith(tuple(prefixes)))]
     for row in rows:
         row.state = "superseded"

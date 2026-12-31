@@ -10,7 +10,7 @@ from packages.contracts import schemas as s
 from packages.domain.conditions import absolute_values, with_tags
 from apps.api import models as m
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import json_strings, record
 from .common import bump_inputs, expected, history, scoped
 
 
@@ -288,14 +288,22 @@ def preview(db, actor, tag_id, value):
 
 def usage(db, department_id, tags, *, include_workspace=False, include_retired=False, include_proposed=True):
     """Per tag: {lines, rules} of the department's active and proposed rules naming it (the Tags page's Used by)."""
+    if not tags:
+        return {}
     statuses = {'active'} | ({'proposed'} if include_proposed else set()) | ({'retired'} if include_retired else set())
-    policies = [p.definition for p in _pending_rows(db, m.Policy, select(m.Policy).where(
-        m.Policy.department_id == department_id, m.Policy.status.in_(statuses)),
-        lambda policy: policy.department_id == department_id and policy.status in statuses, department_id)
-                if include_workspace or not (p.definition or {}).get("workspace_id")]
+    if db.info.get('bulk') is None and not db.new and not db.dirty and not db.deleted:
+        definitions = db.scalars(select(m.Policy.definition).where(
+            m.Policy.department_id == department_id, m.Policy.status.in_(statuses)))
+    else:
+        definitions = (p.definition for p in _pending_rows(db, m.Policy, select(m.Policy).where(
+            m.Policy.department_id == department_id, m.Policy.status.in_(statuses)),
+            lambda policy: policy.department_id == department_id and policy.status in statuses, department_id))
+    policies = [d for d in definitions if include_workspace or not (d or {}).get("workspace_id")]
+    # Walk a rule again only for the tags whose id or name is among its words, not for every tag of the department.
+    words = [(d, {text for word in json_strings(d) for text in (word, word.lower())}) for d in policies]
     out = {}
     for tag in tags:
-        counts = [n for n in (lines_naming(d, tag) for d in policies) if n]
+        counts = [n for n in (lines_naming(d, tag) for d, said in words if tag.id in said or tag.name.lower() in said) if n]
         out[tag.id] = {"lines": sum(counts), "rules": len(counts)}
     return out
 

@@ -150,7 +150,7 @@ def test_the_list_and_its_csv_say_an_absent_doctor_is_absent_not_covering(browse
         expect(row).to_contain_text('Absent · needs cover')
         expect(row).to_contain_text('(absent)')
         expect(row).not_to_contain_text('Covered')
-        csv = page.evaluate("async () => (await import(new URL('schedule_export.js', document.querySelector('script[type=module][src$=\"/app.js\"]').src).href)).csvOf(document.querySelector('#main'))")
+        csv = page.evaluate("async () => (await import(new URL('schedule_export.js', document.querySelector('script[type=module]').src).href)).csvOf(document.querySelector('#main'))")
         line = next(x for x in csv.split('\r\n') if '(absent)' in x)
         assert 'Absent · needs cover' in line and 'Covered' not in line
     finally:
@@ -196,7 +196,7 @@ def test_the_browser_tab_icon_is_the_branded_emblem_the_installed_app_uses(brows
 
 
 def test_home_waits_for_account_then_parallel_reads_and_never_reads_swap_options(browser, live_server, h):
-    """The account gates leave-types access; permitted leave and baseline reads remain parallel. Home never reads
+    """The account gates leave-types access and Home's reads; the live baseline waits for neither (startup.ts). Home never reads
     slow swap options only to decide whether Offer swap shows (the sheet says when nobody can receive it)."""
     me, days, ids = my_duties(h)
     context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
@@ -211,7 +211,8 @@ def test_home_waits_for_account_then_parallel_reads_and_never_reads_swap_options
         page.route('**/api/pulse', lambda route: baseline.append(route))
         page.goto(live_server + '/')
         wait_held(page, held)
-        assert not {'pulse', 'leave-types'} & set(seen), seen
+        assert not {'home', 'leave-types'} & set(seen), seen
+        wait_held(page, baseline)  # asked beside the account
         for route in held:
             route.continue_()
         page.unroute('**/api/me')
@@ -248,6 +249,7 @@ def test_a_rank_that_has_not_started_is_withdrawn_and_its_end_defaults_to_its_st
         expect(row).to_contain_text('Upcoming')
         row.get_by_role('button', name=f'End {rank_name}', exact=True).click()
         dialog = page.get_by_role('dialog', name=f'End {rank_name}', exact=True)
+        expect(dialog).to_be_visible()
         expect(dialog.locator('.dialog-head p')).to_have_count(0)
         expect(dialog.get_by_label('Last day', exact=True)).to_have_value('Sat 1 Jul 2028')
         dialog.get_by_role('button', name='Cancel', exact=True).click()

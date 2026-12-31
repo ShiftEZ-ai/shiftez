@@ -52,7 +52,7 @@ ctx.permits=(...ks)=>ks.some(k=>dom.hasAccess(ctx.me.roles,k));
 """ + case + """
 await settle();assert.deepEqual(failures,[]);process.exit(0);
 """
-    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(['node', '--expose-gc', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
 
 
@@ -167,6 +167,39 @@ clear(root);
 """)
 
 
+def test_quota_counts_read_metric_and_period_from_canonical_block_settings(client_modules):
+    """The inspector uses settings.block_quota, while flat fields remain a legacy fallback."""
+    run(client_modules, r"""
+const {countFields}=await mod('rule_catalogue.js');
+const root=countFields({measures:['duties','scheduled_hours'],periods:['calendar_week','calendar_month','rolling']},
+  {numbers:{min:{value:1,level:'mandatory'}},settings:{block_quota:{metric:'duties',window_alignment:'calendar_month'} }},false,[]);
+main.append(root);await settle();
+assert.equal(named(root,'Measure').value,'duties');
+assert.equal(named(root,'Period').value,'calendar_month');
+""")
+
+
+def test_quota_period_round_trips_whole_blocks_and_rolling_windows(client_modules):
+    run(client_modules, r"""
+const {countFields}=await mod('rule_catalogue.js');
+const dates={starts_on:'2026-09-01',ends_on:'2026-12-01'};
+for(const [window,period] of [
+  [{window_alignment:'rolling'},{kind:'block'}],
+  [{window_days:null},{kind:'block'}],
+  [{window_alignment:'rolling',window_days:7},{kind:'rolling',days:7}],
+]){
+  const line={numbers:{min:{value:2}},settings:{block_quota:{metric:'duties',...window,...dates}}};
+  const read=[],root=countFields({measures:['duties'],periods:['block','rolling']},line,true,read);
+  main.append(root);
+  assert.equal(named(root,'Period').value,period.kind);
+  assert.equal(named(root,'Period days').required,period.kind==='rolling');
+  read.forEach(f=>f());
+  assert.equal(line.measure,'duties');
+  assert.deepEqual(line.period,{...period,...dates});
+}
+""")
+
+
 def test_overtime_retry_adds_the_kind_and_checks_dates_without_sending(client_modules):
     run(client_modules, r"""
 const {requestsPage}=await mod('requests.js');
@@ -201,6 +234,11 @@ mode='ok';change(modeField,'dates');await settle();
 assert.match(form.textContent,/Overtime rules cover/);assert.equal(text.value,'Keep this note');
 mode='hold';change(modeField,'dates');await settle();change(modeField,'weekly');
 held.send(fail());await settle();clear(form);assert.doesNotMatch(form.textContent,/Overtime rules cover/);
+mode='ok';change(modeField,'weekly');
+form.querySelectorAll('input[type=checkbox]').filter(n=>/^[0-6]$/.test(n.value)).forEach(n=>{n.checked=true;});
+const [from,to]=['Starting','Ending (included)'].map(n=>named(form,n));
+for(const [last,says] of [['11 Oct 2026',/11 Oct(?: 2026)?: no/],['12 Oct 2026',/ and 1 more day: no/],['13 Oct 2026',/ and 2 more days: no/]]){
+  change(from,'8 Oct 2026');change(to,last);await settle();assert.match(form.textContent,says,last);}
 assert.equal(sent,0);
 dialog.remove();main.replaceChildren();mode='none';api.readAfresh();
 const ineligible=await open();clear(ineligible);assert.ok(!ineligible.querySelector('input[value="overtime"]'));
@@ -265,7 +303,7 @@ assert.deepEqual(bulk.keptSelection(key(['a'])),['first','later']);
 
 def test_staged_work_reports_known_counts_recovers_and_drops_session_replies(client_modules):
     run(client_modules, r"""
-const bulk=await mod('bulk.js'),{stagedNotice}=await mod('bulk_change.js');
+const bulk=await mod('bulk.js'),{stagedNotice}=await mod('openers.js');
 let answer=()=>fail();
 globalThis.fetch=async()=>answer();
 const show=async(own,review)=>{
@@ -293,7 +331,7 @@ const {checkLines,checkBeforeProposing}=await mod('rule_catalogue.js');
 const line={id:'line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:1,level:'mandatory'}},settings:{}};
 const e={id:'workload_limit',catalogue_version:2},draft={on:true,lines:[line],day:'2026-10-08'};
 const effect=()=>lineEffect(e.id,{catalogue_version:2,line});
-const check=()=>checkLines(e,draft);
+const check=()=>checkLines(e,{...draft,reach_preview:false});
 const sent=[],checked={issues:[],warnings:[],duplicates:[],overlaps:[]};
 let drop='effect';
 globalThis.fetch=async(path,opts)=>{
@@ -356,7 +394,7 @@ await assert.rejects(lineEffect(entry.id,{catalogue_version:2,line}),{code:'RULE
 
 def test_catalogue_conversion_preview_retries_the_selected_date_and_ignores_older_replies(client_modules):
     run(client_modules, CLONE + r"""
-const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
 const entry={...RULE_CATALOGUE_V2.find(e=>e.id==='team_leads'),catalogue_version:2,legacy_leads:1,reach:{},people:0};
 ctx.me.roles=['coordinator'];ctx.me.catalogue_version=2;
 const earlier=hold(),sent=[];

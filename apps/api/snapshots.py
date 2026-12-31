@@ -2,32 +2,38 @@
 import hashlib
 import json
 import uuid
-from collections import defaultdict
+from bisect import bisect_left
+from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone, UTC
 from operator import itemgetter
+from threading import Lock
 from typing import Literal, NamedTuple
+from weakref import ref
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import Date, DateTime, and_, false, func, or_, select, true, tuple_
+from sqlalchemy import JSON, Date, DateTime, Text, and_, case, cast, column, false, func, inspect, literal, null, or_, select, true, tuple_, union_all
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, json_array_rows, json_strings, json_value,
-                            record, records_many, rows_many, shift_link_rows)
+from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, TYPED_LEAVE_TEXT, _record_fields, json_array_rows, json_strings, json_value,
+                            record, records_many, rows_many, shift_link_rows, active_closure_links)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.input_manifest import advice_cache_hint
 from packages.domain.time import aware, local_midnight, overlaps
-from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
+from packages.domain.capacity_absence import has_capacity_evidence
+from packages.domain.recurrence import CAPACITY_STATE_FIELD, SERIES_STATE_FIELDS, issued_state, with_series_state
 from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
+from packages.domain.supervision_continuity import history_needs
 from packages.domain.validation import ENGINE_VERSION, TYPE_LABEL_FIELDS, prepare_draft_type_safety
 from .settings import Settings, quota_policy_limit
 
 
-FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
+FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities',
+                               'rotation_type_service_grants')
 COVER_EVIDENCE_FORMAT = 2
 COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
 COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
@@ -93,6 +99,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
+    SnapshotInputSpec('rotation_type_service_grants', m.RotationTypeServiceGrant, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
     SnapshotInputSpec('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('memberships', m.Membership, 'general', 'department', 'listed', frozenset(),
@@ -145,7 +153,9 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         *(f'display_settings.{key}' for key in (
             'names_default', 'person_label', 'properties', 'person_labels_enabled', 'honorifics', 'name_particles',
             'ignore_al_prefix', 'avoid_duplicate_codes', 'tags', 'rule_catalogue', 'whereabouts', 'times_of_day',
-            'generation_controls', 'autoschedule_animation', 'print_min_scale', 'offline_duties_ttl_hours')),
+            'generation_controls', 'autoschedule_animation', 'print_min_scale', 'offline_duties_ttl_hours',
+            # Decide whether a finding stops a change or requires confirmation, not what is found; each change keeps the values it was sent with.
+            'older_problems_stop', 'absence_can_publish_uncovered')),
     }),
         SnapshotInputBaseline('captured', fields={
             'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),
@@ -181,11 +191,13 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Live stages that are part of the domain input even though they are not
     # copied into the shared catalogue projection above.
     SnapshotInputSpec('organisation', m.Organisation, 'general', 'organisation', None,
-        frozenset({'revision', 'input_revision', 'availability_revision', 'paused_at', 'paused_reason'}),
+        frozenset({'revision', 'input_revision', 'availability_revision', 'paused_at', 'paused_reason', 'pause_billed'}),
         SnapshotInputBaseline('live', fields=dict.fromkeys((
-            'paused_at', 'paused_reason', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+            'paused_at', 'paused_reason', 'pause_billed', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
             'share_people_between_departments',
         ), ()))),
+    SnapshotInputSpec('organisation_compliance_floors', m.OrganisationComplianceFloor, 'general', 'organisation', None, frozenset(),
+        SnapshotInputBaseline('live')),
     SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('staff_wishes', m.StaffWish, 'general', 'department', None, frozenset(),
@@ -198,6 +210,10 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('wish_ledger', m.WishLedger, 'general', 'department', None, frozenset(),
         SnapshotInputBaseline('live')),
+    # One session's closed capacity slots. They belong to one rota, so `shift_records` puts them on their own
+    # session and never in the shared department inputs, where another rota's baseline would show them.
+    SnapshotInputSpec('capacity_slot_absence_closures', m.CapacitySlotAbsenceClosure, 'general', 'department', None,
+        frozenset(), SnapshotInputBaseline('live')),
     # Leave/absence and protected-time inputs use the separate availability
     # revision so consumers can invalidate the narrower availability layer.
     SnapshotInputSpec('availability', m.Availability, 'availability', 'department', None, frozenset(),
@@ -325,9 +341,116 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
         for (sid, pid), (lead, overtime) in sorted(baseline.items())]}
 
 
-_SHIFT_COLUMNS = tuple(getattr(m.Shift, key) for key in m.Shift.__mapper__.column_attrs.keys())
-_SHIFT_DATE_KEYS = tuple(attr.key for attr in m.Shift.__mapper__.column_attrs
-                         if isinstance(attr.columns[0].type, (Date, DateTime)))
+_SHIFT_ATTRS = tuple(m.Shift.__mapper__.column_attrs)
+_SHIFT_COLUMNS = tuple(getattr(m.Shift, attr.key) for attr in _SHIFT_ATTRS)
+_SHIFT_KEYS = tuple(attr.key for attr in _SHIFT_ATTRS)
+_SHIFT_DT_KEYS = tuple(attr.key for attr in _SHIFT_ATTRS if isinstance(attr.columns[0].type, DateTime))
+_SHIFT_DATE_ONLY_KEYS = tuple(attr.key for attr in _SHIFT_ATTRS
+                              if isinstance(attr.columns[0].type, Date) and not isinstance(attr.columns[0].type, DateTime))
+_SHIFT_JSON_KEYS = tuple(attr.key for attr in _SHIFT_ATTRS if isinstance(attr.columns[0].type, JSON))
+_SHIFT_SQLITE_COLUMNS = tuple(
+    cast(getattr(m.Shift, attr.key), Text).label(attr.key)
+    if isinstance(attr.columns[0].type, (DateTime, Date, JSON))
+    else getattr(m.Shift, attr.key)
+    for attr in _SHIFT_ATTRS
+)
+_ASSIGNMENT_SQLITE_PLAN = None
+
+
+def _iso_datetime(value):
+    if value is None:
+        return None
+    if type(value) is str:
+        n = len(value)
+        if n == 19 and value[10] == ' ' and value[4] == '-' and value[13] == ':':
+            return value[:10] + 'T' + value[11:] + '+00:00'
+        if n == 26 and value[10] == ' ' and value[19] == '.' and value[4] == '-':
+            if value.endswith('.000000'):
+                return value[:10] + 'T' + value[11:19] + '+00:00'
+            return value[:10] + 'T' + value[11:] + '+00:00'
+        return aware(datetime.fromisoformat(value)).isoformat()
+    if type(value) is datetime:
+        return value.isoformat() if value.tzinfo is UTC else aware(value).isoformat()
+    return json_default(value)
+
+
+def _iso_date(value):
+    if value is None:
+        return None
+    if type(value) is str:
+        return value if len(value) == 10 and value[4] == '-' and value[7] == '-' else date.fromisoformat(value).isoformat()
+    return value.isoformat() if type(value) is date else json_value(value)
+
+
+def shift_select_columns(db):
+    """Mapped shift columns; cast SQLite dates/JSON to Text to avoid SQLAlchemy's regex DateTime parser."""
+    return _SHIFT_SQLITE_COLUMNS if db.get_bind().dialect.name == 'sqlite' else _SHIFT_COLUMNS
+
+
+def _sqlite_shift_link_rows(db, ids, *, execution_options=None):
+    """Read clinics and assignments on SQLite with Text-cast dates/JSON to avoid regex DateTime parsing."""
+    global _ASSIGNMENT_SQLITE_PLAN
+    plan = _ASSIGNMENT_SQLITE_PLAN
+    if plan is None:
+        fields = _record_fields(inspect(m.Assignment), ())
+        keys = tuple(field.key for field in fields)
+        dt_pairs = tuple((i, field.key) for i, field in enumerate(fields)
+                         if isinstance(field.columns[0].type, DateTime))
+        date_pairs = tuple((i, field.key) for i, field in enumerate(fields)
+                           if isinstance(field.columns[0].type, Date)
+                           and not isinstance(field.columns[0].type, DateTime))
+        json_pairs = tuple((i, field.key) for i, field in enumerate(fields)
+                           if isinstance(field.columns[0].type, JSON))
+        shift_index = keys.index('shift_id')
+        assign_cols = tuple(
+            cast(getattr(m.Assignment, field.key), Text).label(field.key)
+            if isinstance(field.columns[0].type, (DateTime, Date, JSON))
+            else getattr(m.Assignment, field.key)
+            for field in fields
+        )
+        service_cols = tuple(m.ShiftService.shift_id if key == 'shift_id' else null() for key in keys)
+        closure_cols = tuple(m.CapacitySlotAbsenceClosure.shift_id if key == 'shift_id' else null() for key in keys)
+        plan = (keys, dt_pairs, date_pairs, json_pairs, shift_index, assign_cols, service_cols, closure_cols)
+        _ASSIGNMENT_SQLITE_PLAN = plan
+    keys, dt_pairs, date_pairs, json_pairs, shift_index, assign_cols, service_cols, closure_cols = plan
+    assignments = select(*assign_cols, null(), null()).where(m.Assignment.shift_id.in_(ids))
+    services = select(*service_cols, m.ShiftService.service_id, null()).where(m.ShiftService.shift_id.in_(ids))
+    closures = select(*closure_cols, null(), m.CapacitySlotAbsenceClosure.id).where(
+        active_closure_links(m.CapacitySlotAbsenceClosure.shift_id.in_(ids)))
+    rows = db.execute(union_all(assignments, services, closures).execution_options(**(execution_options or {}))).all()
+    jloads = json.loads
+    for row in rows:
+        shift_id, service_id, closure_id = row[shift_index], row[-2], row[-1]
+        if service_id is not None or closure_id is not None:
+            yield shift_id, service_id, None
+            continue
+        value = dict(zip(keys, row))
+        for idx, key in dt_pairs:
+            value[key] = _iso_datetime(row[idx])
+        for idx, key in date_pairs:
+            value[key] = _iso_date(row[idx])
+        for idx, key in json_pairs:
+            raw = row[idx]
+            if raw is None:
+                value[key] = None
+            elif type(raw) is str:
+                value[key] = [] if raw == '[]' else {} if raw == '{}' else jloads(raw)
+        yield shift_id, None, value
+
+
+def _shift_id_chunks(db, ids, *, variables_per_id=1, fixed_variables=0):
+    """Keep SQLite expanded IN predicates below the connection's variable limit."""
+    if not ids:
+        return
+    if db.get_bind().dialect.name != 'sqlite':
+        size = 1000
+    else:
+        from sqlite3 import SQLITE_LIMIT_VARIABLE_NUMBER
+        limit = db.connection().connection.driver_connection.getlimit(SQLITE_LIMIT_VARIABLE_NUMBER)
+        size = max(1, (limit - fixed_variables) // variables_per_id)
+    size = min(1000, size)  # `fixed_variables`: the other values of the statement, draft visibility included
+    for start in range(0, len(ids), size):
+        yield ids[start:start + size]
 
 
 def _has_pending_shift_edits(db):
@@ -337,7 +460,7 @@ def _has_pending_shift_edits(db):
 def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> list[dict]:
     """Every session with its clinics and people, acquired in bounded batches."""
     use_core = db.autoflush or not _has_pending_shift_edits(db)
-    query = select(*_SHIFT_COLUMNS) if use_core else select(m.Shift)
+    query = select(*shift_select_columns(db)) if use_core else select(m.Shift)
     query = query.where(m.Shift.workspace_id == workspace_id)
     if window is not None:
         lo, hi = window
@@ -352,7 +475,7 @@ def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> l
 def full_shifts(db, workspace_id):
     shift = m.Shift
     # Mapped columns retain workspace visibility criteria without creating Shift instances.
-    rows = db.execute(select(*_SHIFT_COLUMNS).where(shift.workspace_id == workspace_id)
+    rows = db.execute(select(*shift_select_columns(db)).where(shift.workspace_id == workspace_id)
                       .order_by(shift.start, shift.id)).mappings()
     return shift_records(db, rows)
 
@@ -360,36 +483,103 @@ def full_shifts(db, workspace_id):
 def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     """Attach clinics and optionally people in batches to ORM sessions or selected session fields."""
     rows = list(rows)
+    if not rows:
+        return []
     ids = [row['id'] if isinstance(row, Mapping) else row.id for row in rows]
     workspaces = {row.get('workspace_id') if isinstance(row, Mapping) else row.workspace_id for row in rows}
     # Link visibility is evaluated again in SQL, within the scope of the selected rows.
     options = {'shift_workspace_id': next(iter(workspaces))} if len(workspaces) == 1 else None
-    services, people = {i: [] for i in ids}, {i: [] for i in ids}
-    for chunk in (ids[k:k + 1000] for k in range(0, len(ids), 1000)):
-        for shift_id, service_id, assignment in shift_link_rows(db, chunk, include_participants=include_participants,
-                                                               execution_options=options):
-            if assignment is None:
+    services, people, with_closures = {i: [] for i in ids}, {i: [] for i in ids}, set()
+    use_sqlite_fast = include_participants and db.get_bind().dialect.name == 'sqlite'
+    for chunk in _shift_id_chunks(db, ids, variables_per_id=3, fixed_variables=32):
+        link_iter = (_sqlite_shift_link_rows(db, chunk, execution_options=options) if use_sqlite_fast
+                     else shift_link_rows(db, chunk, include_participants=include_participants,
+                                          execution_options=options))
+        for shift_id, service_id, assignment in link_iter:
+            if assignment is not None:
+                people[shift_id].append(assignment)
+            elif service_id is not None:
                 services[shift_id].append(service_id)
             else:
-                people[shift_id].append(assignment)
+                with_closures.add(shift_id)
+    # The link read above names the sessions with closures, so a rota without any costs no other statement.
+    closed = capacity_slot_closures(db, with_closures) if with_closures else {}
     by_person = itemgetter('person_id')
     for assignments in people.values():
         assignments.sort(key=by_person)
+    jloads = json.loads
     result = []
     for row, sid in zip(rows, ids):
         if isinstance(row, (Row, RowMapping)):
-            # Selected columns already own their decoded JSON. Format only the typed dates.
+            # Selected columns already own their decoded values; format dates and any Text-cast JSON.
             shift = dict(row._mapping if isinstance(row, Row) else row)
-            for key in _SHIFT_DATE_KEYS:
-                if (value := shift.get(key)) is not None and isinstance(value, date):
-                    shift[key] = json_default(value)
+            for key in _SHIFT_DT_KEYS:
+                if (value := shift.get(key)) is not None:
+                    shift[key] = _iso_datetime(value)
+            for key in _SHIFT_DATE_ONLY_KEYS:
+                if (value := shift.get(key)) is not None:
+                    shift[key] = _iso_date(value)
+            for key in _SHIFT_JSON_KEYS:
+                if type(raw := shift.get(key)) is str:
+                    shift[key] = {} if raw == '{}' else [] if raw == '[]' else jloads(raw)
         elif isinstance(row, Mapping):
             shift = json_value(dict(row))
         else:
             shift = record(row)
         shift.update(service_ids=sorted(services[sid]), participants=people[sid])
         result.append(shift)
+    if closed:
+        for shift in result:
+            if rows := closed.get(shift['id']):
+                shift['capacity_slot_closures'] = rows
     return result
+
+
+# Beside the sessions of an edit's stored pre-state, for Undo only: {closure id: its written reason}.
+CLOSURE_REASONS_KEY = '_closure_reasons'
+
+
+def closure_record(row):
+    """A closure as every session record, snapshot and publication holds it: without the written reason, which can describe
+    someone's absence. Only the planners' own closures route answers with that."""
+    return record(row, exclude=('reason',))
+
+
+def closure_reasons(db, shifts):
+    """{closure id: its written reason} for the closures on these session records, to copy or restore them. Never part of
+    an answer. A rota without closures costs no statement."""
+    closure = m.CapacitySlotAbsenceClosure
+    ids = [row['id'] for shift in shifts for row in shift.get('capacity_slot_closures') or ()]
+    return {ident: reason for chunk in _shift_id_chunks(db, ids, fixed_variables=32)
+            for ident, reason in db.execute(select(closure.id, closure.reason).where(closure.id.in_(chunk)))}
+
+
+def capacity_slot_closures(db, ids):
+    """{session id: its closures in force}, in a fixed order. Read only for sessions known to have some."""
+    closure, found = m.CapacitySlotAbsenceClosure, defaultdict(list)
+    for chunk in _shift_id_chunks(db, sorted(ids), fixed_variables=32):
+        for row in db.scalars(select(closure).join(m.Shift, m.Shift.id == closure.shift_id).where(
+                closure.shift_id.in_(chunk), closure.status == 'active',
+                closure.effective_start < m.Shift.end, closure.effective_end > m.Shift.start)
+                .order_by(closure.effective_start, closure.id)):
+            found[row.shift_id].append(closure_record(row))
+    return dict(found)
+
+
+def saved_shift_records(shifts, links) -> list[dict]:
+    """The records `shift_records` would read back for sessions `planning.flush_shift_batch` just saved."""
+    services, people, closures = defaultdict(list), defaultdict(list), defaultdict(list)
+    for link in links:
+        if isinstance(link, m.ShiftService):
+            services[link.shift_id].append(link.service_id)
+        elif isinstance(link, m.CapacitySlotAbsenceClosure):
+            closures[link.shift_id].append(closure_record(link))
+        else:
+            people[link.shift_id].append(record(link))
+    return [{**record(row), 'service_ids': sorted(services[row.id]),
+             'participants': sorted(people[row.id], key=itemgetter('person_id')),
+             **({'capacity_slot_closures': sorted(closures[row.id], key=itemgetter('effective_start', 'id'))}
+                if row.id in closures else {})} for row in shifts]
 
 
 def project_draft_type_labels(db, workspace, rows, *, live_types=None):
@@ -399,6 +589,13 @@ def project_draft_type_labels(db, workspace, rows, *, live_types=None):
     if not rows or workspace.status not in LIVE:
         return rows
     type_ids = {row['assignment_type_id'] for row in rows}
+    if live_types is None and not _in_write_transaction(db):
+        memo = db.info.get('read_projection_inputs')
+        if memo:
+            dept = db.get(m.Department, workspace.department_id)
+            org = db.get(m.Organisation, dept.organisation_id) if dept is not None else None
+            if org is not None:
+                live_types = memo.get(('snapshot_live_types', org.id, org.input_revision))
     labels = {}
     if live_types:
         for tid in type_ids:
@@ -410,24 +607,129 @@ def project_draft_type_labels(db, workspace, rows, *, live_types=None):
         with db.no_autoflush:
             labels.update({row['id']: {field: row[field] for field in TYPE_LABEL_FIELDS} for row in db.execute(
                 select(typ.id, *columns).where(typ.id.in_(missing))).mappings()})
-    return [{**row, 'type_snapshot': {**row['type_snapshot'], **label}}
-            if (label := labels.get(row['assignment_type_id'])) is not None else row for row in rows]
+    if not labels:
+        return rows
+    projected = []
+    for row in rows:
+        label = labels.get(row['assignment_type_id'])
+        if label is not None:
+            snap = row['type_snapshot']
+            if any(snap.get(field) != value for field, value in label.items()):
+                projected.append({**row, 'type_snapshot': {**snap, **label}})
+                continue
+        projected.append(row)
+    return projected
 
 
 def shift_record(db, row) -> dict:
     result = record(row)
-    result["service_ids"] = sorted(db.scalars(select(m.ShiftService.service_id).where(m.ShiftService.shift_id == row.id)))
+    links = db.execute(union_all(
+        select(m.ShiftService.service_id, null()).where(m.ShiftService.shift_id == row.id),
+        select(null(), m.CapacitySlotAbsenceClosure.id).where(active_closure_links(
+            m.CapacitySlotAbsenceClosure.shift_id == row.id)))).all()
+    result["service_ids"] = sorted(service_id for service_id, _ in links if service_id is not None)
     result["participants"] = [record(p) for p in db.scalars(select(m.Assignment).where(m.Assignment.shift_id == row.id).order_by(m.Assignment.person_id))]
+    if any(closure_id is not None for _, closure_id in links) and (rows := capacity_slot_closures(db, [row.id])):
+        result['capacity_slot_closures'] = rows[row.id]
     return result
 
 
+def _follows_usual_assignees(rows):
+    return any(has_capacity_evidence(row) or (row.get('series_snapshot') or {}).get('definition', {}).get(key) for row in rows
+               for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))
+
+
 def frozen_series_states(rows, publication):
-    if not any((row.get('series_snapshot') or {}).get('definition', {}).get(key) for row in rows
-               for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable')):
+    if not _follows_usual_assignees(rows):
         return rows
-    frozen = {row['id']: row for row in publication.snapshot.get('shifts', []) if row.get('series_state_frozen')}
-    return [{**row, **{key: frozen[row['id']].get(key) for key in SERIES_STATE_FIELDS}, 'series_state_frozen': True}
+    frozen = _issued_series_states(publication, {row['id'] for row in rows})
+    return [{**row, **issued_state(frozen[row['id']]), 'series_state_frozen': True}
             if row['id'] in frozen else row for row in rows]
+
+
+# Kept on each publication's ORM state: (session ids read, or None for all; their states, or None to open the snapshot).
+# An issued snapshot never changes, so the facts stay true for as long as the loaded publication lives.
+_SERIES_STATES = 'issued_series_states'
+
+
+def _series_states_unread(publication, ids):
+    """Whether these sessions' issued states still have to come from a snapshot the publication has not loaded."""
+    state = inspect(publication, raiseerr=False)
+    if state is None or state.session is None or 'snapshot' not in state.unloaded:
+        return False
+    if (read := state.info.get(_SERIES_STATES)) is None:
+        return True
+    return read[0] is not None and not ids <= read[0]
+
+
+def _issued_series_states(publication, ids):
+    """{session id: issued closure facts}, without opening a deferred snapshot."""
+    if _series_states_unread(publication, ids):
+        db = object_session(publication)
+        # Readers ask for one publication at a time. Answer for every light one they hold, in the same query.
+        # Their sessions are not known here, so all issued states are kept: a later page needs no other read.
+        held = [row for row in db.identity_map.values() if isinstance(row, m.Publication) and row is not publication
+                and inspect(row).dict.get('current') and _series_states_unread(row, ids)]
+        _read_series_states(db, [publication, *held])
+    state = inspect(publication, raiseerr=False)
+    if state is not None and 'snapshot' in state.unloaded:
+        _, states = state.info.get(_SERIES_STATES, (None, None))
+        if states is not None:
+            return states
+    return {row['id']: row for row in publication.snapshot.get('shifts') or [] if row.get('series_state_frozen')}
+
+
+def holds_escaped_nul(db, document):
+    """Whether a stored JSON document holds an escaped NUL, which PostgreSQL's JSON operators refuse to look past."""
+    return func.strpos(cast(document, Text), '\\u0000') > 0 if db.get_bind().dialect.name == 'postgresql' else false()
+
+
+def _read_series_states(db, publications, ids=None):
+    """Read the issued closure facts of already authorised publications in one query, `ids` only when given."""
+    P = m.Publication
+    fields = ('id', 'series_state_frozen', *SERIES_STATE_FIELDS, CAPACITY_STATE_FIELD)
+    if db.get_bind().dialect.name == 'postgresql':
+        # PostgreSQL cannot look inside JSON holding an escaped NUL. One frozen entry without an id stands for such
+        # a snapshot, which Python then opens itself. CASE keeps the failing operator from running, and leaves
+        # anything but a list (missing, null, an object) without rows, where json_array_elements would raise.
+        listed = P.snapshot['shifts']
+        shifts = case((holds_escaped_nul(db, P.snapshot), literal([{'series_state_frozen': True}], JSON)),
+                      (func.json_typeof(listed) == 'array', listed))
+        issued = func.json_array_elements(shifts).table_valued(
+            column('value', JSON), with_ordinality='ordinality', joins_implicitly=True).alias('issued_shift')
+        value, position = issued.c.value, issued.c.ordinality
+        ident = value['id'].as_string()
+        raw_frozen = value['series_state_frozen']
+        frozen_type = func.json_typeof(raw_frozen)
+        # Cast-free sound superset: drop missing, null, and false in SQL, then apply exact Python bool() below.
+        frozen = and_(raw_frozen.is_not(None), frozen_type != 'null',
+                      or_(frozen_type != 'boolean', raw_frozen.as_string() != 'false'))
+        facts = func.json_build_array(*(value[key] for key in fields), type_=JSON)
+    else:
+        issued = func.json_each(P.snapshot, '$.shifts').table_valued(
+            column('value', JSON), 'key', joins_implicitly=True).alias('issued_shift')
+        value, position = issued.c.value, issued.c.key
+        ident = func.json_extract(value, '$.id')
+        frozen_type = func.json_type(value, '$.series_state_frozen')
+        frozen = and_(frozen_type.is_not(None), frozen_type.notin_(('null', 'false')))
+        facts = func.json_extract(value, *('$.' + key for key in fields), type_=JSON)
+    # The department is matched again beside the id; row security applies as in every read of this session.
+    query = select(P.id, facts).select_from(P).join(issued, true()).where(
+        tuple_(P.id, P.department_id).in_([(row.id, row.department_id) for row in publications]), frozen)
+    if ids is not None:
+        query = query.where(or_(ident.is_(None), _id_in(db, ident, ids)))
+    found = {row.id: {} for row in publications}
+    with db.no_autoflush:
+        # Issued order: the last entry of a repeated id wins, as in the snapshot.
+        for publication_id, (shift_id, is_frozen, *states) in db.execute(query.order_by(P.id, position)):
+            if not is_frozen:
+                continue
+            if shift_id is None:
+                found[publication_id] = None
+            elif found[publication_id] is not None:
+                found[publication_id][shift_id] = issued_state(dict(zip(fields[2:], states, strict=True)))
+    for row in publications:
+        inspect(row).info[_SERIES_STATES] = None if ids is None else frozenset(ids), found[row.id]
 
 
 def project_series_shifts(db, workspace, rows, *, external_out=None, shared_inputs=None, window=None):
@@ -441,10 +743,16 @@ def project_series_shifts(db, workspace, rows, *, external_out=None, shared_inpu
     if found:
         people = {row['person_id'] for row in found}
         services = {sid for row in found for key in ('clinic_ids', 'other_clinic_ids') for sid in row[key]}
-        data['people'] = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
-            select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(people)))}
-        data['services'] = {sid: {'id': sid, 'name': name} for sid, name in db.execute(
-            select(m.Service.id, m.Service.name).where(m.Service.id.in_(services)))}
+        known_people = data.get('people') or {}
+        if missing_people := people - known_people.keys():
+            known_people = {**known_people, **{pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
+                select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(missing_people)))}}
+        data['people'] = known_people
+        known_services = data.get('services') or {}
+        if missing_services := services - known_services.keys():
+            known_services = {**known_services, **{sid: {'id': sid, 'name': name} for sid, name in db.execute(
+                select(m.Service.id, m.Service.name).where(m.Service.id.in_(missing_services)))}}
+        data['services'] = known_services
         shifts = {row['id']: row for row in data['shifts']}
         found = [_conflict(data, row['person_id'], shifts[row['shift_id']], shifts.get(row['other_shift_id']),
             aware(row['start']), aware(row['end']), row['code'], row['availability_id']) for row in found]
@@ -458,12 +766,47 @@ def project_series_shifts(db, workspace, rows, *, external_out=None, shared_inpu
             for row in data['shifts'] if row['id'] in focus]
 
 
+def _reusable_overlap_snapshot(db, workspace, rows, window):
+    """Reuse this transaction's canonical draft snapshot when it already holds the exact overlap context."""
+    if window is not None or workspace.status != 'draft' or _in_write_transaction(db):
+        return None
+    canonical = (db.info.get('read_snapshots') or {}).get(workspace.id)
+    meta = (db.info.get('read_projection_inputs') or {}).get(('read_snapshot_meta', workspace.id))
+    if (canonical is None or meta is None or canonical.get('context_draft')
+            or canonical.get('quota_context', {}).get('limit_exceeded')):
+        return None
+    snap_lo, snap_hi, content_rev, include_external = meta
+    if not include_external or content_rev != workspace.content_revision:
+        return None
+    focus_ids = [row['id'] for row in rows]
+    if set(canonical.get('focus_ids') or ()) != set(focus_ids):
+        return None
+    if rows:
+        zone = canonical['organisation']['timezone']
+        need_lo = min(local_midnight(workspace.starts_on, zone), min(aware(row['start']) for row in rows))
+        need_hi = max(local_midnight(workspace.ends_on, zone), max(aware(row['end']) for row in rows))
+        if need_lo < snap_lo or need_hi > snap_hi:
+            return None
+    # Canonical shifts already passed through with_series_state() with the same own+external context.
+    return {
+        'organisation': canonical['organisation'],
+        'shifts': canonical['shifts'],
+        'focus_ids': focus_ids,
+        'availability': canonical['availability'],
+        'rotations': canonical['rotations'],
+        'people': canonical.get('people') or {},
+        'services': canonical.get('services') or {},
+    }
+
+
 def overlap_projection_inputs(db, workspace, rows, *, window=None):
+    if reused := _reusable_overlap_snapshot(db, workspace, rows, window):
+        return reused
     from types import SimpleNamespace
-    from .services.availability_patterns import expand
+    from .services import availability_patterns
     from .services.schedule import in_force_shifts
     org = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
-    departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == org.id)))
+    departments = snapshot_department_ids(db, org.id)
     if workspace.status == 'published':
         publication = db.execute(select(m.Publication.effective_until, m.Publication.snapshot['shifts']).where(
             m.Publication.workspace_id == workspace.id)).first()
@@ -496,14 +839,29 @@ def overlap_projection_inputs(db, workspace, rows, *, window=None):
                (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
     lo = min(lo, min(aware(row['start']) for row in data['shifts']))
     hi = max(hi, max(aware(row['end']) for row in data['shifts']))
-    data['availability'] = [record(row, exclude=('private_reason',)) for row in db.scalars(select(m.Availability).where(
-        m.Availability.person_id.in_(people), m.Availability.start < hi, m.Availability.end > lo,
-        m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)))]
-    data['availability'] += expand(db, departments, list(people), lo, hi, org.timezone)
-    data['rotations'] = [record(row) for row in db.scalars(select(m.Rotation).where(
-        m.Rotation.department_id.in_(departments), m.Rotation.person_id.in_(people)))]
-    from .services.published_changes import staged_availability
-    data['availability'] += staged_availability(db, workspace)
+    if people:
+        people_list = list(people)
+        batched = rows_many(db, {
+            'availability': (m.Availability, m.Availability.person_id.in_(people_list)
+                             & (m.Availability.start < hi) & (m.Availability.end > lo)
+                             & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
+                             & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo))
+                             & ((m.Availability.counts_as_unavailable.is_(True))
+                                | m.Availability.unresolved.is_(True)
+                                | (m.Availability.status == 'unresolved'))),
+            'patterns': availability_patterns.snapshot_source(departments, people_list),
+            'rotations': (m.Rotation, m.Rotation.department_id.in_(departments) & m.Rotation.person_id.in_(people_list)),
+        })
+        data['availability'] = [record(row, exclude=TYPED_LEAVE_TEXT) for row in batched['availability']]
+        data['availability'] += availability_patterns.expand(db, departments, people_list, lo, hi, org.timezone,
+                                                             acquired=batched['patterns'])
+        data['rotations'] = [record(row) for row in batched['rotations']]
+    else:
+        data['availability'] = []
+        data['rotations'] = []
+    if workspace.base_publication_id and workspace.status not in {'published', 'superseded'}:
+        from .services.published_changes import staged_availability
+        data['availability'] += staged_availability(db, workspace)
     return with_series_state(data)
 
 
@@ -553,9 +911,13 @@ def inactive_series_shift_ids(db, selected_ids):
         people = {pid for row in shifts for pid in
             (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
-        absence = [record(row, exclude=('private_reason',)) for row in db.scalars(select(m.Availability).where(
+        absence = [record(row, exclude=TYPED_LEAVE_TEXT) for row in db.scalars(select(m.Availability).where(
             m.Availability.person_id.in_(people), m.Availability.start < hi, m.Availability.end > lo,
-            m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)))]
+            m.Availability.retracted.is_(False), m.Availability.status != 'retired',
+            (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo)),
+            (m.Availability.counts_as_unavailable.is_(True)
+             | m.Availability.unresolved.is_(True)
+             | (m.Availability.status == 'unresolved'))))]
         absence += expand(db, dept_ids, list(people), lo, hi, org.timezone)
         rotations = [record(row) for row in db.scalars(select(m.Rotation).where(
             m.Rotation.department_id.in_(dept_ids), m.Rotation.person_id.in_(people)))]
@@ -565,13 +927,20 @@ def inactive_series_shift_ids(db, selected_ids):
     return inactive_ids
 
 
+def workspace_snapshot_record(workspace) -> dict:
+    # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
+    return {**record(workspace, exclude=("validation", "submitted_fingerprint")),
+            "input_entries": json_value(workspace.input_entries)}
+
+
 def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
-    # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
-    return {"workspace": {**record(workspace, exclude=("validation", "submitted_fingerprint")),
-                          "input_entries": json_value(workspace.input_entries)},
-            "shifts": read_shifts(db, workspace.id) if shifts is None else shifts}
+    shifts = read_shifts(db, workspace.id) if shifts is None else shifts
+    # Undo of a deleted session brings its closures back, reasons included; the session records never hold those.
+    reasons = closure_reasons(db, shifts)
+    return {"workspace": workspace_snapshot_record(workspace), "shifts": shifts,
+            **({CLOSURE_REASONS_KEY: reasons} if reasons else {})}
 
 
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):
@@ -679,7 +1048,10 @@ def _verified_baseline(db, workspace):
     preparation = db.info.get('_planning_preparation') or {}
     row_key = (workspace.id, None if preparation.get('kind') == 'shift.update' else workspace.revision)
     baseline = rows.get(row_key)
-    if row_key not in rows or (baseline is not None and object_session(baseline) is not db):
+    if (row_key not in rows
+            or (baseline is not None
+                and (object_session(baseline) is not db
+                     or 'canonical_payload' in inspect(baseline).unloaded))):
         dept = db.get(m.Department, workspace.department_id)
         org_id = dept.organisation_id if dept is not None else None
         baseline = rows[row_key] = latest_for_verified(db, workspace.id, org_id)
@@ -713,8 +1085,8 @@ def _baseline_inputs_view(payload):
             for key, value in payload.items()}
 
 
-DRAFT_POLICY_BASIS = 'live_mandatory_with_resolved_zero_limits_and_catalogue_safety'
-REVIEW_POLICY_BASIS = 'current_mandatory_with_captured_and_live_catalogue_safety'
+DRAFT_POLICY_BASIS = 'live_mandatory_on_todays_lists_with_resolved_zero_limits_and_catalogue_safety'
+REVIEW_POLICY_BASIS = 'current_mandatory_on_todays_lists_with_captured_and_live_catalogue_safety'
 
 
 def draft_policy_hint(workspace, *, current_mandatory=False):
@@ -793,21 +1165,32 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
         return [manifest['token'], manifest['review_token']] if review else manifest['token']
 
     for workspace in workspaces:
+        cached = checks[workspace.id].get('input_manifest') or {}
+        hint = cached.get('dirty_hint')
+        if (not isinstance(hint, Mapping)
+                or cached.get('components', {}).get('toolchain') != current_toolchain
+                or (review and not cached.get('review_token'))):
+            pending[workspace.id] = workspace
+            continue
         department = db.get(m.Department, workspace.department_id)
         org = db.get(m.Organisation, department.organisation_id)
+        if (hint.get('input_revision') != org.input_revision
+                or hint.get('availability_revision') != org.availability_revision
+                or hint.get('content_revision') != workspace.content_revision):
+            pending[workspace.id] = workspace
+            continue
         revisions = department_revisions.get(org.id)
         if revisions is None:
-            revisions = department_revisions[org.id] = sorted(
-                [row.id, row.revision, row.catalogue_revision]
-                for row in db.scalars(select(m.Department).where(m.Department.organisation_id == org.id)))
-        cached = checks[workspace.id].get('input_manifest') or {}
-        if (currency_match(input_hint(cached.get('dirty_hint')), input_hint({'input_revision': org.input_revision,
+            rows = db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
+                              .where(m.Department.organisation_id == org.id)
+                              .order_by(m.Department.id)).all()
+            revisions = department_revisions[org.id] = [[row[0], row[1], row[2]] for row in rows]
+            db.info.setdefault('_snapshot_department_ids', {}).setdefault(org.id, [row[0] for row in rows])
+        if (currency_match(input_hint(hint), input_hint({'input_revision': org.input_revision,
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
                 'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
                 **advice_cache_hint(workspace.status), **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})})
-                ) and cached.get('components', {}).get('toolchain') == current_toolchain
-                and (not review or cached.get('review_token'))
-                and projection_expiry(db, org.id) is None):
+                ) and projection_expiry(db, org.id) is None):
             result[workspace.id] = currency(cached)
             continue
         pending[workspace.id] = workspace
@@ -903,14 +1286,15 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None):
     return fresh | current_amendments(db, amendments, checks, current)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=None, review_inputs=None):
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=None, review_inputs=None,
+                       revision_stamps=None):
     """Use stored hints and verify canonical full projections for the requested workspace IDs."""
     from packages.domain.input_manifest import feasibility_token
     from .services.events import projection_expiry
 
     current_toolchain = current_toolchain_digest()
     departments = {}
-    revision_stamps = {}
+    revision_stamps = dict(revision_stamps) if revision_stamps else {}
     result = {}
     context_hints = context_draft_hints(db, workspaces)
     unresolved = {}
@@ -1068,7 +1452,7 @@ def _reachable_policy_ids(policy_rows, binding_rows):
 
 def _id_in(db, column, ids):
     """Match a computed ID set with one bound value on either supported database."""
-    from sqlalchemy import JSON, any_, bindparam, literal
+    from sqlalchemy import any_, bindparam
     from sqlalchemy.dialects.postgresql import ARRAY
 
     if not ids:
@@ -1565,17 +1949,28 @@ def _snapshot_policy_where(db, department_ids, binding_where):
     return department & (or_(current, _id_in(db, P.id, lineage)) if lineage else current)
 
 
-def _scheduling_rule_sources(db, department_ids):
+ORG_FLOOR_ORDER = (m.OrganisationComplianceFloor.starts_on, m.OrganisationComplianceFloor.id)
+
+
+def _scheduling_rule_sources(db, department_ids, *, organisation_id=None):
     sources = scheduling_sources(department_ids)
     sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
+    floor_org = (m.OrganisationComplianceFloor.organisation_id == organisation_id
+                 if organisation_id is not None else
+                 m.OrganisationComplianceFloor.organisation_id.in_(
+                     select(m.Department.organisation_id).where(m.Department.id.in_(department_ids))))
+    sources['org_floors'] = (m.OrganisationComplianceFloor,
+                             floor_org & (m.OrganisationComplianceFloor.status == 'active'))
     return sources
 
 
 def scheduling_rule_inputs(db, department_ids):
     """Resolve current policy sources without loading people or duty inputs."""
     acquired = records_many(db, _scheduling_rule_sources(db, department_ids),
-                            order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER})
-    return {'policies': acquired['policies'], **scheduling_inputs(db, department_ids, acquired=acquired)}
+                            order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER, 'org_floors': ORG_FLOOR_ORDER})
+    from .services.org_floors import projected_rows
+    return {'policies': [*acquired['policies'], *projected_rows(acquired['org_floors'])],
+            **scheduling_inputs(db, department_ids, acquired=acquired)}
 
 
 def _snapshot_inputs(db, org, *, rotation_period=None):
@@ -1589,25 +1984,45 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
                if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member'}}
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
-    sources.update(_scheduling_rule_sources(db, department_ids))
+    rotation_where = m.Rotation.department_id.in_(department_ids)
+    if rotation_period is not None:
+        first, last = rotation_period
+        rotation_where = rotation_where & (m.Rotation.starts_on < last) & or_(
+            m.Rotation.ends_on.is_(None), m.Rotation.ends_on > first)
+    sources['rotations'] = (m.Rotation, rotation_where)
+    sources['rotation_attachments'] = (m.RotationAttachment, m.RotationAttachment.rotation_id.in_(
+        select(m.Rotation.id).where(rotation_where & m.Rotation.withdrawn.is_(False))))
+    sources.update(_scheduling_rule_sources(db, department_ids, organisation_id=org.id))
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
-                  'policies': POLICY_ORDER, 'recurring_series': (m.RecurringSeries.id,),
+                  'policies': POLICY_ORDER, 'org_floors': ORG_FLOOR_ORDER,
+                  'recurring_series': (m.RecurringSeries.id,),
                   'exceptions': (m.PolicyException.id,)})
     result.update({name: {row['id']: row for row in acquired[name]} for name in [*keyed, 'people']})
+    if not _in_write_transaction(db):
+        db.info.setdefault('read_projection_inputs', {})[('snapshot_live_types', org.id, org.input_revision)] = result['types']
     # Department rows carry the captured score/auto/display settings used by
     # draft baselines; keep them in the shared payload as keyed records.
     result['departments'] = {row['id']: row for row in acquired['departments']}
     result.update({name: acquired[name] for name in listed})
+    # Floors have organisation ownership and are projected once into this shared, multi-department policy stream.
+    from .services.org_floors import projected_rows
+    result['policies'] = [*acquired['policies'], *projected_rows(acquired['org_floors'])]
+    from .services.finding_privacy import seed_policy_cache
+    seed_policy_cache(db, result.get('policies'))
+    seed_policy_cache(db, result.get('scheduling_facts'))
     result['department_ids'] = [row['id'] for row in acquired['departments']]
-    # Canonical mentors resolve through ORM attachment relationships, not the legacy mentor column.
-    rotations = select(m.Rotation).where(m.Rotation.department_id.in_(department_ids))
-    if rotation_period is not None:
-        first, last = rotation_period
-        rotations = rotations.where(m.Rotation.starts_on < last,
-                                    or_(m.Rotation.ends_on.is_(None), m.Rotation.ends_on > first))
-    result['rotations'] = [record(row) for row in db.scalars(rotations)]
+    # Canonical mentors resolve through RotationAttachment -> Mentorship, batched in the same union above.
+    rotations = acquired['rotations']
+    if rotations and acquired['rotation_attachments']:
+        attachments = {row['rotation_id']: row['mentorship_id'] for row in acquired['rotation_attachments']}
+        mentorships = {row['id']: row for row in acquired['mentorships']}
+        for row in rotations:
+            if (mid := attachments.get(row['id'])) is not None and (mentorship := mentorships.get(mid)) is not None:
+                if mentorship['person_id'] == row['person_id'] and mentorship['department_id'] == row['department_id']:
+                    row['mentor_id'] = mentorship['mentor_id']
+    result['rotations'] = rotations
     result.update(scheduling_inputs(db, result['department_ids'], acquired=acquired))
     from .services.date_sets import data as date_set_data
     result['date_sets'] = date_set_data(db, result['department_ids'], acquired=acquired['date_sets'])
@@ -1617,8 +2032,8 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
-    from .services.schedule import current_publications, in_force_clause, until
-    publications = [p for p in current_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
+    from .services.schedule import counted_publications, in_force_clause, until
+    publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
     clauses = {p.workspace_id: in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
                for p in publications}
@@ -1643,16 +2058,20 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
     return publications, query.where(m.Shift.id.not_in(replaced)) if replaced else query
 
 
-def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
-    # A shift update writes only its own draft; external duties can be reused inside the same transaction.
+def _external_memo(db, previous, edit_sources):
     preparation = db.info.get('_planning_preparation') or {}
-    context = current.get('context_draft')
-    memo = None
     if previous is None:
         if preparation.get('kind') == 'shift.update' and not preparation['replay']:
-            memo = db.info.setdefault('_prepared_external_schedule', {})
-        elif edit_sources is not None:
-            memo = edit_sources.setdefault('external', {})
+            return db.info.setdefault('_prepared_external_schedule', {})
+        if edit_sources is not None:
+            return edit_sources.setdefault('external', {})
+    return None
+
+
+def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
+    # A shift update writes only its own draft; external duties can be reused inside the same transaction.
+    context = current.get('context_draft')
+    memo = _external_memo(db, previous, edit_sources)
     if memo is not None:
         key = (workspace.id, workspace.base_publication_id, workspace.replaces_publication_id, workspace.starts_on,
                tuple(department_ids), lo, hi, zone, limit, tuple(context.values()) if context else None)
@@ -1662,10 +2081,65 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
     publications, query = external_schedule(db, workspace, department_ids, lo, hi, zone, context_draft=context)
     external = _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit)
     if external is None:
-        external = shift_records(db, db.scalars(query if limit is None else query.limit(limit)))
+        external = shift_records(db, db.scalars(query if limit is None else query.limit(limit))) if (publications or context) else []
     if memo is not None:
         memo[key] = publications, [dict(row) for row in external]
     return publications, external
+
+
+def _continuity_needs(data, lo, zone):
+    # A window can start later on the local day `lo` falls on.
+    return history_needs(data, lo.astimezone(ZoneInfo(zone)).date() + timedelta(days=1))
+
+
+def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
+    """Published sessions wholly before `lo` that a supervision continuity window still counts: the named pairings of
+    the people it judges, and what else their supervisors did meanwhile. Reads nothing unless such a rule needs it."""
+    needs = _continuity_needs(current, lo, zone)
+    if not needs:
+        return []
+    context = current.get('context_draft')
+    key = ('continuity', workspace.id, workspace.base_publication_id, workspace.replaces_publication_id,
+           workspace.starts_on, tuple(department_ids), lo, zone, tuple(sorted(needs.items())),
+           tuple(context.values()) if context else None)
+    if memo is not None and key in memo:
+        return [dict(row) for row in memo[key]]
+    from packages.domain.overlap import merged_windows
+    S, A = m.Shift, m.Assignment
+    publications, query = external_schedule(db, workspace, department_ids, local_midnight(min(needs.values()), zone), lo,
+                                            zone, context_draft=context)
+    seats = (query.with_only_columns(S.id, A.person_id, A.supervisor_person_id, A.start, A.end)
+             .where(S.end <= lo, A.shift_id == S.id))
+    ids, spans = set(), defaultdict(list)
+    for sid, _, supervisor, a, b in db.execute(seats.where(A.person_id.in_(list(needs)), A.supervisor_person_id.is_not(None))):
+        ids.add(sid)
+        spans[supervisor].append((aware(a), aware(b)))
+    spans = {pid: merged_windows(rows) for pid, rows in spans.items()}
+    if spans:
+        for sid, pid, _, a, b in db.execute(seats.where(A.person_id.in_(list(spans)))):
+            last = bisect_left(spans[pid], (aware(b),)) - 1
+            if last >= 0 and spans[pid][last][1] > aware(a):
+                ids.add(sid)
+    ordered = sorted(ids)
+    rows = [row for k in range(0, len(ordered), 1000)
+            for row in shift_records(db, db.scalars(select(S).where(S.id.in_(ordered[k:k + 1000]))))]
+    by_workspace = defaultdict(list)
+    for row in rows:
+        by_workspace[row['workspace_id']].append(row)
+    frozen_ids = {wid for wid, held in by_workspace.items() if any(
+        (row.get('series_snapshot') or {}).get('definition', {}).get(key)
+        for row in held for key in ('usual_assignees_fixed', 'close_when_all_usual_unavailable'))}
+    from types import SimpleNamespace
+    publication_ids = [p.id for p in publications if p.workspace_id in frozen_ids]
+    evidence = dict(db.execute(select(m.Publication.workspace_id, m.Publication.snapshot['shifts']).where(
+        m.Publication.id.in_(publication_ids))).all()) if publication_ids else {}
+    history = sorted((row for wid, held in by_workspace.items()
+                      for row in (frozen_series_states(held, SimpleNamespace(snapshot={'shifts': evidence.get(wid) or []}))
+                                  if wid in frozen_ids else held)),
+                     key=itemgetter('start', 'id'))
+    if memo is not None:
+        memo[key] = [dict(row) for row in history]
+    return history
 
 
 def _event_occurrence_currency(rows):
@@ -1727,18 +2201,27 @@ def booked_catalogue_row(key, live, saved, *, draft_capacity):
     return saved if draft_capacity and saved and key in {"locations", "services"} else live
 
 
-def checked_policy_shapes(policies):
+def checked_policy_shapes(policies, *, department_id=None):
     """Refuse uncheckable active rules before an assembler dereferences their bodies."""
     malformed = [row for row in policies if not isinstance(row.get('definition'), dict)
                  or not isinstance(row['definition'].get('rule'), dict)]
     if not malformed:
         return policies
     from .errors import require
+    from packages.domain.rule_lines import redacted_other_department_issue
     from packages.domain.solver_rules import definition_issues
 
-    issues = [{**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
-              for row in malformed if row['status'] == 'active' and row.get('active', True)
-              for issue in definition_issues(row.get('definition'), historical=True)]
+    issues, other_dept_damaged = [], False
+    for row in malformed:
+        if not (row['status'] == 'active' and row.get('active', True)):
+            continue
+        if department_id is None or row.get('department_id') in (None, department_id):
+            issues.extend({**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
+                          for issue in definition_issues(row.get('definition'), historical=True))
+        else:
+            other_dept_damaged = True
+    if other_dept_damaged:
+        issues.append(redacted_other_department_issue())
     require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking this rota', 422, issues)
     return [row for row in policies if row not in malformed]
 
@@ -1762,12 +2245,13 @@ def has_overtime_offers(snapshot):
 
 
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
-                      current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
+                      current_scheduling=False, current_safety=False,
+                      mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
                       coverage_window=None, keep_override_adjustments=False, explain_rules=False,
-                      copy_inputs=True):
+                      copy_inputs=True, published_qualifications=False, published_lists=None):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
         department, org, goal_defaults = workspace_generation_context(db, workspace, current_goals=True)
@@ -1784,8 +2268,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     baseline = None
     policies_captured = False
     projected_overrides = set()
-    prospective_facts = None
-    captured_locations = {}
+    prospective_facts = todays_lists = None
+    captured_locations, booked_clinics = {}, ()
     if shared_inputs is None and not current_scheduling:
         if coverage_window is None:
             shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1797,7 +2281,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if not current_scheduling:
         from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
                                           _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
-                                          live_safety_inputs, prospective_safety_policies, projection as baseline_projection)
+                                          live_safety_inputs, moved_places, prospective_safety_policies, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
@@ -1821,17 +2305,19 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
             type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, window=coverage_window)
+            booked_clinics = service_ids
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
                 current_people = (live_inputs or {}).get('people') or {}
                 people_ids = set(current_people)
                 catalogue_inputs = {}
+                can_reuse_live = reuse_catalogue or (live_inputs is not None and not _in_write_transaction(db))
                 for key, cls, ids in (("types", m.AssignmentType, type_ids), ("locations", m.Location, location_ids),
                                       ("services", m.Service, service_ids)):
                     if not ids:
                         continue
-                    acquired = (live_inputs or {}).get(key, {}) if reuse_catalogue else {}
+                    acquired = (live_inputs or {}).get(key, {}) if can_reuse_live else {}
                     catalogue = {ident: acquired[ident] for ident in ids if ident in acquired}
                     if missing := ids - catalogue.keys():
                         catalogue.update({row.id: record(row) for row in db.scalars(select(cls).where(cls.id.in_(missing)))})
@@ -1871,9 +2357,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                               validity_baseline=validity_baseline,
                                               policies_captured=policies_captured, operational=operational,
                                               prospective_policies=prospective, prospective_facts=prospective_facts)
+            todays_lists = shared_inputs.pop('_todays_lists', None)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
+                if places := moved_places(shared_inputs, live_inputs, workspace.department_id):
+                    shared_inputs['_duty_places'] = places
                 shared_inputs['_captured_locations'] = captured_locations
                 shared_inputs['_current_locations'] = live_inputs['locations']
                 # New occurrences must pass the writer's current type checks even in an empty draft.
@@ -1923,7 +2412,10 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if result['organisation']['id'] != org.id:
         raise ValueError('Snapshot inputs belong to another organisation')
     department_ids = result.pop('department_ids')
-    result.update({"workspace": record(workspace, exclude=("validation",)), "department": record(department),
+    if current_safety:
+        # Also a department that did not exist yet when the rota was published: people can have a duty there now.
+        department_ids = snapshot_department_ids(db, org.id)
+    result.update({"workspace": record(workspace, exclude=("validation", "review_snapshot")), "department": record(department),
                    "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
     from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings, workspace_generation_defaults
@@ -1949,7 +2441,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
         if pub is not None:
             own_publication = pub
-    result['policies'] = checked_policy_shapes(result['policies'])
+    result['policies'] = checked_policy_shapes(result['policies'], department_id=workspace.department_id)
     stored_policies = {p['id']: p for p in result['policies']}
     if baseline is not None and workspace.status in ('draft', 'submitted', 'approved'):
         # Explicit rota adjustments admit only their captured approved revision, leaving other frozen rules alone.
@@ -2016,8 +2508,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         current_policies = {p['id']: p for p in ((live_inputs or {}).get('policies') or result['policies'])}
         current_catalogues = defaultdict(list)
         for policy in current_policies.values():
-            rule = policy['definition']['rule']
-            if rule['kind'] == 'catalogue':
+            definition = policy.get('definition') if isinstance(policy, dict) else None
+            rule = definition.get('rule') if isinstance(definition, dict) else None
+            if isinstance(rule, dict) and rule.get('kind') == 'catalogue':
                 current_catalogues[(policy['department_id'], rule['id'], rule.get('catalogue_version', 1))].append(policy)
         for value in policy_overrides:
             policy = value
@@ -2117,7 +2610,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                for pin in ((row.get('data') or {}).get('line', {}).get('source_bindings') or {}).values())
         if prospective_facts is None:
             result["scheduling_facts"] = _with_fact_overrides(result["scheduling_facts"], fact_overrides)
-    from packages.domain.rule_lines import bound_policies
+    from packages.domain.rule_lines import bound_policies, without_other_department_unreadable
     # This rota's adjustments over the department rules (switch off, or another number). An overridden rule's are
     # dropped, unless the override is the same version coming back (a restore): its saved adjustments apply again.
     adjustments = [r for r in (workspace.rule_adjustments or [])
@@ -2125,15 +2618,42 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
     if current_openings and not operational and workspace.status == 'approved':
         # The publish check: what it uses is what the publication keeps.
-        from .publication_rules import checked_sources
-        result['_checked_rules'] = checked_sources(result, captured=mixed_draft)
+        from .publication_rules import checked_sources, moved_lists
+        result['_checked_rules'] = {**checked_sources(result, captured=mixed_draft), 'lists': moved_lists(todays_lists, result, workspace.department_id)}
+
+    switched_off = [r for r in adjustments if r['mode'] == 'off' and not r.get('line_id')]
+    unresolved = {}
+
+    def readable(policies):
+        """(rules, the ids of those that lost a line): the rule map shows the lines a check can read and names the others.
+        Every other read keeps the whole rule, and refuses it."""
+        if not rule_map_bindings:
+            return policies, ()
+        from packages.domain.rule_lines import without_unresolved_lines
+        from packages.domain.rule_map import adjusted_rules
+        own = {p.get('_source_policy_id', p['id']): p for p in policies
+               if p['department_id'] == workspace.department_id
+               and (p.get('definition') or {}).get('workspace_id') in (None, workspace.id)}
+        policies, found = without_unresolved_lines(policies)
+        unresolved.update(
+            ((ref['rule_id'], ref['line_id']), {**ref, 'department_id': workspace.department_id})
+            for ref in found
+            if (policy := own.get(ref['rule_id'])) is not None
+            and adjusted_rules(policy, switched_off) is not None)
+        return policies, {ref['rule_id'] for ref in found}
 
     def resolve(policies, quality, context=result):
-        policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
-                                  match_goal_sources=mixed_draft or kept.get('captured', False), strict_goal_ids=strict_goal_ids)
+        policies = checked_policy_shapes(policies, department_id=workspace.department_id)
+        policies = without_other_department_unreadable(policies, workspace.department_id)
+        policies, broken = readable(policies)
+        policies = bound_policies(policies, context, read_quality=quality,
+                                  match_goal_sources=mixed_draft or kept.get('captured', False),
+                                  strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
-            policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]
+            # A changed number cannot be placed in a rule whose lines are not all there.
+            policies = [q for p in policies if (q := adjusted_rules(
+                p, switched_off if p.get('_source_policy_id', p['id']) in broken else adjustments)) is not None]
         # Rules added for one rota apply to that rota only.
         return [p for p in policies if (p.get("definition") or {}).get("workspace_id") in (None, workspace.id)]
 
@@ -2141,7 +2661,43 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         result['_rule_map_policies'] = [resolve(policies, {}) for policies in result['_rule_map_policies']]
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
+    if unresolved:
+        result['_unresolved_lines'] = list(unresolved.values())
     result["_catalogue_v2_materialized"] = True
+    if todays_lists is not None:
+        from .workspace_baselines import bind_todays_lists
+        bind_todays_lists(result, todays_lists)
+    if workspace.status in ('published', 'superseded') and not current_scheduling:
+        from .publication_rules import bind_checked_lists, bind_issued_places, bind_present_places
+        if own_publication:
+            snapshot = own_publication.snapshot
+            issued, checked = snapshot, (snapshot.get('fairness_qualification') or {}).get('checked_lists')
+        else:
+            stored = m.Publication.snapshot
+            locations, pools, checked = db.execute(select(
+                stored['locations'], stored['resource_pools'], stored['fairness_qualification']['checked_lists'])
+                .where(m.Publication.workspace_id == workspace.id)).one_or_none() or (None, None, None)
+            issued = {'locations': locations, 'resource_pools': pools}
+        if not operational:
+            bind_issued_places(result, issued, live_inputs if baseline is not None else dict(result))
+        elif baseline is not None:
+            bind_present_places(result, live_inputs['locations'])
+        if published_qualifications and own_publication:
+            fq = own_publication.snapshot.get('fairness_qualification') or {}
+            for key in FAIRNESS_QUALIFICATION_KEYS:
+                if key in fq:
+                    result[key] = json_value(fq[key])
+        if published_lists is not None:
+            from .workspace_baselines import bind_todays_lists
+            bind_todays_lists(result, published_lists)
+            list_inputs = published_lists[0]
+            if list_inputs and any(row.get('_current_safety_scope') for row in result['policies']):
+                result.setdefault('_current_safety_scope_inputs', list_inputs)
+            result.update({duty: list_inputs[kind] for duty, kind in (
+                ('_duty_categories', 'categories'), ('_duty_capabilities', 'capabilities'), ('_duty_programmes', 'programmes'))
+                if kind in list_inputs})
+        else:
+            bind_checked_lists(result, checked, operational=operational, clinics=booked_clinics, live=live_inputs)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.
@@ -2151,6 +2707,13 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         with_tags(result, explain=True)
     else:
         with_tags(result)
+    if current_safety and own_publication:
+        # Back in force today (restore_check): today's safety rules in place of those it was published with.
+        from .workspace_baselines import with_safety_rules
+        today = with_tags({'policies': resolve(live_inputs['policies'], {}, live_inputs), 'tags': live_inputs.get('tags'),
+                           '_catalogue_v2_materialized': True})['policies']
+        result['policies'] = with_safety_rules(result['policies'], today)
+        result['type_lead_ownership'] = json_value(live_inputs.get('type_lead_ownership') or [])
     if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
         if mixed_draft:
@@ -2159,7 +2722,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
             authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
         else:
-            authority, offers = overtime_authority(result, {**result, "policies": original_policies},
+            scoped_originals = without_other_department_unreadable(original_policies, workspace.department_id)
+            authority, offers = overtime_authority(result, {**result, "policies": readable(scoped_originals)[0]},
                                                   workspace.department_id, adjustments)
         result["_overtime_authority"] = authority
         result["_overtime_current_offers"] = offers
@@ -2198,7 +2762,7 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     if held is not None and held[0] == key:
         cached_result, cached_settings = held[1]
         result = DomainSnapshot(_baseline_inputs_view(cached_result), read_quality=dict(cached_result.read_quality))
-        result['workspace'] = record(workspace, exclude=('validation',))
+        result['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
         return result, dict(cached_settings), *held[2]
     result, department_settings, *context = _snapshot_context(
         db, workspace, **{**options, 'shared_inputs': sources['shared_inputs']},
@@ -2212,7 +2776,9 @@ def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo,
     from .services import availability_patterns, events
 
     availability = {'availability': (m.Availability, m.Availability.person_id.in_(people)
-        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo) & m.Availability.retracted.is_(False))}
+        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo)
+        & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
+        & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > availability_lo)))}
     key = (tuple(department_ids), tuple(people), lo, hi) if sources is not None else None
     held = sources.get('window') if sources is not None else None
     if held is not None and held[0] == key:
@@ -2254,8 +2820,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
             or any(p['id'] in predecessors and p['status'] == 'active' for p in before['policies'])):
         return None
     if before.get('baseline'):
-        from .workspace_baselines import prospective_safety_policies
-        if prospective_safety_policies(before, current, [policy])[1]:
+        from .workspace_baselines import prospective_safety_policies, reads_todays_lists
+        if reads_todays_lists(before, current, policy) or prospective_safety_policies(before, current, [policy])[1]:
             return None  # A changed safety scope must use the same catalogue overlay as activation.
     previous = [p for p in before['policies'] if p['id'] == ident]
     after = DomainSnapshot(before, read_quality=dict(getattr(before, 'read_quality', {})))
@@ -2273,6 +2839,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
     if ((lo.isoformat(), hi.isoformat()) != (old_context['start'], old_context['end'])
             if old_context else (lo, hi) != snapshot_window(workspace, zone, padding_days=context_padding(before))):
         return None
+    if _continuity_needs(after, lo, zone) != _continuity_needs(before, lo, zone):
+        return None  # The changed line counts other earlier sessions than this read holds.
     if quota:
         if len(after['shifts']) > MAX_SHIFTS or (not old_context and len(after['shifts']) != len(after['focus_ids'])):
             return None  # The normal builder limits the acquisition and records publication sources.
@@ -2333,6 +2901,41 @@ def _checked_place_capacity(shifts, captured, live, issued):
     return {'duties': duties, 'limits': limits}
 
 
+def _current_place_capacity(shifts, live, checked_capacity, *, focus_ids):
+    """Live room and parent-area capacities for Submit, Approve and Publish, only when tighter or re-parented."""
+    from packages.domain.validation import ancestor_ids
+
+    if not focus_ids or not live:
+        return None
+    walks = {}
+
+    def resources(location):
+        if location not in walks:
+            walks[location] = [ident for ident in ancestor_ids({'locations': live}, location) if ident in live]
+        return walks[location]
+
+    live_chains = {shift['id']: resources(shift['location_id']) for shift in shifts}
+    own_live_resources = {ident for shift in shifts if shift['id'] in focus_ids for ident in live_chains[shift['id']]}
+    if not own_live_resources:
+        return None
+    checked_duties = (checked_capacity or {}).get('duties', {})
+    checked_limits = (checked_capacity or {}).get('limits', {})
+    changed = (
+        any(live[ident]['capacity'] < checked_limits[ident] for ident in own_live_resources if ident in checked_limits)
+        or any(ident in own_live_resources and ident not in checked_duties.get(shift['id'], {}).get('resources', ())
+               for shift in shifts for ident in live_chains[shift['id']])
+    )
+    if not changed:
+        return None
+    named_ids = own_live_resources | {shift['location_id'] for shift in shifts if shift['location_id'] in live}
+    return {
+        'duties': {shift['id']: {'location_id': shift['location_id'], 'resources': live_chains[shift['id']]}
+                   for shift in shifts if live_chains[shift['id']]},
+        'limits': {ident: live[ident]['capacity'] for ident in sorted(own_live_resources)},
+        'names': {ident: live[ident].get('name') or ident for ident in sorted(named_ids)},
+    }
+
+
 def _own_snapshot_shifts(db, workspace, *, window=None):
     if window is not None:
         return workspace_shifts(db, workspace.id, window=window)
@@ -2342,8 +2945,9 @@ def _own_snapshot_shifts(db, workspace, *, window=None):
 
 def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
-                    current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
-                    current_openings: bool = False,
+                    current_scheduling: bool = False, current_safety: bool = False,
+                    mandatory_rules: bool = True, current_mandatory: bool = False,
+                    current_openings: bool = False, current_place_capacity: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None, complete_own_shifts: bool = False,
                     context_shifts: dict[str, dict] | None = None,
@@ -2357,22 +2961,63 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     _event_currency=None, _edit_sources=None,
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
                     keep_override_adjustments: bool = False, explain_rules: bool = False,
-                    include_external: bool = True) -> dict:
+                    include_external: bool = True, cache_preview_base: bool = False,
+                    published_qualifications: bool = False, published_lists=None) -> dict:
     current_scheduling = current_scheduling or current_goals
+    # Opt-in preview base caching only applies to unedited, unmodified default draft snapshots.
+    can_cache_preview = (
+        cache_preview_base
+        and own_shifts is None
+        and coverage_window is None
+        and context_shifts is None
+        and external_snapshot is None
+        and not operational
+        and policy_overrides is None
+        and fact_overrides is None
+        and not current_scheduling
+        and not current_safety
+        and mandatory_rules
+        and not current_mandatory
+        and not current_openings
+        and not current_place_capacity
+        and not current_goals
+        and not current_generation_defaults
+        and not live_memberships
+        and not keep_override_adjustments
+        and not explain_rules
+        and include_external
+        and wish_debt_cap is None
+        and lead_balance is None
+        and not rule_map_bindings
+        and _event_now is None
+        and not published_qualifications
+        and published_lists is None
+        and workspace.status == 'draft'
+        and workspace.archived_at is None
+        and not workspace.base_publication_id
+        and not _in_write_transaction(db)
+    )
+    if can_cache_preview and shared_inputs is None and _edit_sources is None:
+        shared_inputs = _fingerprint_shared_inputs(db, workspace)
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
-                   current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
+                   current_scheduling=current_scheduling, current_safety=current_safety, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
                    live_memberships=live_memberships, coverage_window=coverage_window,
-                   keep_override_adjustments=keep_override_adjustments, explain_rules=explain_rules)
+                   keep_override_adjustments=keep_override_adjustments, explain_rules=explain_rules,
+                   published_qualifications=published_qualifications, published_lists=published_lists)
     # A coverage read has its own catalogue references, rotations and availability bounds.
     # The edit memo describes the complete rota and cannot supply those windowed inputs.
     if coverage_window is not None:
         _edit_sources = None
     if _edit_sources is None:
-        # Every session of the rota is already held, so its catalogue references need no second read.
-        refs = _draft_catalogue_refs(db, workspace, own_shifts=own_shifts) if complete_own_shifts and own_shifts else None
+        if own_shifts is None and not current_scheduling:
+            own_shifts = _own_snapshot_shifts(db, workspace, window=coverage_window)
+            complete_own_shifts = coverage_window is None
+        # Every session of the rota (or coverage window) is already held, so its catalogue references need no second read.
+        refs = (_draft_catalogue_refs(db, workspace, own_shifts=own_shifts)
+                if own_shifts is not None and (complete_own_shifts or coverage_window is not None) else None)
         context = _snapshot_context(db, workspace, draft_refs=refs, **options)
     else:
         if own_shifts is None:
@@ -2384,6 +3029,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     (result, department_settings, org, department_ids, own_publication, baseline,
      live_inputs, _department, captured_locations) = context
     read_quality = result.read_quality
+    base_read_quality = dict(read_quality) if can_cache_preview else None
     lo, hi = coverage_window or snapshot_window(workspace, org.timezone, padding_days=context_padding(result))
     from packages.domain.quotas import applicable_policies, MAX_SHIFTS, MAX_ROWS
     policy_limit = result["quota_policy_limit"]
@@ -2395,7 +3041,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                                    "complete": True, "limit_exceeded": len({p['id'] for p in quota_policies}) > policy_limit or len(quota_policies) > MAX_ROWS}
     if include_fairness:
         from .services.fairness import prepare_history_window
-        prepare_history_window(db, result)
+        prepare_history_window(db, result, archived=True)
     availability_lo = lo
     offer_start = workspace.starts_on
     if include_fairness:
@@ -2418,26 +3064,46 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         buffer = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in active_rules(result)), default=0)
         availability_lo -= timedelta(days=buffer)
         absence_hi += timedelta(days=buffer)
-    window_inputs = _snapshot_window_inputs(db, department_ids, list(result['people']), lo, hi,
-                                            availability_lo, _edit_sources,
-                                            **({'availability_hi': absence_hi} if absence_hi != hi else {}))
-    # Draft baselines freeze governed rules/configuration, but approved leave and
-    # recorded absence remain current person facts and must be read at run time.
-    result['rotation_leave_availability'] = [record(r, exclude=("private_reason",))
-                                             for r in window_inputs['availability']]
-    result['availability'] = [row for row in result['rotation_leave_availability'] if row['counts_as_unavailable']]
-    # Approved weekly patterns count as ordinary unavailability for the same window.
-    weekly = availability_patterns.expand(db, department_ids, list(result["people"]), availability_lo, hi, org.timezone,
-                                         acquired=window_inputs['patterns'])
-    result["availability"] += weekly
+    preview_events = [] if (can_cache_preview and _event_currency is None) else _event_currency
+    window_derived_key = (tuple(department_ids), tuple(result['people']), lo, hi, availability_lo, absence_hi, org.timezone)
+    window_derived = (_edit_sources.get('window_derived') if _edit_sources is not None and _event_now is None else None)
+    if (window_derived is not None and window_derived[0] == window_derived_key
+            and (not window_derived[1][3] or prepared_event_currency_matches(db, window_derived[1][3]))):
+        rot_leave, avail_rows, facts, cached_events = window_derived[1]
+        result['rotation_leave_availability'] = list(rot_leave)
+        result['availability'] = list(avail_rows)
+        if preview_events is not None and cached_events:
+            preview_events.extend(cached_events)
+    else:
+        window_inputs = _snapshot_window_inputs(db, department_ids, list(result['people']), lo, hi,
+                                                availability_lo, _edit_sources,
+                                                **({'availability_hi': absence_hi} if absence_hi != hi else {}))
+        # Draft baselines freeze governed rules/configuration, but approved leave and
+        # recorded absence remain current person facts and must be read at run time.
+        result['rotation_leave_availability'] = [record(r, exclude=TYPED_LEAVE_TEXT)
+                                                 for r in window_inputs['availability']]
+        result['availability'] = [row for row in result['rotation_leave_availability']
+                                  if row['counts_as_unavailable'] or row.get('unresolved')
+                                  or row.get('status') == 'unresolved']
+        # Approved weekly patterns count as ordinary unavailability for the same window.
+        weekly = availability_patterns.expand(db, department_ids, list(result["people"]), availability_lo, hi, org.timezone,
+                                             acquired=window_inputs['patterns'])
+        result["availability"] += weekly
+        occurrences = None
+        recorded_events = []
+        if (preview_events is not None or _event_now is not None) and any(row.repeat for row in window_inputs['events']):
+            occurrences = events.blocking_occurrences(db, department_ids, lo, hi, acquired=window_inputs, now=_event_now)
+            if preview_events is not None:
+                recorded_events = [department_ids, lo, hi, _event_occurrence_currency(occurrences)]
+                preview_events.extend(recorded_events)
+        facts = events.protected_facts(db, department_ids, list(result["people"]), lo, hi, org.timezone,
+                                       acquired=window_inputs, occurrences=occurrences)
+        if _edit_sources is not None and _event_now is None:
+            _edit_sources['window_derived'] = (
+                window_derived_key,
+                (list(result['rotation_leave_availability']), list(result['availability']), list(facts), recorded_events),
+            )
     from packages.domain.rule_lines import fact_policy
-    occurrences = None
-    if (_event_currency is not None or _event_now is not None) and any(row.repeat for row in window_inputs['events']):
-        occurrences = events.blocking_occurrences(db, department_ids, lo, hi, acquired=window_inputs, now=_event_now)
-        if _event_currency is not None:
-            _event_currency.extend((department_ids, lo, hi, _event_occurrence_currency(occurrences)))
-    facts = events.protected_facts(db, department_ids, list(result["people"]), lo, hi, org.timezone,
-                                   acquired=window_inputs, occurrences=occurrences)
     if facts:
         result["scheduling_facts"] = [*result["scheduling_facts"], *facts]
         result["policies"] = [*result["policies"], *(fact_policy(fact) for fact in facts)]
@@ -2447,6 +3113,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     from packages.contracts.schemas import GenerationOptions
     scoring = GenerationOptions.model_validate(department_settings.get('generation_defaults') or {}).scoring
     own = own_shifts if own_shifts is not None else _own_snapshot_shifts(db, workspace, window=coverage_window)
+    raw_own_for_cache = list(own) if can_cache_preview else None
     if own_publication is not None and own_publication.effective_until:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)
@@ -2486,6 +3153,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
             external_snapshot, result, _edit_sources)
     else:
         publications, external = [], []
+    earlier = [] if coverage_window is not None or not include_external else _continuity_history(
+        db, workspace, department_ids, lo, org.timezone, result, _external_memo(db, external_snapshot, _edit_sources))
     if context_shifts is not None:
         from .errors import require
         context = result.get('context_draft')
@@ -2493,16 +3162,25 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         require(all(row['id'] in context_shifts for row in external if row['workspace_id'] == context['id']),
                 'STALE_INPUTS', 'The proposal does not cover the current context inputs', 409)
         external = [context_shifts[row['id']] if row['workspace_id'] == context['id'] else row for row in external]
+        result['context_draft'] = {**context, 'proposed': True}
+        earlier = [context_shifts.get(row['id'], row) for row in earlier]
     if own_publication is not None:
         own = frozen_series_states(own, own_publication)
     published = {p.workspace_id: p for p in publications}
     by_workspace = {}
     for row in external:
         by_workspace.setdefault(row['workspace_id'], []).append(row)
+    wanted = {workspace_id: {row['id'] for row in rows} for workspace_id, rows in by_workspace.items()
+              if workspace_id in published and _follows_usual_assignees(rows)}
+    if unread := [published[workspace_id] for workspace_id, ids in wanted.items()
+                  if _series_states_unread(published[workspace_id], ids)]:
+        _read_series_states(db, unread, set().union(*(wanted[row.workspace_id] for row in unread)))
     projected = {row['id']: row for workspace_id, rows in by_workspace.items()
                  for row in (frozen_series_states(rows, published[workspace_id]) if workspace_id in published else rows)}
     external = [projected[row['id']] for row in external]
     result["shifts"] = own + external
+    if earlier:
+        result['continuity_history'] = earlier
     if own_publication is not None and not current_scheduling:
         if issued_capacity := own_publication.snapshot.get('place_capacity'):
             result['place_capacity'] = json_value(issued_capacity)
@@ -2512,11 +3190,17 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
             issued = _external_place_evidence(db, publications, external)
             result['place_capacity'] = _checked_place_capacity(result['shifts'], captured_locations,
                                                                live_inputs['locations'], issued)
+            if current_place_capacity:
+                if live_capacity := _current_place_capacity(
+                    result['shifts'], live_inputs['locations'], result['place_capacity'],
+                    focus_ids=set(result['focus_ids']),
+                ):
+                    result['_current_place_capacity'] = live_capacity
             if draft_safety := prepare_draft_type_safety(result, own):
                 result["_draft_type_safety"] = draft_safety
         # Use issued type facts for neighbours so later edits cannot reinterpret their duties.
         missing_types = None
-        for shift in external:
+        for shift in [*external, *earlier]:
             type_id = shift['assignment_type_id']
             if type_id not in result['types'] and (missing_types is None or type_id not in missing_types):
                 issued = shift.get('type_snapshot') or {}
@@ -2526,15 +3210,24 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 missing_types[type_id] = json_value(source)
         if missing_types is not None:
             result['types'] = missing_types
-    from .services.published_changes import staged_availability
-    result['availability'] += staged_availability(db, workspace)
+    if workspace.base_publication_id and workspace.status not in {'published', 'superseded'}:
+        from .services.published_changes import staged_availability
+        result['availability'] += staged_availability(db, workspace)
     # All snapshot consumers below are evaluation entry points (fairness, rule-map,
     # feasibility fingerprints, activation receipts and population checks).  Build
     # the person-row views once after every source list is final; keeping this index
     # on the immutable snapshot avoids a people x rows scan in conditions.
     # Resolver/trial snapshots opt in separately because they can mutate source rows.
     from packages.domain.validation import index_person_rows
-    result['_person_rows'] = index_person_rows(result)
+    person_rows_memo = _edit_sources.get('person_rows_index') if _edit_sources is not None else None
+    if (person_rows_memo is not None and not result['wishes']
+            and person_rows_memo[0] == window_derived_key and person_rows_memo[1] == len(result['availability'])):
+        result['_person_rows'] = person_rows_memo[2]
+    else:
+        indexed_rows = index_person_rows(result)
+        result['_person_rows'] = indexed_rows
+        if _edit_sources is not None and not result['wishes']:
+            _edit_sources['person_rows_index'] = (window_derived_key, len(result['availability']), indexed_rows)
     if coverage_window is None:
         result = with_series_state(result)
     focus = set(result['focus_ids'])
@@ -2561,7 +3254,16 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 for p in own_department if p.workspace_id in used]
             result["quota_context"]["planned_publication_intervals"] = planned_intervals
     from .services.planning_population import applied_population
-    population = applied_population(db, workspace, result) if coverage_window is None else ...
+    if coverage_window is None and not rule_map_bindings:
+        pop_key = workspace.id
+        if _edit_sources is not None and 'applied_population' in _edit_sources and _edit_sources['applied_population'][0] == pop_key:
+            population = _edit_sources['applied_population'][1]
+        else:
+            population = applied_population(db, workspace, result)
+            if _edit_sources is not None:
+                _edit_sources['applied_population'] = (pop_key, population)
+    else:
+        population = ...
     if population is not ...:
         result['applied_planning_population'] = population
     # Balance goals and duty alternation read each person's history from the fairness ledger (earlier publications).
@@ -2573,19 +3275,48 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         fairness_goals_out.extend(goals)
     from packages.domain.patterns import duty_alternation_policies
     alternations = duty_alternation_policies(result) if include_fairness and include_fairness_history else []
+    overtime_history_applied = False
     if (goals or alternations) and include_fairness_history:
         from .services.fairness import history
         if any(g['definition']['rule']['metric'] in ('overtime_duties', 'overtime_hours') for g in goals):
             result['scheduling_facts'] = _offer_history(db, result['scheduling_facts'],
                 own_publication.created_at if own_publication and not current_scheduling else None)
+            overtime_history_applied = True
         result["fairness_history"] = history(db, result, goals, alternations)
     if score_context:
         result["score_context"] = score_context
+    manifest_components = {} if (can_cache_preview and include_manifest) else None
     if include_manifest:
         from packages.domain.input_manifest import manifest
         result['input_manifest'] = manifest(result, include_sources=include_manifest_sources,
-            include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')))
+            include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')),
+            components_out=manifest_components)
         result['fingerprint'] = result['input_manifest']['token']
+    if (can_cache_preview and raw_own_for_cache is not None and availability_lo == lo
+            and offer_start == workspace.starts_on and baseline is None and not overtime_history_applied):
+        ext_context = result.get('context_draft')
+        ext_limit = MAX_SHIFTS + 1 if quota_policies else None
+        ext_key = (workspace.id, workspace.base_publication_id, workspace.replaces_publication_id, workspace.starts_on,
+                   tuple(department_ids), lo, hi, org.timezone, ext_limit,
+                   tuple(ext_context.values()) if ext_context else None)
+        _store_preview_edit_base_from_snapshot(
+            db, workspace, result, raw_own_for_cache,
+            shared_inputs=shared_inputs if _edit_sources is None else _edit_sources.get('shared_inputs'),
+            base_read_quality=base_read_quality,
+            events=list(preview_events or ()),
+            window_derived=(window_derived_key, (
+                list(result['rotation_leave_availability']),
+                list(result['availability']),
+                list(facts),
+                list(preview_events or ()),
+            )),
+            applied_population=population,
+            empty_external_key=ext_key if (not publications and not external and not earlier) else None,
+            manifest_components=manifest_components,
+        )
+    if not _in_write_transaction(db) and coverage_window is None and context_shifts is None:
+        db.info.setdefault('read_projection_inputs', {})[('read_snapshot_meta', workspace.id)] = (
+            lo, hi, workspace.content_revision, include_external)
     return result
 
 
@@ -2601,9 +3332,259 @@ class PreparedEdit:
     options: dict = field(default_factory=lambda: ADMISSION_SNAPSHOT)  # what ``data`` was asked for with
 
 
-ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False}
+ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False, 'include_manifest_sources': False}
 # Named by a caller to save a read, never to change what a snapshot holds.
-SNAPSHOT_READ_HINTS = {'_edit_sources', '_event_currency', 'external_snapshot'}
+SNAPSHOT_READ_HINTS = {'_edit_sources', '_event_currency', 'external_snapshot', 'cache_preview_base'}
+
+
+_PREVIEW_EDIT_BASE_CACHE: OrderedDict = OrderedDict()
+_PREVIEW_EDIT_BASE_LOCK = Lock()
+_PREVIEW_EDIT_BASE_LIMIT = 8
+_FAIRNESS_OBJECTIVE_ONLY_KEYS = frozenset({
+    'fairness_history_archived', 'fairness_default_window', 'fairness_history_start',
+    'fairness_history', 'score_baseline', 'score_context',
+})
+
+
+def clear_preview_edit_base_cache():
+    with _PREVIEW_EDIT_BASE_LOCK:
+        _PREVIEW_EDIT_BASE_CACHE.clear()
+
+
+def _in_write_transaction(db) -> bool:
+    if getattr(db, 'new', None) or getattr(db, 'dirty', None) or getattr(db, 'deleted', None):
+        return True
+    info = getattr(db, 'info', None)
+    if info and info.get('_snapshot_input_revisions'):
+        return True
+    if getattr(db, 'in_nested_transaction', None) and db.in_nested_transaction():
+        return True
+    bind = getattr(db, 'bind', None)
+    if bind is not None and getattr(bind, 'info', None) and bind.info.get('rota_write') is not None:
+        return True
+    if hasattr(db, 'get_bind'):
+        try:
+            conn_bind = db.get_bind()
+            if getattr(conn_bind, 'info', None) and conn_bind.info.get('rota_write') is not None:
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def _json_safe_stamp(value):
+    if isinstance(value, datetime):
+        return aware(value).isoformat()
+    if isinstance(value, Mapping):
+        return {k: _json_safe_stamp(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_stamp(v) for v in value]
+    return value
+
+
+def _preview_edit_base_prefix(db, workspace):
+    """Fast 0-SQL key prefix to short-circuit cold misses before running any guard SQL."""
+    if (not hasattr(db, 'get_bind')
+            or _in_write_transaction(db)
+            or workspace.status != 'draft'
+            or workspace.archived_at is not None
+            or workspace.base_publication_id is not None):
+        return None
+    dept = db.get(m.Department, workspace.department_id)
+    if dept is None:
+        return None
+    org = db.get(m.Organisation, dept.organisation_id)
+    if org is None:
+        return None
+    bind = db.get_bind()
+    engine = getattr(bind, 'engine', bind)
+    engine_ref, pool_ref = ref(engine), ref(engine.pool)
+    actor = db.info.get('workspace_actor')
+    actor_scope = ((actor.identity_id, bool(actor.permits('coordinator') and not db.info.get('workspace_shared_only')))
+                   if actor is not None else None)
+    return (
+        engine_ref,
+        pool_ref,
+        org.id,
+        workspace.department_id,
+        workspace.id,
+        actor_scope,
+        workspace.revision,
+        workspace.content_revision,
+        workspace.status,
+        workspace.archived_at,
+        (org.revision, org.input_revision, org.availability_revision,
+         org.timezone, org.week_start, org.share_people_between_departments),
+    )
+
+
+def _preview_edit_base_key(db, workspace, stamp, *, prefix=None):
+    """Complete fail-closed tenant/department/workspace/revision currency key for preview snapshot reuse."""
+    if not currency_match(stamp, stamp):
+        return None
+    prefix = _preview_edit_base_prefix(db, workspace) if prefix is None else prefix
+    if prefix is None:
+        return None
+    from sqlalchemy import String, union_all
+    dept_ids = [row[0] for row in stamp['department_revisions']]
+    # Single compact 4-branch union_all (1 scan per table instead of 12 scalar subqueries)
+    # proves no out-of-band direct DB edits moved shifts, applied jobs, policies, or publications.
+    S, J, P, Pub = m.Shift, m.Job, m.Policy, m.Publication
+    guard_rows = tuple(sorted(db.execute(union_all(
+        select(literal(0).label('k'), func.count(S.id).label('c'),
+               func.coalesce(func.max(S.revision), 0).label('r'),
+               cast(func.min(S.id), String).label('a'), cast(func.max(S.id), String).label('b'))
+        .where(S.workspace_id == workspace.id),
+        select(literal(1).label('k'), func.count(J.id).label('c'),
+               func.coalesce(func.max(J.revision), 0).label('r'),
+               literal('').label('a'), literal('').label('b'))
+        .where(J.workspace_id == workspace.id, J.kind == 'generation', J.status == 'applied'),
+        select(literal(2).label('k'), func.count(P.id).label('c'),
+               func.coalesce(func.sum(P.revision), 0).label('r'),
+               cast(func.max(P.revision), String).label('a'), literal('').label('b'))
+        .where(P.department_id.in_(dept_ids), P.status.in_(('active', 'proposed'))),
+        select(literal(3).label('k'), func.count(Pub.id).label('c'),
+               func.coalesce(func.sum(Pub.revision), 0).label('r'),
+               cast(func.max(Pub.revision), String).label('a'), literal('').label('b'))
+        .where(Pub.department_id.in_(dept_ids)),
+    )).all()))
+    from packages.domain import quotas as _quotas
+    quota_limits = (quota_policy_limit(), _quotas.MAX_POLICIES, _quotas.MAX_ROWS,
+                    _quotas.MAX_SUBJECTS, _quotas.MAX_SUBJECT_CONTEXTS)
+    return (
+        *prefix,
+        snapshot_hash(_json_safe_stamp(stamp)),
+        guard_rows,
+        quota_limits,
+    )
+
+
+def _store_preview_edit_base_from_snapshot(db, workspace, snapshot, raw_shifts, *, shared_inputs,
+                                           base_read_quality, events, window_derived, applied_population,
+                                           empty_external_key=None, manifest_components=None):
+    from apps.api.db import overtime_offer_organisations, require_compatible_formats
+    from apps.api.errors import Problem
+    from apps.api.services.planner_tools import clock_projected_inputs
+    if shared_inputs is None or _in_write_transaction(db):
+        return
+    try:
+        require_compatible_formats(raw_shifts)
+    except Problem:
+        return
+    stamp = preparation_stamp(db, workspace)
+    key = _preview_edit_base_key(db, workspace, stamp)
+    if key is None:
+        return
+    # Build an immutable ADMISSION_SNAPSHOT (include_fairness=False, include_objectives=False) copy
+    # preserving exact key order of _gather_snapshot(..., include_fairness=False, include_objectives=False).
+    base_dict = DomainSnapshot(read_quality=dict(base_read_quality or {}))
+    had_wishes = bool(snapshot.get('wishes'))
+    for k, v in snapshot.items():
+        if k in _FAIRNESS_OBJECTIVE_ONLY_KEYS or k in ('input_manifest', 'fingerprint'):
+            continue
+        if k == 'wishes':
+            base_dict['wishes'] = []
+        elif k == '_person_rows' and had_wishes and isinstance(v, dict):
+            base_dict['_person_rows'] = {**v, 'wishes': {}}
+        else:
+            base_dict[k] = v
+    base_manifest = None
+    base_content_component = None
+    base_selection_sig = None
+    if manifest_components and snapshot.get('input_manifest') is not None:
+        from packages.domain.input_manifest import admission_manifest_from_full, selected_population
+        derived = admission_manifest_from_full(snapshot['input_manifest'], manifest_components)
+        if derived is not None:
+            base_manifest = derived
+            base_content_component = dict(manifest_components['content'])
+            lo_s, hi_s, depts_s, people_s = selected_population(base_dict)
+            base_selection_sig = (lo_s, hi_s, tuple(sorted(depts_s)), tuple(sorted(people_s)))
+    draft_refs = _draft_catalogue_refs(db, workspace, own_shifts=raw_shifts)
+    projected_own_by_id = {row['id']: row for row in base_dict['shifts'] if row.get('workspace_id') == workspace.id}
+    has_recurring_blockers = clock_projected_inputs(db, workspace)
+    has_overtime_offers = bool(overtime_offer_organisations(db, {workspace.department_id}))
+    entry = {
+        'raw_shifts': raw_shifts,
+        'draft_refs': draft_refs,
+        'base_snapshot': base_dict,
+        'projected_own_by_id': projected_own_by_id,
+        'shared_inputs': shared_inputs,
+        'window_derived': window_derived,
+        'applied_population': applied_population,
+        'empty_external_key': empty_external_key,
+        'events': events,
+        'has_recurring_blockers': has_recurring_blockers,
+        'has_overtime_offers': has_overtime_offers,
+        'base_manifest': base_manifest,
+        'base_content_component': base_content_component,
+        'base_selection_sig': base_selection_sig,
+    }
+    with _PREVIEW_EDIT_BASE_LOCK:
+        for old_key in [k for k in _PREVIEW_EDIT_BASE_CACHE if k[0]() is None or k[1]() is None]:
+            _PREVIEW_EDIT_BASE_CACHE.pop(old_key, None)
+        _PREVIEW_EDIT_BASE_CACHE[key] = entry
+        _PREVIEW_EDIT_BASE_CACHE.move_to_end(key)
+        while len(_PREVIEW_EDIT_BASE_CACHE) > _PREVIEW_EDIT_BASE_LIMIT:
+            _PREVIEW_EDIT_BASE_CACHE.popitem(last=False)
+
+
+def preview_edit_base(db, workspace, stamp):
+    """Look up an immutable preview edit base matching exact tenant/workspace/input revisions and event currency."""
+    prefix = _preview_edit_base_prefix(db, workspace)
+    if prefix is None:
+        return None
+    # Short-circuit cold misses in O(cache_size) memory with 0 SQL before running the guard aggregate.
+    with _PREVIEW_EDIT_BASE_LOCK:
+        if not any(k[:len(prefix)] == prefix for k in _PREVIEW_EDIT_BASE_CACHE):
+            return None
+    key = _preview_edit_base_key(db, workspace, stamp, prefix=prefix)
+    if key is None:
+        return None
+    with _PREVIEW_EDIT_BASE_LOCK:
+        entry = _PREVIEW_EDIT_BASE_CACHE.get(key)
+        if entry is not None:
+            _PREVIEW_EDIT_BASE_CACHE.move_to_end(key)
+    if entry is None:
+        return None
+    if not prepared_event_currency_matches(db, entry['events']):
+        with _PREVIEW_EDIT_BASE_LOCK:
+            _PREVIEW_EDIT_BASE_CACHE.pop(key, None)
+        return None
+    return entry
+
+
+def prepared_edit_snapshot_from_base(workspace, entry, prior, edited, own_shifts, sources):
+    """Build a fresh PreparedEdit from an immutable cached preview base without re-querying or mutating cached state."""
+    from packages.domain.input_manifest import manifest, update_shift_manifest
+
+    base = entry['base_snapshot']
+    projected_prior = entry['projected_own_by_id'].get(prior['id'])
+    if projected_prior is None or has_capacity_evidence(projected_prior):
+        return None  # A capacity projection also depends on who is assigned: read it again.
+    # Assignment-only edit leaves start, end, cancelled, series_snapshot, location, type, and services unchanged,
+    # so any derived series state fields on this shift stay identical to projected_prior.
+    projected_edited = {
+        **edited,
+        **{field: projected_prior[field] for field in SERIES_STATE_FIELDS if field in projected_prior},
+    }
+    data = DomainSnapshot(base, read_quality=dict(base.read_quality))
+    data['shifts'] = [projected_edited if row['id'] == prior['id'] else row for row in base['shifts']]
+    # Populate _edit_sources with read-only detached components so write_shift's own_shifts=[] check runs with 0 SQL.
+    sources['shared_inputs'] = entry['shared_inputs']
+    sources['window_derived'] = entry['window_derived']
+    sources['applied_population'] = (workspace.id, entry['applied_population'])
+    if entry.get('empty_external_key') is not None:
+        sources['external'] = {entry['empty_external_key']: ([], [])}
+    updated_manifest = (
+        update_shift_manifest(entry['base_manifest'], entry['base_content_component'], data, projected_edited,
+                              base_selection_sig=entry['base_selection_sig'], include_sources=False)
+        if entry.get('base_manifest') is not None else None
+    )
+    if updated_manifest is None:
+        updated_manifest = manifest(data, include_sources=False, include_review=False)
+    data['input_manifest'] = updated_manifest
+    data['fingerprint'] = updated_manifest['token']
+    return PreparedEdit(data, own_shifts, list(entry['events']))
 
 
 def _domain_snapshot(db, workspace, *args, **kwargs):
@@ -2634,7 +3615,7 @@ def _domain_snapshot(db, workspace, *args, **kwargs):
             data['input_manifest'] = {**known, 'dirty_hint': {**known['dirty_hint'], **moved}}
         else:
             from packages.domain.input_manifest import manifest
-            data['input_manifest'] = manifest(data)
+            data['input_manifest'] = manifest(data, include_sources=kwargs.get('include_manifest_sources', True))
         data['fingerprint'] = data['input_manifest']['token']
         return data
     prepared.holds = True
@@ -2662,7 +3643,7 @@ def _prepared_with_saved(db, workspace, prepared):
     """The prepared snapshot with the saved bookings, or None if the rota, a session or the clock is not as prepared."""
     data, saved = prepared.data, _own_snapshot_shifts(db, workspace)
     pairs = list(zip(prepared.own_shifts, saved))
-    if (len(saved) != len(prepared.own_shifts) or data['workspace'] != record(workspace, exclude=('validation',))
+    if (len(saved) != len(prepared.own_shifts) or data['workspace'] != record(workspace, exclude=('validation', 'review_snapshot'))
             or any(new is not old and _without_write_times(new) != _without_write_times(old) for old, new in pairs)
             or not prepared_event_currency_matches(db, prepared.events)):
         return None
@@ -2697,13 +3678,17 @@ def preparation_stamp(db, workspace):
     revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
                     .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
     db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
-    return {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
-            'department_revisions': [list(row) for row in revisions],
-            'toolchain': digest(toolchain(quota_policy_limit()))}
+    stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
+             'department_revisions': [list(row) for row in revisions],
+             'toolchain': digest(toolchain(quota_policy_limit()))}
+    if workspace.base_publication_id:
+        stamp['change_list_revision'] = db.scalar(select(m.PublicationChangeList.revision).where(
+            m.PublicationChangeList.publication_id == workspace.base_publication_id))
+    return stamp
 
 
 def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, options):
-    if (state['kind'] != 'shift.update' or workspace.status != 'draft'
+    if (state['kind'] not in {'shift.update', 'publication.change'} or workspace.status != 'draft'
             or options.get('shared_inputs') is not None or not currency_match(stamp, stamp)):
         return None
     # A session edit changes local rows and these workspace fields. Keep their complete stamp
@@ -2711,7 +3696,9 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     local_fields = {'revision', 'content_revision', 'submitted_fingerprint', 'last_edited_by'}
     workspace_scope = {name: value for name, value in workspace_record.items() if name not in local_fields}
     # validation_stamp ends in the workspace revisions, status and archive time.
-    source_stamp = {**stamp, 'content_revision': None, 'validation_stamp': stamp['validation_stamp'][:-4]}
+    source_stamp = {**stamp, 'content_revision': None,
+                    **({'change_list_revision': None} if 'change_list_revision' in stamp else {}),
+                    'validation_stamp': stamp['validation_stamp'][:-4]}
     scope = (db.get_transaction(), db.get_nested_transaction(), state['seed'], workspace_scope, source_stamp)
     held = db.info.get('_edit_snapshot_sources')
     if held is None or held[0] != scope:
@@ -2719,26 +3706,41 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     return held[1]
 
 
-def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
+def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
+    value = _domain_snapshot_cached(db, workspace, *args, edit_sources=edit_sources,
+                                    _known_own_shifts=_known_own_shifts, **kwargs)
+    from .services.finding_privacy import seed_policy_cache
+    if isinstance(value, dict):
+        seed_policy_cache(db, value.get('policies'))
+        seed_policy_cache(db, value.get('scheduling_facts'))
+    return value
+
+
+def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
+        if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+            kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
         return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     import pickle
     state = db.info.get('_planning_preparation')
     writer = db.connection().info.get('rota_write')
     supported = not args and all(key in {'shared_inputs', 'own_shifts', 'complete_own_shifts', 'mandatory_rules',
-                                         'current_mandatory', 'current_openings',
+                                         'current_mandatory', 'current_openings', 'current_place_capacity',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
-                                         'include_manifest', 'include_external'} or value is None
+                                         'include_manifest', 'include_manifest_sources', 'include_external'} or value is None
                                  for key, value in kwargs.items())
-    if supported and state and state.get('kind') in {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create'}:
+    prepared_kinds = {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
+                      'publication.change', 'publication.change.undo'}
+    if (supported and state and state.get('kind') in prepared_kinds
+            and not db.info.get('_cold_publication_workspace')):
         db.flush()
         index = state['next_snapshot']
         state['next_snapshot'] += 1
         stamp = preparation_stamp(db, workspace)
-        workspace_record = record(workspace, exclude=('validation',))
+        workspace_record = record(workspace, exclude=('validation', 'review_snapshot'))
         key = snapshot_hash({'workspace': workspace_record, 'options': kwargs, 'stamp': stamp})
         cached = state['prepared_snapshots'].get(index)
         resolved = currency_match(stamp, stamp)
@@ -2765,16 +3767,20 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
                 409, {'recoverable': True})
         event_currency = []
         sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
-        value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **kwargs)
+        gather_kwargs = ({**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
+                         if _known_own_shifts is not None and 'own_shifts' not in kwargs else kwargs)
+        value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **gather_kwargs)
         budget()
         serialized = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         budget()  # a graph serialized past the deadline is not kept
         state['prepared_snapshots'][index] = (key, serialized, event_currency)
         return value
+    if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+        kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
     if not supported or not (writer or state and not state['replay']):
         return _domain_snapshot(db, workspace, *args, **kwargs)
     db.flush()
-    key = snapshot_hash({'workspace': record(workspace, exclude=('validation',)), 'options': kwargs,
+    key = snapshot_hash({'workspace': record(workspace, exclude=('validation', 'review_snapshot')), 'options': kwargs,
                          **context_draft_hint(db, workspace)})
     if state and not state['replay']:
         # Reuse across rollback rounds at the same check position. Later checks may
@@ -2823,6 +3829,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
                 if ident in ids and row['department_id'] == department_id}
 
     authority = {key: scoped(data[key], references) for key in COVER_DUTY_AUTHORITY_KEYS if key in data}
+    if authority.get('_duty_programmes') == scoped(data['programmes'], references):
+        authority.pop('_duty_programmes', None)  # An earlier release takes the evidence only without a key it does not know.
     if safety and any((p['definition'].get('scope') or {}).get('_current_safety_scope') for p in policies):
         # The resolved cover lines already carry expanded tag selectors.
         scope = {key: scoped(safety[key], references) for key in (*COVER_CATALOGUE_KEYS, 'date_sets') if key in safety}
@@ -2907,6 +3915,13 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['fairness_history_start'] = data.get('fairness_history_start')
     # Frozen dated qualifications let future supervision shares read issued opportunities.
     result['fairness_qualification'] = json_value({key: data.get(key, []) for key in FAIRNESS_QUALIFICATION_KEYS})
+    from packages.domain.validation import duty_places
+    lists = (data.get('_checked_rules') or {}).get('lists')
+    if places := duty_places(data, [row for row in data['shifts'] if row['workspace_id'] == workspace.id]):
+        # The rooms and pools a duty type of this rota read otherwise than the draft had them; an earlier release ignores them.
+        lists = {**(lists or {'lists': {}, 'moved': {}}), 'places': json_value(places)}
+    if lists:
+        result['fairness_qualification']['checked_lists'] = lists
     # Keep amendment comparison facts private with the frozen fairness evidence.
     person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}
     result['fairness_qualification']['cover'] = json_value(_publication_cover(
@@ -2966,7 +3981,7 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     from packages.domain.reports import METRIC_VERSION
     result["metric_version"] = METRIC_VERSION
     states = {row['id']: row for row in data['shifts']}
-    result['shifts'] = [{**row, **{key: states[row['id']].get(key) for key in SERIES_STATE_FIELDS},
+    result['shifts'] = [{**row, **issued_state(states[row['id']]),
                          'series_state_frozen': True} if 'closed' in states.get(row['id'], {}) else row for row in result['shifts']]
     result['overtime_offered_intervals'] = json_value(offered_intervals(
         {**data, 'scheduling_facts': _offer_history(db, data['scheduling_facts'])},
@@ -2975,4 +3990,59 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         import copy
         result["quota_report"] = copy.deepcopy(evaluation["quota_report"])
         result["quota_report"]["source_state"] = workspace.status
+    return result
+
+
+def publication_closure_context(db, publication, snapshot):
+    """Return a snapshot enriched with the publication's rules and organisation for absence-closure evaluation.
+
+    Matches `domain_snapshot` / `_ledger_data` for published rotas (reading `PublicationRules` when present,
+    falling back to `policies_as_of` at `publication.created_at`). Skips database reads when the snapshot has
+    no inactive shifts or already carries `policies` with an `organisation` timezone.
+    """
+    from packages.domain.recurrence import _has_absence_closure_policies, inactive
+    from packages.domain.time import timezone_of, week_start_of
+
+    if not isinstance(snapshot, dict) or not any(inactive(shift) for shift in snapshot.get('shifts') or ()):
+        return snapshot
+    zone = timezone_of(snapshot)
+    org = snapshot.get('organisation')
+    org_dict = (
+        org if isinstance(org, dict) and org.get('timezone') == zone
+        else {**(org if isinstance(org, dict) else {}), 'timezone': zone, 'week_start': week_start_of(snapshot)}
+    )
+    if 'policies' in snapshot and snapshot['policies'] is not None:
+        return snapshot if org_dict is org else {**snapshot, 'organisation': org_dict}
+    if db is None or publication is None:
+        return {**snapshot, 'organisation': org_dict}
+    dept_id = publication.department_id
+    sched = scheduling_inputs(db, [dept_id], publication.created_at)
+    from .publication_rules import checked_rules
+    kept = checked_rules(db, publication, sched['source_bindings'])
+    policies = kept.get('policies')
+    if policies is None:
+        policies = policies_as_of(
+            db, None, publication.created_at,
+            department_ids=[dept_id], bindings=sched['source_bindings'],
+        )
+    workspace = snapshot.get('workspace')
+    if isinstance(workspace, dict) and 'department_id' not in workspace:
+        workspace = {**workspace, 'department_id': dept_id}
+    result = {
+        **snapshot,
+        **sched,
+        **{key: value for key, value in kept.items() if key != 'captured'},
+        'policies': policies,
+        'organisation': org_dict,
+    }
+    if workspace is not None:
+        result['workspace'] = workspace
+    if _has_absence_closure_policies(result):
+        if 'types' not in result:
+            result['types'] = {
+                row.id: record(row)
+                for row in db.scalars(select(m.AssignmentType).where(m.AssignmentType.department_id == dept_id))
+            }
+        if 'tags' not in result:
+            result['tags'] = tag_data(db, [dept_id])
     return result

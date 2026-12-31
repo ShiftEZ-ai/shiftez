@@ -13,7 +13,7 @@ RULES = ['rules', 'attention', 'table', 'map']
 
 # Runs before the page opens its view: every listener it is given, and every drawing it shows (held weakly).
 WATCH = """async () => {
-  const base = document.querySelector('script[src*="app.js"]').src, {ViewStore} = await import(new URL('wb_store.js', base).href);
+  const base = document.querySelector('script[src*="start.js"]').src, {ViewStore} = await import(new URL('wb_store.js', base).href);
   const watch = window.drawings = {store: null, heard: new Map(), shown: [], seen: new WeakSet()}, {on, close} = ViewStore.prototype;
   ViewStore.prototype.on = function (f) { watch.store = this; const off = on.call(this, f); watch.heard.set(f, this); return () => { watch.heard.delete(f); off(); }; };
   ViewStore.prototype.close = function () { for (const [f, s] of watch.heard) if (s === this) watch.heard.delete(f); close.call(this); };
@@ -33,10 +33,10 @@ def kept(page, cdp):
 
 
 def drawn_again(page, step):
-    """Runs `step` and waits for the drawing it causes."""
-    before = page.evaluate('drawings.shown.length')
+    """Runs `step` and waits for the drawing it causes (full toolbar redraw or in-place schedule patch)."""
+    before = page.evaluate('() => [drawings.shown.length, document.querySelector("#schedule-view")?.__drawRev || 0]')
     step()
-    page.wait_for_function('n => drawings.shown.length > n', arg=before)
+    page.wait_for_function('([n, rev]) => drawings.shown.length > n || (document.querySelector("#schedule-view")?.__drawRev || 0) !== rev', arg=before)
     reads_settled(page)
 
 

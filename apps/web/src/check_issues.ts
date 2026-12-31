@@ -2,7 +2,7 @@ import {el,button,note,sectionHead,badge,segmented,select,table,spanLabel,downlo
 import {LEVEL_WORDS,SEVERITY_WORDS} from './issue_marker.js';
 import {causeText,issueKey} from './findings.js';
 import {renderPager} from './table_view.js';
-import {csvText} from './schedule_export.js';
+import {csvText} from './export_data.js';
 import {quotaPanel} from './quotas.js';
 import {currency} from './planning_context.js';
 import {CHECK_AGAIN} from './rule_check_api.js';

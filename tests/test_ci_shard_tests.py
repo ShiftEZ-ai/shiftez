@@ -15,8 +15,9 @@ import yaml
 
 from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
-    item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate,
+    browser_needs_postgres, commands, durations, estimate_unrecorded, is_browser, item_names, matrix, pack,
+    plan_shards, pytest_collection_modifyitems, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +73,121 @@ def test_a_new_file_gets_a_cautious_weight_and_a_shard():
     result = plan(dict.fromkeys([*files, "tests/test_new.py"], "full"), files, max_workers=2)
     assert sorted(argument for shard in result["tests"] for argument in shard["full"]) == sorted([*files, "tests/test_new.py"])
     assert sum(loads(result["tests"])) == 1 + 2 + 3 + 4 + 3
+
+
+def test_small_unrecorded_file_gets_a_function_estimate_without_splitting():
+    source = "def test_one(): pass\ndef test_two(): pass\n"
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=20, cores=1)
+    assert result["tests"][0]["full"] == ["tests/test_new.py"]
+    assert loads(result["tests"]) == [10]
+
+
+def test_large_unrecorded_file_counts_stacked_params_and_module_constants():
+    source = """import pytest
+CASES = [(1, 'a'), (2, 'b'), (3, 'c')]
+@pytest.mark.parametrize('x', CASES)
+@pytest.mark.parametrize('y', ['a', 'b'])
+def test_many(x, y): pass
+class TestGroup:
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_method(self, x): pass
+def test_plain(): pass
+"""
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=10, cores=1)
+    arguments = [argument for shard in result["tests"] for argument in shard["full"]]
+    assert len(result["tests"]) > 1
+    assert any("test_many@" in argument for argument in arguments)
+    assert any("tests/test_new.py::TestGroup@" in argument for argument in arguments)
+    assert sum(loads(result["tests"])) == 45
+
+
+def test_collection_slices_module_and_class_cases_exactly_once(monkeypatch):
+    source = """import pytest
+@pytest.mark.parametrize('x', [1, 2, 3])
+def test_module(x): pass
+class TestGroup:
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_method(self, x): pass
+"""
+    path = "tests/test_new.py"
+    shards = plan({path: "full"}, {}, sources={path: source}, target=5, cores=1)
+    assert len(shards["tests"]) > 1
+    collected = [
+        SimpleNamespace(nodeid=f"{path}::test_module[{number}]") for number in range(1, 4)
+    ] + [
+        SimpleNamespace(nodeid=f"{path}::TestGroup::test_method[{number}]") for number in range(1, 3)
+    ]
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+    per_shard = []
+    for shard in shards["tests"]:
+        shard_kept = []
+        for arguments, slices, _ in commands(shard, "tests"):
+            targets = [arg for arg in arguments if arg.startswith(path)]
+            kept = [item for item in collected
+                    if any(item.nodeid == target or item.nodeid.startswith((f"{target}[", f"{target}::")) for target in targets)]
+            monkeypatch.setenv("CI_TEST_SLICES", json.dumps(slices))
+            pytest_collection_modifyitems(config, kept)
+            shard_kept.extend(item.nodeid for item in kept)
+        per_shard.append(set(shard_kept))
+    for index, left in enumerate(per_shard):
+        for right in per_shard[index + 1:]:
+            assert left.isdisjoint(right)
+    assert set().union(*per_shard) == {item.nodeid for item in collected}
+
+
+def test_empty_parametrize_does_not_divide_by_zero_when_splitting():
+    source = """import pytest
+CASES = []
+@pytest.mark.parametrize('x', [])
+def test_empty_literal(x): pass
+@pytest.mark.parametrize('x', CASES)
+def test_empty_constant(x): pass
+@pytest.mark.parametrize('x', [1, 2, 3, 4])
+def test_normal(x): pass
+"""
+    path = "tests/test_empty_params.py"
+    result = plan({path: "full"}, {}, sources={path: source}, target=10, cores=1)
+    arguments = [argument for shard in result["tests"] for argument in shard["full"]]
+    assert len(result["tests"]) > 1
+    assert f"{path}::test_empty_literal" in arguments
+    assert f"{path}::test_empty_constant" in arguments
+    assert any(argument.startswith(f"{path}::test_normal") for argument in arguments)
+
+
+def test_per_case_duration_counts_non_parametrized_items_in_mixed_files():
+    items = {f"test_single_{index}": 2.0 for index in range(10)}
+    items["test_param"] = 4.0
+    history = {"files": {"tests/test_mixed.py": {"seconds": 24.0, "items": items, "cases": {"test_param": 2}}}}
+    # 10 single-instance tests + 2 parametrized cases = 12 total cases -> 24.0 / 12 = 2.0s/case (not 24.0 / 2 = 12.0s/case).
+    assert durations(history).case_seconds("tests/test_mixed.py") == pytest.approx(2.0)
+
+
+def test_unrecorded_unsafe_file_stays_whole_even_when_estimate_is_large():
+    source = "from tests.test_other import test_shared\n" + "\n".join(f"def test_{n}(): pass" for n in range(100))
+    path = "tests/test_new.py"
+    result = plan({path: "full"}, {}, sources={path: source}, target=10, cores=1)
+    assert [shard["full"] for shard in result["tests"]] == [[path]]
+
+@pytest.mark.parametrize("source", ["@pytest.mark.parametrize('x', CASES)\ndef test_a(): pass\n", "def test_a(:\n"])
+def test_unreadable_parametrize_or_syntax_falls_back_cleanly(source):
+    estimate = estimate_unrecorded(source, 7)
+    assert estimate is None or estimate["seconds"] == 7
+    result = plan({"tests/test_new.py": "full"}, {}, sources={"tests/test_new.py": source}, target=10, cores=1)
+    assert result["tests"] and result["tests"][0]["full"] == ["tests/test_new.py"]
+
+
+def test_unreadable_file_uses_the_existing_default():
+    result = plan_shards({"tests/test_missing.py": "full"}, {"files": {}, "sources": {}}, lambda _: (False, False),
+                         max_workers=1, target=10, cores=1, read=lambda _: (_ for _ in ()).throw(OSError("missing")))
+    assert result["tests"][0]["full"] == ["tests/test_missing.py"]
+    assert loads(result["tests"]) == [5]
+
+
+def test_recorded_file_does_not_use_ast_estimate():
+    source = "def test_one(): pass\ndef test_two(): pass\n"
+    result = plan({"tests/test_known.py": "full"}, {"tests/test_known.py": {"seconds": 7}},
+                  sources={"tests/test_known.py": source}, target=10, cores=1)
+    assert loads(result["tests"]) == [7]
 
 
 def test_longest_first_packing_is_balanced_and_repeatable():
@@ -174,6 +290,24 @@ def test_a_group_that_cannot_be_divided_leaves_unused_workers_to_others():
     assert sorted(shard["full"] for shard in shards) == sorted([path] for path in needs)
 
 
+def test_service_group_merge_only_uses_a_measured_same_postgres_peak_win():
+    def unit(name, seconds, postgres, web):
+        return {"args": [name], "seconds": seconds, "longest": seconds, "depth": "full",
+                "postgres": postgres, "web": web}
+
+    units = [
+        unit("clean-a", 12, False, False), unit("clean-b", 12, False, False),
+        unit("web-a", 10, False, True), unit("web-b", 10, False, True),
+        unit("pg-a", 9, True, False), unit("pg-b", 9, True, False),
+        unit("pg-web-a", 8, True, True), unit("pg-web-b", 8, True, True),
+    ]
+    shards = shard_bucket(units, 4)
+    assert max(loads(shards)) == 22
+    assert all(not ("clean-a" in shard["full"] or "clean-b" in shard["full"]) or shard["web"] for shard in shards)
+    assert all(not ("pg-a" in shard["full"] or "pg-b" in shard["full"]) or shard["postgres"] for shard in shards)
+    assert sorted(argument for shard in shards for argument in shard["full"]) == sorted(unit["args"][0] for unit in units)
+
+
 def test_workers_are_shared_by_total_time_within_the_matrix_limit():
     assert allocate([300, 100], 8) == [6, 2]
     assert allocate([1000, 1], 4) == [3, 1]
@@ -186,6 +320,210 @@ def test_workers_are_shared_by_total_time_within_the_matrix_limit():
 def test_no_selected_browser_tests_means_no_browser_shards():
     result = plan({"tests/test_a.py": "full"}, {"tests/test_a.py": {"seconds": 1}})
     assert result["browser"] == [] and matrix(result["browser"]) == []
+
+
+def test_pure_sqlite_browser_source_does_not_need_postgres():
+    source = "import pytest\npytestmark = pytest.mark.browser\ndef test_sqlite(live_server, h): pass\n"
+    assert not browser_needs_postgres(source)
+    result = plan({"tests/test_browser_sqlite.py": "full"},
+                  {"tests/test_browser_sqlite.py": {"seconds": 10, "postgres": False}},
+                  needs=lambda path: (True, False), sources={"tests/test_browser_sqlite.py": source})
+    assert result["browser"][0]["postgres"] is False
+
+
+def test_browser_direct_postgres_fixture_or_marker_needs_postgres():
+    source = "import pytest\npytestmark = pytest.mark.postgres\ndef test_postgres(pg): pass\n"
+    assert browser_needs_postgres(source)
+    result = plan({"tests/test_browser_postgres.py": "full"},
+                  {"tests/test_browser_postgres.py": {"seconds": 10, "postgres": False}},
+                  sources={"tests/test_browser_postgres.py": source})
+    assert result["browser"][0]["postgres"] is True
+
+
+def test_browser_dynamic_or_imported_postgres_fixture_needs_postgres():
+    sources = {
+        "tests/test_browser_dynamic.py": "def test_dynamic(request): request.getfixturevalue(request.param)\n",
+        "tests/test_browser_imported.py": "from .browser_pg_helper import make_pg\ndef test_imported(): make_pg()\n",
+        "tests/test_browser_absolute.py": "from tests.browser_pg_helper import make_pg\ndef test_absolute(): make_pg()\n",
+        "tests/test_browser_nested.py": "def test_nested(request):\n    from .browser_pg_helper import make_pg\n    make_pg(request)\n",
+        "tests/test_browser_chain.py": "from .helper_a import run_it\ndef test_chain(request): run_it(request)\n",
+        "tests/test_browser_chain_import.py": "from .helper_a_import import run_it\ndef test_chain_import(request): run_it(request)\n",
+        "tests/test_browser_missing_import.py": "import tests.missing_pg_helper\ndef test_missing(): pass\n",
+        "tests/test_browser_missing_from.py": "from tests.missing_pg_helper import run_it\ndef test_missing(): run_it()\n",
+        "tests/helper_a.py": "from .helper_b import make_pg\ndef run_it(request): return make_pg(request)\n",
+        "tests/helper_a_import.py": "import tests.helper_b as hb\ndef run_it(request): return hb.make_pg(request)\n",
+        "tests/helper_b.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
+        "tests/browser_pg_helper.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
+    }
+    assert browser_needs_postgres(sources["tests/test_browser_dynamic.py"])
+    for name in (
+        "tests/test_browser_imported.py",
+        "tests/test_browser_absolute.py",
+        "tests/test_browser_nested.py",
+        "tests/test_browser_chain.py",
+        "tests/test_browser_chain_import.py",
+        "tests/test_browser_missing_import.py",
+        "tests/test_browser_missing_from.py",
+    ):
+        assert browser_needs_postgres(sources[name], path=name, read=sources.__getitem__), name
+    files = {path: {"seconds": 10, "postgres": False} for path in sources if path.startswith("tests/test_browser")}
+    result = plan_shards(dict.fromkeys(files, "full"), {"files": files, "sources": {}}, lambda _: (False, False),
+                         max_workers=8, target=10, cores=1, read=sources.__getitem__)
+    assert {argument.partition("::")[0]: shard["postgres"]
+            for shard in result["browser"] for argument in shard["full"]} == {
+        path: True for path in files
+    }
+
+
+def test_browser_helper_chain_ignores_unrelated_postgres_symbols_and_caches_reads():
+    sources = {
+        "tests/test_browser_sqlite_one.py": "from .shared_helper import sqlite_only\ndef test_one(): sqlite_only()\n",
+        "tests/test_browser_sqlite_two.py": "from .shared_helper import sqlite_only\ndef test_two(): sqlite_only()\n",
+        "tests/shared_helper.py": (
+            "from .pg_only_helper import make_pg\n"
+            "def sqlite_only(): return 1\n"
+            "def pg_path(request): return make_pg(request)\n"
+        ),
+        "tests/pg_only_helper.py": "def make_pg(request): return request.getfixturevalue('postgres_harness')\n",
+    }
+    reads = Counter()
+
+    def counted_read(path):
+        reads[path] += 1
+        return sources[path]
+
+    files = {
+        "tests/test_browser_sqlite_one.py": {"seconds": 10, "postgres": False},
+        "tests/test_browser_sqlite_two.py": {"seconds": 10, "postgres": False},
+    }
+    result = plan_shards(dict.fromkeys(files, "full"), {"files": files, "sources": {}}, lambda _: (True, False),
+                         max_workers=8, target=10, cores=1, read=counted_read)
+    assert all(shard["postgres"] is False for shard in result["browser"])
+    assert reads["tests/shared_helper.py"] == 1
+    assert reads["tests/pg_only_helper.py"] == 0
+
+
+def test_plan_shards_self_heals_poisoned_postgres_false_for_non_browser_tests(monkeypatch):
+    from scripts.ci_select_tests import Repository
+
+    targets = [
+        "tests/test_bulk_person_alias_witness.py",
+        "tests/test_resolve_issues.py",
+    ]
+    repo = Repository()
+    poisoned = {
+        "files": {
+            path: {"seconds": 10.0, "signature": repo.signature(path), "postgres": False, "web": False}
+            for path in targets
+        },
+        "sources": {},
+    }
+    for path in targets:
+        for needs in (repo.needs(poisoned), lambda _path: (False, False)):
+            planned = plan_shards({path: "full"}, poisoned, needs, max_workers=2, target=10, cores=1,
+                                  read=repo.text.__getitem__)
+            assert planned["tests"]
+            assert {arg.partition("::")[0] for shard in planned["tests"] for arg in shard["full"]} == {path}
+            assert all(shard["postgres"] is True for shard in planned["tests"])
+            monkeypatch.setenv("TEST_POSTGRES_URL", "postgresql+psycopg://synthetic")
+            monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
+            for index in range(1, len(planned["tests"]) + 1):
+                seen_urls = []
+                assert run_shard(planned, "tests", index,
+                                 call=lambda args, env, cwd: seen_urls.append("TEST_POSTGRES_URL" in env) or 0) == 0
+                assert seen_urls == [True]
+
+
+@pytest.mark.parametrize("error", [OSError("unreadable"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"), KeyError("missing")])
+def test_plan_shards_fails_closed_to_postgres_when_non_browser_source_unreadable(error):
+    path = "tests/test_unreadable_pg.py"
+    history = {
+        "files": {path: {"seconds": 10.0, "postgres": False, "web": False}},
+        "sources": {},
+    }
+
+    def bad_read(_path):
+        raise error
+
+    planned = plan_shards(
+        {path: "full"}, history, lambda _path: (False, False),
+        max_workers=2, target=60, cores=4, read=bad_read,
+    )
+    assert planned["tests"]
+    assert all(shard["postgres"] is True for shard in planned["tests"])
+
+
+def test_plan_shards_reuses_repository_needs_reader_and_cache_when_read_omitted(tmp_path):
+    from scripts.ci_select_tests import Repository
+
+    files = {
+        "tests/conftest.py": "",
+        "tests/test_synthetic_clean.py": "def test_plain():\n    assert 1 == 1\n",
+        "tests/test_synthetic_pg.py": "import pytest\npytestmark = pytest.mark.postgres\ndef test_pg(pg_database_url): pass\n",
+    }
+    for rel, content in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    repo = Repository(tmp_path)
+    clean, pg, missing = "tests/test_synthetic_clean.py", "tests/test_synthetic_pg.py", "tests/test_not_in_repo.py"
+    history = {
+        "files": {
+            clean: {"seconds": 1.0, "signature": repo.signature(clean), "postgres": False, "web": False},
+            pg: {"seconds": 1.0, "signature": repo.signature(pg), "postgres": False, "web": False},
+        },
+        "sources": {},
+    }
+
+    clean_plan = plan_shards({clean: "full"}, history, repo.needs(history), max_workers=1, target=60, cores=4)
+    assert matrix(clean_plan["tests"]) == [{"shard": 1, "postgres": False, "needs_web": False}]
+
+    pg_plan = plan_shards({pg: "full"}, history, repo.needs(history), max_workers=1, target=60, cores=4)
+    assert matrix(pg_plan["tests"]) == [{"shard": 1, "postgres": True, "needs_web": False}]
+
+    # Missing key in _pg_read (both postgres=False fail-closed and unrecorded source fallback) never raises KeyError.
+    for needs_pg in (False, True):
+        missing_needs = lambda _path, pg=needs_pg: (pg, False)
+        missing_needs._pg_read = repo.text.__getitem__
+        missing_needs._pg_cache = repo.needs(history)._pg_cache
+        missing_plan = plan_shards({missing: "full"}, {"files": {}, "sources": {}}, missing_needs, max_workers=1, target=60, cores=4)
+        assert matrix(missing_plan["tests"]) == [{"shard": 1, "postgres": True, "needs_web": False}]
+
+
+def test_non_browser_source_audit_ignores_comments_strings_and_non_backend_params():
+    sources = {
+        "tests/test_plain_comments.py": (
+            "# Mentioning postgres, pg and score_check_enabled in a comment or docstring.\n"
+            '"""Never uses postgres or pg fixtures."""\n'
+            "import pytest\n"
+            "from .pg_marked_helper import pure_helper\n"
+            "@pytest.fixture(params=[False, True])\n"
+            "def flag(request): return request.param\n"
+            "@pytest.mark.parametrize('host', ['localhost', 'postgres'])\n"
+            "def test_host(h, host, flag): return pure_helper(h)\n"
+            "@pytest.mark.parametrize('fake', ['pg_restore', 'pg_dump'])\n"
+            "def test_fake(fake): pass\n"
+        ),
+        "tests/pg_marked_helper.py": (
+            "import pytest\n"
+            "pytestmark = pytest.mark.postgres\n"
+            "@pytest.fixture\n"
+            "def h(request): return request.getfixturevalue('pg')\n"
+            "def pure_helper(h): return h\n"
+        ),
+    }
+    files = {"tests/test_plain_comments.py": {"seconds": 10.0, "postgres": False}}
+    planned = plan_shards(
+        {"tests/test_plain_comments.py": "full"},
+        {"files": files, "sources": {}},
+        lambda _path: (False, False),
+        max_workers=2,
+        target=60,
+        cores=4,
+        read=sources.__getitem__,
+    )
+    assert planned["tests"][0]["postgres"] is False
 
 
 def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
@@ -248,31 +586,57 @@ def test_a_hung_test_fails_alone_and_a_marker_extends_its_own_limit(tmp_path, mo
     assert sorted(output) == ["FAILED test_hang.py::test_hangs", "PASSED test_hang.py::test_after", "PASSED test_hang.py::test_long"]
 
 
-@pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
-def test_a_stalled_test_shows_its_stack_and_still_passes(tmp_path, monkeypatch, parallel):
-    (tmp_path / "test_stall.py").write_text(
-        "import threading\ndef test_stalls(): threading.Event().wait(2.5)\ndef test_quick(): pass\n", encoding="utf-8")
-    monkeypatch.setattr("scripts.ci_shard_tests.STACK_DUMP_SECONDS", 1)
-    shard = {"full": ["test_stall.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
-    (arguments, _, _), = commands(shard, "tests")
-    result = subprocess.run([sys.executable, *arguments, *parallel, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
-                            cwd=tmp_path, capture_output=True, text=True, env={"PYTHONPATH": str(ROOT)}, timeout=100)
-    assert result.returncode == 0 and "2 passed" in result.stdout, result.stdout + result.stderr
-    assert result.stderr.count("Timeout (") == 1 and "in test_stalls" in result.stderr
+def test_hung_worker_thread_reports_its_stack_on_pytest_timeout(tmp_path, monkeypatch):
+    (tmp_path / "test_worker_hang.py").write_text(
+        "import threading\n"
+        "def test_worker_hang():\n"
+        "    done = threading.Event()\n"
+        "    def worker_fn():\n"
+        "        done.wait(10)\n"
+        "    thread = threading.Thread(target=worker_fn, name='app-worker', daemon=True)\n"
+        "    thread.start()\n"
+        "    try:\n"
+        "        thread.join()\n"
+        "    finally:\n"
+        "        done.set()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(TEST_TIMEOUT_SECONDS, "tests", 1)
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    for name in ("CI_HISTORY_DIR", "CI_FAILED_NODEIDS", "PYTEST_TIMEOUT", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+    shard = {"full": ["test_worker_hang.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+    captured = []
+
+    def call(arguments, env, cwd):
+        result = subprocess.run([*arguments, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
+                                env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        captured.append(result.stdout + result.stderr)
+        return result.returncode
+
+    assert run_shard({"tests": [shard]}, "tests", 1, call=call) == 1
+    combined = "\n".join(captured)
+    assert "Timeout (>1.0s) from pytest-timeout." in combined
+    assert "Stack of app-worker" in combined and "in worker_fn" in combined
 
 
 @pytest.mark.parametrize("bucket", ["tests", "browser"])
-def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
+def test_every_shard_run_omits_mid_test_faulthandler_and_keeps_24m_limit(bucket):
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
     for arguments, _, _ in commands(shard, bucket):
-        assert arguments[arguments.index("-o") + 1] == f"faulthandler_timeout={STACK_DUMP_SECONDS}"
-    assert 0 < STACK_DUMP_SECONDS < TEST_TIMEOUT_SECONDS[bucket]
+        assert not any("faulthandler_timeout" in argument for argument in arguments)
+        assert not any("stack_dump_seconds" in argument for argument in arguments)
+    assert ci_shard_tests.SHARD_LIMIT_SECONDS == 24 * 60
 
 
 def living(*pids):
     """Those of these processes that still run. A zombie has ended."""
-    states = {pid: Path(f"/proc/{pid}/stat") for pid in pids}
-    return [pid for pid, stat in states.items() if stat.exists() and stat.read_text().rpartition(")")[2].split()[0] != "Z"]
+    def runs(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):  # Gone, before the file was opened or while it was read.
+            return False
+    return [pid for pid in pids if runs(pid)]
 
 
 # Prints its process id and ignores SIGTERM.
@@ -295,15 +659,13 @@ def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tm
     monkeypatch.setenv("CI_FAILED_NODEIDS", str(failures))
     monkeypatch.setenv("CI_HISTORY_DIR", str(history))
     monkeypatch.setenv("CI_SHARD_LIMIT_SECONDS", "15")
-    monkeypatch.setattr(ci_shard_tests, "STACK_DUMP_SECONDS", 1)
     monkeypatch.setattr(ci_shard_tests, "STOP_SECONDS", 1)
     path = str(tmp_path / "test_stuck.py")
     shard = {"full": [path], "unit": [path], "full_seconds": 60, "unit_seconds": 1, "postgres": False}
     assert run_shard({"tests": [shard]}, "tests", 1) == ci_shard_tests.TIMED_OUT
-    output, errors = capfd.readouterr()
+    output, _ = capfd.readouterr()
     # The directory before the file name depends on where pytest finds its root.
     assert re.search(r"Still running: (\S+/)?test_stuck\.py::test_stuck\[native\]\n$", output), output
-    assert "Timeout (" in errors and "in test_stuck" in errors  # After STACK_DUMP_SECONDS.
     assert output.count("in test_stuck") == 1  # At the limit.
     assert output.count("tests shard 1/1") == 1  # Nothing starts after the limit.
     worker, detached = map(int, pids.read_text(encoding="utf-8").split())
@@ -608,6 +970,15 @@ def test_a_failed_test_keeps_its_earlier_duration(tmp_path, signature):
     merged = merge_rows(tmp_path, rows, old, signature)
     assert merged["items"] == {"test_x": 10, "test_y": 5} and (merged["seconds"], merged["unit"]) == (15, 10)
     assert merged["web"] is True  # The web build may have been missing.
+
+
+def test_an_immediate_failure_keeps_prior_source_links(tmp_path):
+    row = ["time", "tests/test_a.py", "test_x", 0, "unit", True, True]
+    (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    old = {"files": {"tests/test_a.py": {"seconds": 15, "items": {"test_x": 10}}},
+           "sources": {"packages/domain/cp_sat.py": ["tests/test_a.py"]}}
+    merged = ci_test_history.merge(old, tmp_path, lambda path: "new", lambda path: True)
+    assert merged["sources"] == {"packages/domain/cp_sat.py": ["tests/test_a.py"]}
 
 
 def test_a_failure_without_an_earlier_duration_never_makes_a_file_look_free(tmp_path):

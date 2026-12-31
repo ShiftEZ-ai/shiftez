@@ -8,13 +8,12 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import workspace_shifts, project_series_shifts
-from packages.contracts.schemas import ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL
-from packages.domain.overlap import MAX_DUTY_DURATION
+from packages.contracts.schemas import ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL, PERMISSIONS
 from packages.domain.time import aware, overlaps
 from packages.domain.recurrence import inactive
 from .common import scoped, local_date_span
 from .leave_disclosure import display, leave_wording, with_leave
-from .schedule import current_publications
+from .schedule import running_publications
 from .schedule_view import published_shifts, date_markers
 from . import leave_types
 from .catalogue import membership_covers
@@ -35,8 +34,10 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         require(not workspace_id and (not person_id or person_id == actor.person_id), "FORBIDDEN", "Staff can view only their own published schedule", 403)
         require(bool(actor.person_id), "PERSON_REQUIRED", "Your account is not linked to a person", 403)
         person_id = actor.person_id
-    org = db.get(m.Organisation, actor.organisation_id)
-    lo, hi = local_date_span(start, end, org.timezone)
+    timezone, input_revision, availability_revision = db.execute(select(
+        m.Organisation.timezone, m.Organisation.input_revision, m.Organisation.availability_revision
+    ).where(m.Organisation.id == actor.organisation_id)).one()
+    lo, hi = local_date_span(start, end, timezone)
     memberships = list(db.scalars(select(m.Membership).where(m.Membership.department_id == actor.department_id,
         m.Membership.person_id == person_id if person_id else True,
         m.Membership.starts_on < end, (m.Membership.ends_on.is_(None) | (m.Membership.ends_on > start)))))
@@ -58,7 +59,11 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                                                         department_person(actor.organisation_id, actor.department_id)))):
             ids.add(person_id)
     require(len(ids) <= 2000, "CALENDAR_LIMIT", "Filter the calendar to at most 2,000 people", 409)
-    people = [{"id": p.id, "display_name": p.display_name} for p in db.scalars(select(m.Person).where(m.Person.id.in_(ids)).order_by(m.Person.display_name, m.Person.id))]
+    people = [{"id": person_id, "display_name": display_name} for person_id, display_name in db.execute(
+        select(m.Person.id, m.Person.display_name).where(
+            m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(ids)
+        ).order_by(m.Person.display_name, m.Person.id)
+    )]
     events, sessions = [], []
 
     def append(event):
@@ -72,12 +77,11 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
 
     draft = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
     # Each rota on the days it is in force, read for this window only (Shift rows, not snapshots: design §9); one being
-    # replaced from the shown draft's first day ends there. Admission widens by MAX_DUTY_DURATION from lo alone so
-    # overnight duties starting in a prior publication and ending inside [lo, hi) are included without overflowing date.max.
-    pub_start = (aware(lo) - MAX_DUTY_DURATION).astimezone(ZoneInfo(org.timezone)).date() if start > date.min + timedelta(days=3) else start
-    pubs = [p for p in current_publications(db, [actor.department_id], pub_start, end, light=True)
+    # replaced from the shown draft's first day ends there. A duty that began in an earlier or archived one and still runs is
+    # included.
+    pubs = [p for p in running_publications(db, actor.department_id, start, end, zone=timezone, light=True)
             if not draft or p.id != draft.base_publication_id and p.workspace_id != draft.id]
-    window = published_shifts(db, pubs, org.timezone, start, end,
+    window = published_shifts(db, pubs, timezone, start, end,
                               {draft.replaces_publication_id: draft.starts_on} if draft and draft.replaces_publication_id else None,
                               person_id=person_id if not team else None)
     # Clinic and place names as issued with each rota: only those two small parts of the snapshot are read.
@@ -93,9 +97,14 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         locations = {r.id: record(r) for r in db.scalars(select(m.Location).where(m.Location.id.in_(
             {shift['location_id'] for shift in shifts})))}
         sources.append((shifts, draft.status, draft.id, services, locations))
+    from .leadership import qualified_lead_marks
     from .people import duty_ranks
     from packages.domain.supervision_teams import session_supervision_summary, team_facts
-    ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], org.timezone)
+    all_shifts = qualified_lead_marks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts],
+                                      publications=pubs)
+    ranked = duty_ranks(db, actor.department_id, all_shifts, timezone,
+                        issued=draft is not None and draft.status in ('published', 'superseded'),
+                        roles=actor.permits(*PERMISSIONS['schedule.read_team']))
     ranked_by_id = {s['id']: s for s in ranked}
     for shifts, state, source, services, locations in sources:
         shifts = [ranked_by_id[s['id']] for s in shifts]
@@ -128,10 +137,12 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                     "label": shift["type_snapshot"]["name"], "start": participant["start"], "end": participant["end"],
                     "colour": shift["type_snapshot"].get("definition", {}).get("colour", ""),
                     "state": state, "source_id": source, "shift_id": shift["id"],
+                    **({"rota_archived": True} if shift.get("rota_archived") else {}),
                     "service_ids": shift["service_ids"], "location_id": shift["location_id"],
                     "location_name": locations.get(shift['location_id'], {}).get('name', 'Location not recorded'),
                     "services": service_labels,
                     "participation": participant.get("participation", "staff"),
+                    **({"role_on_duty": participant["role_on_duty"]} if participant.get("role_on_duty") else {}),
                     "supervisor_person_id": participant.get("supervisor_person_id"),
                     **teams[participant["id"]],
                     "team_lead": participant.get("team_lead", False),
@@ -141,15 +152,14 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                   and e['person_id'] == actor.person_id]
     if own_duties:
         from .person_workload import (
-            TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, duty_turnarounds, own_published_duties,
-            tight_turnaround_threshold,
+            TURNAROUND_CONTEXT_DAYS, duty_turnarounds, own_published_duties, short_rest,
         )
         pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
         ctx_start = start - pad if start > date.min + pad else date.min
         ctx_end = end + pad if end < date.max - pad else date.max
-        context_duties = own_published_duties(db, actor.department_id, actor.person_id, ctx_start, ctx_end, org.timezone)
-        threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
-        turnarounds = duty_turnarounds(context_duties, org.timezone, tight_threshold_hours=threshold)
+        context_duties = own_published_duties(db, actor.department_id, actor.person_id, ctx_start, ctx_end, timezone)
+        turnarounds = duty_turnarounds(context_duties, timezone,
+                                       short=short_rest(db, actor, actor.person_id, [d['id'] for d in context_duties]))
         for duty in own_duties:
             if duty['id'] in turnarounds:
                 duty['turnaround'] = turnarounds[duty['id']]
@@ -165,13 +175,17 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     rotations = list(db.scalars(select(m.Rotation).where(m.Rotation.department_id == actor.department_id,
         m.Rotation.person_id.in_(ids), m.Rotation.starts_on < end, m.Rotation.ends_on > start,
         catalogue_scope(db, actor, "rotations", m.Rotation))))
-    services = dict(db.execute(select(m.Service.id, m.Service.name).where(m.Service.id.in_(
-        {r.service_id for r in rotations if r.service_id}))).all()) if rotations else {}
+    service_ids = {service_id for r in rotations
+                   for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else []))  # noqa: E501
+                   if service_id not in set(r.exclude_service_ids or ())}
+    services = dict(db.execute(select(m.Service.id, m.Service.name).where(
+        m.Service.department_id == actor.department_id, m.Service.id.in_(service_ids))).all()) if service_ids else {}
     rotation_types = dict(db.execute(select(m.RotationType.id, m.RotationType.name).where(m.RotationType.id.in_(
         {r.rotation_type_id for r in rotations if r.rotation_type_id}))).all()) if rotations else {}
     for r in rotations:
-        rotation_start, rotation_end = local_date_span(r.starts_on, r.ends_on, org.timezone)
-        append({"id": r.id, "person_id": r.person_id, "kind": "rotation", "label": rotation_types.get(r.rotation_type_id) or services.get(r.service_id) or "Rotation",
+        rotation_start, rotation_end = local_date_span(r.starts_on, r.ends_on, timezone)
+        labels = [services.get(service_id) for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else [])) if service_id in services]  # noqa: E501
+        append({"id": r.id, "person_id": r.person_id, "kind": "rotation", "label": rotation_types.get(r.rotation_type_id) or ", ".join(labels) or "Rotation",
             "start": rotation_start.isoformat(), "end": rotation_end.isoformat(),
             "state": "Assignable" if r.department_available else "Away · unavailable"})
     unavailable = list(db.scalars(select(m.Availability).where(m.Availability.department_id == actor.department_id,
@@ -183,7 +197,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         m.RequestRecord.kind == 'absence_report'))} if report_ids else {}
     names = {r['id']: r['leave_type_name'] for r in leave_types.names(db, actor.department_id, [record(r) for r in unavailable])}
     department = db.get(m.Department, actor.department_id)
-    zone = ZoneInfo(org.timezone)
+    zone = ZoneInfo(timezone)
     for r in unavailable:
         report = reports.get(r.request_id)
         wording = leave_wording(department, actor, report or r, names[r.id])
@@ -244,9 +258,9 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     # Names of the people paired with a shown duty (supervisor or trainees), also for staff: only their own pairs.
     paired = {q for e in events if e["kind"] == "duty" for q in [e["supervisor_person_id"], *e["trainee_ids"]] if q}
     pair_names = {i: n for i, n in db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(paired)))} if paired else {}
-    return {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": org.timezone,
+    return {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": timezone,
         "people": people, "pair_names": pair_names, "events": sorted(events, key=lambda e: (e["start"], e["person_id"], e["id"])),
         "sessions": sessions,
         "date_set_markers": date_markers(db, actor.department_id, start, end),
         "programme_calendar": academic,
-        "team_view": team, "input_revision": org.input_revision, "availability_revision": org.availability_revision}
+        "team_view": team, "input_revision": input_revision, "availability_revision": availability_revision}

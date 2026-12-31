@@ -147,3 +147,23 @@ def test_the_product_runs_its_own_code_again_after_the_block():
     with pytest.raises(RuntimeError), facts_stay_fixed():
         raise RuntimeError
     assert all(now is plain for now, plain in zip(used(), before))
+
+
+def test_view_and_guarded_snapshot_evaluate_preserve_mutation_guard_and_token_sharing():
+    data = small_department()
+    plain = conditions.EvaluationSnapshot(data)
+    assert plain.view(_supervision_commitments={}).fact_token is plain.fact_token
+
+    with pytest.raises(AssertionError, match=r'kept: locations\.'), facts_stay_fixed():
+        snapshot = conditions.EvaluationSnapshot(data)
+        view = snapshot.view(_supervision_commitments={})
+        shift = view['shifts'][0]
+        scope, a, b = {'service_ids': shift['service_ids']}, aware(shift['start']), aware(shift['end'])
+        assert conditions.scope_matches_throughout(view, scope, None, shift, a, b)
+        EDITS['locations'](data)
+        conditions.scope_matches_throughout(view, scope, None, shift, a, b)
+        pytest.fail('The read on the view after the edit must fail')
+
+    with facts_stay_fixed() as guarded:
+        checked = validation.evaluate(conditions.EvaluationSnapshot(data))
+    assert guarded and checked == validation.evaluate(data)

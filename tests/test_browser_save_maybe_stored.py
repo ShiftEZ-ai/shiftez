@@ -139,11 +139,11 @@ def test_an_edit_after_a_save_without_an_answer_never_stores_it_twice(browser, l
     try:
         w, dialog, save, kind, edit = opened(page, h)
         before = stored(h, w)
+        if not receipt:
+            no_receipt_can_be_read(page)
         save_without_an_answer(page, dialog, save, kind)
         once = stored(h, w)
         assert once != before
-        if not receipt:
-            page.route('**/api/commands/*', lambda route: route.abort('failed'))
         edit()
         sent = []
         page.on('request', lambda r: sent.append(r.post_data_json['expected_revision'])

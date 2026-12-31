@@ -14,18 +14,18 @@ from .generation_scope import protects_existing
 from .input_manifest import shift_input, manifest
 from .recurrence import inactive, series_placement_allowed
 from .solver_control import SolverControl, TimeLimit
-from .validation import evaluate
+from .validation import chosen_role, evaluate
 from .weekly_rounds import current_round_proof
 from .time import aware
 from .feasibility import compare_findings
 
 
-def comparison(before, after, *, aggregate_coverage=True, severities=('error',)):
+def comparison(before, after, *, aggregate_coverage=True, severities=('error',), protect_intervals=True):
     def check(value):
         return {**value, 'status': 'candidate_feasible' if value['valid'] else 'requirements_conflict',
                 'diagnostics': [], 'candidate_evidence': []}
     result = compare_findings(check(before), check(after), aggregate_coverage=aggregate_coverage,
-                              severities=severities, protect_intervals=True)
+                              severities=severities, protect_intervals=protect_intervals)
     if not all((value.get('quota_report') or {}).get('complete', True) for value in (before, after)):
         result.update(comparison_complete=False, no_new_problems=False)
     # An unverified or avoidable round remains a hold even if the baseline
@@ -109,14 +109,32 @@ def replaced_bookings(shift, removed):
     return {p['person_id']: p for p in shift['participants'] if p['id'] in removed}
 
 
+def written_source(replaced, participant):
+    """The source of a place that a proposal writes. Where somebody stays on the duty with the role a planner chose for them
+    (only their supervisor or the lead changes), it stays a chosen one; every other role came from rank and skill.
+    `replaced`: `replaced_bookings` of the duty."""
+    chosen = chosen_role(replaced.get(participant['person_id']) or {})
+    return 'manual' if chosen and chosen == participant['participation'] else 'auto_schedule'
+
+
 def overlay(data, result, additions, removals, *, transient=False):
-    value = copy.deepcopy(data)
+    """The proposal on its baseline: superseded assignments leave first, then each person holds one place per session.
+
+    The session and person identify a proposed place, so several proposals can share one snapshot, in any order, and
+    repeating one changes no assignment.
+    """
+    # Only sessions and the rota row change: the tables stay shared, and working caches never pass between the two rotas.
+    value = {key: copy.deepcopy(part) if key.startswith('_') else part for key, part in data.items()}
+    value['workspace'] = {**data['workspace']}
+    value['shifts'] = [{**row, 'participants': [{**p} for p in row['participants']]} for row in data['shifts']]
     removed = {result['removals'][i]['assignment_id'] for i in removals}
-    changes = defaultdict(list)
+    places = defaultdict(dict)
     for i in additions:
         addition = result['additions'][i]
-        changes[addition['shift_id']].append({**participant(addition['participant']),
-            'id': addition['participant'].get('id') or 'proposal-' + str(i), 'revision': 1})
+        sid, person = addition['shift_id'], addition['participant']['person_id']
+        places[sid][person] = {**participant(addition['participant']),
+            'id': addition['participant'].get('id') or f'proposal-{sid}-{person}', 'revision': 1}
+    changes = defaultdict(list, {sid: list(people.values()) for sid, people in places.items()})
     touched = set(changes) | {result['removals'][i]['shift_id'] for i in removals}
     for row in value['shifts']:
         if row['id'] not in touched:
@@ -127,8 +145,9 @@ def overlay(data, result, additions, removals, *, transient=False):
             # Apply stores this too: a replaced booking keeps its reason only for the same person and times.
             p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
         proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
-                    if p['id'] in removed and p['id'] in previous else p for p in changes[row['id']]]
-        row['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
+                    if p['id'] in removed and p['id'] in previous else {**p, 'source': written_source(replaced, p)} for p in changes[row['id']]]
+        row['participants'] = [p for p in row['participants'] if p['id'] not in removed
+                               and p['person_id'] not in places.get(row['id'], ())] + proposed
         if not transient:
             row['revision'] += 1
         if row.get('series_id'):

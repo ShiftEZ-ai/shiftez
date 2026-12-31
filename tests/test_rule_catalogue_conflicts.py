@@ -155,6 +155,45 @@ def test_the_check_and_propose_agree_case_by_case(h, case):
         assert found['line_replaces'] == expected
 
 
+def test_people_session_advisory_targets_have_no_pairwise_both_warnings(h):
+    person_id = h.seed['people'][0]
+    person = next(
+        p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)
+    tags = [f'additive_trait_{n}' for n in range(5)]
+    fields = {k: person[k] for k in
+              ('display_name', 'active', 'title', 'short_code', 'colour')}
+    h.configure('people', fields | {'tags': tags}, person_id, person['revision'])
+    lines = [line(who={'conditions': [{'field': 'tags', 'values': [tag]}]},
+                  numbers={'target': {'value': 1, 'level': 'medium'}}) for tag in tags]
+
+    found = check(h, 'people_per_session', lines)
+
+    assert not [warning for warning in found['warnings'] if warning['kind'] == 'both']
+    assert not [overlap for overlap in found['overlaps'] if overlap['line'] in range(5)]
+
+
+def test_people_session_mandatory_bounds_still_emit_both_warnings(h):
+    person_id = h.seed['people'][0]
+    person = next(
+        p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)
+    tags = [f'conflict_trait_{n}' for n in range(2)]
+    fields = {k: person[k] for k in
+              ('display_name', 'active', 'title', 'short_code', 'colour')}
+    h.configure('people', fields | {'tags': tags}, person_id, person['revision'])
+    who = lambda tag: {'conditions': [{'field': 'tags', 'values': [tag]}]}  # noqa: E731
+    minimums = [line(who=who(tag), numbers={'min': {'value': n, 'level': 'mandatory'}})
+                for tag, n in zip(tags, (1, 2), strict=True)]
+    caps = [line(who=who(tag), numbers={'max': {'value': n, 'level': 'mandatory'}})
+            for tag, n in zip(tags, (3, 4), strict=True)]
+
+    minimum_result = check(h, 'people_per_session', minimums)
+    cap_result = check(h, 'people_per_session', caps)
+
+    minimum_both = [w['kind'] for w in minimum_result['warnings']].count('both')
+    cap_both = [w['kind'] for w in cap_result['warnings']].count('both')
+    assert minimum_both == cap_both == 1
+
+
 def relations_in(alone, sent, original):
     """The relations said without a copy, each with the number its line has among all that were sent, copies included."""
     place = {row['id']: n for n, row in enumerate(sent, 1)}

@@ -6,6 +6,7 @@ from packages.contracts.schemas import (DUTY_RELATIVE_BLOCKED, DUTY_RELATIVE_EFF
                                         DUTY_RELATIVE_UNPROTECTED, duty_relative_dates)
 
 from .conditions import active_rules
+from .overlap import merged_windows
 
 STRONGEST = tuple(DUTY_RELATIVE_EFFECTS)
 LAST = '~'  # after every date, for a copy with no end
@@ -82,17 +83,6 @@ def _dates(copy):
     return None if starts and ends and str(starts) >= str(ends) else (str(starts or ''), str(ends or LAST))
 
 
-def _joined(spans):
-    """Spans that overlap or touch as one."""
-    joined = []
-    for start, end in sorted(spans):
-        if joined and start <= joined[-1][1]:
-            joined[-1] = (joined[-1][0], max(end, joined[-1][1]))
-        else:
-            joined.append((start, end))
-    return joined
-
-
 def _parts(record, catalogue):
     """(line number, effect, mandatory, first day, end) of each line with such a date. A line whose numbers differ in
     strength or in dates has more than one, unless a stronger one covers the same days."""
@@ -106,7 +96,7 @@ def _parts(record, catalogue):
     for line, parts in sorted(found.items(), key=lambda item: item[0] or 0):
         said = []
         for (effect, advisory), spans in sorted(parts.items()):
-            for start, end in _joined(spans):
+            for start, end in merged_windows(spans):
                 if not any(e <= effect and a <= advisory and s <= start and end <= u for e, a, s, u in said):
                     said.append((effect, advisory, start, end))
                     yield line, STRONGEST[effect], not advisory, start, end

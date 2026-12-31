@@ -773,7 +773,7 @@ def test_only_who_may_change_the_draft_gets_a_control_that_changes_it_on_the_cla
     got = run(client_modules, toggle + "const {el,button}=await import(new URL('dom.js',a.modules).href),clashCard=m.clashCard,facts={conflict:a.conflict};let edits=false,pages=false;"
               "const may=p=>{if(p!=='planning.draft')throw Error(p);return edits;},allowed=()=>pages,find=(k,id)=>({name:'Rule '+id}),name=(k,id)=>k+' '+id,"
               "openRuleSource=async()=>{},openFiltered=()=>{},navigate=()=>{},setUpRun=()=>{},refresh=async()=>{},reportError=()=>{},fillRest=()=>{},latest={},close=()=>{},"
-              "exceptionButton=()=>button('Allow an exception…',()=>{});" + source
+              "findingDays=()=>({day:'2026-10-05',until:'2026-10-05'}),zone=()=>'UTC',exceptionButton=()=>button('Allow an exception…',()=>{});" + source
               + ";const read=n=>({text:n.textContent,controls:n.all().filter(x=>['button','input','textarea','select'].includes(x.tag)&&!('help' in x.dataset)).map(x=>x.tag==='button'?x.textContent:x.tag),"
               "headings:n.all().filter(x=>x.tag==='h3').map(x=>x.textContent),empty:n.all().filter(x=>['ul','section','li'].includes(x.tag)&&!x.textContent).length});"
               "console.log(JSON.stringify(a.people.map(([e,data,p])=>{edits=e;pages=p;const now=data,rota=data,applied=false,o={strict:false},stale='x',act=true;return ["
@@ -1128,3 +1128,16 @@ console.log(JSON.stringify({{plain:[held,gap],errors:errors.map(e=>e.message),re
     assert {name, room, 'rank 10', '1 of 3 places filled', 'deficit 2, limit 1'} <= set(got['review'])
     assert got['review'].count(name) == 2
     assert not any(mark in text for text in got['texts'] for mark in '\u2068\u2069')
+
+
+def test_a_result_says_who_in_the_rota_has_no_rest_or_hours_limit(client_modules):
+    reach = {'mandatory': True, 'advised': False, 'people': 9, 'without': 0, 'partly': 0}
+    runs = [{**reach, 'mandatory': False, 'people': 0}, {**reach, 'mandatory': False, 'advised': True, 'people': 0},
+            {**reach, 'without': 3}, reach, None]  # None: a result from before the count
+    got = run(client_modules, "const words=n=>n?n.textContent:'';console.log(JSON.stringify([...a.runs.map(work_limits=>"
+              "words(m.noLimitNote({summary:{work_limits}},()=>{}))),words(m.noLimitNote({summary:{work_limits:a.runs[0]}})),"
+              "words(m.noLimitNote({})),words(m.noLimitNote({status:'candidate_feasible'})),words(m.noLimitNote({status:'requirements_conflict'}))]));", {'runs': runs})
+    assert got == ['No rest or hours limit yetOpen rules', 'Rest and hours limits are advice onlyOpen rules',
+                   '3 of 9 people have no rest or hours limitOpen rules', '',
+                   'Rest and hours limits could not be counted for this resultOpen rules', 'No rest or hours limit yet', '',
+                   'Rest and hours limits could not be counted for this result', '']  # a stopped run keeps no summary

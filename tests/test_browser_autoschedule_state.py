@@ -693,6 +693,11 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
             open_scheduling(page)
             panel = page.locator('#auto-panel')
             _proposal(page, h, panel)
+            # Let the initial deferred rule-map read and any pre-Apply reads settle before
+            # recording requests so they cannot land ahead of Apply's POST /api/commands.
+            page.locator('.planner-main').dispatch_event('pointerover')
+            expect(page.locator('.planner-main')).to_have_attribute('data-rk-rules', re.compile(r'^\d+$'))
+            reads_settled(page, held['**/api/events*'])
             reads, callers = [], _api_callers(page)
             page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
             held.hold('**/api/pulse')

@@ -314,6 +314,87 @@ def test_job_cancel_only_if_queued_is_atomic_and_preserves_claimed_work(h):
         assert db.get(m.Job, running['id']).status == 'succeeded'
 
 
+def test_job_cancel_receipt_replays_after_terminal_state_and_conflicts_on_new_content(h, monkeypatch):
+    """Generation cancellations use the row-first path and preserve receipt semantics."""
+    from apps.api import commands
+
+    w = h.workspace()
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    key = 'cancel-replay-after-commit'
+    first = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'], key=key)
+
+    real_select, calls = commands.select, []
+
+    def deterministic_receipt_select(*args, **kwargs):
+        statement = real_select(*args, **kwargs)
+        if 'command_receipts' in str(statement):
+            calls.append(statement)
+            if len(calls) % 2 == 1:
+                return statement.where(text('1=0'))
+        return statement
+
+    # The first receipt lookup in each request is hidden to simulate a loser that
+    # passed its pre-handler check before the winner committed. The post-lock lookup
+    # sees the committed receipt through the real query.
+    monkeypatch.setattr(commands, 'select', deterministic_receipt_select)
+    replay = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'], key=key)
+    assert replay == first
+    conflict = h.command('coordinator', 'job.cancel', {'reason': 'Different payload'}, target=job['id'], key=key,
+                         status=409)
+    assert conflict['error']['code'] == 'IDEMPOTENCY_CONFLICT'
+    refused = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'],
+                        key='different-cancel-key', status=409)
+    assert refused['error']['code'] == 'JOB_STATE'
+    assert len(calls) >= 6
+
+
+def test_job_cancel_serializes_swap_audience_but_generation_is_row_first(h, monkeypatch):
+    from apps.api import commands
+
+    w = h.workspace()
+    jobs = {}
+    for kind in ('generation', 'swap_audience'):
+        with transaction(h.app.state.engine, write=True) as db:
+            row = m.Job(department_id=h.seed['department_id'], workspace_id=w['id'],
+                        requested_by=h.seed['identities']['coordinator'], kind=kind, status='queued',
+                        input_fingerprint='synthetic', input_snapshot={'workspace_id': w['id']})
+            db.add(row)
+            db.flush()
+            jobs[kind] = row.id
+    with transaction(h.app.state.engine, write=True) as db:
+        foreign_department = m.Department(organisation_id=h.seed['organisation_id'], name='Other department')
+        db.add(foreign_department)
+        db.flush()
+        foreign_workspace = m.Workspace(
+            department_id=foreign_department.id, name='Other department workspace',
+            starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11),
+            created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'])
+        db.add(foreign_workspace)
+        db.flush()
+        foreign_job = m.Job(department_id=foreign_department.id, workspace_id=foreign_workspace.id,
+                            requested_by=h.seed['identities']['coordinator'], kind='generation', status='queued',
+                            input_fingerprint='synthetic', input_snapshot={'workspace_id': foreign_workspace.id})
+        db.add(foreign_job)
+        db.flush()
+        jobs['foreign'] = foreign_job.id
+    real, seen = commands.retry_write, []
+
+    def capture(engine, operation, *args, **kwargs):
+        seen.append(kwargs['serialize'])
+        return real(engine, operation, *args, **kwargs)
+
+    monkeypatch.setattr(commands, 'retry_write', capture)
+    real_cancel = commands.jobs.cancel_job
+    monkeypatch.setattr(commands.jobs, 'cancel_job', lambda db, actor, command: {})
+    h.command('coordinator', 'job.cancel', {'reason': REASON}, target=jobs['generation'])
+    h.command('coordinator', 'job.cancel', {'reason': REASON}, target=jobs['swap_audience'])
+    monkeypatch.setattr(commands.jobs, 'cancel_job', real_cancel)
+    h.command('coordinator', 'job.cancel', {'reason': REASON}, target=str(uuid.uuid4()), status=404)
+    h.command('coordinator', 'job.cancel', {'reason': REASON}, target=jobs['foreign'], status=404)
+    assert seen == [False, True, True, True]
+
+
 def test_worker_rechecks_revoked_requester_access(h):
     w=h.workspace();job=h.command('coordinator','job.create',{'workspace_id':w['id'],'kind':'validation'},revision=w['revision'])['job']
     with transaction(h.app.state.engine,write=True) as db:

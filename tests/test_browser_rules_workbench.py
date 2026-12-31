@@ -12,7 +12,7 @@ from apps.api.db import transaction
 
 from .conftest import TEST_NOW
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
-from .test_browser_rule_catalogue import flag
+from .test_browser_rule_catalogue import catalogue_rule, flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_rule_catalogue_api import approve, person, propose
 from .test_rule_catalogue_conflicts import tag_people
@@ -127,6 +127,7 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
         expect(page.locator('.wr-rule')).to_have_attribute('aria-busy', 'true')
         page.unroute('**/api/rules/catalogue?**')
         expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        expect(page.locator('.rc-waiting')).to_be_focused()
         expect(page.locator('.topbar').get_by_role('button', name='1 waiting')).to_be_visible()
         # The waiting rule cannot be edited; the rule in force still reads 5.
         expect(page.get_by_role('button', name='Add a line', exact=True)).to_have_count(0)
@@ -134,6 +135,28 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
         page.locator('.topbar').get_by_role('button', name='1 waiting').click()
         expect(page.get_by_role('tab', name='Waiting for approval')).to_have_attribute('aria-selected', 'true')
         expect(page.locator('.wr-item')).to_have_count(1)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_long_name_leaves_the_proposed_number_in_view(browser, live_server, h):
+    flag(h, legacy=False)
+    who = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, who).display_name = 'Dr Alexandria-Wilhelmina Featherstonehaugh-Cholmondeley van der Westhuizen'
+    everyone, one = cap(5), cap(4, who=person(who))
+    rule = v2_rule(h, 'workload_limit', [everyone, one])
+    propose(h, 'workload_limit', [everyone, {**one, 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}}],
+            revision=rule['revision'], policy_id=rule['id'], catalogue_version=2, acknowledged=[one['id']])
+    context, page, errors = opened(browser, live_server, 'approver', 'rules/workload_limit')
+    try:
+        table = page.locator('.rc-waiting .rc-prop-scroll')
+        expect(table).to_contain_text('Dr Alexandria-Wilhelmina')
+        number = table.locator('tbody td').nth(3)
+        expect(number).to_contain_text('2')
+        box, cell = table.bounding_box(), number.bounding_box()
+        assert cell['x'] + cell['width'] <= box['x'] + box['width'] + 1, (cell, box)
         assert errors == []
     finally:
         context.close()
@@ -173,7 +196,7 @@ def test_a_wish_never_takes_people_out_of_a_must(browser, live_server, h):
         expect(card).to_contain_text('The mandatory number always counts.')
         expect(card).to_contain_text('Keep both, stricter counts')
         expect(card.get_by_role('button', name=re.compile('^This number wins'))).to_have_count(1)
-        card.get_by_role('button', name='This number wins: line 1', exact=True).click()
+        card.get_by_role('button', name=re.compile('^This number wins: line 1: ')).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
@@ -237,7 +260,7 @@ def test_a_number_that_wins_at_several_clinics_leaves_out_the_line_that_has_move
         hold(False)
         expect(wins).to_have_count(2)
         expect(card).not_to_contain_text('2 clinics')
-        card.get_by_role('button', name='This number wins: line 2', exact=True).click()
+        card.get_by_role('button', name=re.compile('^This number wins: line 2: ')).click()
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
@@ -342,7 +365,7 @@ def test_people_a_line_already_leaves_out_stay_left_out(browser, live_server, h)
     v2_rule(h, 'workload_limit', lines)
     context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
     try:
-        page.locator('.wr-settle').get_by_role('button', name='This number wins: line 2', exact=True).click()
+        page.locator('.wr-settle').get_by_role('button', name=re.compile('^This number wins: line 2: ')).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
@@ -372,6 +395,8 @@ def test_staffing_for_many_clinics_reads_as_a_table_moved_through_with_the_arrow
         expect(table.locator('.wr-cell:not(.wr-add)')).to_have_count(len(lines))
         # The table needs the width: the right side is a strip of icons until one is pressed.
         expect(page.locator('.wr-side')).to_have_class(re.compile('is-rail'))
+        # Only icons are left there: the open part keeps its name, for a reader and as a tip.
+        expect(page.locator('.wr-side').get_by_role('button', name='Which rule applies?', exact=True)).to_have_attribute('data-tip', 'Which rule applies?')
         cells = table.locator('tbody button[tabindex="0"]')
         expect(cells).to_have_count(1)
         cells.focus()
@@ -445,6 +470,44 @@ def test_the_side_list_is_grouped_filtered_sorted_and_saved_as_a_view(browser, l
         context.close()
 
 
+def test_a_search_redraws_the_open_rule_only_when_other_lines_of_it_match(browser, live_server, h):
+    """And never what stands beside it: a hundred lines, or a choice of everybody, drawn for each letter typed was felt."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        who = next(p['display_name'] for p in h.get('coordinator', '/api/directory')['people'] if p['id'] == h.seed['people'][0])
+        search, lines = page.get_by_label('Search rules, people, clinics and tags'), page.locator('.wr-lines-in')
+        names, strip = page.locator('.wr-nav .wr-item-name'), page.locator('.wb-strip')
+        cards = lines.locator('.wr-card')
+        # Opening a saved rule on the new Rules page sends no /check, so no late check answer redraws the lines.
+        checked = []
+        page.on('request', lambda req: req.url.endswith('/check') and checked.append(req.url))
+        expect(cards).to_have_count(3)
+        lines.evaluate("n => n.dataset.drawn = 'first'")
+        beside = page.locator('.wr-side-body')
+        beside.evaluate("n => n.dataset.drawn = 'first'")
+        search.fill('workload limit')
+        expect(names).to_have_text(['Workload limit'])
+        search.fill('days in')
+        expect(names).to_have_text(['Days in a row'])
+        expect(lines).to_have_attribute('data-drawn', 'first')
+        expect(beside).to_have_attribute('data-drawn', 'first')
+
+        person = page.get_by_role('region', name='Person', exact=True).locator('.wr-card')
+        search.fill(who)
+        expect(lines).to_contain_text('1 line of 5 match')
+        expect(cards).to_have_count(1)
+        expect(person).to_have_count(1)
+        expect(beside).to_have_attribute('data-drawn', 'first')
+        strip.get_by_role('button', name='Show all').click()
+        expect(cards).to_have_count(3)
+        assert checked == []
+        assert errors == []
+    finally:
+        context.close()
+
+
 def test_an_open_change_is_asked_about_before_another_view_and_folding_changes_no_view(browser, live_server, h):
     flag(h, legacy=False)
     workload(h)
@@ -510,6 +573,225 @@ def test_the_new_page_opens_by_default_and_today_s_when_asked_and_on_a_phone(bro
         context.close()
 
 
+def test_keyboard_column_resize_keeps_separator_aria_width_in_sync(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(
+        browser, live_server, 'coordinator', 'rules/workload_limit'
+    )
+    try:
+        splitter = page.locator('.wr-split.is-nav')
+        expect(splitter).to_have_attribute('aria-valuenow', '224')
+        splitter.focus()
+        page.keyboard.press('ArrowRight')
+        expect(splitter).to_have_attribute('aria-valuenow', '240')
+        expect(page.locator('.wr')).to_have_attribute(
+            'style', re.compile(r'--wr-nav:\s*240px')
+        )
+        splitter.press('Home')
+        expect(splitter).to_have_attribute('aria-valuenow', '56')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_catalogue_v2_deep_link_stays_in_new_workbench(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(
+        browser, live_server, 'coordinator', 'rules/workload_limit'
+    )
+    try:
+        navigate(page, 'rules/workload_limit?look=new')
+        expect(page.locator('#main .wr')).to_be_visible()
+        expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        navigate(page, 'rules/workload_limit?look=today')
+        expect(page.locator('#main .wr')).to_have_count(0)
+        expect(page.locator('#main .rc-crumb h2')).to_have_text('Workload limit')
+        expect(page.locator('#main table.dt-table')).to_be_visible()
+        navigate(page, 'rules/workload_limit?look=new')
+        expect(page.locator('#main .wr')).to_be_visible()
+        expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_week_map_shows_dated_line_ended_earlier_in_the_week(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    who = h.seed['people'][0]
+    day = dt.date.fromisoformat(TEST_NOW[:10])
+    # Today is Saturday; Tue-Thu ended yesterday (exclusive ends_on = Fri).
+    dated = line(
+        {'max': {'value': 2, 'level': 'mandatory'}},
+        starts_on=str(day - dt.timedelta(days=4)),
+        ends_on=str(day - dt.timedelta(days=1)),
+    )
+    rule = v2_rule(h, 'weekends_in_a_row', [dated])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Policy, rule['id']).starts_on = dt.date(2020, 1, 1)
+    choose = (
+        "(s, id) => { s.value = id;"
+        " s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    )
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        view(page, 'Week map')
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A person', exact=True
+        ).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        side = page.locator('.wr-week-side')
+        item = side.get_by_role(
+            'button', name=re.compile('^Weekends in a row')
+        )
+        expect(item).to_be_visible()
+        expect(item.locator('.wr-week-on')).to_have_text('Tue, Wed, Thu')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_week_map_shows_older_rules_for_person_only_and_hides_zero_line_rules(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    who, other = h.seed['people'][:2]
+    first, second = h.seed['services'][:2]
+    older = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'day'})
+    # Scoped to another person and the second clinic so only the older rule
+    # holds for `who`, and this catalogue rule has 0 lines at `first` clinic.
+    scoped = catalogue_rule(
+        h,
+        'duties_per_week',
+        [
+            line(
+                {'max': {'value': 4, 'level': 'mandatory'}},
+                who=person(other),
+                where=at('service_ids', second),
+            )
+        ],
+    )
+    with transaction(h.app.state.engine, write=True) as db:
+        for policy in db.scalars(
+            select(m.Policy).where(
+                m.Policy.department_id == h.seed['department_id']
+            )
+        ):
+            if policy.id in (older['id'], scoped['id']):
+                policy.starts_on = dt.date(2020, 1, 1)
+            else:
+                policy.status = 'retired'
+                policy.active = False
+    choose = (
+        "(s, id) => { s.value = id;"
+        " s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    )
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        view(page, 'Week map')
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A person', exact=True
+        ).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        side = page.locator('.wr-week-side')
+        expect(
+            side.get_by_role('heading', name='Older rules', exact=True)
+        ).to_be_visible()
+        expect(
+            side.get_by_role(
+                'button', name=re.compile('^' + re.escape(older['name']))
+            )
+        ).to_be_visible()
+        expect(side).not_to_contain_text('No rule shown reaches here')
+        # Switching to A clinic hides Older rules and hides 0-line rules.
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A clinic', exact=True
+        ).click()
+        page.locator(f'[data-key="clinic:{first}"]').click()
+        expect(
+            side.get_by_role('heading', name='Older rules', exact=True)
+        ).to_have_count(0)
+        expect(
+            side.get_by_role('button', name=re.compile('^Duties per week'))
+        ).to_have_count(0)
+        expect(side).to_contain_text('No rule shown reaches here')
+        page.locator(f'[data-key="clinic:{second}"]').click()
+        expect(
+            side.get_by_role('heading', name='Older rules', exact=True)
+        ).to_have_count(0)
+        expect(
+            side.get_by_role('button', name=re.compile('^Duties per week'))
+        ).to_be_visible()
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_bidi_isolates_arabic_person_clinic_and_rule_titles(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    who, clinic = h.seed['people'][0], h.seed['services'][0]
+    ar_person = 'د. سارة العتيبي'
+    ar_clinic = 'عيادة الطوارئ'
+    ar_rule = 'حد المناوبات الأسبوعي'
+    older = h.policy({'kind': 'max_duties', 'maximum': 4, 'window': 'week'})
+    scoped = catalogue_rule(
+        h,
+        'duties_per_week',
+        [
+            line(
+                {'max': {'value': 3, 'level': 'mandatory'}},
+                who=person(who),
+                where=at('service_ids', clinic),
+            )
+        ],
+    )
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, who).display_name = ar_person
+        db.get(m.Service, clinic).name = ar_clinic
+        db.get(m.Policy, older['id']).name = ar_rule
+        for pid in (older['id'], scoped['id']):
+            db.get(m.Policy, pid).starts_on = dt.date(2020, 1, 1)
+    choose = (
+        "(s, id) => { s.value = id;"
+        " s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    )
+    context, page, errors = opened(
+        browser, live_server, 'coordinator', 'rules/duties_per_week'
+    )
+    try:
+        expect(
+            page.locator('.wr-nav .wr-item-name bdi', has_text=ar_rule)
+        ).to_have_count(1)
+        side = page.get_by_role('complementary', name='Beside the rule')
+        side.locator('select').first.evaluate(choose, who)
+        expect(page.locator('.wr-wins bdi')).to_have_text(ar_person)
+        expect(
+            side.locator('.wr-applies-where bdi', has_text=ar_clinic)
+        ).to_be_visible()
+        view(page, 'Week map')
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A person', exact=True
+        ).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        week_side = page.locator('.wr-week-side')
+        expect(
+            week_side.locator('.wr-item-name bdi', has_text=ar_rule)
+        ).to_be_visible()
+        expect(
+            week_side.locator('.wr-item-name bdi', has_text='Duties per week')
+        ).to_be_visible()
+        assert errors == []
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('legacy', [True, False], ids=['first-catalogue', 'current-catalogue'])
 def test_every_view_opens_for_either_catalogue_and_old_addresses_find_their_rule(browser, live_server, h, legacy):
     flag(h, legacy=legacy)
@@ -537,7 +819,7 @@ def test_rules_are_ticked_in_the_side_list_and_one_undo_takes_a_change_to_all_of
     try:
         bar, undo = page.locator('.selection-bar'), page.get_by_role('button', name='Undo your last change')
         for name in ('Workload limit', 'Days in a row'):
-            page.get_by_label(f'Select {name}', exact=True).check(force=True)
+            page.get_by_label(f'Select {name}', exact=True).check()
         expect(bar).to_contain_text('2 rules')
         bar.get_by_role('button', name='Rule off', exact=True).click()
         expect(page.locator('.wr-item.is-off')).to_have_count(2)
@@ -562,15 +844,15 @@ def test_select_all_leaves_out_the_rules_of_a_hidden_group(browser, live_server,
     try:
         view(page, 'Table')
         every = page.get_by_label('Select all lines shown', exact=True)
-        every.check(force=True)
+        every.check()
         bar = page.locator('.selection-bar')
         expect(bar).to_contain_text('3 rules · 7 lines')
-        every.uncheck(force=True)
+        every.uncheck()
         page.get_by_role('button', name=re.compile('^Group')).first.click()
         page.locator('.wb-panel').get_by_role('button', name=re.compile('^Hide (?!all)')).first.click()
         page.keyboard.press('Escape')
         expect(page.get_by_text('1 group hidden')).to_be_visible()
-        every.check(force=True)
+        every.check()
         expect(bar).to_be_visible()
         expect(bar).not_to_contain_text('3 rules')
         expect(bar).not_to_contain_text('hidden')
@@ -790,6 +1072,52 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
         expect(block).to_have_accessible_name(re.compile('more than one number'))
         expect(block.locator('b')).to_have_count(0)
         expect(page.locator('.wr-week-grid')).to_contain_text('the rota check decides which one holds')
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('step', ['another rule', 'another view', 'back', 'undo'])
+def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_server, h, step):
+    """What waits in a popover for its own button (Numbers…, Settings) is never dropped by a step that stays on the page."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    off = page.locator('.wr-item.is-off')
+    try:
+        if step == 'undo':
+            page.get_by_label('Select Workload limit', exact=True).check()
+            page.locator('.selection-bar').get_by_role('button', name='Rule off', exact=True).click()
+            expect(off).to_have_count(1)
+        elif step == 'back':
+            view(page, 'Table')
+            page.locator('.rt-rule-link', has_text='Workload limit').press('Enter')
+        tab = page.get_by_role('tab', name=re.compile('^To settle'))
+        press = {'another rule': page.locator('.wr-nav .wr-item').filter(has_text='Days in a row'), 'another view': tab, 'back': page.get_by_role('button', name='All rules', exact=True),
+                 'undo': page.get_by_role('button', name='Undo your last change')}[step]
+        expect(press).to_be_visible()
+        before = page.url
+        page.evaluate("""async () => {
+          const {popover} = await import(new URL('dom.js', document.querySelector('script[src*="start.js"]').src).href);
+          const box = document.createElement('input'); box.setAttribute('aria-label', 'Waiting number');
+          popover(document.querySelector('.wr-rule button'), panel => panel.append(box), {label: 'Waiting', edits: true});}""")
+        waiting = page.get_by_role('dialog', name='Waiting', exact=True)
+        number = waiting.get_by_label('Waiting number')
+        number.fill('7')
+        press.click()
+        expect(waiting.locator('.unsaved-bar')).to_be_visible()
+        expect(number).to_have_value('7')
+        assert page.url == before and off.count() == (step == 'undo')  # nothing has moved behind the question
+        if step == 'another view':
+            expect(tab).to_have_attribute('aria-selected', 'false')
+        waiting.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(waiting).to_have_count(0)
+        if step == 'undo':
+            expect(off).to_have_count(0)
+        elif step == 'another view':
+            expect(tab).to_have_attribute('aria-selected', 'true')
+        else:
+            expect(page).not_to_have_url(before)
         assert errors == []
     finally:
         context.close()

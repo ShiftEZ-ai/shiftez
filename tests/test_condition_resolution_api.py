@@ -1,11 +1,11 @@
 """Batched operand hints use the same authorized viewer facts and registered table fields."""
+from . import once_a_minute
 from .clock_support import freeze_clock
 from datetime import date, datetime, timezone
 import json
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -138,7 +138,7 @@ def test_batch_builds_one_context_and_one_numeric_aggregate_without_per_operand_
     monkeypatch.setattr(condition_context, "evaluation_context", context)
     monkeypatch.setattr(condition_context, "_metrics", metrics)
     listener = lambda *args: statements.append(args[2])
-    event.listen(h.app.state.engine, "before_cursor_execute", listener)
+    once_a_minute.listen(h.app.state.engine, listener)
     try:
         item = {"field": "capacity", "operand": relative("department_average")}
         first = post(h, {"operands": [item], "collection": "locations"}, batch=True)
@@ -151,7 +151,7 @@ def test_batch_builds_one_context_and_one_numeric_aggregate_without_per_operand_
         assert many["results"] == first["results"] * 100
         assert len(statements) <= baseline + 1
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", listener)
+        once_a_minute.remove(h.app.state.engine, listener)
 
 
 def test_batch_is_authenticated_bounded_and_refuses_the_whole_invalid_request(h, viewer_facts):

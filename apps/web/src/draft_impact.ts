@@ -6,10 +6,12 @@ import {neverSent,maybeSavedKind,mayLackOwnSave,SAVED_WITHOUT_EDITS,UNCONFIRMED_
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
+import type {SavingTurn} from './saving_shown.js';
 import type {Row} from './types.js';
 import {findingNumbers} from './findings.js';
 import {changeEffect,changeLines,effectLines,effectWords,sinceSeen,type Effect} from './change_effect.js';
 import {leftOutList,missingSetup,type LeftOut} from './setup_guide.js';
+import {repeatedNote,type RepeatedTime} from './repeated_times.js';
 
 // ponytail: the engine's overlap finding ends with the rota's next step (validation.py TIME_OVERLAP), matched as text;
 // once a finding carries its next step apart, drop this.
@@ -145,11 +147,11 @@ const NOT_SENT='Your sign-in was renewed before this change was sent, so nothing
  * becomes applicable. A failed mutation retains api.ts's exact retry receipt.
  */
 /** `focus`: the sessions this change touches, whose checks lead a refusal (H-03). `without`: the form takes these people
- *  out and saves (the session editor, after PERSON_UNAVAILABLE). `live`: true checks by itself after each change; 'quiet' does
+ *  out and saves (the session editor, after a refusal that names them); `byReason`: a reason could still admit them elsewhere. `live`: true checks by itself after each change; 'quiet' does
  *  too and offers its button only while no check is on screen; `CheckFirst` checks as it opens (the form refuses to save
  *  without, by `checkShown`). */
-export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live:boolean|'quiet'|CheckFirst=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
-  supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined){
+export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live:boolean|'quiet'|CheckFirst=false,focus:()=>string[]=()=>[],without?:(people:string[],byReason:boolean)=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
+  supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined,savingTurn?:(form:HTMLFormElement,value:Command)=>SavingTurn|null){
   refreshAfterDraftSave(form,ctx);settlesItself.add(form);
   const first=live==='first',auto=live===true||live==='quiet';
   // The reason is no part of what a check-first form checks: it is typed while the check is already on screen. Typed while
@@ -441,19 +443,22 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       // itself (the clash sits on the other duty of the person moved), they are still the change's own checks.
       const ids=focus(),near=findings.filter(f=>ids.includes(f.shift_id)||ids.includes(f.detail?.overlap?.other_shift_id)),touching=near.length?near:findings;
       if(said&&!checkAccess(error,body))refused=body;
+      if(said)form.dispatchEvent(new CustomEvent('impact-refused',{detail:error}));
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
       const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
       paint(refusalNote(error),...(missing?[missing]:[]),...leftOutOf(error),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));
     }finally{if(activePreviewSignal===stopSignal)activePreviewSignal=null;}
   }
-  // Recurring sessions that can't be added: beside what a preview adds, or as the refusal when nothing else is left.
-  const leftOut=(from:unknown):HTMLElement[]=>{const rows=(from as {left_out?:LeftOut[]}|undefined)?.left_out;return rows?.length?[leftOutList(ctx,rows)]:[];};
+  // Sessions that can't be added or copied: beside what a preview adds, or as the refusal when nothing else is left.
+  const leftOut=(from:unknown):HTMLElement[]=>{const said=from as {left_out?:LeftOut[];repeated_times?:RepeatedTime[]}|undefined,rows=said?.left_out;
+    return [...(rows?.length?[leftOutList(ctx,rows)]:[]),...repeatedNote(said?.repeated_times,false)];};
   const leftOutOf=(error:unknown)=>error instanceof ApiError?leftOut(error.details):[];
-  const refusalNote=(error:unknown)=>note(leftOutOf(error).length?'No sessions can be added.':(error as Error).message,'error',error);
-  // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
-  // this form has no reason, so it offers to save without them.
-  const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
-    return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(personById(id))))}`,()=>without!(ids),'secondary small')]:[];};
+  const refusalNote=(error:unknown)=>{const rows=error instanceof ApiError?(error.details as {left_out?:LeftOut[]}|undefined)?.left_out:undefined;
+    return note(rows?.length?`No sessions can be ${rows.some(r=>r.series_id)?'added':'copied'}.`:(error as Error).message,'error',error);};
+  // RUL-E04: a refusal names who to leave out (details.people, in the server's order). PERSON_UNAVAILABLE: only the fill
+  // panel's reason can admit them, and this form has none. EDIT_INVALID: no reason can.
+  const saveWithout=(error:unknown)=>{const code=without&&error instanceof ApiError?error.code:'',ids=['PERSON_UNAVAILABLE','EDIT_INVALID'].includes(code)?(((error as ApiError).details as {people?:string[]}|undefined)?.people||[]):[];
+    return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(personById(id))))}`,()=>without!(ids,code==='PERSON_UNAVAILABLE'),'secondary small')]:[];};
   const invalidate=()=>{
     if(reopen)return;
     epoch++;refused='';
@@ -501,7 +506,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     };
     soon=()=>{wanted=true;cancelLive();timer=window.setTimeout(()=>{timer=0;void check();},900);};
     onEdit(soon);
-    form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured&&(wanted||!rechecking))soon();});window.setTimeout(soon,50);}
+    form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured&&(wanted||!rechecking))soon();});
+    form.addEventListener('rota-form-restored',()=>{if(!running&&!saving&&!captured&&(rechecking||wanted))soon();});window.setTimeout(soon,50);}
   if(first)window.setTimeout(()=>void calc(),50);
   // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a
   // change to what would be sent counts: a list that loaded and changed nothing keeps the preview, refusal or validation
@@ -648,11 +654,15 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const seen=!running&&started===epoch&&!!fingerprint&&same(value)===captured;
       // The rota moved on and its new check is not on screen: it comes before the save, and only a new finding waits for a press.
       const before=(of:Command)=>reviewed?.values===valuesOf(of)?reviewed.preview:null;
-      if(session&&rechecking&&!seen&&!sameRetry)return await reconcileStaleDraft(value,before(value),started,submitted);
+      const turn=savingTurn?.(form,value)||null;
+      if(session&&rechecking&&!seen&&!sameRetry&&!turn?.waits)return await reconcileStaleDraft(value,before(value),started,submitted);
       const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);
       if(!sameRetry)recovery=undefined;
       retryAttempt={body:now,fingerprint:saveFingerprint};
-      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(async error=>{
+      form.dispatchEvent(new CustomEvent('rota-form-sending',{detail:value}));
+      const afterOwn=turn?()=>edits===submitted&&(!session||session.valid())&&turn.still():undefined;
+      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged,afterOwn,turn?.wait).catch(async error=>{
+        if(error instanceof ApiError&&error.code==='HELD_BACK')throw error;
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
         if(!session){
           noteOutcome(error,now);

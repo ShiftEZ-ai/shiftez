@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
-from typing import Iterable, Mapping, NamedTuple
+from typing import Iterable, Mapping, NamedTuple, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .date_sets import resolve_date_sets
@@ -297,9 +297,10 @@ def _intersect_windows(left: Iterable, right: Iterable) -> tuple[dict[str, str],
 class CalendarFactResolver:
     """Resolve date-set facts once for operating windows and rule predicates."""
 
-    def __init__(self, resolved_sets: Mapping | None = None, *, data: Mapping | None = None):
+    def __init__(self, resolved_sets: Mapping | Sequence | None = None, *, data: Mapping | None = None):
         source = data if data is not None else resolved_sets
         source = source or {}
+        resolved_rows = source if isinstance(source, Sequence) and not isinstance(source, (str, bytes)) else None
         if isinstance(source, Mapping) and "date_sets" in source:
             self._data = {"date_sets": source.get("date_sets") or {}}
         elif isinstance(source, Mapping) and "set_ids" in source:
@@ -313,7 +314,11 @@ class CalendarFactResolver:
         self._set_ids = frozenset({*self._data["date_sets"], *(
             value.get("id") for value in self._data["date_sets"].values()
             if isinstance(value, Mapping) and value.get("id"))})
-        self._resolved = resolved_sets if isinstance(resolved_sets, Mapping) and "date_sets" not in resolved_sets else None
+        self._resolved = (resolved_rows if resolved_rows is not None else
+                          resolved_sets if isinstance(resolved_sets, Mapping) and "date_sets" not in resolved_sets else None)
+        if resolved_rows is not None:
+            self._set_ids = frozenset({*self._set_ids, *(row.get("set_id") for row in resolved_rows
+                                                       if isinstance(row, Mapping) and row.get("set_id"))})
 
     def _known(self, ids: Iterable[str]) -> None:
         unknown = sorted(set(ids) - self._set_ids)
@@ -327,11 +332,20 @@ class CalendarFactResolver:
         if isinstance(facts, Mapping) and "set_ids" in facts:
             memberships = facts["set_ids"].get(day, facts["set_ids"].get(day.isoformat(), ()))
             return frozenset(memberships)
+        if isinstance(facts, Sequence) and not isinstance(facts, (str, bytes)):
+            return frozenset(row["set_id"] for row in facts if isinstance(row, Mapping)
+                             and row.get("first_day") is not None and row.get("last_day") is not None
+                             and _day(row["first_day"]) <= day <= _day(row["last_day"]))
         if isinstance(facts, Mapping) and facts and not ("date_sets" in facts):
             memberships = set()
             for set_id, days in facts.items():
                 if isinstance(days, Mapping):
                     days = days.get("days", days.get("dates", ()))
+                if days and isinstance(next(iter(days)), Mapping):
+                    if any(row.get("first_day") is not None and row.get("last_day") is not None
+                           and _day(row["first_day"]) <= day <= _day(row["last_day"]) for row in days):
+                        memberships.add(set_id)
+                    continue
                 if day in days or day.isoformat() in days:
                     memberships.add(set_id)
             return frozenset(memberships)

@@ -1010,3 +1010,102 @@ def test_allocation_preference_complete_partial_keeps_full_supervision_commitmen
     assert idx['cross_session_covered_rules'] is True
     targets = {(shift_a['id'], p1): ['k-alloc']}
     assert best_replacements(source, targets, {p1, p2, p3}) == reference_replacements(source, targets, {p1, p2, p3})
+
+
+@pytest.mark.parametrize('peer_sup_double_booked', [False, True])
+def test_reduced_supervision_plan_checks_overlapping_peer_sessions_when_outgoing_is_double_booked(
+    h, peer_sup_double_booked,
+):
+    """Regression test for #5965: when replacing a double-booked outgoing supervisor frees them to supervise an
+    unpaired trainee on an overlapping session, reduced supervision_plan must evaluate that overlapping session
+    (and its participants' own overlaps) so best_replacements matches reference_replacements deterministically."""
+    w, _, orig_shift, trainee, kept_sup, other = _supervised_world(h)
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share', 'period': 'rota',
+              'tolerance_units': 2}, {}, severity='advisory')
+    h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 2})
+    w = h.refresh_draft_baseline(w)
+    # Give `cand_sup` one extra non-overlapping duty so `trainee` (0h) always ranks ahead of `cand_sup` (4h).
+    cand_duty = fast_shift(h, w, start='2026-10-06T08:00:00+02:00',
+                           end='2026-10-06T12:00:00+02:00', people=[other])
+    source = h.snapshot(cand_duty['workspace'])
+    source.pop('_person_rows', None)
+
+    def _clone_person(template_id, new_id, display_name):
+        source['people'][new_id] = {**source['people'][template_id], 'id': new_id, 'display_name': display_name}
+        for table in ('memberships', 'eligibilities', 'grants'):
+            source[table].extend(
+                {**row, 'id': f'{new_id}-{row["id"]}', 'person_id': new_id}
+                for row in list(source[table]) if row['person_id'] == template_id
+            )
+
+    outgoing_sup = 'fixed-outgoing-sup'
+    cand_sup = 'fixed-candidate-sup'
+    peer_trainee = 'fixed-peer-trainee'
+    _clone_person(kept_sup, outgoing_sup, 'Outgoing supervisor')
+    _clone_person(kept_sup, cand_sup, 'Candidate supervisor')
+    _clone_person(trainee, peer_trainee, 'Peer trainee')
+
+    # Move the extra non-overlapping duty onto `cand_sup` so `trainee` (0h) strictly precedes `cand_sup` (4h).
+    for row in source['shifts']:
+        if row['id'] == cand_duty['shift_id']:
+            row['participants'][0]['person_id'] = cand_sup
+
+    s1 = next(s for s in source['shifts'] if s['id'] == orig_shift['id'])
+    template_seat = copy.deepcopy(s1['participants'][0])
+    s1['participants'] = [
+        {**template_seat, 'id': 'seat-outgoing', 'shift_id': s1['id'], 'person_id': outgoing_sup,
+         'participation': 'staff', 'supervisor_person_id': None},
+        {**template_seat, 'id': 'seat-kept-sup', 'shift_id': s1['id'], 'person_id': kept_sup,
+         'participation': 'staff', 'supervisor_person_id': None},
+    ]
+
+    # Parallel supervised session at the exact same interval with an unpaired trainee and the double-booked outgoing sup.
+    s2 = copy.deepcopy(s1)
+    s2['id'] = 'fixed-overlapping-peer-session'
+    s2['participants'] = [
+        {**template_seat, 'id': 'seat-peer-trainee', 'shift_id': s2['id'], 'person_id': peer_trainee,
+         'participation': 'staff', 'supervisor_person_id': None},
+        {**template_seat, 'id': 'seat-peer-outgoing', 'shift_id': s2['id'], 'person_id': outgoing_sup,
+         'participation': 'staff', 'supervisor_person_id': None},
+    ]
+    source['shifts'].append(s2)
+    source['focus_ids'].append(s2['id'])
+
+    if peer_sup_double_booked:
+        # A second supervisor on s2 is double-booked on s3: omitting s3 from the reduced view would falsely mark
+        # SUPERVISION_PAIRING as already present in the baseline on s2 and hide the new finding when outgoing_sup leaves s1.
+        peer_sup = 'fixed-peer-sup'
+        _clone_person(kept_sup, peer_sup, 'Peer supervisor')
+        s2['participants'].append(
+            {**template_seat, 'id': 'seat-peer-sup', 'shift_id': s2['id'], 'person_id': peer_sup,
+             'participation': 'staff', 'supervisor_person_id': None},
+        )
+        loc_id = 'fixed-third-location'
+        source['locations'][loc_id] = {**source['locations'][s1['location_id']], 'id': loc_id, 'parent_id': None}
+        s3 = copy.deepcopy(s1)
+        s3['id'] = 'fixed-third-overlap-session'
+        s3['location_id'] = loc_id
+        s3['participants'] = [
+            {**template_seat, 'id': 'seat-third-peer-sup', 'shift_id': s3['id'], 'person_id': peer_sup,
+             'participation': 'staff', 'supervisor_person_id': None},
+        ]
+        source['shifts'].append(s3)
+        source['focus_ids'].append(s3['id'])
+
+    # Sanity-check that reduced supervision_plan is exercised and blocks `trainee` due to SUPERVISION_PAIRING on s2.
+    idx = staffing.people_index(source)
+    assert not idx['cross_session_covered_rules'] and idx['balance_goals']
+    checked_rows, _ = staffing.check_people(source, s1, s1['participants'][0], {trainee}, best=False, own_role=True)
+    assert checked_rows[0]['status'] == 'blocked'
+    assert any(
+        f['code'] == 'SUPERVISION_PAIRING' and f.get('shift_id') == s2['id'] and f.get('person_id') == peer_trainee
+        for f in checked_rows[0]['findings']
+    )
+
+    targets = {(s1['id'], outgoing_sup): ['k-overlap']}
+    candidates = {trainee, cand_sup, kept_sup, outgoing_sup, peer_trainee}
+    actual = best_replacements(source, targets, candidates)
+    expected = reference_replacements(source, targets, candidates)
+    assert actual == expected
+    assert (actual[0]['replacement_id'], actual[0]['status'], actual[0]['participation'], actual[0]['findings']) == (
+        cand_sup, 'ok', 'supervisor', [])

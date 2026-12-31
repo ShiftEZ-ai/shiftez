@@ -1444,6 +1444,7 @@ def people_index(source):
                 and (p['definition']['rule'].get('session_priority')
                      or p['definition']['rule'].get('strict_weekly_group') is not None))
             or p['definition']['rule'].get('aim') == 'least_used_lead'
+            or p['definition']['rule'].get('count_scope') == 'concurrent_duties'
         )
         for p in fast['_counted_policies']
     ) or bool(source.get('resources')) or bool(source.get('opening_calendars')) or bool(source.get('wishes'))
@@ -2338,7 +2339,21 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     pairing_people_needed = (index.get('has_companion_person_rules', True)
                              or index.get('has_supervisor_grouped_person_rules', True))
 
-    def trial(participant, *, pairing_only=False, previous=None, skip_quota=False):
+    def _reduced_session_scope(participants):
+        """Overlapping sessions whose session-level checks can change when `shift` changes, plus any shifts
+        overlapping those peer sessions so their own double-booked status stays exact."""
+        focused_sessions = frozenset(_kept_near_shift_ids(index, shift, participants) | {shift['id']})
+        extra_near = set()
+        if len(focused_sessions) > 1:
+            by_id = index['by_id']
+            for other_id in focused_sessions:
+                if other_id != shift['id']:
+                    other_shift = by_id.get(other_id)
+                    if other_shift is not None:
+                        extra_near.update(_kept_near_shift_ids(index, other_shift, other_shift['participants']))
+        return focused_sessions, extra_near
+
+    def trial(participant, *, pairing_only=False, previous=None, skip_quota=False, reduced_scope=None):
         if pairing_only:
             return pairing_check(index, data, shift, kept + [participant],
                                  {candidate['person_id']} if pairing_people_needed else ())
@@ -2355,10 +2370,11 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
                            else (quota_scope or {}))
         quota_source = None if skip_quota else _quota_source_for(proposed_shift, participant['person_id'])
         if use_reduced:
-            near = _kept_near_shift_ids(index, shift, kept + [participant]) | {shift['id']}
+            focused_sessions, extra_near = (reduced_scope if reduced_scope is not None
+                                            else _reduced_session_scope([*shift['participants'], *kept, participant]))
             person_subjects = changed_people
             own = {row['id'] for pid in person_subjects for row, _, _, _ in index['duties'].get(pid, ())}
-            keep_ids = near | own
+            keep_ids = focused_sessions | extra_near | own
             focus_set = set(data['focus_ids'])
             keep_shifts = _select_live_shifts(index, keep_ids, replace_shift=proposed_shift)
             reduced_focus = [row['id'] for row in keep_shifts if row['id'] in focus_set]
@@ -2369,7 +2385,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
                              **eff_quota_scope)
             return evaluate(proposed, session_cache=cache, explain_findings=False, trial_cache=trial_cache,
                             quota_source=quota_source, include_fairness_goals=want_goals,
-                            session_focus={shift['id']})
+                            session_focus=focused_sessions)
         proposed = _view(data,
                          shifts=[proposed_shift if row['id'] == shift['id'] else row for row in data['shifts']],
                          _supervision_commitments=commitments,
@@ -2427,29 +2443,37 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     if require_proposal and not retain and chosen is None:
         # Best-first never selects an unpaired/ambiguous proposal. It needs no whole-rota verdict for that refusal.
         return {**info, 'supervision': {'proposal': None}}
+    final_seat = candidate if retain or chosen is None else {**candidate, 'supervisor_person_id': chosen['supervisor_person_id']}
     with_quota_scope = quota_scope is not None
     raw_baseline = None
+    reduced_scope = None
     if use_reduced:
+        reduced_scope = _reduced_session_scope([*shift['participants'], *kept, final_seat])
+        focused_sessions, extra_near = reduced_scope
         shift_baselines = index.setdefault('supervision_shift_baselines', {})
         base_people = ({p['person_id'] for p in shift['participants']}
                        | {p['person_id'] for p in kept}
                        | {p.get('supervisor_person_id') for p in [*shift['participants'], *kept]
                           if p.get('supervisor_person_id')})
         p_ver = index.get('person_version', {})
-        s_key = (shift['id'], index.get('shift_version', {}).get(shift['id'], 0), len(shift['participants']),
-                 tuple((pid, p_ver.get(pid, 0)) for pid in sorted(base_people)))
+        s_ver = index.get('shift_version', {})
+        peer_scope = (
+            (focused_sessions, tuple((sid, s_ver.get(sid, 0)) for sid in sorted(focused_sessions | extra_near)))
+            if len(focused_sessions) > 1 else ()
+        )
+        s_key = (shift['id'], s_ver.get(shift['id'], 0), len(shift['participants']),
+                 tuple((pid, p_ver.get(pid, 0)) for pid in sorted(base_people)), peer_scope)
         if s_key not in shift_baselines:
-            near = _kept_near_shift_ids(index, shift, shift['participants']) | {shift['id']}
             own_base = {row['id'] for pid in base_people for row, _, _, _ in index['duties'].get(pid, ())}
             focus_set = set(data['focus_ids'])
-            base_shifts = _select_live_shifts(index, near | own_base)
+            base_shifts = _select_live_shifts(index, focused_sessions | extra_near | own_base)
             base_focus = [row['id'] for row in base_shifts if row['id'] in focus_set]
             base_view = _view(data, shifts=base_shifts, focus_ids=base_focus,
                               person_rule_subjects=base_people, quota_subjects=(),
                               _reuse_supervision_commitments=True,
                               _staffing_baseline='supervision_baseline')
             s_base = evaluate(base_view, session_cache=cache, explain_findings=False, trial_cache=trial_cache,
-                              include_fairness_goals=False, session_focus={shift['id']})
+                              include_fairness_goals=False, session_focus=focused_sessions)
             if any(_quota_finding(row) for row in finding_observations(s_base)):
                 s_base = {**s_base, 'findings': [row for row in finding_observations(s_base) if not _quota_finding(row)],
                           '_plain_findings': True}
@@ -2487,12 +2511,11 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
         baseline = index['supervision_baseline']
         raw_entry = index.get('supervision_baseline_raw')
         raw_baseline = raw_entry[1] if raw_entry is not None and raw_entry[0] == with_quota_scope else None
-    final_seat = candidate if retain or chosen is None else {**candidate, 'supervisor_person_id': chosen['supervisor_person_id']}
     skip_sup_quota = bool(
         quota_safe_fn is not None and quota_scope is not None
         and quota_scope.get('quota_subjects') == {candidate['person_id']}
         and quota_safe_fn(candidate['person_id'], final_seat))
-    result = trial(final_seat, previous=raw_baseline, skip_quota=skip_sup_quota)
+    result = trial(final_seat, previous=raw_baseline, skip_quota=skip_sup_quota, reduced_scope=reduced_scope)
     def split_quotas(check):
         quota_rows, other_rows = [], []
         for row in finding_observations(check):

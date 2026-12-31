@@ -901,5 +901,10 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "e2af925beef8c1489caf0fb86ba64ec1910c13bf5ec7dcdefaec999bb915e47b",
+    "review": "Creates the empty hierarchical_settings relation, a partial unique index for installation rows, and forced row-level security. Tenants see only safe installation defaults and their own rows. Platform GUCs provide the explicit installation read and write path. No existing table, column, or row changes."
   }
 }

@@ -160,6 +160,8 @@ TABLES = {
     "feedback_reports": Table(DEPARTMENT,
         "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot"),
     "identities": Table(platform("Sign-in identities")),
+    # Installation defaults have no tenant owner; tenant-scoped nodes carry organisation_id and are RLS guarded.
+    "hierarchical_settings": Table(platform("Installation defaults and tenant configuration hierarchy"), "value"),
     "import_batches": Table(DEPARTMENT, "rows"),
     "import_sources": Table(DEPARTMENT, "made_by extraction result content"),
     "integration_credentials": Table(DEPARTMENT, "token_ciphertext"),

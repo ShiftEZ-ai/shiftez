@@ -313,6 +313,33 @@ def test_an_open_page_changes_when_one_turn_ends_and_the_duty_goes_on(rotas, mon
     assert [p['person_id'] for p in after[0].json()['shifts'][0]['participants']] == [b]
 
 
+def test_calendar_etag_changes_when_a_paired_running_assignment_ends(
+        rotas, monkeypatch):  # noqa: F811
+    h = rotas
+    a = me(h)
+    b, c = [p for p in h.seed['people'] if p != a][:2]
+    w = h.command('coordinator', 'workspace.create', {
+        'name': 'October rota', 'starts_on': '2026-10-03', 'ends_on': '2026-10-10',
+    })['workspace']
+    w = h.shift(w, '2026-10-03T08:00:00+02:00', '2026-10-03T14:00:00+02:00',
+                people=[a, b, c])['workspace']
+    archive(h, published_in_parts(h, w, '2026-10-03T10:00:00+02:00', a, c))
+    client = h.client('coordinator')
+    params = {'start': '2026-10-03', 'end': '2026-10-04'}
+    first = client.get('/api/calendar', params=params)
+    assert first.status_code == 200
+    [session] = first.json()['sessions']
+    assert session['assigned_people'] == 2
+
+    later(h, monkeypatch, 10)
+    changed = client.get(
+        '/api/calendar', params=params, headers={'If-None-Match': first.headers['etag']})
+    assert (
+        changed.status_code == 200 and changed.headers['etag'] != first.headers['etag'])
+    [session] = changed.json()['sessions']
+    assert session['assigned_people'] == 1
+
+
 def goes_on(h, role='staff'):
     """The duties of which this person heard that they go on, the newest message first."""
     return [text.split('Goes on until it ends: ')[-1] for title, text in inbox(h, role) if title.endswith('goes on') or 'Goes on until' in text]

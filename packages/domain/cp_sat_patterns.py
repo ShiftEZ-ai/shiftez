@@ -266,7 +266,8 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
     by_shift_person = {}
     for pid, entries in by_person.items():
         for s, _, _, _, x in entries:
-            by_shift_person[s['id'], pid] = x
+            key = s['id'], pid
+            by_shift_person[key] = by_shift_person[key] + x if key in by_shift_person else x
 
     def record_turn_breach(policy, cost, pid, flag):
         """A broken turn costs the same whichever turn rule found it."""

@@ -79,6 +79,8 @@ export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;line
   fingerprint:string;acknowledged:{by:string;by_id:string;at:string;note:string}|null};
 type RulesSourceOption={workspace_id:string|null;label:string;captured_at:string|null;changed:number|null};
 export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:string;attention:Issue[];catalogue_version?:number;
+  /** Active rules whose v2 catalogue entry is absent from this v1 projection, with canonical rule reach. */
+  not_on_catalogue?:{id:string;reach:number}[];
   source_options?:RulesSourceOption[];source?:CapturedRulesSource;captured_other_rules?:Row[];
   /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts;
   /** Stored lines whose date does not do what it says (rule_notices.ts). */rule_notices?:RuleNotice[]};
@@ -3237,25 +3239,37 @@ export type CountingEnd={counting_end:string;validity_end:string|null};
 export type CountingWindow={starts_on?:string|null;ends_on?:string|null;anchor_on?:string|null;repeat?:boolean};
 export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={}):HTMLElement|null{
   if(!e.measures?.length||!e.periods?.length)return null;
-  const was=w.period||{} as Partial<WorkloadPeriod>,saved=w.measure;
+  // Workload v2 stores the canonical metric and counting window in
+  // settings.block_quota. Flattened measure/period fields remain readable for
+  // older rows and generated display payloads, but must not be the only source.
+  const blockSettings=()=>({...rule.block_quota,...w.settings?.block_quota});
+  const quota=blockSettings();
+  const configuredPeriod=():WorkloadPeriod|undefined=>{
+    if(!Object.keys(quota).some(k=>['window_alignment','window_days','window_anchor_on','repeat','starts_on','ends_on'].includes(k)))return w.period||undefined;
+    const kind=(quota.window_alignment||'rolling') as WorkloadPeriod['kind'];
+    return {kind,...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
+      ...(quota.repeat!=null?{repeat:quota.repeat}:{}),...(quota.starts_on?{starts_on:quota.starts_on}:{}),...(quota.ends_on?{ends_on:quota.ends_on}:{}),
+      ...(quota.prorate_partial_windows?{prorate_partial_windows:true}: {})} as WorkloadPeriod;
+  };
+  const was=configuredPeriod()||{} as Partial<WorkloadPeriod>,saved=(quota.metric||w.measure) as RuleLine['measure'];
   // A line that starts counting weekends takes the department's; it goes again with another measure.
-  let counted=w.measure,taken=false;
+  let counted=saved,taken=false;
   const takeWeekend=(now:RuleLine['measure'])=>{
     if(now===counted)return;counted=now;
-    const quota=w.settings?.block_quota,weekend=now==='weekends'?startingWeekend(saved,quota,rule.block_quota):null;
-    if(weekend){w.settings={...w.settings,block_quota:{...quota,...weekend}};taken=true;}
+    const lineQuota=w.settings?.block_quota,weekend=now==='weekends'?startingWeekend(saved,lineQuota,rule.block_quota):null;
+    if(weekend){w.settings={...w.settings,block_quota:{...lineQuota,...weekend}};taken=true;}
     else if(taken&&now!=='weekends'){taken=false;
-      const {weekend_start:_start,weekend_days:_days,...left}=quota||{},{block_quota:_quota,...others}=w.settings||{};
+      const {weekend_start:_start,weekend_days:_days,...left}=lineQuota||{},{block_quota:_quota,...others}=w.settings||{};
       w.settings=Object.keys(left).length?{...others,block_quota:left}:others;}};
-  const measure=select('Measure',e.measures.map(v=>({value:v,label:words(v)})),w.measure||'',true);
+  const measure=select('Measure',e.measures.map(v=>({value:v,label:words(v)})),saved||'',true);
   // "Any 24 hours" is a rolling period of one day, offered only while the line has nothing but a maximum: beside a minimum
   // or a target the same period counts from midnight to midnight.
   const alone=()=>['duties','scheduled_hours'].includes(measure.input.value)&&!['min','target','apply'].some(k=>k in (w.numbers||{}))&&!w.settings?.block_quota;
   const period=select('Period',e.periods.flatMap(v=>v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
-    w.period?.kind==='rolling'&&w.period.days===1&&alone()?ANY_24:w.period?.kind||'',true);
-  const days=field('Period days','number',w.period?.days??'',{min:1,max:366,step:1});
+    was.kind==='rolling'&&was.days===1&&alone()?ANY_24:was.kind||'',true);
+  const days=field('Period days','number',was.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
-  const {block,anchor,repeat}=countingWindowEditor({starts_on:w.period?.starts_on,ends_on:w.period?.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
+  const {block,anchor,repeat}=countingWindowEditor({starts_on:was.starts_on,ends_on:was.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
   if(!editable)datesAsWords(block.node);
   const warn=el('div',{class:'warn-text rc-count-end',role:'status'});
   warn.hidden=true;
@@ -3548,6 +3562,13 @@ export const unlistedRules=(ctx:Context,data:Catalogue):Row[]=>{
   if(data.catalogue_version===2||data.source)return [];
   const shown=new Set(data.entries.flatMap(e=>[e.rule,...e.also_in_force||[],...(e.proposed?.definition.rule.catalogue_version||1)===(e.catalogue_version||1)?[e.proposed]:[]].map(r=>r?.id)));
   return (ctx.catalogues.policies||[]).filter(p=>(p.status==='active'||p.status==='proposed')&&p.definition?.rule?.catalogue_version===2&&!p.definition.workspace_id&&!shown.has(p.id));};
+/** Build the inline v2 entry used by the v1 Rules list, retaining the server's
+ * canonical reach summary for rules that have no v1 catalogue row. */
+export const unlistedEntry=(data:Catalogue,policy:Row):Entry|null=>{
+  const entry=catalogueEntryOf(policy.definition.rule);if(!entry)return null;
+  const reach=data.not_on_catalogue?.find(x=>x.id===policy.id)?.reach;
+  return {...entry,rule:policy,proposed:null,reach:{},people:reach??0,overlaps:0} as Entry;
+};
 export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||labelOf(p);
 /** The rules that count but have no row here, in short: "3 more rules in force: …" (each opens its page), and those
  *  waiting (each opens its detail, where it is reviewed); '' when there is none. */

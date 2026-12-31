@@ -167,6 +167,18 @@ clear(root);
 """)
 
 
+def test_quota_counts_read_metric_and_period_from_canonical_block_settings(client_modules):
+    """The inspector uses settings.block_quota, while flat fields remain a legacy fallback."""
+    run(client_modules, r"""
+const {countFields}=await mod('rule_catalogue.js');
+const root=countFields({measures:['duties','scheduled_hours'],periods:['calendar_week','calendar_month','rolling']},
+  {numbers:{min:{value:1,level:'mandatory'}},settings:{block_quota:{metric:'duties',window_alignment:'calendar_month'} }},false,[]);
+main.append(root);await settle();
+assert.equal(named(root,'Measure').value,'duties');
+assert.equal(named(root,'Period').value,'calendar_month');
+""")
+
+
 def test_overtime_retry_adds_the_kind_and_checks_dates_without_sending(client_modules):
     run(client_modules, r"""
 const {requestsPage}=await mod('requests.js');

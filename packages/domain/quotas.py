@@ -145,6 +145,35 @@ def dated(policy, **window):
                if '_read_as' in policy else {})}
 
 
+def with_marks(policy, **marks):
+    """One counted window with its private marks, on the copy that `read_for` reads in its place as well."""
+    return {**policy, **marks, **({'_read_as': (with_marks(policy['_read_as'][0], **marks), policy['_read_as'][1])}
+                                  if '_read_as' in policy else {})}
+
+
+def full_window(policy):
+    """The first and the last day of the whole period this window belongs to, as text. A repeating rule can have no end
+    (`rule_lines._copy`), which is no period: its window's own dates are then the whole of it. ValueError: no dates at all."""
+    rule = policy['definition']['rule']
+    full = policy.get('_quota_full_window')
+    if not full or None in full:
+        full = rule['starts_on'], rule.get('ends_on')
+    if None in full:
+        raise ValueError('The quota period has no end')
+    return tuple(map(str, full))
+
+
+def _text_dates(policy):
+    """A rule with its own dates as text, as every snapshot writes them: they are compared with other dates as text."""
+    rule = policy['definition']['rule']
+    own, inner = ({field: row[field].isoformat()[:10] for field in ('starts_on', 'ends_on') if isinstance(row.get(field), date)}
+                  for row in (policy, rule))
+    if not own and not inner:
+        return policy
+    return {**policy, **own, 'definition': {**policy['definition'], 'rule': {**rule, **inner}},
+            **({'_read_as': (_text_dates(policy['_read_as'][0]), policy['_read_as'][1])} if '_read_as' in policy else {})}
+
+
 ADJUSTMENT_FIELDS = ('adjust_mode', 'adjust_by', 'adjust_when', 'adjust_weekdays', 'adjust_start_time', 'adjust_end_time')
 
 
@@ -343,7 +372,8 @@ def applicable_policies(data, *, active=None):
         cached = data.get('_active_policies')
         if cached is not None and cached is data.get('policies'):
             active = cached
-    policies = workspace_quotas(w, active_rules(data.get("policies", []), context=data) if active is None else active)
+    active = active_rules(data.get("policies", []), context=data) if active is None else active
+    policies = workspace_quotas(w, [_text_dates(p) if p['definition']['rule']['kind'] == 'block_quota' else p for p in active])
     result = []
     for policy in counting_views(data, policies):
         rule = policy['definition']['rule']
@@ -359,17 +389,20 @@ def applicable_policies(data, *, active=None):
             policy = dated(policy, starts_on=first, ends_on=last)
             rule = policy['definition']['rule']
         if rule.get('prorate_department_days') and not explicit_proration(rule):
-            full = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
-            window = dated(policy, starts_on=max(rule['starts_on'], w['starts_on']), ends_on=min(rule['ends_on'], w['ends_on']))
-            window['_quota_full_window'] = full
+            window = dated(policy, starts_on=max(rule['starts_on'], w['starts_on']),
+                           ends_on=min(rule.get('ends_on') or w['ends_on'], w['ends_on']))
+            full = policy.get('_quota_full_window') or (rule['starts_on'], rule.get('ends_on'))
+            if None in full:  # no end to share days over: this rota's dates are the whole period
+                full = window['definition']['rule']['starts_on'], window['definition']['rule']['ends_on']
+            marks = {'_quota_full_window': full}
             if rule['comparison'] == 'target':
                 # The rota window clips the evaluation without changing the accepted rule.
-                window['_target_rule_fingerprint'] = digest([
+                marks['_target_rule_fingerprint'] = digest([
                     policy.get('_source_policy_id', policy['id']),
                     (rule if rule['metric'] == 'weekends' else
                      {k: v for k, v in rule.items() if k not in {'weekend_start', 'weekend_days'}}), full, policy.get('starts_on'), policy.get('ends_on'),
-                    quota_target_scope(policy['definition']['scope'])])
-            result.append(window)
+                    quota_target_scope(read_for(policy)[0]['definition']['scope'])])
+            result.append(with_marks(window, **marks))
             continue
         alignment = rule.get('window_alignment', 'rolling')
         if alignment in ('fixed', 'calendar_week', 'calendar_month'):
@@ -378,7 +411,7 @@ def applicable_policies(data, *, active=None):
             original_first = (policy.get('_quota_full_window') or (rule['starts_on'],))[0]
             anchor = date.fromisoformat(str(rule.get('window_anchor_on') or original_first)) if alignment == 'fixed' else None
             first, last = date.fromisoformat(rule['starts_on']), date.fromisoformat(rule['ends_on']) if rule.get('ends_on') else None
-            if repeat:
+            if repeat or last is None:  # a line with an end also has none beside one without (`conditions._span`)
                 if alignment == 'fixed':
                     anchor = anchor or first
                     nearby = anchor + timedelta(days=((max(first, lo) - anchor).days // rule['window_days']) * rule['window_days'])
@@ -412,8 +445,7 @@ def applicable_policies(data, *, active=None):
                     else:
                         full_start = start.replace(day=1)
                         full_end = date(start.year + start.month // 12, start.month % 12 + 1, 1)
-                    window['_quota_full_window'] = (full_start.isoformat(), full_end.isoformat())
-                    result.append(window)
+                    result.append(with_marks(window, _quota_full_window=(full_start.isoformat(), full_end.isoformat())))
                     if len(result) > MAX_ROWS:
                         return result
             continue
@@ -431,7 +463,7 @@ def applicable_policies(data, *, active=None):
             start = first + timedelta(days=offset)
             window = dated(policy, starts_on=start.isoformat(), ends_on=(start+timedelta(days=days)).isoformat(),
                            **({'repeat': False} if repeat else {}))
-            result.append({**window, '_quota_full_window': (start.isoformat(), (start+timedelta(days=days)).isoformat())})
+            result.append(with_marks(window, _quota_full_window=(start.isoformat(), (start+timedelta(days=days)).isoformat())))
             if len(result) > MAX_ROWS:
                 return result  # The caller rejects this bound; never certify a prefix.
     return result
@@ -439,18 +471,18 @@ def applicable_policies(data, *, active=None):
 
 def period_bounds(policy, zone):
     rule = policy["definition"]["rule"]
-    return (local_midnight(date.fromisoformat(rule["starts_on"]), zone),
-            local_midnight(date.fromisoformat(rule["ends_on"]), zone))
+    if rule.get("ends_on") is None:
+        raise ValueError('The quota period has no end')
+    return (local_midnight(date.fromisoformat(str(rule["starts_on"])), zone),
+            local_midnight(date.fromisoformat(str(rule["ends_on"])), zone))
 
 
 def quota_context_bounds(policy, zone, *, effective=None):
     """The session-based denominator needs the entire nominal window in the snapshot."""
     rule = policy['definition']['rule']
     if rule.get('proration_basis') in {'countable_session_days', 'eligible_duty_days'} and rule['comparison'] != 'maximum':
-        full = policy.get('_quota_full_window')
-        if full:
-            first, last = (date.fromisoformat(day) for day in full)
-            return local_midnight(first, zone), local_midnight(last, zone)
+        first, last = map(date.fromisoformat, full_window(policy))
+        return local_midnight(first, zone), local_midnight(last, zone)
     return effective or period_bounds(policy, zone)
 
 
@@ -1211,7 +1243,7 @@ def _date_lines(node):
 def _explicit_days(data, policy, pid, cache, budget):
     """Counted and full working/session days of a bound's planned period, shared by both bounds of one line."""
     rule = policy['definition']['rule']
-    first, last = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
+    first, last = full_window(policy)
     start = max(first, rule['starts_on'], policy.get('starts_on') or first)
     stop = min(last, rule['ends_on'], policy.get('ends_on') or last)
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
@@ -1374,7 +1406,7 @@ def window_proration(data, policy, pid, amount, cache, budget):
         return explicit_window_proration(data, policy, pid, amount, cache, budget)
     if rule['comparison'] == 'maximum':
         return amount, None
-    first, last = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
+    first, last = full_window(policy)
     lo, hi = date.fromisoformat(first), date.fromisoformat(last)
     w = data['workspace']
     start, stop = max(first, rule['starts_on'], w['starts_on']), min(last, rule['ends_on'], w['ends_on'])
@@ -2218,7 +2250,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     if data.get("quota_dates"):
         # Candidate checks: only quota windows that contain the session can change; full evaluations never set this.
         lo, hi = data["quota_dates"]
-        policies = [p for p in policies if p["definition"]["rule"]["starts_on"] <= hi and lo < p["definition"]["rule"]["ends_on"]]
+        policies = [p for p in policies if p["definition"]["rule"]["starts_on"] <= hi
+                    and (not p["definition"]["rule"].get("ends_on") or lo < p["definition"]["rule"]["ends_on"])]
     if not policies and not catalogue_exceeded:
         return None
     basis = BASIS
@@ -2433,7 +2466,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             metric, comparison, amount = rule["metric"], rule["comparison"], rule["amount"]
             calculation = None
             if rule.get('prorate_department_days'):
-                full_start, full_end = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
+                full_start, full_end = full_window(policy)
                 full_days = (date.fromisoformat(full_end) - date.fromisoformat(full_start)).days
                 raw = amount * full_days / rule['reference_days']
                 amount = rounded_quota_amount(raw, rule['rounding'], metric,
@@ -2462,7 +2495,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     return report
                 continue
             except ValueError as error:
-                full_start, full_end = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
+                full_start, full_end = full_window(policy)
                 tline = policy.get('template_line') or {}
                 err_ctx = error.context if isinstance(error, ProrationUnresolvedError) else {}
                 detail = {

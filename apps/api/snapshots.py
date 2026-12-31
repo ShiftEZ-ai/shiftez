@@ -702,7 +702,7 @@ def _read_series_states(db, publications, ids=None):
             if shift_id is None:
                 found[publication_id] = None
             elif found[publication_id] is not None:
-                found[publication_id][shift_id] = issued_state(dict(zip(fields[2:], states)))
+                found[publication_id][shift_id] = issued_state(dict(zip(fields[2:], states, strict=True)))
     for row in publications:
         inspect(row).info[_SERIES_STATES] = None if ids is None else frozenset(ids), found[row.id]
 

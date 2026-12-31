@@ -4590,6 +4590,7 @@ export type OrganisationSettings = {
   "password_reset_hours"?: number;
   "invitation_email_domains"?: Array<string>;
   "clear_leaver_absence_notes"?: boolean;
+  "worker_fair_share"?: WorkerFairSharePolicy;
 };
 
 export type OrganisationSettingsHolder = {
@@ -9624,6 +9625,12 @@ export type WorkLimitReach = {
   "partly": number;
 };
 
+export type WorkerFairSharePolicy = {
+  "heavy_running_cap"?: number;
+  "heavy_queued_cap"?: number;
+  "weight"?: number;
+};
+
 export type WorkerSlotUsage = {
   "department_interactive_in_use": number;
   "department_long_solve_in_use": number;
@@ -9970,7 +9977,7 @@ export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, 
 export const PERSON_CODE_MAX = 6 as const;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const DEPARTMENT_SETTING_DEFAULTS = {"score_check_enabled": false, "agent_access_enabled": false, "swap_auto_prepare": true, "swap_auto_publish": true, "policy_retire_approvals_required": 1, "week_start": 6, "share_people_between_departments": false, "weekend_days": [4, 5], "leave_reason_display": "type", "swap_offer_window_days": 7, "swap_open_offer_cap": 25, "swap_kinds_allowed": ["exchange", "give"], "swap_open_offers": true, "announcement_send_time": "07:00", "announcement_reminder_interval_hours": 24, "event_horizon_days": 365, "event_receipt_window_days": 14, "cover_alert_lead_hours": [24, 2]} as const;
-export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
+export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true, "worker_fair_share": {"heavy_running_cap": 1, "heavy_queued_cap": 20, "weight": 1}} as const;
 export const ORGANISATION_SETTING_LIMITS = {"invitation_days": {"min": 1, "max": 30}, "password_reset_hours": {"min": 1, "max": 72}} as const;
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
 export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;

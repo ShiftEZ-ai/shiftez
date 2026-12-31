@@ -1,5 +1,5 @@
 /** The account both billing pages show: what is owed, the invoices and the payments, and the forms behind them. */
-import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,ruleFacts,select,table,type Child} from './dom.js';
+import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,phoneQuery,ruleFacts,select,table,type Child} from './dom.js';
 import {command,request} from './api.js';
 import {dateValue} from './date_picker.js';
 import {digits,money} from './money.js';
@@ -24,20 +24,31 @@ async function pay(){location.assign((await request<CheckoutReply>('/api/billing
 /** Ask the provider about a page that was opened and has not reported back. True when money arrived. */
 export const checkoutArrived=async()=>(await request<CheckoutRefresh>('/api/billing/checkout/refresh',{method:'POST'})).received>0;
 
+/** Keep the same rows, labels and actions on a phone, without the desktop column grips and wrapping menus. */
+export function billingRows(headings:string[],rows:Child[][]):HTMLElement{
+  if(!phoneQuery.matches)return table(headings,rows);
+  return el('div',{class:'dt-cards'},...rows.map(row=>{
+    const actions=headings.at(-1)===''?row.at(-1):null;
+    return el('article',{class:'dt-card'},
+      el('dl',{class:'dt-card-props'},...headings.flatMap((label,i)=>label?[el('dt',{},label),el('dd',{},row[i])]:[])),
+      actions instanceof HTMLElement&&actions.childElementCount?el('div',{class:'dt-card-actions'},actions):null);
+  }));
+}
+
 export function accountParts(a:BillingAccount,payer=false):HTMLElement[]{
   const extra=recordOf(a),portal=safeExternalUrl(extra.portal_url),dunning=recordOf(extra.dunning),recoveryUrl=safeExternalUrl(dunning.recovery_url);
   if(!a.currency||(!a.invoices.length&&!portal&&!recoveryUrl))return [];
-  const currency=a.currency,owed=a.balance_minor;
+  const currency=a.currency,owed=a.balance_minor,rows=payer?billingRows:table;
   const paymentActions=payer&&(a.pay_online||portal||recoveryUrl)?[el('div',{class:'actions'},a.pay_online?button(`Pay ${money(owed,currency)}`,pay,'primary'):null,a.pay_online==='test'?badge('Test payments','warn'):null,
     portal?el('a',{href:portal,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Billing portal'):null,
     recoveryUrl?el('a',{href:recoveryUrl,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Resolve payment'):null)]:[];
   return [el('h3',{},'Invoices'),
     ruleFacts([[owed<0?'In credit':'To pay',el('strong',{},money(Math.abs(owed),currency))]]),
     ...paymentActions,
-    ...a.invoices.length?[table(['Invoice','Issued','Due','Total','Status',''],a.invoices.map(i=>[el('strong',{},i.number),formatDate(i.issued_on),formatDate(i.due_on),
+    ...a.invoices.length?[rows(['Invoice','Issued','Due','Total','Status',''],a.invoices.map(i=>[el('strong',{},i.number),formatDate(i.issued_on),formatDate(i.due_on),
       money(i.total_minor,i.currency),el('span',{class:'plan-name'},badge(...STATUS[i.status]),i.paid_minor&&i.status!=='paid'?el('span',{class:'muted'},`${money(i.paid_minor,i.currency)} paid`):null),
-      el('div',{class:'actions'},formButton('View',()=>openInvoice(i),'small',{'aria-label':`View invoice ${i.number}`}))]))]:[],
-    ...a.payments.length?[el('h3',{},'Payments'),table(['Received','Reference','Amount'],a.payments.map(p=>[formatDate(p.received_on),p.reference,money(p.amount_minor,currency)]))]:[]];
+      el('div',{class:'actions'},formButton(payer&&phoneQuery.matches?'View invoice':'View',()=>openInvoice(i),'small',{'aria-label':`View invoice ${i.number}`}))]))]:[],
+    ...a.payments.length?[el('h3',{},'Payments'),rows(['Received','Reference','Amount'],a.payments.map(p=>[formatDate(p.received_on),p.reference,money(p.amount_minor,currency)]))]:[]];
 }
 
 const party=(label:string,p:Invoice['seller'],taxName:string)=>el('div',{},el('span',{class:'muted'},label),el('strong',{},p.name),

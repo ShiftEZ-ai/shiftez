@@ -4,11 +4,48 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_billing_invoices import set_up
+from .test_billing_invoices import account, set_up
 from .test_billing_plans import choose, save_plan
 from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
+
+
+@pytest.mark.parametrize('width,scheme', [(390, 'light'), (320, 'dark')])
+def test_phone_billing_keeps_prices_limits_and_actions_in_reach(h, browser, live_server, width, scheme):  # noqa: F811
+    set_up(h)
+    choose(h, save_plan(h))
+    save_plan(h, name='Annual', interval='year', limits={'people': 2500, 'departments': None})
+    total = account(h)['invoices'][0]['total_minor']
+    context, page = sign_in(browser, live_server, 'billing', {'width': width, 'height': 844},
+                            phone_notice=True, has_touch=True, color_scheme=scheme)
+    try:
+        billing = page.locator('.billing')
+        end = billing.get_by_role('button', name='End plan')
+        expect(end).to_be_visible(timeout=PAGE_LOAD_MS)
+        assert billing.get_by_text('End plan', exact=True).bounding_box()['width'] > 44
+        view = billing.get_by_role('button', name='View invoice SYN-000001')
+        expect(view).to_have_text('View invoice')
+        plan = billing.get_by_role('article').filter(has_text='Synthetic plan')
+        expect(plan.locator('dt')).to_have_text(['Plan', 'Price', 'Active people', 'Departments'])
+        expect(plan.locator('dd').first).to_contain_text('Synthetic plan')
+        expect(plan.locator('dd:not(:first-of-type)')).to_have_text(['SAR 500.00 a month + SAR 15.00 for each active person', '50', '5'])
+        annual = billing.get_by_role('article').filter(has_text='Annual')
+        expect(annual.locator('dd:not(:first-of-type)')).to_have_text(['SAR 500.00 a year + SAR 15.00 for each active person', '2,500', 'No limit'])
+        invoice = billing.get_by_role('article').filter(has_text='SYN-000001')
+        expect(invoice.locator('dt', has_text='Total').locator('+ dd')).to_have_text(f'SAR {total / 100:,.2f}')
+        assert billing.locator('button:visible').evaluate_all("""buttons => buttons.every(b => {
+            const r = b.getBoundingClientRect();
+            return r.width >= 44 && r.height >= 44 && r.left >= 0 && r.right <= innerWidth;
+        })""")
+        assert billing.evaluate('root => [root, ...root.querySelectorAll("article,dd,.table-scroll")].every(e => e.scrollWidth <= e.clientWidth)')
+        end.tap()
+        expect(page.get_by_role('dialog', name='End the plan')).to_be_visible()
+        page.keyboard.press('Escape')
+        view.tap()
+        expect(page.get_by_text('Synthetic seller')).to_be_visible()
+    finally:
+        context.close()
 
 
 def test_an_invoice_opens_beside_the_list_and_prints_alone(h, browser, live_server):  # noqa: F811

@@ -5029,9 +5029,8 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
   .request-when{white-space:normal}
 }
 @media (max-width:420px){
-  /* The kind picker is the first decision in the form. Give each label a full reading line on the smallest phones so
-     long translated names and the disabled explanation never compete with a neighbouring option. */
-  .request-kinds{grid-template-columns:minmax(0,1fr)}
+  /* Stack the choices, keeping the selected kind and Change together on one row. */
+  .request-kinds:is(.choosing,:not(:has(input:checked))){grid-template-columns:minmax(0,1fr)}
   .request-kind{min-height:48px;padding-block:var(--space-2)}
 }
 /* End of Requests */

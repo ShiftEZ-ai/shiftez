@@ -1854,12 +1854,18 @@ def test_new_request_kind_picker_has_one_reading_column_on_small_phones(
         picker = page.get_by_role('dialog', name='New request').locator(
             '.request-kinds'
         )
-        columns = page.evaluate(
-            "node => getComputedStyle(node).gridTemplateColumns",
-            picker.element_handle(),
+        options = picker.locator('.request-kind')
+        expect(options.first).to_be_visible()
+        boxes = options.evaluate_all(
+            'options => options.map(option => option.getBoundingClientRect().toJSON())'
         )
-        assert columns.count('minmax(') == 1, columns
-        expect(picker.locator('.request-kind').first).to_be_visible()
+        assert len(boxes) > 1
+        for box in boxes:
+            assert box['height'] >= 44
+            assert box['left'] == boxes[0]['left']
+            assert box['right'] == boxes[0]['right']
+        for above, below in zip(boxes, boxes[1:], strict=False):
+            assert above['bottom'] <= below['top']
     finally:
         context.close()
 

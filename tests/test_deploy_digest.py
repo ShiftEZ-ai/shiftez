@@ -1219,6 +1219,8 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         build_res: str = "success",
         dispatch_res: str = "success",
         agent_res: str = "success",
+        checkout_sha: str = COMMIT_SHA,
+        built_sha: str = COMMIT_SHA,
         cancelled: bool = False,
         ci_run_id: str = "",
         ci_head_sha: str = "",
@@ -1231,8 +1233,9 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
                        "rollback_digest": rollback_digest},
             "needs": {
                 "plan-release": {"result": plan_res, "outputs": {
+                    "checkout_sha": checkout_sha,
                     "mode": mode, **{f"run_{name}": str(name in targets.split()).lower() for name in ("dev", "stg", "prod")}}},
-                "build-and-publish": {"result": build_res},
+                "build-and-publish": {"result": build_res, "outputs": {"commit_sha": built_sha}},
                 "dispatch-deploy": {"result": dispatch_res},
                 "agent_access": {"result": agent_res},
             },
@@ -1294,6 +1297,15 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, "agent_access", dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
     assert dispatch not in running("workflow_dispatch", skip_deploy=True, targets="dev stg prod")
+
+    # Only a tag or manual staging build may run candidate code, even if a CI call requests staging.
+    for event in ("workflow_run", "push", "pull_request", "schedule"):
+        assert "agent_access" not in running(**{**from_ci, "event_name": event, "targets": "stg"})
+    for event, ref in (("push", "refs/tags/v0.1.3"), ("workflow_dispatch", "refs/heads/main")):
+        for sha in ("", "f" * 40):
+            jobs_run = running(event, ref=ref, targets="stg", checkout_sha=sha, agent_res="skipped")
+            assert "agent_access" not in jobs_run and dispatch not in jobs_run
+            assert dispatch not in running(event, ref=ref, targets="stg", built_sha=sha)
 
     # A Tier 0 rollback skips the build and needs only one target.
     rollback = {"event_name": "workflow_dispatch", "mode": "rollback", "rollback_digest": PRIOR_DIGEST, "build_res": "skipped"}
@@ -2122,6 +2134,15 @@ exit 0
     assert kv_disp_rel["run_dev"] == "false"
     assert kv_disp_rel["run_stg"] == "true"
     assert kv_disp_rel["run_prod"] == "true"
+
+    # Before installing candidate dependencies, the checked-out tree must match the plan exactly.
+    verify = data["jobs"]["agent_access"]["steps"][1]["run"]
+    for candidate in (kv_tag, kv_rc, kv_disp_main, kv_disp_rel):
+        assert candidate["checkout_sha"] == sha3
+    run_bash(verify, {"CANDIDATE_SHA": sha3})
+    for wrong in ("", "main", sha3[:12], sha2):
+        rejected, _, _ = run_bash(verify, {"CANDIDATE_SHA": wrong}, check=False)
+        assert rejected.returncode != 0
 
     # 6. Tier 0 rollback via workflow_dispatch: malformed digest/target, attestation verify, OCI error, & all 4 targets
     bad_rb, _, _ = run_bash(

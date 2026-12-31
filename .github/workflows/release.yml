@@ -769,8 +769,12 @@ jobs:
   agent_access:
     name: Verify agent access on the staging candidate
     needs: [plan-release]
+    # Only direct staging builds use the event commit. A workflow_run uses the default branch's cache.
     if: >-
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) &&
       needs.plan-release.result == 'success' &&
+      needs.plan-release.outputs.checkout_sha == github.sha &&
       needs.plan-release.outputs.mode == 'build' &&
       needs.plan-release.outputs.run_stg == 'true'
     runs-on: ubuntu-24.04
@@ -780,8 +784,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.ci_head_sha || github.sha }}
+          ref: ${{ needs.plan-release.outputs.checkout_sha }}
           persist-credentials: false
+      - name: Verify the checkout matches the planned staging commit
+        env:
+          CANDIDATE_SHA: ${{ needs.plan-release.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "${CANDIDATE_SHA}" ]] || { echo "Staging commit mismatch." >&2; exit 1; }
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
@@ -798,7 +808,8 @@ jobs:
       !cancelled() &&
       (needs.plan-release.outputs.mode == 'rollback' ||
        needs.plan-release.outputs.run_stg != 'true' ||
-       needs.agent_access.result == 'success') &&
+       (needs.agent_access.result == 'success' &&
+        needs.build-and-publish.outputs.commit_sha == needs.plan-release.outputs.checkout_sha)) &&
       needs.plan-release.result == 'success' &&
       (
         needs.plan-release.outputs.run_dev == 'true' ||

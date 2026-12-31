@@ -22,9 +22,13 @@ def test_staging_candidate_uses_the_invariant_check_before_dispatch():
     assert job["needs"] == ["plan-release"]
     assert job["permissions"] == {"contents": "read"}
     assert "secrets" not in str(job) and "github.token" not in str(job)
-    checkout = job["steps"][0]
+    assert jobs["plan-release"]["outputs"]["checkout_sha"] == "${{ steps.plan.outputs.checkout_sha }}"
+    checkout, verify = job["steps"][:2]
     assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"] == {"ref": "${{ inputs.ci_head_sha || github.sha }}", "persist-credentials": False}
+    candidate = "${{ needs.plan-release.outputs.checkout_sha }}"
+    assert checkout["with"] == {"ref": candidate, "persist-credentials": False}
+    assert verify["env"] == {"CANDIDATE_SHA": candidate}
+    assert "if" not in verify and "continue-on-error" not in verify
     test = "tests/test_agent_access_check.py"
     assert (ROOT / test).is_file()
     assert f"python -m pytest -q {test}" in job["steps"][-1]["run"].splitlines()

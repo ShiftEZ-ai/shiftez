@@ -32,15 +32,16 @@ def _slots(shift: Mapping) -> tuple[dict, ...]:
                 *(row.get("person_id") for row in shift.get("participants", ()) if row.get("person_id"))):
         if pid not in {row.get("person_id") for row in people}:
             people.append({"capacity_slot_key": pid, "person_id": pid, "required": True})
-    if people:
-        return tuple(people)
-    explicit = shift.get("capacity_slot_closures")
-    if explicit:
-        return tuple({"capacity_slot_key": row.get("capacity_slot_key") or row.get("slot_key"),
-                      "person_id": row.get("person_id"), "required": True,
-                      "closed": bool(row.get("closed"))}
-                     for row in explicit if isinstance(row, Mapping))
-    return ()
+    return tuple(people)
+
+
+def _closure_slots(shift: Mapping) -> tuple[dict, ...]:
+    """The places only a closure names, once nobody is on the session. They stay closed, but say nothing about how many
+    places the session has."""
+    return tuple({"capacity_slot_key": row.get("capacity_slot_key") or row.get("slot_key"),
+                  "person_id": row.get("person_id"), "required": True,
+                  "closed": bool(row.get("closed"))}
+                 for row in shift.get("capacity_slot_closures") or () if isinstance(row, Mapping))
 
 
 def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable[str] = (),
@@ -54,6 +55,8 @@ def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable
     fail closed by leaving the session closed when no usable capacity remains.
     """
     slots = _slots(shift)
+    known_places = len(slots)
+    slots = slots or _closure_slots(shift)
     absent = frozenset(str(pid) for pid in absent_person_ids)
     closed_keys = frozenset(str(key) for key in closed_capacity_slots)
     covers = frozenset(str(pid) for pid in valid_cover_person_ids)
@@ -73,7 +76,7 @@ def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable
         projected.append({"capacity_slot_key": key, "person_id": person, "state": state,
                           "closed": closed, "required": bool(slot.get("required", True))})
     configured_required = max(0, int(required_capacity if required_capacity is not None else
-                                     shift.get("required_capacity", len(slots))))
+                                     shift.get("required_capacity", known_places)))
     slot_people = {str(row.get("person_id")) for row in projected if row.get("person_id")}
     # A valid cover already occupying an open slot is that slot's capacity, not
     # an additional place.

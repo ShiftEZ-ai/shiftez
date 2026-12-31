@@ -1,5 +1,6 @@
 """Per-person capacity closure projections stay consistent across consumers."""
 import json
+from operator import itemgetter
 
 import pytest
 from sqlalchemy import event, select
@@ -100,6 +101,28 @@ def test_persisted_closure_reaches_snapshot_validation_solver_and_export(h):
         snapshot['organisation']['timezone'], validation=checked, snapshot=snapshot,
     ))
     assert exported and any('closed_person_capacity' in str(cell) for row in exported for cell in row.cells)
+
+
+def test_clearing_the_people_leaves_one_persons_closed_place_and_an_open_session(h):
+    from packages.domain import cp_sat
+
+    workspace, shift = staffed(h)
+    away = h.seed['people'][0]
+    close(h, shift, away)
+    h.command('coordinator', 'shift.action', {
+        'workspace_id': workspace['id'], 'shift_ids': [shift['id']], 'action': 'unassign', 'reason': REASON},
+        revision=h.detail(workspace)['workspace']['revision'])
+    snapshot = h.snapshot(workspace)
+    cleared, = snapshot['shifts']
+    assert cleared['participants'] == [] and not cleared['closed'] and shift_state(cleared) == 'unassigned'
+    state = cleared['capacity_absence']
+    assert state['state'] == UNAVAILABLE_STAFF and not state['closed_session']
+    assert [(row['person_id'], row['closed']) for row in state['slots']] == [(away, True)]
+    # The open session is filled again, never with the person whose place is closed.
+    generated = cp_sat.generate(snapshot, time_budget_seconds=1, workers=1, feasibility_only=True)
+    assert away not in {row['participant']['person_id'] for row in generated.get('additions', ())}
+    close(h, shift, away, closure_scope='whole_session')
+    assert h.snapshot(workspace)['shifts'][0]['closed'], 'a closure of the whole session still closes it'
 
 
 URL = '/api/capacity-slot-absence-closures'
@@ -368,12 +391,11 @@ def copied_correctly(h, source, target):
     was, now = h.snapshot(source), h.snapshot(target)
     assert len(was['shifts']) == len(now['shifts'])
     seen = 0
-    for old, new in zip(was['shifts'], now['shifts']):
+    for old, new in zip(was['shifts'], now['shifts'], strict=True):
         left, right = old.get('capacity_slot_closures', []), new.get('capacity_slot_closures', [])
         assert old['id'] != new['id'] and old['start'] == new['start']
-        key = lambda row: row['person_id']
-        assert [[row[k] for k in COPIED] for row in sorted(left, key=key)] == [
-            [row[k] for k in COPIED] for row in sorted(right, key=key)]
+        assert [[row[k] for k in COPIED] for row in sorted(left, key=itemgetter('person_id'))] == [
+            [row[k] for k in COPIED] for row in sorted(right, key=itemgetter('person_id'))]
         assert all((row['shift_id'], row['workspace_id']) == (new['id'], target['id']) for row in right)
         assert not {row['id'] for row in left} & {row['id'] for row in right}
         if left:

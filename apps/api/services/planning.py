@@ -2659,8 +2659,8 @@ def copied_closures(db, workspace, old, shift_id):
 
 
 def without_people(old):
-    """Session `old` for a copy without its people. One person's closed place goes with that person: on an empty session
-    it would be the only place known, and close the whole session. A closure of the whole session stays."""
+    """Session `old` for a copy without its people. One person's closed place is left out with that person; a closure of
+    the whole session stays."""
     kept = [row for row in old.get('capacity_slot_closures') or () if row['closure_scope'] == 'whole_session']
     return {**{key: value for key, value in old.items() if key != 'capacity_slot_closures'}, 'participants': [],
             **({'capacity_slot_closures': kept} if kept else {})}

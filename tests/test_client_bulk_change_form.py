@@ -41,6 +41,31 @@ assert.deepEqual(await preview(),[{field:'numbers',how:'set',value:{max:{value:6
 """)
 
 
+def test_a_waiting_rule_preview_with_missing_leavers_fails_closed(client_modules):
+    run(client_modules, r"""
+const {policyLineLeaverNotice}=await mod('bulk_change.js');
+const node=policyLineLeaverNotice({collection:'policy_lines'},[{index:0,result:'waiting',leavers:undefined}]);
+assert.ok(node);assert.match(node.textContent,/could not be worked out/);
+""")
+
+
+def test_active_rule_number_warning_reads_the_proposed_record_for_added_line_words(client_modules):
+    run(client_modules, r"""
+const bulk=await mod('bulk.js'),{ruleNumberPreviewNotice}=await mod('bulk_rule.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
+bulk.setBulkContext({...bulk.bulkContext(),labelOf:(_,id)=>id});
+const entry=RULE_CATALOGUE_V2.find(e=>e.id==='duties_per_week');
+const old={id:'old-line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:5,level:'mandatory'}},who:{match:'all',conditions:[]}};
+const added={id:'added-line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:7,level:'mandatory'}},starts_on:'2026-11-01',who:{match:'all',conditions:[]}};
+const active={definition:{rule:{lines:[old],settings:{}}}},proposed={definition:{rule:{lines:[old,added],settings:{}}}};
+const row={result:'waiting',record:active,after:{'rule.propose':proposed},results:[{record:proposed}],leavers:{complete:true,leave:[{
+  line_id:'old-line',number:'max',after:'partly',people:1,person_ids:['p1'],
+  now:[{line_id:'added-line',number:'max',level:'mandatory'}],days:[{starts_on:'2026-11-01',ends_on:null}],left_out_of:[]}],join:[]}};
+const e={...entry,rule:{id:'policy-1',revision:2,...active},proposed:null,reach:{},people:1,overlaps:0};
+const node=ruleNumberPreviewNotice(e,[added],[row]),text=node?.textContent||'';
+assert.match(text,/at most 7\b/);assert.match(text,/from 1 Nov 2026/);assert.doesNotMatch(text,/a line not shown here/);
+""")
+
+
 def test_add_to_programme_sends_the_action_and_its_inputs(client_modules):
     """The last day filled in is the last one included: it is sent as the day after."""
     run(client_modules, FORM + r"""

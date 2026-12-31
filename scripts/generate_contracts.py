@@ -57,7 +57,7 @@ CLASSES += [s.AccountOnboardingRow, s.AccountOnboarding, s.AccountOnboardingAppl
 CLASSES += [s.ObservedRuleEffect, s.CatalogueWorkspaceImpact]
 CLASSES += [s.NotificationList, s.NotificationReadResult, s.NotificationUnack, s.AuditPage]
 CLASSES += [s.PublishedOperationalSummary, s.PublishedOperationalAttention, s.FairnessMetricTotal]
-CLASSES += [s.HomeRotaList, s.HomeExpiringCredentials, s.DraftMove, s.ShiftAction, s.AvailabilityUndoCreate, s.RuleRelaxInput, s.RuleAdjustmentInput, s.AdjustmentEffectInput]
+CLASSES += [s.HomeRotaList, s.HomeExpiringCredentials, s.DraftMove, s.ShiftAction, s.AvailabilityUndoCreate, s.RuleRelaxInput, s.RuleAdjustmentInput, s.AdjustmentRowEffect, s.AdjustmentEffectInput]
 CLASSES += [s.PolicyVersionApproval, s.ExceptionApproval]
 CLASSES += [s.SeriesOverlapAcknowledgement, s.CatalogueBulk, s.SeriesPreviewInput, s.SeriesOverlapPreview,
             s.SeriesOverlapBatchPreview, s.SeriesOccurrenceCancel, s.SessionOverlapFlags, s.CatalogueConflictDetails]
@@ -69,7 +69,8 @@ CLASSES += [s.JobPlanningContext, s.RuleLineValidity, s.RuleAttentionCounts, s.S
             s.PlanningContextInput, s.RequirementEvidenceInput, s.PeriodReadiness, s.RequirementEvidence]
 CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls, s.SettingsHistory]
 CLASSES += [s.PwaManifest, s.PwaStatus, s.PushSubscribeInput, s.PushRotateInput, s.PushUnsubscribeInput, s.PushTestInput,
-            s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput]
+            s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput,
+            s.OrganisationPolicyBlueprintDrift]
 CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.RuleLeavers, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
             s.ScoreCheckUndoInput, s.ScoreCheckSaveInput, s.ScoreCheckBatch, s.ScoreCheckAutoInput,
             s.ScoreCheckBenchmarkInput, s.ScoreCheckBenchmarkResult, s.AiProviderProfileInput,
@@ -248,6 +249,7 @@ def render():
                  'SCHEDULE_EXPORT_MAX_ROWS', 'SCHEDULE_EXPORT_FILTERED_MAX', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
                  'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
+    content += "export const ORG_FLOOR_ALLOWED_KINDS = " + json.dumps(sorted(s.ORG_FLOOR_ALLOWED_KINDS)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
     # A stored goal can omit its period. Resolve each measure with the same defaults as rule lines.
     goal_windows = {}
@@ -427,6 +429,7 @@ def render():
                  'PRINT_PAGE_PARTS', 'PRINT_PAGE_ASKED',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
                  'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS', 'PUBLISHED_CHANGE_DEFAULTS',
+                 'ABSENCE_OPEN_POINT_KINDS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"
@@ -451,7 +454,8 @@ def render():
     content += "export const QUESTION_GROUP_ORDER: readonly string[] = " + json.dumps(QUESTION_GROUP_ORDER) + ";\n"
     content += ("export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;\n"
                 "fix_template: {sentence: string; meta: string; [variant: string]: string};\n"
-                "  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;\n"
+                "  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; "
+                "advisory: boolean; combining?: string}[]>;\n"
                 "  levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;\n"
                 "  suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;\n"
                 "  safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;\n"

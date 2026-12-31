@@ -19,7 +19,7 @@ from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, navigate, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_check_status_next_editor import FIRST, choose, month, open_editor
 from .test_browser_p2_groups import DESKTOP, fork, open_merge, put, real_rota, run_jobs
-from .test_browser_save_maybe_stored import no_receipt_can_be_read, save_without_an_answer
+from .test_browser_save_maybe_stored import no_receipt_can_be_read
 
 pytestmark = pytest.mark.browser
 
@@ -168,11 +168,8 @@ def test_redraws_during_in_flight_save_keep_submit_held_and_block_mouse_and_keyb
 
         _assert_step_held_and_blocked(page, submit, commands, expect_tip=re.compile(r'^Waits for the rota check'))
 
-        dock = page.locator('.dock-panel')
-        dock.get_by_role('button', name='Cancel', exact=True).click()
-        discard = dock.get_by_role('button', name='Discard changes', exact=True)
-        if discard.is_visible():
-            discard.click()
+        # #4591: a same-day session edit parks its editor immediately on Save.
+        expect(page.locator('.dock-panel')).to_have_count(0)
         _trigger_all_four_redraws(page, submit, commands, expect_tip=re.compile(r'^Waits for the rota check'))
         assert 'workspace.submit' not in commands
 
@@ -256,13 +253,8 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
         unconfirmed_tip = re.compile(r'^Couldn’t confirm whether your last change was saved')
         _assert_step_held_and_blocked(page, submit, commands, expect_tip=unconfirmed_tip, expect_way_out=True)
 
-        # Close dock panel (discarding unsaved guard) and verify visible way-out survives all 4 redraws.
-        dock = page.locator('.dock-panel')
-        dock.get_by_role('button', name='Cancel', exact=True).click()
-        discard = dock.get_by_role('button', name='Discard changes', exact=True)
-        if discard.is_visible():
-            discard.click()
-        expect(dock).to_have_count(0)
+        # #4591: the same-day edit already parked its editor on Save; verify visible way-out survives all 4 redraws.
+        expect(page.locator('.dock-panel')).to_have_count(0)
         _trigger_all_four_redraws(page, submit, commands, expect_tip=unconfirmed_tip, expect_way_out=True)
 
         # P0-2: Navigate Home -> back to Schedule: Submit STILL held AND 'Check the rota' STILL visible beside Submit!
@@ -319,13 +311,21 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
 
 @pytest.mark.both_looks
 def test_a_save_found_by_its_receipt_keeps_submit_closed_until_its_queued_check_ends(browser, live_server, h):
-    """The doubt ends by itself while the session's panel is still open, which holds back the redraw of the bar. The
+    """The doubt ends by itself while another session's panel is open, which holds back the redraw of the bar. The
     rota check that the save queued has not run: Submit goes on waiting for it (#3996)."""
-    w, (first, _, _), names = month(h, 12)
+    w, (first, second, _), names = month(h, 12)
     worker_up(h)
     h.live_worker = True
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
                             route=f"schedule/month/{FIRST}?edit={w['id']}")
+    held, over = [], []
+
+    def hold(route):
+        if route.request.post_data_json.get('kind') == 'shift.update' and not over:
+            held.append(route)
+        else:
+            route.continue_()
+
     try:
         page.locator('#schedule-view :is(.team-box,.wl-line)').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
@@ -333,7 +333,28 @@ def test_a_save_found_by_its_receipt_keeps_submit_closed_until_its_queued_check_
         box = open_editor(page, first)
         choose(page, box, names[first[2]])
         dock = page.locator('.dock-panel')
-        save_without_an_answer(page, dock, page.get_by_role('button', name='Save draft session', exact=True), 'shift.update')
+        page.route('**/api/commands', hold)
+        began = page.evaluate('Date.now()')
+        page.get_by_role('button', name='Save draft session', exact=True).click()
+        wait_held(page, held, count=1)
+        expect(dock).to_have_count(0)
+        # Open the next session's panel while the first save is still in flight so a dock panel stays open as the receipt resolves.
+        open_editor(page, second)
+        expect(dock).to_have_count(1)
+        _refresh_worker_heartbeat(h)
+        answer = route_fetch(held[0])
+        assert answer.ok, answer.text()
+        key = held[0].request.headers['idempotency-key']
+        held[0].abort('failed')
+        expect(page.locator('#save-state')).to_contain_text('Checking whether it saved', timeout=15000)
+        page.clock.fast_forward(1500)
+        wait_held(page, held, count=2)
+        assert held[1].request.headers['idempotency-key'] == key
+        page.clock.set_system_time(began + 181_000)
+        held[1].abort('failed')
+        expect(page.locator('#toast-tray .toast').filter(has_text='Couldn’t confirm')).to_be_visible(timeout=15000)
+        over.append(True)
+        page.clock.set_system_time(began + 5_000)
         expect(page.locator('#save-state')).to_contain_text('Saved', timeout=15000)
         _refresh_worker_heartbeat(h)
         assert h.detail(w)['workspace']['validation_current'] is False

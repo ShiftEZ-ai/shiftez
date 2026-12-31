@@ -135,6 +135,14 @@ def period_sources(department_id, first, last, whole=None):
         'memberships': (m.Membership, (m.Membership.department_id == department_id) & wanted(m.Membership)),
         'eligibilities': (m.Eligibility, (m.Eligibility.department_id == department_id) & wanted(m.Eligibility)),
         'grants': (m.CapabilityGrant, (m.CapabilityGrant.department_id == department_id) & wanted(m.CapabilityGrant)),
+        # Rotation-scoped service authorisations are department configuration,
+        # rather than dated person rows.  They are still required by
+        # ``qualified`` when a catalogue line names a service, so period reads
+        # must carry the complete family into the evaluator.
+        'rotation_type_service_grants': (
+            m.RotationTypeServiceGrant,
+            m.RotationTypeServiceGrant.department_id == department_id,
+        ),
         'rotations': (m.Rotation, rotation_where),
         'programme_memberships': (m.ProgrammeMembership, (m.ProgrammeMembership.department_id == department_id) & wanted(m.ProgrammeMembership)),
         '_rotation_attachments': (m.RotationAttachment, m.RotationAttachment.rotation_id.in_(rotation_ids)),
@@ -167,7 +175,9 @@ def period_records(db, department_id, first, last, whole=None):
     """The dated records that touch these days. `whole`: the person whose records are all read, whatever their dates."""
     acquired = records_many(db, period_sources(department_id, first, last, whole))
     attach_rotation_mentors(acquired['rotations'], acquired['_rotation_attachments'], acquired['_rotation_mentorships'])
-    return {name: acquired[name] for name in ('memberships', 'eligibilities', 'grants', 'rotations', 'programme_memberships')}
+    return {name: acquired[name] for name in (
+        'memberships', 'eligibilities', 'grants', 'rotation_type_service_grants',
+        'rotations', 'programme_memberships')}
 
 
 def imported_aliases(db, actor, person_ids=None):
@@ -185,40 +195,44 @@ def imported_aliases(db, actor, person_ids=None):
     return aliases
 
 
-def current_people(db, actor, day, *, person_ids=(), people=None):
+def current_people(db, actor, day, *, person_ids=(), people=None, include_catalogues=False):
     # Callers passing `people` must already have filtered those rows to the actor's organisation.
     from .training import catalogue_scope
-    if (people is not None and not people) or (people is None and not person_ids):
+    target_ids = tuple(people) if people is not None else tuple(person_ids)
+    if not target_ids and not include_catalogues:
         return {'active_people': 0, 'people_without_current_rank': 0, 'people': {}}
-    target_ids = list(people) if people is not None else list(person_ids)
     sources = {
         '_organisation': (m.Organisation, m.Organisation.id == actor.organisation_id),
         **{name: (cls, and_(cls.department_id == actor.department_id, catalogue_scope(db, actor, name, cls)))
            for name, cls in (('categories', m.Category), ('programmes', m.Programme),
                              ('rotation_types', m.RotationType), ('cohorts', m.Cohort))},
-        **{name: (cls, and_(cls.department_id == actor.department_id, cls.person_id.in_(target_ids),
-                            *current_relationship(cls, day), catalogue_scope(db, actor, name, cls)))
-           for name, cls in (('memberships', m.Membership), ('programme_memberships', m.ProgrammeMembership),
-                             ('rotations', m.Rotation))},
     }
-    if people is None:
-        sources['_people'] = (m.Person, and_(
-            department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(target_ids)))
+    if target_ids:
+        for name, cls in (('memberships', m.Membership), ('programme_memberships', m.ProgrammeMembership),
+                          ('rotations', m.Rotation)):
+            sources[name] = (cls, and_(cls.department_id == actor.department_id, cls.person_id.in_(target_ids),
+                                       *current_relationship(cls, day), catalogue_scope(db, actor, name, cls)))
+        if people is None:
+            sources['_people'] = (m.Person, and_(
+                department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(target_ids)))
     acquired = records_many(db, sources)
     org = acquired['_organisation'][0]
     if people is None:
-        people = {p['id']: p for p in acquired['_people']}
+        people = {p['id']: p for p in acquired.get('_people', ())}
     data = {
         'organisation': {'timezone': org['timezone']},
         'people': people,
         **{name: {r['id']: r for r in acquired[name]} for name in ('categories', 'programmes', 'rotation_types', 'cohorts')},
-        **{name: acquired[name] for name in ('memberships', 'programme_memberships', 'rotations')},
+        **{name: [r for r in acquired.get(name, ()) if r['person_id'] in people]
+           for name in ('memberships', 'programme_memberships', 'rotations')},
     }
     result = project_people(data, day)
     members = {row['person_id'] for row in data['memberships']}
     active_members = [facts for person_id, facts in result['people'].items() if facts['active'] and person_id in members]
     result['active_people'] = len(active_members)
     result['people_without_current_rank'] = sum(not facts['current_category_ids'] for facts in active_members)
+    if include_catalogues:
+        result['catalogues'] = {name: data[name] for name in ('categories', 'programmes', 'rotation_types', 'cohorts')}
     return result
 
 
@@ -246,6 +260,7 @@ def visible_person(actor, person, contacts=()):
     person = {key: value for key, value in person.items() if key not in CONTACT_FIELDS | {'contacts'}}
     if not actor.permits('admin', 'coordinator'):
         fields = {'id', 'revision', 'display_name', 'given_name', 'family_name', 'active', 'title', 'tags', 'display_title',
+                  'tag_ids',
                   'current_category_ids', 'current_programme_ids', 'current_rotation_type_ids', 'current_cohort_ids',
                   'colour', 'short_code', 'rota_name', 'rota_aliases', 'aliases', 'employee_number_redacted', 'directory_order'}
         if actor.permits('approver'):
@@ -257,9 +272,9 @@ def visible_person(actor, person, contacts=()):
     return person
 
 
-def visible_people(db, actor, people, *, directory=False):
+def visible_people(db, actor, people, *, directory=False, prefetched_contacts=None):
     from .contacts import visible_contacts
-    contacts = visible_contacts(db, actor, people)
+    contacts = visible_contacts(db, actor, people, prefetched=prefetched_contacts)
     out = []
     for person in people:
         entry = visible_person(actor, person, contacts.get(person['id'], ()))

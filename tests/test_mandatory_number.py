@@ -380,7 +380,7 @@ def test_a_rota_is_judged_from_its_first_day(h, before):
 
 
 @pytest.mark.parametrize('path,module,name', [
-    ('/api/workspaces', 'workspace_reads', 'workspace-list-6'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-6'),
+    ('/api/workspaces', 'workspace_reads', 'workspace-list-7'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-6'),
     ('/api/workspaces/{rota}/summary', 'workspace_reads', 'workspace-summary-v7')])
 def test_a_reply_a_page_kept_from_before_the_update_is_read_again(h, stored, monkeypatch, path, module, name):
     from apps.api.services import conditional_reads, workspace_reads
@@ -533,7 +533,7 @@ def test_the_notices_cost_two_reads_however_many_kinds_there_are(h, stored):
 
     def seen(connection, cursor, statement, *more):
         read.append(statement)
-    for expected in (3, 2):  # the seeded lines are read only when a rule may lack its number
+    for expected in (2, 1):  # 1 batched read for policies + facts; seeded lines are read only when a rule may lack its number
         with transaction(h.app.state.engine) as db:
             once_a_minute.listen(h.app.state.engine, seen)
             read.clear()
@@ -541,7 +541,7 @@ def test_the_notices_cost_two_reads_however_many_kinds_there_are(h, stored):
             count = len(read)
             once_a_minute.remove(h.app.state.engine, seen)
         assert count == expected, read
-        if expected == 3:
+        if expected == 2:
             h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])
 
 

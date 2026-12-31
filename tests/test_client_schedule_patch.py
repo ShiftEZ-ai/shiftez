@@ -618,3 +618,169 @@ console.log(JSON.stringify({{
     assert got['afterFailSr'] == got['beforeSr'], f"dryRun=true mutated .sr-only before failing closed: {got['afterFailSr']}"
     assert got['applied'] is True
     assert got['afterApplySr'] == ['Unknown', 'Unknown', 'Unknown']
+
+
+def test_week_grid_saving_only_and_bench_affected_people_stay_minimal(client_modules):
+    """Regression test for #4591 + #4496:
+    1. Optimistic savingOnly repaints replace only the edited cell and keep rowHead/dayHead/untouched cells intact.
+    2. People-bench patchUnder receives only people whose bench-visible assignment, attendance, or quota changed
+       (empty on supervisor-only or saving-state transitions; exact diff on participant add/remove or quota change)."""
+    script = FAKE_DOM + DOM_EXTRA + f"""
+globalThis.requestAnimationFrame=f=>f();
+
+const pw=await import({json.dumps((client_modules / 'planner_week.js').as_uri())});
+const pl=await import({json.dumps((client_modules / 'person_label.js').as_uri())});
+const sp=await import({json.dumps((client_modules / 'schedule_patch.js').as_uri())});
+const ss=await import({json.dumps((client_modules / 'saving_shown.js').as_uri())});
+
+const ctx={{
+  me:{{person_id:'p1',organisation:{{timezone:'UTC',week_start:0}},roles:['coordinator']}},
+  permits:()=>true,
+  catalogues:{{
+    people:[
+      {{id:'p1',first_name:'Alex',last_name:'Smith',display_name:'Alex Smith',active:true}},
+      {{id:'p2',first_name:'Sam',last_name:'Khan',display_name:'Sam Khan',active:true}},
+      {{id:'p3',first_name:'Lee',last_name:'Patel',display_name:'Lee Patel',active:true}},
+      {{id:'p4',first_name:'Dana',last_name:'Ng',display_name:'Dana Ng',active:true}},
+    ],
+    locations:[{{id:'l1',name:'Ward A'}}],
+    services:[{{id:'svc1',name:'General'}}],
+    assignment_types:[{{id:'t1',name:'Clinic AM',definition:{{}}}}],
+    categories:[],programmes:[],memberships:[],programme_memberships:[],
+  }},
+}};
+const mkShift=(id,day,participants)=>({{
+  id,assignment_type_id:'t1',location_id:'l1',service_ids:['svc1'],
+  start:day+'T08:00:00Z',end:day+'T12:00:00Z',
+  locked:false,cancelled:false,context:false,
+  type_snapshot:{{name:'Clinic AM',definition:{{requirements:[{{minimum:1}}]}}}},
+  attributes:{{}},
+  participants,
+}});
+const days=['2027-03-01','2027-03-02'];
+const period={{days,unit:'week',start:days[0],end:days[1],label:'Mar 2027'}};
+const pBase=[
+  {{id:'a1',person_id:'p1',participation:'trainee',supervisor_person_id:'p2',team_lead:false}},
+  {{id:'a2',person_id:'p2',participation:'supervisor',supervisor_person_id:null,team_lead:false}},
+  {{id:'a3',person_id:'p3',participation:'supervisor',supervisor_person_id:null,team_lead:false}},
+];
+const s1=mkShift('s1','2027-03-01',pBase);
+const s2=mkShift('s2','2027-03-02',[{{id:'a4',person_id:'p2',participation:'supervisor',supervisor_person_id:null,team_lead:false}}]);
+const mkCov=(shifts)=>shifts.map(s=>({{
+  shift_id:s.id,status:'covered',required:1,places_needed:1,places_filled:s.participants.length,
+  places_open:0,scheduled:s.participants.length,available_eligible:s.participants.length,
+}}));
+const quota1=[{{person_id:'p1',metric:'duties',actual:1,amount:5}},{{person_id:'p2',metric:'duties',actual:2,amount:5}}];
+const data1={{
+  workspace:{{id:'w1',status:'draft',revision:1,starts_on:'2027-03-01',ends_on:'2027-03-08',
+    validation_current:true,validation:{{findings:[],coverage:mkCov([s1,s2]),quota_report:{{rows:quota1}}}}}},
+  shifts:[s1,s2],
+}};
+const mkHooks=(fresh)=>({{
+  name:p=>pl.displayName(p),code:p=>p?.first_name||'',details(){{}},view(){{}},
+  dnd:n=>n,proposal:null,editable:true,fresh,selected:new Set(),onSelect(){{}},refresh:async()=>{{}},
+}});
+
+const benchCalls=[];
+const prevLook=pw.weekView.look;
+pw.weekView.look={{
+  heading(){{}},row(){{}},summary:()=>null,
+  under:()=>document.createElement('section'),
+  patchUnder:(root,_host,people)=>{{benchCalls.push([...(people||[])].sort());return root;}},
+  fill:()=>false,
+}};
+try{{
+  const host=document.createElement('div');body.append(host);
+  const root=pw.weekGrid(ctx,data1,data1.shifts,period,()=>{{}},mkHooks(true));
+  host.append(root);
+  const patch=sp.getSchedulePatcher(root);
+
+  const cellOf=(sid)=>host.querySelectorAll('.wk-cell').find(c=>c.dataset.session===sid);
+  const rowHead=()=>host.querySelector('.wk-rowhead');
+  const dayHeads=()=>host.querySelectorAll('.wk-head .wk-day');
+
+  const beforeS1Cell=cellOf('s1'),beforeS2Cell=cellOf('s2'),beforeRowHead=rowHead(),beforeDay1Head=dayHeads()[0];
+
+  // 1) Optimistic supervisor-only change via showSaving -> savingOnly patch.
+  const form=document.createElement('form');
+  const supChangedParticipants=[
+    {{...pBase[0],supervisor_person_id:'p3'}},pBase[1],pBase[2],
+  ];
+  const sentPayload={{workspace_id:'w1',shift_id:'s1',attributes:{{}},participants:supChangedParticipants}};
+  let savingPatched=false;
+  const shown=ss.showSaving({{
+    form,rota:'w1',shift:s1,sent:sentPayload,from:1,label:'Clinic AM',
+    park:()=>({{back(){{}},end(){{}}}}),
+    draw:()=>{{savingPatched=!!patch?.({{savingOnly:true}});return savingPatched;}},
+    version:()=>1,show:async()=>{{}},now:()=>s1,
+  }});
+  const afterSaving={{
+    shown,savingPatched,
+    s1CellReplaced:cellOf('s1')!==beforeS1Cell,
+    hasSavingMark:cellOf('s1').querySelectorAll('.wk-saving').length===1,
+    rowHeadKept:rowHead()===beforeRowHead,
+    day1HeadKept:dayHeads()[0]===beforeDay1Head,
+    s2CellKept:cellOf('s2')===beforeS2Cell,
+    benchAffected:benchCalls.at(-1),
+  }};
+
+  // 2) Confirmed settlement for the supervisor-only change -> benchAffected still empty; dayHead updates for stale check.
+  const s1Confirmed=mkShift('s1','2027-03-01',supChangedParticipants);
+  ss.confirmSaving('w1',sentPayload,()=>s1Confirmed);
+  form.dispatchEvent(new Event('rota-form-saved'));
+  const data2={{
+    workspace:{{id:'w1',status:'draft',revision:2,starts_on:'2027-03-01',ends_on:'2027-03-08',
+      validation_current:false,validation:{{scope:'command_changes',changed_shift_ids:['s1'],stale_shift_ids:['s1'],
+        findings:[],coverage:mkCov([s1Confirmed,s2]),quota_report:{{rows:quota1}}}}}},
+    shifts:[s1Confirmed,s2],
+  }};
+  const settledOk=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(false),false);
+  const afterSettle={{
+    settledOk,
+    savingMarkCleared:cellOf('s1').querySelectorAll('.wk-saving').length===0,
+    day1HeadReplaced:dayHeads()[0]!==beforeDay1Head,
+    benchAffected:benchCalls.at(-1),
+  }};
+
+  // 3) Adding a new participant p4 affects ONLY p4 in bench (not p1, p2, p3).
+  const s1WithP4=mkShift('s1','2027-03-01',[...supChangedParticipants,{{id:'a5',person_id:'p4',participation:'staff',supervisor_person_id:null,team_lead:false}}]);
+  const data3={{
+    workspace:{{...data2.workspace,revision:3,validation:{{...data2.workspace.validation,coverage:mkCov([s1WithP4,s2])}}}},
+    shifts:[s1WithP4,s2],
+  }};
+  const addOk=pw.patchWeekGrid(host,ctx,data3,data3.shifts,mkHooks(false),false);
+  const afterAdd={{addOk,benchAffected:benchCalls.at(-1)}};
+
+  // 4) Updating quota_report for p2 affects ONLY p2 in bench.
+  const quota2=[quota1[0],{{person_id:'p2',metric:'duties',actual:3,amount:5}}];
+  const data4={{
+    workspace:{{...data3.workspace,revision:4,validation:{{...data3.workspace.validation,quota_report:{{rows:quota2}}}}}},
+    shifts:[s1WithP4,s2],
+  }};
+  const quotaOk=pw.patchWeekGrid(host,ctx,data4,data4.shifts,mkHooks(false),false);
+  const afterQuota={{quotaOk,benchAffected:benchCalls.at(-1)}};
+
+  console.log(JSON.stringify({{afterSaving,afterSettle,afterAdd,afterQuota}}));
+}}finally{{
+  pw.weekView.look=prevLook;
+}}
+"""
+    got = _run_node(script)
+    assert got['afterSaving'] == {
+        'shown': True,
+        'savingPatched': True,
+        's1CellReplaced': True,
+        'hasSavingMark': True,
+        'rowHeadKept': True,
+        'day1HeadKept': True,
+        's2CellKept': True,
+        'benchAffected': [],
+    }
+    assert got['afterSettle'] == {
+        'settledOk': True,
+        'savingMarkCleared': True,
+        'day1HeadReplaced': True,
+        'benchAffected': [],
+    }
+    assert got['afterAdd'] == {'addOk': True, 'benchAffected': ['p4']}
+    assert got['afterQuota'] == {'quotaOk': True, 'benchAffected': ['p2']}

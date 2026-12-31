@@ -1,6 +1,7 @@
 """Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
 
-Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
+Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the deterministic
+performance-counter guards whose subsystem changed, the test files it
 changes, every test file that directly or transitively imports a changed tests/*.py module, the client tests that name
 a changed client module, and then the browser and Python tests closest to its changed code until its workers are full.
 When forced reverse importers exceed the ordinary pull-request time budget, a ready pull request auto-escalates to a
@@ -130,6 +131,78 @@ COLD_AREAS = {
                   "web_controls_guard", "web_css_tokens", "web_page_build_guard", "web_copy"),
     "migrations/": ("migration_sql_safety", "audit_migration_detection", "backend_wave2_migrations",
                     "bulk_dev_migration_upgrade"),
+}
+# Deterministic, fast (<10s wall on 4 cores) performance-counter tests promoted into blocking PR CI whenever their
+# guarded subsystem changes: SQL query-count / N+1 / payload-byte caps, web cold-bundle isolation & work bounds, and
+# memory / listener-leak / O(1) DOM-patch ceilings. Wall-clock and CPU-seconds benchmarks remain strictly excluded by
+# ci_shard_tests.MARKS ("not (browser or cpu_budget or wall_benchmark)").
+# tests/test_ci_select_tests.py checks that every file and prefix exists, stays non-browser, and has core counter tests.
+PERF_COUNTER_GUARDS = {
+    # SQL query-count / N+1 / read-bound / payload-byte caps
+    "tests/test_read_latency_guards.py": ("apps/api/", "packages/domain/"),
+    "tests/test_bulk_parent_counts.py": ("apps/api/services/bulk", "apps/api/main.py", "apps/api/db.py"),
+    "tests/test_planning_revalidation_queries.py": ("apps/api/services/planning.py", "apps/api/snapshots.py", "apps/api/db.py"),
+    "tests/test_performance_quick_wins.py": ("apps/api/snapshots.py", "apps/api/services/workspace_reads.py", "apps/api/main.py"),
+    "tests/test_be_wave4_hotpaths.py": ("apps/api/",),
+    "tests/test_draft_open_reads_304_bounds.py": (
+        "apps/api/main.py",
+        "apps/api/read_io.py",
+        "apps/api/auth.py",
+        "apps/api/snapshots.py",
+        "apps/api/services/workspace_detail.py",
+        "apps/api/services/workspace_reads.py",
+        "apps/api/services/schedule.py",
+    ),
+    "tests/test_perf_audit_fairness_catalogue_leave_sql.py": (
+        "apps/api/services/audit_log.py",
+        "apps/api/services/fairness.py",
+        "apps/api/services/person_fairness.py",
+        "apps/api/services/catalogue.py",
+        "apps/api/services/contacts.py",
+        "apps/api/services/people.py",
+        "apps/api/services/policies.py",
+        "apps/api/services/tags.py",
+        "apps/api/services/settings_history.py",
+        "apps/api/services/leave_balances.py",
+        "apps/api/services/leave_types.py",
+    ),
+    "tests/test_exports_inbox_notifications_sql_speed.py": (
+        "apps/api/services/schedule_export.py",
+        "apps/api/services/announcements.py",
+        "apps/api/services/notifications.py",
+        "apps/api/services/notification_audience.py",
+        "apps/api/services/audiences.py",
+        "packages/domain/schedule_export.py",
+    ),
+    "tests/test_audit_bounded_readers.py": ("apps/api/services/audit_log.py", "apps/api/main.py"),
+    "tests/test_read_projection_cache.py": ("apps/api/services/read_projections.py", "apps/api/db.py", "apps/api/snapshots.py"),
+    "tests/test_rule_reads_bounded.py": (
+        "packages/domain/rule_lines.py",
+        "packages/domain/rule_map.py",
+        "packages/domain/conditions.py",
+        "apps/api/services/rule_catalogue.py",
+        "apps/api/services/policies.py",
+    ),
+    "tests/test_worker_idle_polls.py": ("apps/worker/", "apps/api/services/jobs.py", "apps/api/services/job_slots.py"),
+    "tests/test_be_wave4_worker_performance.py": ("apps/worker/", "apps/api/services/schedule.py"),
+    "tests/test_perf_worker_write_audit.py": (
+        "apps/worker/",
+        "apps/api/services/notifications.py",
+        "apps/api/services/announcements.py",
+        "apps/api/services/events.py",
+    ),
+    # Deterministic memory-lifetime / WeakRef retainer release ceilings
+    "tests/test_memory_lifetime.py": ("apps/api/", "apps/worker/", "apps/process_memory.py", "packages/domain/"),
+    # Web cold-bundle isolation, asset/work bounds, listener-leak & O(1) DOM-patch ceilings
+    # (SCRIPT_BUDGET_BYTES / STYLE_BUDGET_BYTES in test_web_ssot_guards.py and startup bundle
+    # file count / compression in test_web_preloads.py are already pytest.mark.invariant.)
+    "tests/test_client_cold_render_perf.py": ("apps/web/",),
+    "tests/test_client_schedule_patch.py": ("apps/web/",),
+    "tests/test_client_drawings_let_go.py": ("apps/web/",),
+    "tests/test_client_observe_size.py": ("apps/web/",),
+    "tests/test_client_event_stream_unwatch.py": ("apps/web/",),
+    "tests/test_client_planner_bounds_and_coverage_index.py": ("apps/web/",),
+    "tests/test_client_rules_workbench_perf.py": ("apps/web/",),
 }
 
 
@@ -360,6 +433,16 @@ class Repository:
         return answer
 
 
+def perf_counter_tests(changed, repository):
+    """Deterministic performance-counter tests that run in full whenever any guarded path changes."""
+    if not changed:
+        return set()
+    return {
+        path for path, prefixes in PERF_COUNTER_GUARDS.items()
+        if path in repository.text and (path in changed or any(name.startswith(prefixes) for name in changed))
+    }
+
+
 def client_tests(changed, repository):
     """The client tests a change to apps/web/src/ always runs: those that name a changed module, and those that name none.
 
@@ -450,6 +533,7 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
         elif not is_browser(path):  # A browser file has no unit layer, and an empty shard would start a browser.
             chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
+    chosen.update((path, "full") for path in perf_counter_tests(changed, repository))
 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
     if force_test_importers:

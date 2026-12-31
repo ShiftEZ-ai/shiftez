@@ -2,18 +2,28 @@
 import time
 from datetime import date
 from random import Random
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import insert
+
 from apps.api import models as m
+from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.snapshots import shift_record
-from tests.governance_support import add_department_people
-from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.validation import check_contracts
+from tests.governance_support import add_department_people
 from tests.test_schedule_window import _big_month
-from tests.test_series_overlap_api import candidate, preview, reviewed, apply_action, absence
+from tests.test_series_overlap_api import (
+    absence,
+    apply_action,
+    candidate,
+    preview,
+    reviewed,
+)
 from tests.test_series_reconciliation import materialise
+
 from . import once_a_minute
 
 
@@ -139,6 +149,36 @@ def test_series_preview_scale_batches_people_series_and_sessions(series_month):
     assert any(row['other_workspace_id'] for row in result['conflicts'])
     assert {row['code'] for row in result['conflicts']} == {'TIME_OVERLAP'}
     assert queries < 40, queries
+
+
+@pytest.mark.parametrize('unrelated_count', [3, 100_000])
+def test_series_preview_people_scope_preserves_peer_conflicts_with_unrelated_population(h, unrelated_count):
+    peer = reviewed(h, candidate(h, 'Synthetic scoped peer'))
+    value = candidate(h, 'Synthetic scoped preview')
+    expected = preview(h, value)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        rows = ({'id': str(uuid4()), 'organisation_id': h.seed['organisation_id'],
+                 'display_name': f'Synthetic unrelated preview person {index}'}
+                for index in range(unrelated_count))
+        for batch in iter(lambda: [next(rows, None) for _ in range(1000)], []):
+            batch = [row for row in batch if row is not None]
+            if not batch:
+                break
+            db.execute(insert(m.Person), batch)
+
+    actual = preview(h, value)
+    assert actual == expected
+    peer_conflicts = [row for row in actual['conflicts'] if row['other_series_id'] == peer['id']]
+    assert len(peer_conflicts) == 4 and all(row['person_id'] == h.seed['people'][0] for row in peer_conflicts)
+
+
+def test_series_preview_people_scope_handles_empty_default_assignees(h):
+    value = candidate(h, 'Synthetic empty assignee preview')
+    value['definition']['default_person_ids'] = []
+    value['definition']['usual_assignees_fixed'] = False
+    result = preview(h, value)
+    assert result['occurrences'] and result['conflicts'] == []
 
 
 @pytest.mark.cpu_budget

@@ -129,7 +129,9 @@ TABLES = {
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
     "bulk_staged": Table(DEPARTMENT, "payload"),
+    "bulk_jobs": Table(DEPARTMENT, "request_payload result_summary"),
     "calendar_feeds": Table(DEPARTMENT, "hidden_event_type_ids"),
+    "capacity_slot_absence_closures": Table(Owner("organisation", scope="organisation_id")),
     "capabilities": Table(DEPARTMENT),
     "capability_grants": Table(DEPARTMENT),
     "catalogue_conversions": Table(DEPARTMENT, "manifest plan proof"),
@@ -146,7 +148,7 @@ TABLES = {
         "generation_defaults wish_settings display_settings bulk_settings weekend_days "
         "swap_kinds_allowed cover_alert_lead_hours email_settings"),
     "display_settings_versions": Table(DEPARTMENT, "definition"),
-    "eligibilities": Table(DEPARTMENT),
+    "eligibilities": Table(DEPARTMENT, "scope_service_ids"),
     "email_deliveries": Table(DEPARTMENT),
     "event_occurrences": Table(DEPARTMENT, "data"),
     "event_stream_leases": Table(platform("Short-lived per-identity SSE stream leases")),
@@ -185,6 +187,7 @@ TABLES = {
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
     "organisation_compliance_floors": Table(DIRECT, "definition"),
+    "organisation_policy_blueprints": Table(DIRECT, "definition_json"),
     "organisation_settings": Table(DIRECT, "values"),
     "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
@@ -197,6 +200,7 @@ TABLES = {
     "planning_group_versions": Table(DEPARTMENT, "definition"),
     "planning_settings_versions": Table(DEPARTMENT, "definition"),
     "policies": Table(DEPARTMENT, "definition"),
+    "policy_blueprint_adoptions": Table(DEPARTMENT),
     "policy_exceptions": Table(DEPARTMENT),
     "policy_seed_lines": Table(DEPARTMENT, "line"),
     "programme_calendar_entries": Table(DEPARTMENT),
@@ -229,7 +233,8 @@ TABLES = {
     "rotation_attachments": Table(via("rotation_id", "rotations")),
     "rotation_templates": Table(DEPARTMENT, "blocks"),
     "rotation_types": Table(DEPARTMENT),
-    "rotations": Table(DEPARTMENT),
+    "rotation_type_service_grants": Table(DEPARTMENT, "duty_type_ids"),
+    "rotations": Table(DEPARTMENT, "include_service_ids exclude_service_ids"),
     "rule_acknowledgements": Table(DEPARTMENT),
     "rule_source_bindings": Table(DEPARTMENT, "data"),
     "scheduling_facts": Table(DEPARTMENT, "data"),
@@ -360,6 +365,7 @@ CACHES = {
     "session:plan_growth": scoped("people"),
     "session:_finding_privacy_policies": scoped("policies"),
     "session:_read_projection_memo": scoped("workspaces"),
+    "session:_staffing_stamp_meta": scoped("workspaces"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
@@ -368,17 +374,18 @@ CACHES = {
     **_names("session", """
         _activation_projection_cache _activation_shared_inputs
         _assignment_reply_inputs _baseline_hints
-        _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _live_safety_sources
+        _baseline_meta_rows _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _live_safety_sources
         _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
         _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
-        bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
+        bulk_department_people bulk_relationship_references bulk_staged_authorized bulk_settings_limits bulk_selection_organisation bulk_selection_today condition_contexts
         condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
+    "web/src/bulk:bulkSettingsCache": scoped("departments"),
     "web/src/dom:dateFormatterCache": platform("Locale and calendar date formatters"),
     "web/src/dom:ruleCache": scoped("departments"),
     **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
@@ -406,7 +413,9 @@ CACHES = {
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
-    "api/services/workspace_reads:_fast_etag_metadata_query": platform("Query structure"),
+    **_names("api/services/workspace_reads",
+             "_fast_etag_metadata_query _rule_map_etag_query _workspace_list_etag_query",
+             platform("Query structure")),
     "api/snapshots:_PREVIEW_EDIT_BASE_CACHE": scoped("workspaces"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
@@ -432,6 +441,7 @@ CACHES = {
     **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
+    "api/serialization:_WORKSPACE_JSON_CACHE": scoped("workspaces"),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),
     "api/workspace_baselines:_VERIFIED_BASELINES": scoped("workspaces"),
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "

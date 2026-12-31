@@ -102,6 +102,12 @@ def test_the_list_and_the_rule_page_reach_the_same_people_on_the_same_day(databa
         dated[0]['starts_on'], str(today + timedelta(days=11)), 1)
     assert (own['starts_on'], own['ends_on'], own['reach'][record['id']]) == (str(today), str(later), 1)
 
+    # A future-line detail deep link evaluates its embedded check on the line's
+    # first active day, so catalogue and check reach cannot disagree.
+    detail = h.get('coordinator', f'/api/rules/catalogue/workload_limit/detail?version=2&day={today}&line_id={dated[0]["id"]}')
+    assert detail['day'] == dated[0]['starts_on']
+    assert detail['entry']['reach'][dated[0]['id']] == detail['check']['reach'][dated[0]['id']] == 1
+
     # The unsaved preview of the same lines reaches the same people.
     preview = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
     shown = {source['id']: {p['person_id'] for row in preview['reach_details']['lines'] if row['line_id'] == source['id'] for p in row['people']}
@@ -172,33 +178,39 @@ def test_a_date_set_reaches_people_on_its_own_days_only(h):
         assert (found[during['id']], found[other['id']]) == expected
 
 
-def test_one_rules_details_know_the_rule_that_replaces_it(h):
-    """The rule asked about alone gives way to another rule for some people: the same people as in the whole list."""
+@pytest.mark.parametrize('own,dated', [(2, False), (2, True), (6, True)], ids=['person', 'date-stricter', 'date-looser'])
+def test_one_rules_details_know_the_rule_that_replaces_it(h, own, dated):
+    """The rule asked about alone gives way to another rule for some people: the same people as in the whole list.
+
+    A person's own number takes them out of the limit. A number for one date does not: the limit still holds for that
+    person's week, or for a week that also has other work (#4930)."""
     a, b = h.seed['people'][:2]
     skill, today = clinic_skill(h, a), h.get('coordinator', '/api/rules/catalogue?version=2')['day']
     rule = {'kind': 'max_duties', 'maximum': 4, 'window': 'week'}
     broad = h.policy(rule, {'person_ids': [a, b]})
     narrower = []
     for scope in ({'conditions': tree(among('person_ids', a), among('capability_ids', skill))},
-                  {'conditions': tree(among('person_ids', b), {'field': 'date', 'op': 'is', 'value': today})}):
+                  {'conditions': tree(among('person_ids', b), *([{'field': 'date', 'op': 'is', 'value': today}] if dated else []))}):
         narrower.append(approve(h, h.command('coordinator', 'policy.create', {'name': 'Narrower limit', 'owner': 'Rule coordinator',
             'source': 'Synthetic rule', 'starts_on': '2020-01-01',
-            'definition': {'scope': scope, 'rule': {**rule, 'maximum': 2}, 'overrides': [broad['id']]}})['record'])['id'])
+            'definition': {'scope': scope, 'rule': {**rule, 'maximum': own}, 'overrides': [broad['id']]}})['record'])['id'])
     whole = h.get('coordinator', f'/api/policies/reach?day={today}')['reach']
-    # `a` still counts under it at the other clinics; `b` is replaced for the whole of today.
-    expected = {broad['id']: {a}, narrower[0]: {a}, narrower[1]: {b}}
+    # `a` still counts under it at the other clinics; `b` leaves it only with a number for all of their work.
+    expected = {broad['id']: {a, b} if dated else {a}, narrower[0]: {a}, narrower[1]: {b}}
     for rule_id, people in expected.items():
         alone = h.get('coordinator', f'/api/policies/reach?details=true&day={today}&policy_id={rule_id}')
         found = {p['person_id'] for row in alone['details'][rule_id]['lines'] for p in row['people']}
         assert (found, alone['reach'][rule_id], whole[rule_id]) == (people, len(people), len(people))
 
 
-def test_only_what_is_said_changes(h):
-    """The dates of a date set are read for what the page says. Who may offer overtime is a decision, and stays as it was."""
+def test_overtime_eligibility_uses_the_same_date_sets(h):
+    """Overtime eligibility reads the department's date sets, agreeing with the rule's own reach on that day."""
     days = h.configure('date_sets', {'name': 'Synthetic extra days', 'entries': [
         {'name': 'Synthetic day', 'first_day': DAY, 'last_day': DAY}]})['record']
     volunteer_rule(h, [overtime_limit()], where=tree(among('date_set_ids', days['id'])))
-    assert not eligibility(h)['eligible']
+    result = eligibility(h)
+    assert result['eligible'] is True
+    assert {row['starts_on'] for row in result['offers']} == {DAY}
 
 
 def test_a_new_line_still_takes_its_strength_from_the_broader_line(h):

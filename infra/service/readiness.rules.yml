@@ -1,0 +1,25 @@
+groups:
+  - name: shiftez-readiness
+    rules:
+      - alert: ShiftEZReadinessUnknown
+        expr: |
+          count(
+            up{job=~"shiftez-ready|shiftez-service"} == 0
+            or (up{job=~"shiftez-ready|shiftez-service"} unless on(job,instance)
+                probe_success{job=~"shiftez-ready|shiftez-service"})
+            or absent(up{job="shiftez-ready"})
+            or absent(up{job="shiftez-service"})
+          ) > 0
+        for: 2m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#readiness'}
+      - alert: ShiftEZApiUnavailable
+        expr: min(probe_success{job="shiftez-ready"}) == 0
+        for: 2m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#readiness'}
+      - alert: ShiftEZServiceUnavailable
+        expr: min(probe_success{job="shiftez-service"}) == 0
+        for: 2m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#readiness'}

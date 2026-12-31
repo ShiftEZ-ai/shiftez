@@ -1,0 +1,132 @@
+rule_files:
+  - readiness.rules.yml
+  - api.rules.yml
+  - worker.rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="shiftez-ready"}'
+        values: '1+0x20'
+      - series: 'up{job="shiftez-service"}'
+        values: '1+0x20'
+      - series: 'probe_success{job="shiftez-ready"}'
+        values: '1+0x20'
+      - series: 'probe_success{job="shiftez-service"}'
+        values: '0+0x15 1+0x4'
+      - series: 'up{job="shiftez-api"}'
+        values: '1+0x20'
+      - series: 'http_requests_total{job="shiftez-api",route="/api/example",status_class="2xx"}'
+        values: '0+96x20'
+      - series: 'http_requests_total{job="shiftez-api",route="/api/example",status_class="5xx"}'
+        values: '0+4x20'
+      - series: 'http_request_duration_seconds_bucket{job="shiftez-api",route="/api/example",le="1"}'
+        values: '0+90x20'
+      - series: 'http_request_duration_seconds_bucket{job="shiftez-api",route="/api/example",le="+Inf"}'
+        values: '0+100x20'
+      - series: 'db_pool_utilization{job="shiftez-api",pool="default"}'
+        values: '0.95+0x20'
+      - series: 'organisation_resource_requests_total{job="shiftez-api",organisation_id="synthetic-a"}'
+        values: '0+85x20'
+      - series: 'organisation_resource_requests_total{job="shiftez-api",organisation_id="synthetic-b"}'
+        values: '0+15x20'
+      - series: 'up{job="shiftez-worker"}'
+        values: '1+0x20'
+      - series: 'worker_queue_age_seconds{job="shiftez-worker",queue="jobs"}'
+        values: '301+0x20'
+      - series: 'worker_retry_events_total{job="shiftez-worker",kind="example"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ShiftEZServiceUnavailable
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#readiness'}
+      - eval_time: 16m
+        alertname: ShiftEZServiceUnavailable
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ShiftEZApiErrors
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#api'}
+      - eval_time: 15m
+        alertname: ShiftEZApiSlow
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#api'}
+      - eval_time: 15m
+        alertname: ShiftEZPoolSaturated
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#pool'}
+      - eval_time: 15m
+        alertname: ShiftEZTrafficSkew
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#pool'}
+      - eval_time: 15m
+        alertname: ShiftEZQueueLag
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#worker'}
+      - eval_time: 15m
+        alertname: ShiftEZWorkerRetries
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#worker'}
+    promql_expr_test:
+      - expr: 'ALERTS{alertname=~".*(Unknown|Missing)"}'
+        eval_time: 15m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="shiftez-ready"}'
+        values: '1+0x12'
+      - series: 'probe_success{job="shiftez-ready"}'
+        values: '0+0x12'
+      - series: 'up{job="shiftez-worker"}'
+        values: '1+0x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ShiftEZApiUnavailable
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#readiness'}
+      - eval_time: 10m
+        alertname: ShiftEZReadinessUnknown
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#readiness'}
+      - eval_time: 10m
+        alertname: ShiftEZApiTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+      - eval_time: 10m
+        alertname: ShiftEZWorkerTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="shiftez-api",route="/api/example",status_class="5xx"}'
+        values: '0+1x20'
+      - series: 'http_requests_total{job="unrelated",route="/api/example",status_class="5xx"}'
+        values: '0+100x20'
+      - series: 'http_request_duration_seconds_bucket{job="shiftez-api",route="/api/example",le="1"}'
+        values: '0+98x20'
+      - series: 'http_request_duration_seconds_bucket{job="shiftez-api",route="/api/example",le="+Inf"}'
+        values: '0+100x20'
+      - series: 'db_pool_utilization{job="shiftez-api"}'
+        values: '0.95+0x20'
+      - series: 'organisation_resource_requests_total{job="shiftez-api",organisation_id="synthetic-a"}'
+        values: '0+100x20'
+      - series: 'worker_queue_age_seconds{job="shiftez-worker",queue="jobs"}'
+        values: '300+0x20'
+      - series: 'worker_retry_events_total{job="shiftez-worker"}'
+        values: '0+0x20'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname=~"ShiftEZ(ApiErrors|ApiSlow|TrafficSkew|QueueLag|WorkerRetries)"}'
+        eval_time: 15m
+        exp_samples: []

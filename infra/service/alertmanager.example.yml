@@ -1,0 +1,21 @@
+# Dedicated routing tree for one environment. Keep independent paging in place.
+route:
+  receiver: unmatched
+  routes:
+    - receiver: monitor
+      matchers: ['service="shiftez"', 'alertname=~"ShiftEZ.+"']
+      group_by: ['...']
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 4h
+receivers:
+  - name: unmatched
+  - name: monitor
+    webhook_configs:
+      - url: https://monitor.example.invalid/api/system/monitor-events
+        send_resolved: true
+        http_config:
+          follow_redirects: false
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/shiftez-monitor

@@ -1,0 +1,50 @@
+groups:
+  - name: shiftez-api
+    rules:
+      - alert: ShiftEZApiTelemetryMissing
+        expr: |
+          count(
+            absent(up{job="shiftez-api"})
+            or up{job="shiftez-api"} == 0
+            or (up{job="shiftez-api"} unless on(job,instance) http_requests_total{job="shiftez-api"})
+            or (up{job="shiftez-api"} unless on(job,instance) http_request_duration_seconds_bucket{job="shiftez-api",le="1"})
+            or (up{job="shiftez-api"} unless on(job,instance) http_request_duration_seconds_bucket{job="shiftez-api",le="+Inf"})
+            or (up{job="shiftez-api"} unless on(job,instance) db_pool_utilization{job="shiftez-api"})
+          ) > 0
+        for: 5m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+      - alert: ShiftEZApiErrors
+        expr: |
+          sum(rate(http_requests_total{job="shiftez-api",route=~"/api/.*",status_class="5xx"}[5m]))
+          / sum(rate(http_requests_total{job="shiftez-api",route=~"/api/.*"}[5m])) > 0.01
+          and sum(increase(http_requests_total{job="shiftez-api",route=~"/api/.*"}[5m])) >= 100
+        for: 5m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#api'}
+      - alert: ShiftEZApiSlow
+        expr: |
+          sum(rate(http_request_duration_seconds_bucket{job="shiftez-api",route=~"/api/.*",le="1"}[5m]))
+          / sum(rate(http_request_duration_seconds_bucket{job="shiftez-api",route=~"/api/.*",le="+Inf"}[5m])) < 0.95
+          and sum(increase(http_request_duration_seconds_bucket{job="shiftez-api",route=~"/api/.*",le="+Inf"}[5m])) >= 100
+        for: 5m
+        labels: {service: shiftez, severity: ticket}
+        annotations: {runbook: 'infra/service/runbook.md#api'}
+      - alert: ShiftEZPoolSaturated
+        expr: max(db_pool_utilization{job="shiftez-api"}) >= 0.9
+        for: 5m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#pool'}
+      - alert: ShiftEZTrafficSkew
+        expr: |
+          max(sum by (organisation_id) (rate(organisation_resource_requests_total{
+            job="shiftez-api",organisation_id!~"none|other|unknown|"
+          }[5m])))
+          / sum(rate(organisation_resource_requests_total{job="shiftez-api"}[5m])) > 0.8
+          and count(sum by (organisation_id) (rate(organisation_resource_requests_total{
+            job="shiftez-api",organisation_id!~"none|other|unknown|"
+          }[5m])) > 0) >= 2
+          and max(db_pool_utilization{job="shiftez-api"}) >= 0.9
+        for: 10m
+        labels: {service: shiftez, severity: ticket}
+        annotations: {runbook: 'infra/service/runbook.md#pool'}

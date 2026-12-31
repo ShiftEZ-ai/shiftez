@@ -1519,9 +1519,10 @@ export type ChangedRule = {
 };
 
 export type CheckItem = {
+  "location_required"?: boolean;
   "id": string;
   "section": "missing" | "unknown" | "unsure" | "cell";
-  "kind": "person" | "duty_code" | "clinic" | "session" | "cell";
+  "kind": "person" | "duty_code" | "clinic" | "location" | "session" | "cell";
   "as_written": string;
   "detail": string;
   "suggested": CheckSuggested | null;
@@ -3515,8 +3516,9 @@ export type ImportDecisionInput = {
 };
 
 export type ImportMatch = {
+  "location_required"?: boolean;
   "id": string;
-  "kind": "person" | "duty_code" | "clinic";
+  "kind": "person" | "duty_code" | "clinic" | "location";
   "as_written": string;
   "matched": CheckSuggested;
   "confidence": number;
@@ -3570,6 +3572,7 @@ export type ImportSource = {
   "status": "reading" | "ready" | "needs_check" | "failed";
   "unclear_cells": number;
   "error": string | null;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
 };
 
 export type InputChangeActor = {
@@ -6527,6 +6530,9 @@ export type RotaExtraction = {
   "people"?: Array<RotaExtractionPerson>;
   "duty_codes"?: Array<RotaExtractionDutyCode>;
   "clinics"?: Array<RotaExtractionClinic>;
+  "locations"?: Array<RotaExtractionLocation>;
+  "sessions"?: Array<RotaExtractionSession>;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
   "assignments"?: Array<RotaExtractionAssignment>;
   "unparsed"?: Array<RotaExtractionUnparsed>;
   "warnings"?: Array<RotaExtractionWarning>;
@@ -6544,6 +6550,9 @@ export type RotaExtractionAssignment = {
   "session"?: string | null;
   "team_lead"?: boolean;
   "overtime"?: boolean;
+  "session_id"?: string | null;
+  "location"?: string | null;
+  "services"?: Array<string>;
 };
 
 export type RotaExtractionClinic = {
@@ -6577,6 +6586,17 @@ export type RotaExtractionFile = {
   "confidence": number;
   "starts_on"?: string | null;
   "ends_on"?: string | null;
+  "seed_basis"?: string | null;
+  "seed_fingerprint"?: string | null;
+};
+
+export type RotaExtractionLocation = {
+  "as_written": string;
+  "file_ref": string;
+  "cell_refs": Array<string>;
+  "suggested_location_id"?: string | null;
+  "confidence": number;
+  "reason": string;
 };
 
 export type RotaExtractionPerson = {
@@ -6586,6 +6606,19 @@ export type RotaExtractionPerson = {
   "suggested_person_id"?: string | null;
   "confidence": number;
   "reason": string;
+};
+
+export type RotaExtractionSession = {
+  "file_ref": string;
+  "cell_ref": string;
+  "session_id": string;
+  "date": string;
+  "start"?: string | null;
+  "end"?: string | null;
+  "duty_code": string;
+  "location"?: string | null;
+  "services"?: Array<string>;
+  "state"?: "scheduled" | "cancelled";
 };
 
 export type RotaExtractionUnparsed = {
@@ -7678,9 +7711,10 @@ export type ScoreCheckFileResult = {
 };
 
 export type ScoreCheckGap = {
+  "location_required"?: boolean;
   "id": string;
   "kind": "missing" | "unknown" | "uncertain" | "unreadable";
-  "entity_kind": "person" | "duty_code" | "clinic" | "coverage" | "cell";
+  "entity_kind": "person" | "duty_code" | "clinic" | "location" | "coverage" | "cell";
   "source_id"?: string | null;
   "file_ref"?: string | null;
   "cell_refs"?: Array<string>;
@@ -7804,6 +7838,7 @@ export type ScoreImport = {
   "time": ScoreImportTime | null;
   "profile_id": string | null;
   "groups": Array<string>;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
 };
 
 export type ScoreImportAction = {

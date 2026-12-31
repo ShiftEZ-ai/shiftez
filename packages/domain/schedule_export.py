@@ -696,6 +696,11 @@ def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True, f
         sheets.append(("Filtered", [["Filtered"], [filtered]]))
     if findings is not None:
         sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone, _people_shown(rows))))
+    return tabular_xlsx(sheets)
+
+
+def tabular_xlsx(sheets):
+    """Workbook of named tables with frozen headers and sized columns."""
     return _xlsx_workbook(sheets, tables=True)
 
 

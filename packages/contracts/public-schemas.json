@@ -114851,6 +114851,44 @@
             "default": false,
             "title": "Overtime",
             "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
           }
         },
         "required": [
@@ -115104,6 +115142,30 @@
             ],
             "default": null,
             "title": "Ends On"
+          },
+          "seed_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Seed Basis"
+          },
+          "seed_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Seed Fingerprint"
           }
         },
         "required": [
@@ -115113,6 +115175,68 @@
           "confidence"
         ],
         "title": "RotaExtractionFile",
+        "type": "object"
+      },
+      "RotaExtractionLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "as_written": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "As Written",
+            "type": "string"
+          },
+          "file_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "File Ref",
+            "type": "string"
+          },
+          "cell_refs": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 250000,
+            "minItems": 1,
+            "title": "Cell Refs",
+            "type": "array"
+          },
+          "suggested_location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Suggested Location Id"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "as_written",
+          "file_ref",
+          "cell_refs",
+          "confidence",
+          "reason"
+        ],
+        "title": "RotaExtractionLocation",
         "type": "object"
       },
       "RotaExtractionPerson": {
@@ -115175,6 +115299,108 @@
           "reason"
         ],
         "title": "RotaExtractionPerson",
+        "type": "object"
+      },
+      "RotaExtractionSession": {
+        "additionalProperties": false,
+        "properties": {
+          "file_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "File Ref",
+            "type": "string"
+          },
+          "cell_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Cell Ref",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "duty_code": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Duty Code",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
+          },
+          "state": {
+            "default": "scheduled",
+            "enum": [
+              "scheduled",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_ref",
+          "cell_ref",
+          "session_id",
+          "date",
+          "duty_code"
+        ],
+        "title": "RotaExtractionSession",
         "type": "object"
       },
       "RotaExtractionUnparsed": {
@@ -115272,6 +115498,31 @@
         "maxItems": 10000,
         "title": "Clinics",
         "type": "array"
+      },
+      "locations": {
+        "items": {
+          "$ref": "#/$defs/RotaExtractionLocation"
+        },
+        "maxItems": 10000,
+        "title": "Locations",
+        "type": "array"
+      },
+      "sessions": {
+        "items": {
+          "$ref": "#/$defs/RotaExtractionSession"
+        },
+        "maxItems": 50000,
+        "title": "Sessions",
+        "type": "array"
+      },
+      "coverage_basis": {
+        "default": "assignments_only",
+        "enum": [
+          "assignments_only",
+          "complete_sessions"
+        ],
+        "title": "Coverage Basis",
+        "type": "string"
       },
       "assignments": {
         "items": {
@@ -115629,6 +115880,44 @@
             "default": false,
             "title": "Overtime",
             "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
           }
         },
         "required": [
@@ -115895,6 +116184,11 @@
       "ScoreCheckGap": {
         "additionalProperties": false,
         "properties": {
+          "location_required": {
+            "default": true,
+            "title": "Location Required",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -115914,6 +116208,7 @@
               "person",
               "duty_code",
               "clinic",
+              "location",
               "coverage",
               "cell"
             ],
@@ -118039,6 +118334,15 @@
               }
             ],
             "title": "Error"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
           }
         },
         "required": [
@@ -118139,6 +118443,15 @@
         },
         "title": "Groups",
         "type": "array"
+      },
+      "coverage_basis": {
+        "default": "assignments_only",
+        "enum": [
+          "assignments_only",
+          "complete_sessions"
+        ],
+        "title": "Coverage Basis",
+        "type": "string"
       }
     },
     "required": [
@@ -118158,6 +118471,11 @@
       "CheckItem": {
         "additionalProperties": false,
         "properties": {
+          "location_required": {
+            "default": true,
+            "title": "Location Required",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -118177,6 +118495,7 @@
               "person",
               "duty_code",
               "clinic",
+              "location",
               "session",
               "cell"
             ],
@@ -118386,6 +118705,11 @@
     },
     "additionalProperties": false,
     "properties": {
+      "location_required": {
+        "default": true,
+        "title": "Location Required",
+        "type": "boolean"
+      },
       "id": {
         "title": "Id",
         "type": "string"
@@ -118394,7 +118718,8 @@
         "enum": [
           "person",
           "duty_code",
-          "clinic"
+          "clinic",
+          "location"
         ],
         "title": "Kind",
         "type": "string"
@@ -118489,6 +118814,11 @@
       "ImportMatch": {
         "additionalProperties": false,
         "properties": {
+          "location_required": {
+            "default": true,
+            "title": "Location Required",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -118497,7 +118827,8 @@
             "enum": [
               "person",
               "duty_code",
-              "clinic"
+              "clinic",
+              "location"
             ],
             "title": "Kind",
             "type": "string"
@@ -119577,6 +119908,44 @@
             "default": false,
             "title": "Overtime",
             "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
           }
         },
         "required": [

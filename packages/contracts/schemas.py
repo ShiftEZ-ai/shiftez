@@ -7843,6 +7843,9 @@ class InputUseAllDefaults(Schema):
     reason: Reason
 
 
+MAX_WORKSPACE_DAYS = 93
+
+
 class WorkspaceInput(Schema):
     visibility: Literal['private', 'shared'] = 'shared'
     purpose: Literal['sandbox', 'alternative', 'integrated'] = 'alternative'
@@ -7884,7 +7887,7 @@ class WorkspaceInput(Schema):
             raise ValueError('Amendments cannot copy another rota or expand templates during creation')
         if self.source_workspace_id and (self.source_revision is None or self.series_ids):
             raise ValueError('Choose either a previous rota with its current revision or recurring templates')
-        if not 0 < (self.ends_on - self.starts_on).days <= 93:
+        if not 0 < (self.ends_on - self.starts_on).days <= MAX_WORKSPACE_DAYS:
             raise ValueError("Workspace must span 1–93 days, with exclusive end")
         if self.urgency == "urgent" and (not self.base_publication_id or len(self.urgency_reason) < 3):
             raise ValueError("Urgency requires an amendment and an explicit reason")
@@ -8114,12 +8117,16 @@ class WhyResult(Schema):
     basis: str
 
 
+MAX_SHIFT_SERVICES = 12
+MAX_SHIFT_PARTICIPANTS = 100
+
+
 class ShiftInput(InstantInterval):
     assignment_type_id: ID = Field(json_schema_extra={"bulk": True})
     location_id: ID = Field(json_schema_extra={"bulk": True})
-    service_ids: list[ID] = Field(min_length=0, max_length=12, json_schema_extra={"bulk": True})
+    service_ids: list[ID] = Field(min_length=0, max_length=MAX_SHIFT_SERVICES, json_schema_extra={"bulk": True})
     attributes: dict[str, Any] = Field(default_factory=dict, json_schema_extra={"bulk": True})
-    participants: list[ParticipantInput] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})
+    participants: list[ParticipantInput] = Field(default_factory=list, max_length=MAX_SHIFT_PARTICIPANTS, json_schema_extra={"bulk": True})
 
     @model_validator(mode="after")
     def no_duplicate_participants(self):
@@ -10218,7 +10225,8 @@ WorkspaceOrigin = Literal['planner', 'auto', 'import']
 RotaExtractionLayout = Literal['people_by_days', 'days_by_people', 'sessions_list', 'other']
 RotaExtractionDutyKind = Literal['duty', 'leave', 'off', 'other']
 ScoreCheckGapKind = Literal['missing', 'unknown', 'uncertain', 'unreadable']
-ScoreCheckEntityKind = Literal['person', 'duty_code', 'clinic', 'coverage', 'cell']
+CoverageBasis = Literal['assignments_only', 'complete_sessions']
+ScoreCheckEntityKind = Literal['person', 'duty_code', 'clinic', 'location', 'coverage', 'cell']
 ScoreCheckDecisionAction = Literal['acknowledge', 'add', 'match', 'exclude', 'confirm', 'resolve']
 AiProviderKind = Literal['openai_compatible', 'gemini', 'anthropic', 'azure']
 AiProviderInputKind = Literal['openai_compatible', 'gemini', 'anthropic', 'azure', 'openai_chat', 'openai_responses']
@@ -10246,6 +10254,8 @@ class RotaExtractionFile(Schema):
     confidence: float = Field(ge=0, le=1)
     starts_on: date | None = None
     ends_on: date | None = None
+    seed_basis: str | None = None
+    seed_fingerprint: str | None = None
 
 
 class RotaExtractionPerson(Schema):
@@ -10286,6 +10296,34 @@ class RotaExtractionClinic(Schema):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class RotaExtractionLocation(Schema):
+    as_written: Name
+    file_ref: FileReference
+    cell_refs: list[FileReference] = Field(min_length=1, max_length=SCORE_CHECK_LIMITS['cells'])
+    suggested_location_id: ID | None = None
+    confidence: float = Field(ge=0, le=1)
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class RotaExtractionSession(Schema):
+    file_ref: FileReference
+    cell_ref: FileReference
+    session_id: Name
+    date: date
+    start: Clock | None = None
+    end: Clock | None = None
+    duty_code: Name
+    location: Name | None = None
+    services: list[Name] = Field(default_factory=list, max_length=MAX_SHIFT_SERVICES)
+    state: Literal['scheduled', 'cancelled'] = 'scheduled'
+
+    @model_validator(mode='after')
+    def paired_times(self):
+        if (self.start is None) != (self.end is None):
+            raise ValueError('Supply both session times or neither')
+        return self
+
+
 class RotaExtractionAssignment(Schema):
     person: Name
     date: date
@@ -10298,6 +10336,9 @@ class RotaExtractionAssignment(Schema):
     session: Name | None = None
     team_lead: bool = False
     overtime: bool = False
+    session_id: Name | None = None
+    location: Name | None = None
+    services: list[Name] = Field(default_factory=list, max_length=MAX_SHIFT_SERVICES)
 
     @model_validator(mode='after')
     def paired_times(self):
@@ -10324,6 +10365,9 @@ class RotaExtraction(Schema):
     people: list[RotaExtractionPerson] = Field(default_factory=list, max_length=10_000)
     duty_codes: list[RotaExtractionDutyCode] = Field(default_factory=list, max_length=10_000)
     clinics: list[RotaExtractionClinic] = Field(default_factory=list, max_length=10_000)
+    locations: list[RotaExtractionLocation] = Field(default_factory=list, max_length=10_000)
+    sessions: list[RotaExtractionSession] = Field(default_factory=list, max_length=SCORE_CHECK_LIMITS['assignments'])
+    coverage_basis: CoverageBasis = 'assignments_only'
     assignments: list[RotaExtractionAssignment] = Field(default_factory=list, max_length=SCORE_CHECK_LIMITS['assignments'])
     unparsed: list[RotaExtractionUnparsed] = Field(default_factory=list, max_length=SCORE_CHECK_LIMITS['cells'])
     warnings: list[RotaExtractionWarning] = Field(default_factory=list, max_length=10_000)
@@ -10351,7 +10395,7 @@ class ScoreCheckImportInput(Schema):
     def optional_metadata(self):
         if (self.starts_on is None) != (self.ends_on is None):
             raise ValueError('Supply both period dates or neither')
-        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= 93:
+        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= MAX_WORKSPACE_DAYS:
             raise ValueError('Import period must span 1–93 days, with exclusive end')
         if self.use_ai and not self.privacy_acknowledged:
             raise ValueError('Acknowledge where the files will be sent before using AI')
@@ -10387,7 +10431,7 @@ class ScoreCheckSourceUpdate(Schema):
         if ('starts_on' in self.model_fields_set) != ('ends_on' in self.model_fields_set) or (
                 (self.starts_on is None) != (self.ends_on is None)):
             raise ValueError('Supply both file-period dates or neither')
-        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= 93:
+        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= MAX_WORKSPACE_DAYS:
             raise ValueError('File period must span 1–93 days, with exclusive end')
         return self
 
@@ -10459,6 +10503,7 @@ class ScoreCheckGapDecisionInfo(Schema):
 
 
 class ScoreCheckGap(Schema):
+    location_required: bool = Field(default=True, exclude_if=bool)
     id: str
     kind: ScoreCheckGapKind
     entity_kind: ScoreCheckEntityKind
@@ -10605,6 +10650,7 @@ class ImportSource(Schema):
     status: Literal['reading', 'ready', 'needs_check', 'failed']
     unclear_cells: int = Field(ge=0)
     error: str | None
+    coverage_basis: CoverageBasis = Field(default='assignments_only', exclude_if=lambda v: v == 'assignments_only')
 
 
 class ScoreImport(Schema):
@@ -10615,6 +10661,7 @@ class ScoreImport(Schema):
     time: ScoreImportTime | None
     profile_id: ID | None
     groups: list[str]
+    coverage_basis: CoverageBasis = Field(default='assignments_only', exclude_if=lambda v: v == 'assignments_only')
 
 
 class CheckSuggested(Schema):
@@ -10636,9 +10683,10 @@ class ReadingContext(Schema):
 
 
 class CheckItem(Schema):
+    location_required: bool = Field(default=True, exclude_if=bool)
     id: str
     section: Literal['missing', 'unknown', 'unsure', 'cell']
-    kind: Literal['person', 'duty_code', 'clinic', 'session', 'cell']
+    kind: Literal['person', 'duty_code', 'clinic', 'location', 'session', 'cell']
     as_written: str
     detail: str
     suggested: CheckSuggested | None
@@ -10656,8 +10704,9 @@ class ImportCheck(Schema):
 
 
 class ImportMatch(Schema):
+    location_required: bool = Field(default=True, exclude_if=bool)
     id: str
-    kind: Literal['person', 'duty_code', 'clinic']
+    kind: Literal['person', 'duty_code', 'clinic', 'location']
     as_written: str
     matched: CheckSuggested
     confidence: float = Field(ge=0, le=1)
@@ -10732,7 +10781,7 @@ class ScoreImportUpdateSource(Schema):
         if {'period_start', 'period_end'} <= self.model_fields_set and (
                 (self.period_start is None) != (self.period_end is None)):
             raise ValueError('Supply both file-period dates or neither')
-        if self.period_start and self.period_end and not 0 < (self.period_end - self.period_start).days <= 93:
+        if self.period_start and self.period_end and not 0 < (self.period_end - self.period_start).days <= MAX_WORKSPACE_DAYS:
             raise ValueError('File period must span 1–93 days, with exclusive end')
         return self
 

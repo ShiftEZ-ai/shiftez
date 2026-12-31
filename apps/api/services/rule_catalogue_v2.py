@@ -158,10 +158,16 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
         m.PolicyException.status.in_(['proposed', 'approved']),
         m.PolicyException.ends_on > independence.today(db, actor.department_id))))
     rotas = list(db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id)
-        .options(load_only(m.Workspace.id, m.Workspace.status, m.Workspace.rule_adjustments, m.Workspace.target_overrides))))
+        .options(load_only(m.Workspace.id, m.Workspace.status, m.Workspace.archived_at,
+                           m.Workspace.rule_adjustments, m.Workspace.target_overrides))))
+    live_workspace_ids = {r.id for r in rotas if r.status in {'draft', 'submitted', 'approved', 'published'}
+                          and getattr(r, 'archived_at', None) is None}
+    orphaned_workspaces = {p['definition'].get('workspace_id') for p in rows
+                           if p['definition'].get('workspace_id') and
+                           p['definition'].get('workspace_id') not in live_workspace_ids}
     adjusted = {r["policy_id"] for w in rotas for r in w.rule_adjustments or []}
     targets = {r["policy_id"] for w in rotas for r in w.target_overrides or []}
-    held = migration.held_reasons(rows, exceptions, adjusted, targets)
+    held = migration.held_reasons(rows, exceptions, adjusted, targets, orphaned_workspaces=orphaned_workspaces)
     org = db.get(m.Organisation, actor.organisation_id)
     tag_ids = set(db.scalars(select(m.Tag.id).where(m.Tag.department_id == actor.department_id)))
     from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
@@ -172,7 +178,8 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
         m.Publication.department_id == actor.department_id, m.Publication.current.is_(True)))
     candidate = migration.plan_v2(rows, held, org.week_start, actor.department_id,
                                   tag_ids=tag_ids, default_actor_id=default_actor_id,
-                                  today=today, publication_start=publication_start)
+                                  today=today, publication_start=publication_start,
+                                  orphaned_workspaces=orphaned_workspaces)
     candidate['census'] = migration.census(rows, audit_refs=audit_refs)
     candidate['catalogue_counts'] = catalogue_counts()
     today = str(today)
@@ -255,7 +262,8 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
     from packages.domain.rule_migration_proof import strict_expanded, strict_proof
     from packages.domain.solver_control import Cancelled
     results = []
-    included = [workspace for workspace in rotas if workspace.status in {'draft', 'submitted', 'approved'}]
+    included = [workspace for workspace in rotas if workspace.status in {'draft', 'submitted', 'approved'}
+                and getattr(workspace, 'archived_at', None) is None]
     if included:
         inputs = prepared_snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
         # Resolve both views from raw rows. A materialized personal fact or
@@ -281,9 +289,11 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
     # A department without a current rota still needs exact obligation/multiplicity preservation.
     if not results:
         from apps.api.snapshots import scheduling_inputs
+        orphaned = {row['rule_id'] for row in candidate.get('skipped', [])
+                    if row.get('classification') == 'skipped_orphaned_workspace'}
         before = {**scheduling_inputs(db, [actor.department_id]),
             "policies": [record(p) for p in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id))], "people": {}, "tags": {}}
+            m.Policy.department_id == actor.department_id)) if p.id not in orphaned], "people": {}, "tags": {}}
         after = migration.after_snapshot(before, candidate)
         equal = strict_expanded(before, after, retirement_cutoff=candidate.get('retirement_cutoff'))['equal']
         return {"identical": equal, "expanded_equal": equal, "rotas": [], "model": "No current rota to compile"}
@@ -398,17 +408,21 @@ def approved_receipt(db, department_id, input_revision):
 
 def _activate(db, actor, conversion, reason):
     moved = {b["source_policy_id"] for b in conversion.plan["bindings"]}
+    orphaned = {row['rule_id'] for row in conversion.plan.get('skipped', [])
+                if row.get('classification') == 'skipped_orphaned_workspace'}
     sources = {p.id: p for p in db.scalars(select(m.Policy).where(
-        m.Policy.department_id == actor.department_id, m.Policy.id.in_(moved)))}
-    require(set(sources) == moved, 'NOT_FOUND', 'Record not found', 404)
-    manifests = [source for source in conversion.plan['source_manifest'] if source['id'] in moved]
+        m.Policy.department_id == actor.department_id, m.Policy.id.in_(moved | orphaned)))}
+    require(set(sources) == moved | orphaned, 'NOT_FOUND', 'Record not found', 404)
+    manifests = [source for source in conversion.plan['source_manifest'] if source['id'] in (moved | orphaned)]
     retained = set(db.execute(select(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision).where(
         m.DefinitionHistory.kind == 'policy', tuple_(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision)
         .in_([(source['id'], source['revision']) for source in manifests]))))
     for source in manifests:
         old = sources[source['id']]
         require(old.revision == source["revision"], "STALE_INPUTS", "A source rule changed", 409)
-    history_many(db, actor, [('policy', sources[source['id']], 'Source retained before catalogue conversion')
+    history_many(db, actor, [('policy', sources[source['id']],
+        'Archived orphaned rota-only policy before catalogue conversion' if source['id'] in orphaned
+        else 'Source retained before catalogue conversion')
         for source in manifests if (source['id'], source['revision']) not in retained],
         snapshot_extra={'approval_transition': False})
     for source in manifests:

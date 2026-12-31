@@ -2,17 +2,18 @@
 
 from bisect import bisect_left, bisect_right
 from copy import deepcopy
+from collections import Counter, defaultdict
+from datetime import timedelta
+import math
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
 from .validation import (_effective_type_definition_view, _midnight, _qualification_key, _qualification_points,
                          _qualification_setup, qualification_failures, qualified, within_dates, blocking_restrictions,
                          capabilities_for, is_trainee, named_people, participation_for, person_rows, is_open_extra_cover,
-                         coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people,
-                         every_day_all_day, policy_session_scope, restricted_intervals, scope_intervals,
-                         session_matches, type_department)
-from datetime import date, timedelta
-from collections import Counter
+                         coverage_boundaries, coverage_boundary_inputs, effective_type_definition, finding_observations,
+                         rule_coverage_people, every_day_all_day, policy_session_scope, restricted_intervals,
+                         scope_intervals, session_matches, type_department)
 
 _DEFAULT_BLOCKING_RESTRICTIONS = blocking_restrictions
 
@@ -122,8 +123,9 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
     else:
         allowed_pop = population_filter
     cap_for = capabilities_reader or (lambda pid, shift, a, b: capabilities_for(data, pid, shift, a, b))
-    trainee_fn = trainee_checker or (lambda supervision, pid, a, b: is_trainee(
-        data, supervision, {'person_id': pid, 'participation': 'staff'}, a, b))
+    trainee_fn = trainee_checker or (lambda supervision, pid, a, b, shift: is_trainee(
+        data, supervision,
+        {'person_id': pid, 'participation': 'staff', '_shift': shift}, a, b, shift))
     boundary_inputs = None
     for shift in data['shifts']:
         if check is not None:
@@ -173,7 +175,9 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
                 available = [c for c in candidates if not c['exclusions'] or c['person_id'] in covering]
         # A pool containing only whole-duty trainees cannot supervise itself.
         # Keep this necessary condition conservative when ranks change mid-duty.
-        if supervision and available and all(trainee_fn(supervision, c['person_id'], start, end) for c in available):
+        if supervision and available and all(
+                trainee_fn(supervision, c['person_id'], start, end, shift)
+                for c in available):
             sup_reason = {'code': 'SUPERVISION_UNAVAILABLE',
                           'capability_id': supervision['capability_id'],
                           'assignment_type_id': shift['assignment_type_id'], 'type_revision': shift['type_revision']}
@@ -321,6 +325,68 @@ def potential_candidate_people(data, shifts):
     return people
 
 
+_CANDIDATE_EVIDENCE_BOUNDARY = (
+    'Other assignments, rest, workload and supervision are not checked here.'
+)
+_FROZEN_LIST = object()
+_FROZEN_DICT = object()
+
+
+def _freeze_value(value):
+    t = type(value)
+    if t is str or t is int or t is bool or value is None or t is float:
+        return value
+    if t is list:
+        return (_FROZEN_LIST, *(_freeze_value(item) for item in value))
+    if t is dict:
+        items = [_FROZEN_DICT]
+        for k, v in value.items():
+            items.append(k)
+            items.append(_freeze_value(v))
+        return tuple(items)
+    if t is tuple:
+        return tuple(_freeze_value(item) for item in value)
+    return deepcopy(value)
+
+
+def _thaw_value(value):
+    t = type(value)
+    if t is str or t is int or t is bool or value is None or t is float:
+        return value
+    if t is tuple:
+        if value:
+            tag = value[0]
+            if tag is _FROZEN_LIST:
+                return [_thaw_value(item) for item in value[1:]]
+            if tag is _FROZEN_DICT:
+                return {
+                    value[i]: _thaw_value(value[i + 1])
+                    for i in range(1, len(value), 2)
+                }
+        return tuple(_thaw_value(item) for item in value)
+    return deepcopy(value)
+
+
+def _freeze_reasons(reasons):
+    if not reasons:
+        return ()
+    frozen = []
+    for reason in reasons:
+        items = []
+        for k, v in reason.items():
+            items.append(k)
+            items.append(_freeze_value(v))
+        frozen.append(tuple(items))
+    return tuple(frozen)
+
+
+def _thaw_reasons(frozen):
+    if not frozen:
+        return []
+    return [{reason[i]: _thaw_value(reason[i + 1]) for i in range(0, len(reason), 2)}
+            for reason in frozen]
+
+
 def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
     if not series_placement_allowed(data, shift, person_id):
@@ -334,10 +400,11 @@ def candidate_eligible(data, person_id, shift):
                       if '_candidate_evidence_policy_source' in data else None)
     if evidence_cache is not None:
         policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
-        cache_key = (id(policy_source), shift['id'], person_id, a, b)
-        known = evidence_cache.get(cache_key)
-        if known is not None and known[0] is policy_source:
-            return bool(known[1]['eligible_and_available'])
+        bucket = evidence_cache.get(id(policy_source))
+        if bucket is not None and bucket[0] is policy_source:
+            frozen = bucket[1].get((shift['id'], person_id, a, b))
+            if frozen is not None:
+                return not frozen
     definition = _effective_type_definition_view(data, shift)
     if not qualified(data, person_id, shift, definition, a, b):
         return False
@@ -392,11 +459,17 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     evidence_cache = (data.get('_candidate_evidence_cache')
                       if '_candidate_evidence_policy_source' in data else None)
     policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
-    cache_key = (id(policy_source), shift['id'], person_id, a, b)
+    entry_key = (shift['id'], person_id, a, b)
     if evidence_cache is not None:
-        known = evidence_cache.get(cache_key)
-        if known is not None and known[0] is policy_source:
-            return {**known[1], 'exclusions': [_copy_failure(row) for row in known[1]['exclusions']]}
+        bucket = evidence_cache.get(id(policy_source))
+        if bucket is not None and bucket[0] is policy_source:
+            frozen = bucket[1].get(entry_key)
+            if frozen is not None:
+                return {'person_id': person_id, 'shift_id': shift['id'],
+                        'start': shift['start'], 'end': shift['end'],
+                        'eligible_and_available': not frozen,
+                        'exclusions': _thaw_reasons(frozen),
+                        'boundary': _CANDIDATE_EVIDENCE_BOUNDARY}
     qualification_cache = data.get('_qualification_evidence_cache')
     known = False
     if qualification_cache:
@@ -421,14 +494,242 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     result = {'person_id': person_id, 'shift_id': shift['id'],
               'start': shift['start'], 'end': shift['end'],
               'eligible_and_available': not reasons, 'exclusions': reasons,
-              'boundary': 'Other assignments, rest, workload and supervision are not checked here.'}
+              'boundary': _CANDIDATE_EVIDENCE_BOUNDARY}
     if evidence_cache is not None:
-        # Retain the policy list beside its address so a later list cannot reuse a dead address.
-        evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
+        source_id = id(policy_source)
+        bucket = evidence_cache.get(source_id)
+        if bucket is None or bucket[0] is not policy_source:
+            # Keep policy_source beside its id to prevent stale address reuse.
+            bucket = (policy_source, {})
+            evidence_cache[source_id] = bucket
+        bucket[1][entry_key] = _freeze_reasons(reasons)
     return result
 
 
 _CANDIDATE_EVIDENCE_IMPL = candidate_evidence
+
+
+_MEASURE_DETAIL_KEYS = frozenset({
+    'amount', 'actual', 'expected', 'low', 'high', 'required', 'available',
+    'available_upper_bound', 'required_hours', 'actual_hours', 'maximum',
+    'scheduled', 'capacity', 'scheduled_sessions', 'trainees', 'qualified_supervisors',
+})
+
+
+def _freeze_identity(value):
+    """Fast hashable normalization equivalent to snapshot_hash for finding detail keys."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return tuple((k, _freeze_identity(v)) for k, v in sorted(value.items()))
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_identity(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted((_freeze_identity(item) for item in value), key=repr))
+    return repr(value)
+
+
+def _has_missing_measure(finding):
+    if finding.get('proven') is False or finding.get('implementation_error'):
+        return True
+    detail = finding.get('detail')
+    if not isinstance(detail, dict):
+        return False
+    if any(detail[k] is None or (type(detail[k]) is float and not math.isfinite(detail[k]))
+           for k in _MEASURE_DETAIL_KEYS if k in detail):
+        return True
+    if finding.get('code') == 'BALANCE_PAIR' and 'partners' in detail:
+        return any(p.get(k) is None or (type(p.get(k)) is float and not math.isfinite(p.get(k)))
+                   for p in detail['partners'] for k in ('expected', 'actual'))
+    return False
+
+
+def quota_balance_finding(finding):
+    from .fairness import parse_quota_goal_id
+    return (finding['code'] == 'BALANCE_GOAL'
+            and parse_quota_goal_id((finding.get('detail') or {}).get('goal_id')) is not None)
+
+
+def quota_finding(finding):
+    from .quotas import quota_deviation_direction
+    return (finding['code'].startswith('QUOTA_') or finding['code'] == 'TARGET_OVERRIDE_STALE'
+            or quota_deviation_direction(finding) is not None or quota_balance_finding(finding))
+
+
+def standalone_balance_finding(finding):
+    return finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and not quota_balance_finding(finding)
+
+
+def unresolved_quota_finding(finding):
+    from .quotas import quota_deviation_direction
+    return (finding['severity'] == 'error' and quota_finding(finding)
+            and quota_deviation_direction(finding) is None)
+
+
+def quotas_complete(check):
+    return (check.get('quota_report') or {}).get('complete', True)
+
+
+def with_unresolved_quotas(findings, *checks):
+    """An incomplete report cannot certify a fill, even when it repeats a baseline error."""
+    unresolved = {candidate_finding_key(row): row for check in checks
+                  if not quotas_complete(check)
+                  for row in finding_observations(check) if unresolved_quota_finding(row)}
+    return ([*unresolved.values(), *(row for row in findings if candidate_finding_key(row) not in unresolved)]
+            if unresolved else findings)
+
+
+def candidate_finding_key(finding):
+    """Keep the complete checked constraint identity, including session-only findings."""
+    from .conditions import counting_key
+    from .quotas import quota_deviation_direction
+    detail = finding.get('detail') or {}
+    # Keep the rule, line/slot, interval and bucket while the measured attendance can change.
+    ignored_detail = {
+        'actual', 'amount', 'difference', 'required', 'available', 'maximum', 'scheduled',
+        'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
+        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display',  # noqa: E501
+        'rule_tier', 'stood_on', 'lead_rejection_dimensions', 'lead_tier_summary',
+        'lead_candidate_count', 'lead_rejected_candidate_count'}
+    detail_identity = {key: value for key, value in detail.items() if key not in ignored_detail}  # noqa: E501
+    if (direction := quota_deviation_direction(finding)) is not None:
+        # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound;
+        # per-assignment attribution varies as duties are added or removed.
+        for field in ('affected_shift_ids', 'contributing_assignments'):
+            detail_identity.pop(field, None)
+        detail_identity.update(amount=detail.get('amount'), direction=direction)
+    if quota_balance_finding(finding):
+        detail_identity.pop('planned', None)
+    # Window and duty-pair findings cite a focused duty; their window or explicit pair identifies the obligation.
+    cited = (direction is not None
+             or finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
+             or {'previous_shift_id', 'next_shift_id'} <= detail.keys()
+             or {'from_shift_id', 'to_shift_id'} <= detail.keys())
+    shift_id = None if cited else finding.get('shift_id')
+    return (finding.get('code'), finding.get('rule_id'), shift_id, finding.get('person_id'),
+            finding.get('start'), finding.get('end'), detail.get('line'), detail.get('slot'),
+            counting_key(detail), _freeze_identity(detail_identity))
+
+
+def new_candidate_findings(before, after):
+    """Return new/worsened observations; existing baseline errors do not block a candidate."""
+    from .feasibility import compare_findings
+    from .generation import COVERAGE_CODES
+    before_rows = list(finding_observations(before))
+    after_rows = list(finding_observations(after))
+    if not after_rows:
+        return []
+    key_memo = {}
+
+    def fkey(row):
+        rid = id(row)
+        cached = key_memo.get(rid)
+        if cached is None:
+            cached = candidate_finding_key(row)
+            key_memo[rid] = cached
+        return cached
+
+    def coverage(row):
+        return row.get('code') in COVERAGE_CODES and row.get('severity') == 'error'
+
+    def compared_together(row):
+        return coverage(row) or standalone_balance_finding(row)
+
+    def shared_rows(rows):
+        for row in rows:
+            if not compared_together(row):
+                continue
+            detail = row.get('detail') or {}
+            if row['code'] == 'SUPERVISION_GAP' and {'required', 'available'} <= detail.keys():
+                # Raw supervision counts duplicate the canonical measures, not the constraint identity.
+                row = {**row, 'detail': {key: value for key, value in detail.items()
+                                        if key not in {'trainees', 'qualified_supervisors'}}}
+            yield row
+
+    originals = {fkey(row): row for row in after_rows if coverage(row)}
+    shared_after = list(shared_rows(after_rows))
+    if shared_after:
+        # These comparisons keep the session ID even when attendance splits an interval.
+        shared_sessions = {row.get('shift_id') for row in shared_after}
+        shared_before = list(shared_rows(row for row in before_rows if row.get('shift_id') in shared_sessions))
+        if (len(shared_after) == len(shared_before)
+                and all(a == b and not _has_missing_measure(a) for a, b in zip(shared_after, shared_before, strict=True))):
+            shared = []
+        else:
+            # Coverage intervals may split or merge when a leave boundary disappears. Compare their measures over the
+            # complete constraint span so a partial improvement is not mistaken for a new safety problem.
+            shared = compare_findings(
+                {'findings': shared_before, '_plain_findings': True},
+                {'findings': shared_after, '_plain_findings': True},
+                severities=('error', 'warning'), protect_intervals=True)['new_or_worse_findings']
+    else:
+        shared = []
+    remaining = {}
+    measured_remaining = defaultdict(list)
+    subjects = {(row['code'], row.get('person_id')) for row in after_rows}
+    for row in before_rows:
+        severity = row.get('severity')
+        if ((row['code'], row.get('person_id')) not in subjects or compared_together(row)
+                or severity not in {'error', 'warning'}):
+            continue
+        key = fkey(row), severity
+        if quota_finding(row):
+            measured_remaining[key].append(row)
+        else:
+            remaining[key] = row
+
+    def deficit(row):
+        detail = row.get('detail') or {}
+        if isinstance(difference := detail.get('difference'), (int, float)):
+            return abs(difference)
+        if quota_balance_finding(row):
+            expected, actual = detail.get('expected'), detail.get('actual')
+            if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+                return abs(expected - actual)
+        return 0
+
+    # Match the closest sufficient baseline observation first, even when the observations arrive out of order.
+    for observations in measured_remaining.values():
+        if len(observations) > 1:
+            observations.sort(key=deficit)
+
+    def worsens(old, finding, key):
+        if (old is finding or (
+                old.get('code') == finding.get('code')
+                and old.get('severity') == finding.get('severity')
+                and old.get('rule_id') == finding.get('rule_id')
+                and old.get('start') == finding.get('start')
+                and old.get('end') == finding.get('end')
+                and old.get('detail') == finding.get('detail'))) and not _has_missing_measure(finding):
+            return False
+        return compare_findings(
+            {'findings': [{**old, 'shift_id': key[0][2]}]},
+            {'findings': [{**finding, 'shift_id': key[0][2]}]},
+            severities=(finding['severity'],))['new_or_worse_findings']
+
+    new = []
+    for finding in after_rows:
+        if finding.get('severity') not in {'error', 'warning'}:
+            continue
+        if compared_together(finding):
+            continue
+        key = (fkey(finding), finding.get('severity'))
+        if quota_finding(finding):
+            matches = measured_remaining.get(key, [])
+            match = next((i for i, previous in enumerate(matches) if not worsens(previous, finding, key)), None)
+            if match is None:
+                new.append(finding)
+            else:
+                matches.pop(match)
+        elif (old := remaining.pop(key, None)) is None or worsens(old, finding, key):
+            new.append(finding)
+    return [*new, *({**originals[candidate_finding_key(row)], 'change': row['change']}
+                   if coverage(row) else row for row in shared)]
+
+
+def candidate_status(findings):
+    """Use one status vocabulary for every candidate trial consumer."""
+    return 'blocked' if any(finding['severity'] == 'error' for finding in findings) else 'warn' if findings else 'ok'
 
 
 class PrepareCandidateEvidence:
@@ -513,7 +814,7 @@ class PrepareCandidateEvidence:
         if extra_cover:
             from .generation import allocation_overtime_allowed
             overtime_fn = allocation_overtime_allowed
-        boundary = 'Other assignments, rest, workload and supervision are not checked here.'
+        boundary = _CANDIDATE_EVIDENCE_BOUNDARY
         evidence_cache = self.evidence_cache
         policy_source = self.policy_source
         policy_source_id = self.policy_source_id
@@ -576,11 +877,17 @@ class PrepareCandidateEvidence:
             return result_filter
 
         def evaluate(evidence_data, person_id, restriction_filter=None):
+            entry_key = (sid, person_id, a, b)
             if evidence_cache is not None:
-                cache_key = (policy_source_id, sid, person_id, a, b)
-                known_entry = evidence_cache.get(cache_key)
-                if known_entry is not None and known_entry[0] is policy_source:
-                    return {**known_entry[1], 'exclusions': list(known_entry[1]['exclusions'])}
+                bucket = evidence_cache.get(policy_source_id)
+                if bucket is not None and bucket[0] is policy_source:
+                    frozen = bucket[1].get(entry_key)
+                    if frozen is not None:
+                        return {'person_id': person_id, 'shift_id': sid,
+                                'start': start_str, 'end': end_str,
+                                'eligible_and_available': not frozen,
+                                'exclusions': _thaw_reasons(frozen),
+                                'boundary': boundary}
             reasons = None
             if failures_cache is not None:
                 points = points_by_person.get(person_id)
@@ -644,7 +951,12 @@ class PrepareCandidateEvidence:
                       'eligible_and_available': not reasons, 'exclusions': reasons,
                       'boundary': boundary}
             if evidence_cache is not None:
-                evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
+                bucket = evidence_cache.get(policy_source_id)
+                if bucket is None or bucket[0] is not policy_source:
+                    # Keep policy_source beside its id to prevent stale address reuse.
+                    bucket = (policy_source, {})
+                    evidence_cache[policy_source_id] = bucket
+                bucket[1][entry_key] = _freeze_reasons(reasons)
             return result
 
         return evaluate

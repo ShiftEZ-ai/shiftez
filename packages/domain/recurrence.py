@@ -165,7 +165,7 @@ def issued_state(row):
     return state
 
 
-def _overlap_lookup(rows):
+def overlap_lookup(rows):
     rows = sorted(rows, key=lambda row: row[0])
     starts, latest_ends = [], []
     for lo, hi, _ in rows:
@@ -174,6 +174,24 @@ def _overlap_lookup(rows):
 
     def lookup(a, b):
         return [row for row in rows[bisect_right(latest_ends, a):bisect_left(starts, b)] if a < row[1]]
+
+    return lookup
+
+
+def assigned_overlaps(shifts):
+    """Index participant intervals on demand, keeping the draft's order for explanations."""
+    by_person = defaultdict(list)
+    for shift in shifts:
+        for participant in shift.get('participants', ()):
+            by_person[participant['person_id']].append((shift, participant))
+    indexes = {}
+
+    def lookup(pid, shift):
+        duties = by_person.get(pid, ())
+        if pid not in indexes:
+            indexes[pid] = overlap_lookup((aware(p['start']), aware(p['end']), i) for i, (_, p) in enumerate(duties))
+        rows = indexes[pid](aware(shift['start']), aware(shift['end']))
+        return (duties[i] for i in sorted(i for _, _, i in rows) if duties[i][0]['id'] != shift['id'])
 
     return lookup
 
@@ -188,7 +206,7 @@ def _proposal_absences(data, people, start, end):
             lo, hi = (aware(detail['interval'][key]) for key in ('start', 'end'))
             for pid in named_people(detail['line']):
                 events[pid].add((lo, hi, ('TRAINING', 'event', fact.get('event_occurrence_id'))))
-    return {pid: _overlap_lookup((a, b or end, reason)
+    return {pid: overlap_lookup((a, b or end, reason)
             for a, b, reason in [*_recorded_absence_records(data, pid), *events[pid]]
             if a < end and start < (b or end)) for pid in people}
 
@@ -426,7 +444,7 @@ def _cover_index(data, policies, start, end):
         hi = local_midnight(date.fromisoformat(policy['ends_on']), zone) if policy.get('ends_on') else end
         for key in keys:
             groups[department, key].append((lo, hi, (policy, scope)))
-    groups = {key: _overlap_lookup(rows) for key, rows in groups.items()}
+    groups = {key: overlap_lookup(rows) for key, rows in groups.items()}
     live_locations = (data.get('_current_safety_scope_inputs') or {}).get('locations')
 
     def rules_for(shift, a, b):
@@ -556,7 +574,7 @@ def closure_proposal(data, start, end):
     cover = [p for p in context['policies'] if p['definition']['rule']['kind'] == 'minimum_cover'
              and p['definition']['severity'] == 'mandatory']
     rules = _cover_index(context, cover, start, finish)
-    lookup = _overlap_lookup((aware(row['start']), aware(row['end']), row) for row in context['shifts'] if not inactive(row))
+    lookup = overlap_lookup((aware(row['start']), aware(row['end']), row) for row in context['shifts'] if not inactive(row))
     inputs, bounds = coverage_boundary_inputs(context), {}
     presence = TrialPresence({row['id']: row for row in context['shifts']})
 

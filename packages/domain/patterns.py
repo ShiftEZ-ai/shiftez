@@ -722,7 +722,7 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
     from .conditions import active_rules, counting_views, reported_rule_id
     from .fairness import goal_applies
     from .generation import least_used_lead_goals
-    from .time import overlaps
+    from .recurrence import assigned_overlaps
     from .validation import policy_applies, scope_matches_throughout, session_matches, within_dates
 
     raw_policies = data.get('policies', ())
@@ -759,15 +759,14 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
                             'message': code.lower().replace('_', ' ')})
         return out
 
+    check = work.get('_check_budget', lambda: None)
+    duties = None
+
     def has_overlap(pid, shift):
-        start, end = aware(shift['start']), aware(shift['end'])
-        for other in live_shifts:
-            if other['id'] == shift['id']:
-                continue
-            for p in other.get('participants', ()):
-                if p['person_id'] == pid and overlaps(start, end, aware(p['start']), aware(p['end'])):
-                    return other
-        return None
+        nonlocal duties
+        if duties is None:
+            duties = assigned_overlaps(live_shifts)
+        return next((other for other, _ in duties(pid, shift)), None)
 
     decisions = []
     counted = counting_views(work, expanded)
@@ -807,6 +806,7 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
             leeway = duty_alternation_leeway(rule, min_turns)
 
             for shift_idx, shift in enumerate(unit_shifts):
+                check()
                 sid = shift['id']
                 start, end = aware(shift['start']), aware(shift['end'])
                 pool = ctx['eligible'].get(sid, [])
@@ -954,6 +954,7 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
                     continue
                 earlier_today = set()
                 for shift_idx, shift in enumerate(day_group):
+                    check()
                     sid = shift['id']
                     turns = prior_turns.get((sid, id(policy)), {})
                     start, end = aware(shift['start']), aware(shift['end'])

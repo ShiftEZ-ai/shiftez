@@ -19,7 +19,7 @@ runtime = test_postgres_roles.runtime
 def _active_floor(db, org, actor):
     floor = m.OrganisationComplianceFloor(
         organisation_id=org, name="Minimum rest", kind="min_rest", status="active",
-        definition={"severity": "mandatory", "rule": {"kind": "min_rest", "hours": 11}},
+        definition=s.PolicyDefinition(rule={"kind": "min_rest", "hours": 11}).model_dump(mode="json"),
         starts_on=date(2026, 1, 1), proposed_by=actor, approved_by=actor)
     db.add(floor)
     db.flush()
@@ -67,6 +67,10 @@ def test_locked_compliance_floor_cannot_be_overridden(h):
         assert result.value == "UTC"
         assert result.state == "locked"
         assert result.locked_by == f"organisation:{org}"
+    projected, = (p for p in h.snapshot(h.workspace())["policies"] if p.get("org_floor"))
+    assert projected["definition"]["scope"] == s.Scope().model_dump(mode="json")
+    assert projected["definition"]["severity"] == "mandatory"
+    assert projected["definition"]["rule"]["hours"] == 11
 
 
 def test_locked_provenance_fits_every_hierarchy_scope(h):

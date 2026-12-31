@@ -897,9 +897,9 @@
     "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
     "sha256": "ad8cc59c643f14281ea4f6e0d47daeb3a3ef03c65a9023224c440b9cd059ea6b"
   },
-  "0199_hierarchical_settings": {
+  "0198_hierarchical_settings": {
     "class": "destructive",
-    "sha256": "af99857109cf0a7abc76d4504aae7ff23093a479970cc6db8d189f147e1f161a",
+    "sha256": "273a9742d5edf9cf1810788a9cbb0347948432ed07e15c489cb25546ffe92754",
     "review": "Creates the empty hierarchical_settings relation, a partial unique index for installation rows, and forced row-level security. Tenants see only safe installation defaults and their own rows. Platform GUCs provide the explicit installation read and write path. No existing table, column, or row changes."
   }
 }

@@ -165,7 +165,7 @@ def issued_state(row):
     return state
 
 
-def _overlap_lookup(rows):
+def overlap_lookup(rows):
     rows = sorted(rows, key=lambda row: row[0])
     starts, latest_ends = [], []
     for lo, hi, _ in rows:
@@ -174,6 +174,24 @@ def _overlap_lookup(rows):
 
     def lookup(a, b):
         return [row for row in rows[bisect_right(latest_ends, a):bisect_left(starts, b)] if a < row[1]]
+
+    return lookup
+
+
+def assigned_overlaps(shifts):
+    """Index participant intervals on demand, keeping the draft's order for explanations."""
+    by_person = defaultdict(list)
+    for shift in shifts:
+        for participant in shift.get('participants', ()):
+            by_person[participant['person_id']].append((shift, participant))
+    indexes = {}
+
+    def lookup(pid, shift):
+        duties = by_person.get(pid, ())
+        if pid not in indexes:
+            indexes[pid] = overlap_lookup((aware(p['start']), aware(p['end']), i) for i, (_, p) in enumerate(duties))
+        rows = indexes[pid](aware(shift['start']), aware(shift['end']))
+        return (duties[i] for i in sorted(i for _, _, i in rows) if duties[i][0]['id'] != shift['id'])
 
     return lookup
 
@@ -188,7 +206,7 @@ def _proposal_absences(data, people, start, end):
             lo, hi = (aware(detail['interval'][key]) for key in ('start', 'end'))
             for pid in named_people(detail['line']):
                 events[pid].add((lo, hi, ('TRAINING', 'event', fact.get('event_occurrence_id'))))
-    return {pid: _overlap_lookup((a, b or end, reason)
+    return {pid: overlap_lookup((a, b or end, reason)
             for a, b, reason in [*_recorded_absence_records(data, pid), *events[pid]]
             if a < end and start < (b or end)) for pid in people}
 
@@ -426,7 +444,7 @@ def _cover_index(data, policies, start, end):
         hi = local_midnight(date.fromisoformat(policy['ends_on']), zone) if policy.get('ends_on') else end
         for key in keys:
             groups[department, key].append((lo, hi, (policy, scope)))
-    groups = {key: _overlap_lookup(rows) for key, rows in groups.items()}
+    groups = {key: overlap_lookup(rows) for key, rows in groups.items()}
     live_locations = (data.get('_current_safety_scope_inputs') or {}).get('locations')
 
     def rules_for(shift, a, b):
@@ -556,7 +574,7 @@ def closure_proposal(data, start, end):
     cover = [p for p in context['policies'] if p['definition']['rule']['kind'] == 'minimum_cover'
              and p['definition']['severity'] == 'mandatory']
     rules = _cover_index(context, cover, start, finish)
-    lookup = _overlap_lookup((aware(row['start']), aware(row['end']), row) for row in context['shifts'] if not inactive(row))
+    lookup = overlap_lookup((aware(row['start']), aware(row['end']), row) for row in context['shifts'] if not inactive(row))
     inputs, bounds = coverage_boundary_inputs(context), {}
     presence = TrialPresence({row['id']: row for row in context['shifts']})
 
@@ -743,13 +761,16 @@ def occurrence_participants(definition, occurrence, snapshot, bookings):
     usual, skipped = series_participants(definition, occurrence), []
     busy = set()
     if usual:
-        from .overlap import evaluate_overlaps
-        candidate = {'id': 'pending-series-occurrence', **occurrence}
-        commitments = {p.person_id: [(candidate, None, a, b),
-            *(({'id': sid}, None, lo, hi) for sid, lo, hi in bookings.get(p.person_id, []))]
-            for p in usual}
-        busy = {row['person_id'] for row in evaluate_overlaps(snapshot, focus_ids={candidate['id']},
-                include_unavailability=False, commitments=commitments)}
+        # ``bookings`` already contains every active assignment in the snapshot and
+        # the occurrences materialised earlier in this batch.  Rebuilding the full
+        # overlap sweep for each occurrence made expansion quadratic in the number
+        # of sessions.  A candidate only needs to know whether its usual person has
+        # one intersecting booking, so use the indexed per-person intervals directly.
+        busy = {
+            participant.person_id
+            for participant in usual
+            if any(lo < b and a < hi for _, lo, hi in bookings.get(participant.person_id, ()))
+        }
     for participant in usual:
         pid = participant.person_id
         if rotation_blocks(snapshot, pid, a, b):
@@ -774,18 +795,23 @@ class SeriesResourceUnknown(ValueError):
 
 
 def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
-    """Filter resolved dates before materialisation. Partial openings remain for validation."""
+    """Filter resolved dates before materialisation and apply explicit opening overrides."""
     from .date_sets import prepare_date_sets
-    from .resources import date_set_closes, resource_intervals
+    from .resources import date_set_closes, explicit_override_intervals, resource_intervals
     from .time import configured_duration_matches, within_duty_duration_limit
     from .validation import ancestor_ids, maximum_duration_minutes
 
     owners = [snapshot['services'][sid] for sid in definition.service_ids]
     owners += [snapshot['locations'][lid] for lid in ancestor_ids(snapshot, location_id)]
+    department_calendar_id = (snapshot.get('department') or {}).get('operating_calendar_id')
+    if department_calendar_id:
+        owners.append({'calendar_id': department_calendar_id})
     calendar_ids = {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
     opening_calendars = snapshot.get('operating_calendars', {})
     calendars = [opening_calendars[cid] for cid in calendar_ids
-                 if cid in opening_calendars and opening_calendars[cid]['definition'].get('date_set_rules')]
+                 if cid in opening_calendars and (
+                     opening_calendars[cid]['definition'].get('date_set_rules')
+                     or opening_calendars[cid]['definition'].get('overrides'))]
     type_definition = snapshot['types'][assignment_type_id]['definition']
 
     def closed(occurrence):
@@ -806,6 +832,15 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     usable = []
     for occurrence in occurrences:
         if closed(occurrence):
+            continue
+        for calendar in calendars:
+            intervals = explicit_override_intervals(calendar, occurrence['start'], occurrence['end'])
+            if intervals is None:
+                continue
+            if not any(a <= occurrence['start'] and occurrence['end'] <= b for a, b in intervals):
+                occurrence = None
+                break
+        if occurrence is None:
             continue
         a, b = occurrence['start'], occurrence['end']
         day = occurrence['occurrence_on']

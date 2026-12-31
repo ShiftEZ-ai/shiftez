@@ -61,7 +61,7 @@ from apps.api.services.generation_scope import require_generation_sessions_in_sc
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
 from packages.domain.generation import generate
-from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
+from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, coupled_witness, generation_outcome, unvalidated_checkpoint
 from packages.domain.input_manifest import digest
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
@@ -3707,11 +3707,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         if claim['kind'] == 'generation':
             from packages.contracts.schemas import GenerationOptions
             run_options = GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
-            # The lease ticker must not turn a solver deadline into an
-            # indefinitely renewable job.  This uses the frozen run option
-            # and a small, explicit finish grace. Search extensions do not
-            # move the outer wall-clock boundary.
-            hard_job_deadline = started + run_options.search_minutes * 60 + run_options.generation_stop_grace_seconds
+            if claim['input'].get('generation_engine') == 'cp_sat':
+                from packages.domain.solver_control import generation_ceiling
+                hard_job_deadline = started + generation_ceiling(run_options)
+            else:
+                hard_job_deadline = started + run_options.search_minutes * 60 + run_options.generation_stop_grace_seconds
+
         def report(update):
             nonlocal progress, needs_resync, progress_reported_at
             with progress_lock:
@@ -3792,6 +3793,19 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 log.warning('generation_checkpoint_refused', extra={'job_id': claim['id'], 'error_code': type(exc).__name__})
         def checkpoint(state):
             nonlocal pending_checkpoint, encoded_preparation
+            # A live proposal has passed all checks. Commit it with the matching
+            # restart hint before spending time on optional presentation.
+            validated = state.get('before_summary', False)
+            if claim['input'].get('lookahead') == 'coupled':
+                # Only the checked projection can leave a joint solve. There is no
+                # group-only model or hint to resume alongside this candidate.
+                candidate = state.get('result')
+                if not (validated and candidate and coupled_witness(candidate, claim['input_fingerprint'])
+                        and store_candidate(with_generation_continuation(claim['input'], candidate))):
+                    stopped.set()
+                return
+            if validated:
+                state = {**state, 'result': store_evidence(state['result'], before_summary=True)}
             if ((state.get('result') or {}).get('score_completed')
                     and validated_proposal(state['result'], claim.get('input_fingerprint'))):
                 # The run is over and stores this result itself (store_candidate). A copy kept here would be encoded and
@@ -3810,7 +3824,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                       if key in RESUME_CHECKPOINT_FIELDS or key == 'key'}
                 # Incumbents are coalesced into the existing lease heartbeat; preparation and diagnostic resets
                 # still persist immediately so a worker can resume before its first solution.
-            if not state.get('result'):
+            if validated or not state.get('result'):
                 try:
                     persist_checkpoint()
                 except DatabaseCommitUnconfirmed:
@@ -3874,7 +3888,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             holds nothing yet that the sign could need."""
             _touch_alive_file()
             show_alive(within=2, ping=False)
-        def store_evidence(result, *, finishing=False):
+        stored_evidence = None
+
+        def store_evidence(result, *, finishing=False, before_summary=False):
             """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
             reference instead. Nobody reads the rows before that reference is stored in the job's row.
 
@@ -3884,11 +3900,16 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             portions already stored stay. The monitor has ended by then, so each portion this finish had not come to before
             renews the lease here, read back or written. Going through the same ones again does not, and so a finish that
             makes no progress gives up when the lease ends."""
-            nonlocal evidence_reached, own_losses
+            nonlocal evidence_reached, own_losses, stored_evidence
             from . import generation_evidence
             evidence = (result or {}).get('candidate_evidence')
             if not (evidence and validated_proposal(result, claim.get('input_fingerprint'))):
                 return result
+            # The solver keeps the same immutable evidence list through summarisation.
+            if evidence is stored_evidence:
+                stored_evidence = None
+                return {**{k: v for k, v in result.items() if k != 'candidate_evidence'},
+                        CANDIDATE_EVIDENCE_REF: claim['evidence_counts'][CANDIDATE_EVIDENCE_REF]}
             stored = 0
             try:
                 for batch in generation_evidence.evidence_batches(engine.dialect, claim['id'], evidence):
@@ -3931,6 +3952,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     raise DatabaseWriteTimeout() from exc  # tried again while the lease lasts, never a failed run
                 raise
             result, claim['evidence_counts'] = generation_evidence.reference_evidence(result)
+            stored_evidence = evidence if before_summary else None
             return result
         def checkpoint_snapshot(current_progress=None):
             with checkpoint_lock:
@@ -4161,8 +4183,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                 pending_checkpoint = encoded_preparation = None  # none is accepted any more
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
+                        from packages.domain.solver_control import PHASE_SECONDS
+                        spent = (result.get('phase_timings') or {}).get('summary_seconds', 0)
+                        until = time.monotonic() + PHASE_SECONDS['summary'] - spent if native_cp_sat else None
                         projection = generation_fix_lists(claim['input'], result,
-                            stopped=lambda: bool((search_control() or {}).get('stop')))
+                            stopped=lambda: (bool(search_control().get('stop')) or until is not None and (
+                                result.get('summary_partial') or stopped.is_set() or time.monotonic() >= until)))
                         presentation_error = (projection.pop('_fix_list_presentation_error', None)
                                               or presentation_error)
                         if presentation_error:

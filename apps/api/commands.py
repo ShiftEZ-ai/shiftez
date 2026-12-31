@@ -1054,19 +1054,19 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 workspace = (planning.validation_workspace(db, actor, command) if command.kind == 'workspace.validate'
                              else scoped(db, m.Workspace, command.target_id, actor))
                 expected(workspace, command.expected_revision)
-                if command.kind != 'workspace.validate':
+                # Pending drafts go directly to lifecycle for authority checks and the deferred-check refusal.
+                pending = planning.assignment_check_pending(workspace)
+                if command.kind != 'workspace.validate' and not pending:
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     planning.require_official_context(db, workspace)
                     # Before the check is computed; an approval may reject items instead, which its writer tells apart.
                     if command.kind != 'workspace.approve':
                         planning.schedule.require_free_days(db, actor, workspace)
-                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order; so do rotas
-                # beside a damaged safety rule, which it refuses and which this check may not be able to read.
+                # Lifecycle refuses damaged safety rules that this check may not be able to read.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
-                                                            or not planning.assignment_check_pending(workspace)
-                                                            and not damaged_safety_rules(db, workspace)):
+                                                            or not pending and not damaged_safety_rules(db, workspace)):
                     since = m.now()
                     if command.kind == 'workspace.submit':
                         checked, data = planning.review_gate_check(db, workspace, reuse=True)

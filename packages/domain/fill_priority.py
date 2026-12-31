@@ -8,7 +8,7 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from .conditions import active_rules, counting_key, trainee_place_placement
-from .recurrence import inactive
+from .recurrence import assigned_overlaps, inactive
 from .time import aware, week_start_of
 
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
@@ -958,29 +958,21 @@ def _skip_exclusion_message(data, exclusion, policy_names):
     return code.lower().replace('_', ' ')
 
 
-def _overlapping_mandatory_shift(data, pid, shift, live_shifts):
-    from .time import overlaps
+def _overlapping_mandatory_shift(data, pid, shift, duties):
     from .validation import effective_type_definition
     from .generation import assignment_fixed
-    start, end = aware(shift['start']), aware(shift['end'])
     found = []
-    for other in live_shifts:
-        if other['id'] == shift['id']:
-            continue
-        for participant in other.get('participants', ()):
-            if participant['person_id'] != pid:
-                continue
-            if overlaps(start, end, aware(participant['start']), aware(participant['end'])):
-                definition = effective_type_definition(data, other)
-                mandatory_cover = bool(other.get('locked') or assignment_fixed(other, participant)
-                                       or participant.get('team_lead')
-                                       or any(r.get('minimum', 0) > 0 for r in definition.get('requirements', ())))
-                found.append((other, mandatory_cover))
+    for other, participant in duties(pid, shift):
+        definition = effective_type_definition(data, other)
+        mandatory_cover = bool(other.get('locked') or assignment_fixed(other, participant)
+                               or participant.get('team_lead')
+                               or any(r.get('minimum', 0) > 0 for r in definition.get('requirements', ())))
+        found.append((other, mandatory_cover))
     return found
 
 
 def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_filled_sids=(), evidence_by_shift=None,
-                                blocking=None, live_shifts=None, candidate_limit=SKIP_CANDIDATE_LIMIT):
+                                blocking=None, live_shifts=None, candidate_limit=SKIP_CANDIDATE_LIMIT, duties=None):
     """Structured skip-reason entry explaining why a higher-priority shift was left unfilled or bypassed.
 
     `candidate_limit` bounds how many people have their mandatory rules checked one at a time; 0 turns those checks
@@ -995,6 +987,9 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
         policy_names.setdefault(reported_rule_id(p), p.get('name'))
     assigned = {p['person_id'] for p in shift.get('participants', ())}
     live_shifts = live_shifts if live_shifts is not None else [s for s in data.get('shifts', ()) if not inactive(s)]
+    if duties is None:
+        duties = assigned_overlaps(live_shifts)
+    check = data.get('_check_budget', lambda: None)
     ev_map = {}
     if evidence_by_shift and sid in evidence_by_shift:
         ev_map = {row['person_id']: row for row in evidence_by_shift[sid]}
@@ -1013,7 +1008,7 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
         def errors(extra):
             res = evaluate({**reduced, 'shifts': [dict(s, participants=s['participants'] + extra)
                                                   if s['id'] == target_shift['id'] else s for s in keep]},
-                           explain_findings=False, _skip_rounds=True)
+                           explain_findings=False, _skip_rounds=True, _person_blockers_only=True)
             return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id')): f
                     for f in finding_observations(res)
                     if f['person_id'] == pid and f['severity'] == 'error'}
@@ -1035,6 +1030,7 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
     else:
         tried = 0
         for pid in sorted(members):
+            check()
             if pid in assigned:
                 continue
             ev = ev_map.get(pid) or candidate_evidence(data, pid, shift)
@@ -1048,7 +1044,7 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
                     person_reasons.append({'code': code, 'category': cat, 'message': msg, 'rule_id': rid})
                     tally(code, cat, msg, rid)
             else:
-                overlaps_found = _overlapping_mandatory_shift(data, pid, shift, live_shifts)
+                overlaps_found = _overlapping_mandatory_shift(data, pid, shift, duties)
                 for other, is_mandatory in overlaps_found:
                     code = 'MANDATORY_COVER_ELSEWHERE' if is_mandatory else 'TIME_OVERLAP'
                     cat = 'mandatory_cover_elsewhere' if is_mandatory else 'overlap'
@@ -1200,6 +1196,7 @@ def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shif
             where = (week, dept_id) if scope == 'department' else loc_where
             groups[rule_id, scope, where][rank].append((shift, sources[rule_id, scope, rank], frozenset(members), desired))
 
+    duties = None
     skipped = []
     seen = set()
     for (rule_id, scope, _), by_rank in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2]))):
@@ -1225,10 +1222,12 @@ def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shif
                 # Report when a lower-priority service was filled OR the higher-priority service was bypassed/unfilled.
                 if lower_filled or members:
                     seen.add(dedup_key)
+                    if duties is None:
+                        duties = assigned_overlaps(live_shifts)
                     skipped.append(explain_priority_shift_skip(
                         data, shift, policy, members=members, desired=desired,
                         lower_filled_sids=lower_filled, evidence_by_shift=evidence_by_shift,
-                        blocking=blocking, live_shifts=live_shifts, candidate_limit=candidate_limit))
+                        blocking=blocking, live_shifts=live_shifts, candidate_limit=candidate_limit, duties=duties))
     skipped.sort(key=lambda r: (-r['priority_tier'], r['start'], r['shift_id']))
     return skipped
 

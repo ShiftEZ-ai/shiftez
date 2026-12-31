@@ -5,8 +5,9 @@ advisory rules the proposal bends, and how evenly the work is spread. Private ab
 never included: an absence is only "unavailable" (reason kind LEAVE).
 """
 
-from .recurrence import inactive
+from .recurrence import inactive, overlap_lookup
 from collections import Counter, defaultdict
+from functools import cache
 
 from .conditions import counting_key
 from .generation import duty_labels
@@ -171,35 +172,55 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
                            proven=diagnostic.get('proven') is True)
     live = [s for s in data['shifts'] if not inactive(s)]
     duties = defaultdict(list)
-    for shift in live:
+    positions = {shift['id']: i for i, shift in enumerate(live)}
+    for i, shift in enumerate(live):
         for p in shift['participants']:
-            duties[p['person_id']].append(shift)
+            duties[p['person_id']].append(i)
 
-    def blocking(shift, pid):
-        """Mandatory rules that adding this person would break (their own duties and neighbours only)."""
-        start, end = aware(shift['start']), aware(shift['end'])
-        mine = sorted(duties[pid], key=lambda s: aware(s['start']))
-        own = {s['id'] for s in mine}
-        before = [s['id'] for s in mine if aware(s['start']) < start][-1:]
-        after = [s['id'] for s in mine if aware(s['start']) > start][:1]
-        keep = [s for s in live if s['id'] == shift['id'] or s['id'] in own
-                or aware(s['start']) < end and start < aware(s['end'])]
+    @cache
+    def neighbours(sid):
+        shift = live[positions[sid]]
+        return {i for _, _, i in concurrent_index()(aware(shift['start']), aware(shift['end']))}
+
+    @cache
+    def concurrent_index():
+        return overlap_lookup((aware(s['start']), aware(s['end']), i) for i, s in enumerate(live))
+
+    @cache
+    def personal_duties(pid):
+        return sorted(duties[pid], key=lambda i: aware(live[i]['start']))
+
+    @cache
+    def personal_blockers(sid, pid):
+        # Both open places and priority skips ask about the same (session, person).
+        # Preserve the draft order of the reduced check, including simultaneous duties.
+        shift = live[positions[sid]]
+        start = aware(shift['start'])
+        mine = personal_duties(pid)
+        before = [live[i]['id'] for i in mine if aware(live[i]['start']) < start][-1:]
+        after = [live[i]['id'] for i in mine if aware(live[i]['start']) > start][:1]
+        keep = [live[i] for i in sorted(neighbours(sid).union(mine))]
         reduced = {**data, 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': {pid},
                    'person_rule_subjects': {pid}, 'skip_coverage': True}
         candidate = {'id': 'summary-' + pid, 'shift_id': shift['id'], 'person_id': pid, 'start': shift['start'],
                      'end': shift['end'], 'participation': 'staff',
                      'overtime': shift['type_snapshot']['definition'].get('extra_cover', False), 'revision': 1}
 
+        trial_cache = {}
+
         def errors(extra):
             result = evaluate({**reduced, 'shifts': [dict(s, participants=s['participants'] + extra)
                                                      if s['id'] == shift['id'] else s for s in keep]},
-                              explain_findings=False, _skip_rounds=True)
+                              explain_findings=False, _skip_rounds=True, trial_cache=trial_cache, _person_blockers_only=True)
             return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id'),
                      (f.get('detail') or {}).get('line'), (f.get('detail') or {}).get('slot'),
                      counting_key(f.get('detail'))): f for f in finding_observations(result)
                     if f['person_id'] == pid and f['severity'] == 'error'}
         existing = errors([])
         return [f for key, f in errors([candidate]).items() if key not in existing]
+
+    def blocking(shift, pid):
+        return personal_blockers(shift['id'], pid)
 
     open_places = []
     for start, sid, need, missing in sorted(short)[:explain_limit]:

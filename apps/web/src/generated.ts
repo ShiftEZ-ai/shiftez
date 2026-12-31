@@ -6,6 +6,7 @@ export type AbsenceClosurePolicy = {
   "auto_close"?: boolean;
   "exclude_from_workload_targets"?: boolean;
   "block_when_mandatory_cover_affected"?: boolean;
+  "mandatory_cover_block_scope"?: "external_only" | "all_mandatory";
 };
 
 export type AbsenceReportInput = {
@@ -894,6 +895,12 @@ export type BlockQuota = {
   "workload_mode"?: "exact" | null;
   "proration_bounds"?: "none" | "minimum" | "maximum" | "both" | null;
   "exclude_fixed_schedule"?: boolean;
+  "adjust_mode"?: "offset" | "zero" | "skip" | null;
+  "adjust_by"?: number | null;
+  "adjust_when"?: Conditions | null;
+  "adjust_weekdays"?: Array<number> | null;
+  "adjust_start_time"?: string | null;
+  "adjust_end_time"?: string | null;
 };
 
 export type BrandingImage = {
@@ -1020,7 +1027,7 @@ export type BulkCollectionCount = {
 };
 
 export type BulkCollections = {
-  "collections": Partial<Record<"contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history", BulkCollectionCount>>;
+  "collections": Partial<Record<"contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "rotation_type_service_grants" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history", BulkCollectionCount>>;
 };
 
 export type BulkHandoff = {
@@ -1053,7 +1060,7 @@ export type BulkNameMatch = {
 };
 
 export interface BulkParent extends Record<string, unknown> {
-  "collection": "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history";
+  "collection": "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "rotation_type_service_grants" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history";
   "selection": BulkSelection;
 }
 
@@ -1086,6 +1093,7 @@ export type BulkPreviewItem = {
   "before"?: Record<string, unknown>;
   "after"?: Record<string, unknown>;
   "issues"?: Array<BulkIssue>;
+  "leavers"?: RuleLeavers | null;
   "record"?: Record<string, unknown>;
   "results"?: Array<Record<string, unknown>>;
   "undoable"?: boolean;
@@ -1135,6 +1143,9 @@ export type BulkRowsInput = {
   "group"?: string | null;
   "offset"?: number;
   "limit"?: number;
+  "q"?: string | null;
+  "sort_by"?: string | null;
+  "sort_dir"?: "asc" | "desc" | null;
 };
 
 export type BulkRuleLine = {
@@ -1164,7 +1175,7 @@ export type BulkRuleLinesInput = {
 };
 
 export interface BulkSelection extends Record<string, unknown> {
-  "collection": "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history";
+  "collection": "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "rotation_type_service_grants" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history";
   "parent"?: BulkParent | null;
   "where"?: BulkWhere;
   "names"?: Array<string> | null;
@@ -1177,6 +1188,10 @@ export type BulkSettings = {
   "bulk_direct_max"?: number;
   "bulk_staged_days"?: number;
   "rate_bulk_preview_per_minute"?: number;
+  "bulk_resolve_max"?: number;
+  "bulk_page_size"?: number;
+  "bulk_chunk_size"?: number;
+  "bulk_async_threshold"?: number;
 };
 
 export type BulkSettingsInput = {
@@ -1184,6 +1199,10 @@ export type BulkSettingsInput = {
   "bulk_direct_max"?: number;
   "bulk_staged_days"?: number;
   "rate_bulk_preview_per_minute"?: number;
+  "bulk_resolve_max"?: number;
+  "bulk_page_size"?: number;
+  "bulk_chunk_size"?: number;
+  "bulk_async_threshold"?: number;
   "reason": string;
 };
 
@@ -1620,7 +1639,7 @@ export type ConditionResolution = {
 };
 
 export type ConditionResolveBatchInput = {
-  "collection"?: "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history" | null;
+  "collection"?: "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "rotation_type_service_grants" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history" | null;
   "table_key"?: string | null;
   "target_id"?: string | null;
   "as_of"?: string | null;
@@ -1635,7 +1654,7 @@ export type ConditionResolveBatchResult = {
 };
 
 export type ConditionResolveInput = {
-  "collection"?: "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history" | null;
+  "collection"?: "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "rotation_type_service_grants" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history" | null;
   "table_key"?: string | null;
   "target_id"?: string | null;
   "as_of"?: string | null;
@@ -1867,6 +1886,18 @@ export type DateSetRecord = {
   "created_at": string;
 };
 
+export type DayPairingLimit = {
+  "kind": "day_pairing_limit";
+  "maximum"?: number;
+  "window_weeks"?: number;
+  "first_where"?: Conditions | null;
+  "first_start_time"?: string | null;
+  "first_end_time"?: string | null;
+  "second_where"?: Conditions | null;
+  "second_start_time"?: string | null;
+  "second_end_time"?: string | null;
+};
+
 export type DaysOffRun = {
   "kind": "days_off_run";
   "minimum"?: number;
@@ -2028,6 +2059,7 @@ export type DepartmentSettingsInput = {
   "print_min_scale"?: number | null;
   "offline_duties_ttl_hours"?: number | null;
   "older_problems_stop"?: boolean | null;
+  "absence_can_publish_uncovered"?: boolean | null;
   "bulk_settings"?: BulkSettings | null;
   "generation_defaults"?: GenerationOptions | null;
   "inherit_generation_mode"?: boolean;
@@ -2256,9 +2288,16 @@ export type DutyTurnaround = {
   "tight_turnaround"?: boolean;
 };
 
+export type EffectiveRecordInterval = {
+  "starts_at"?: string | null;
+  "ends_at"?: string | null;
+};
+
 export type EligibilityInput = {
   "person_id": string;
   "service_id": string;
+  "scope_service_ids"?: Array<string>;
+  "duty_mode"?: "any" | "regular" | "overtime";
   "starts_on": string;
   "ends_on"?: string | null;
 };
@@ -2851,7 +2890,9 @@ export type FillOptionsResult = {
 export type FindingCause = {
   "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "maximum_below_minimum" | "allocation_order_skipped";
   "maximum"?: OpposingMaximum | null;
+  "limit_blocks"?: OpenPlaceLimitBlocks | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
+  "eligible_people_breakdown"?: LeadPoolBreakdown | null;
   "sessions_found": number;
   "eligible_people": number;
   "places_available"?: number | null;
@@ -2959,6 +3000,10 @@ export type FindingSummary = {
   "cause"?: FindingCause | null;
   "fix_hints"?: Array<FindingFixHint>;
   "supervisor_shortfalls"?: Record<string, number> | null;
+  "lead_rejection_dimensions"?: Array<LeadRejectionDimension>;
+  "lead_tier_summary"?: Array<LeadTierSummary>;
+  "lead_candidate_count"?: number | null;
+  "lead_rejected_candidate_count"?: number | null;
 };
 
 export type FixList = {
@@ -3008,6 +3053,7 @@ export type FixListCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: Record<string, unknown> | null;
   "workflow_effect"?: Record<string, unknown> | null;
@@ -3085,6 +3131,7 @@ export type FixListLeanCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "new": boolean;
   "detail_line"?: string;
   "supervisor_shortfalls"?: Array<SupervisorShortfallItem>;
@@ -3175,6 +3222,8 @@ export type ForbiddenTransition = {
   "from_type_ids": Array<string>;
   "to_type_ids": Array<string>;
   "protected_side"?: "earlier" | "later" | null;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type GapAcknowledgement = {
@@ -3753,6 +3802,7 @@ export type LeadContextFailure = {
   "end": string;
   "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED" | "NOT_ELIGIBLE" | "EXTERNAL_ROTATION" | "UNAVAILABLE" | "RESTRICTION";
   "message": string;
+  "reason_code"?: "LEAD_CONTINUITY" | "LEAD_ORDER" | null;
   "sources": Array<LeadSource>;
   "matched_tier"?: number | null;
   "matched_tier_label"?: string | null;
@@ -3798,6 +3848,19 @@ export type LeadDecision = {
   "skipped": Array<DecisionSkippedPerson>;
 };
 
+export type LeadPoolBreakdown = {
+  "category": number;
+  "service_eligibility": number;
+  "duty_type": number;
+  "tier": number;
+  "availability": number;
+};
+
+export type LeadRejectionDimension = {
+  "code": string;
+  "count": number;
+};
+
 export type LeadSelectedPerson = {
   "person_id": string;
   "display_name": string;
@@ -3819,6 +3882,12 @@ export type LeadSource = {
   "legacy_type_id"?: string | null;
   "legacy_type_revision"?: number | null;
   "ownership_id"?: string | null;
+};
+
+export type LeadTierSummary = {
+  "tier": number;
+  "candidate_count": number;
+  "selected": boolean;
 };
 
 export type LeadTurnCount = {
@@ -3911,9 +3980,10 @@ export type LineSettings = {
   "when_person_ids"?: Array<string> | null;
   "supervisor_ids"?: Array<string> | null;
   "supervisor_conditions"?: Conditions | null;
-  "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | null;
+  "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | "round_robin" | null;
   "holder"?: "supervisors" | null;
-  "within"?: "session" | "calendar_week" | null;
+  "within"?: "session" | "calendar_week" | "week" | "rota" | null;
+  "tie_breaker"?: "person_id" | "display_name" | "short_code" | null;
   "trainee_category_ids"?: Array<string> | null;
   "overflow_maximum"?: number | null;
   "overflow_category_ids"?: Array<string> | null;
@@ -4096,6 +4166,8 @@ export type MentorshipInput = {
 export type MinRest = {
   "kind": "min_rest";
   "hours": number;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type MinimumCover = {
@@ -4313,6 +4385,18 @@ export type OfferedFeature = {
   "name": string;
   "description": string;
   "enabled": boolean;
+};
+
+export type OpenPlaceLimitBlock = {
+  "name"?: string | null;
+  "rule_id"?: string | null;
+  "personal"?: boolean;
+  "count": number;
+};
+
+export type OpenPlaceLimitBlocks = {
+  "eligible_people": number;
+  "limits": Array<OpenPlaceLimitBlock>;
 };
 
 export type OpeningDay = {
@@ -5170,6 +5254,9 @@ export type PlanningContextInput = {
 export type PlanningExclusion = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
   "failure_class"?: "data" | "configuration" | "code";
   "service_id"?: string | null;
   "rule_id"?: string | null;
@@ -5312,12 +5399,13 @@ export type PolicyActivationDecision = {
 export type PolicyDefinition = {
   "legacy_lead_conversion"?: LegacyLeadConversion | null;
   "schema_version"?: 1;
+  "role_equivalence_policies"?: Array<RoleEquivalencePolicy>;
   "scope"?: Scope;
   "severity"?: "mandatory" | "advisory";
   "strength"?: "low" | "medium" | "high" | "critical" | "off";
   "balance_between_people"?: boolean;
   "exception_allowed"?: boolean;
-  "rule": Restriction | MaxHours | MaxDuties | MinRest | HandoverOverlap | ForbiddenTransition | ConsecutiveDays | ConsecutiveDutyDays | RestAfterDutyRun | ConsecutiveWeekends | TravelBuffer | BlockQuota | MinimumCover | MaximumParticipants | SupervisionLimit | SpreadEvenly | SupervisionContinuity | TeamLeadRequirement | AbsenceClosurePolicy | AllocationPreference | AllocationOvertime | RunLength | DaysOffRun | WeekendShape | ShiftSuccession | TogetherApart | DutyAlternation | BalanceGoal | StaffingCombinations | CatalogueRule;
+  "rule": Restriction | MaxHours | MaxDuties | MinRest | HandoverOverlap | ForbiddenTransition | ConsecutiveDays | ConsecutiveDutyDays | RestAfterDutyRun | ConsecutiveWeekends | TravelBuffer | BlockQuota | MinimumCover | MaximumParticipants | SupervisionLimit | SpreadEvenly | SupervisionContinuity | TeamLeadRequirement | AbsenceClosurePolicy | AllocationPreference | AllocationOvertime | RunLength | DaysOffRun | WeekendShape | ShiftSuccession | TogetherApart | DutyAlternation | WeekdayRotation | SlotFairness | DayPairingLimit | BalanceGoal | StaffingCombinations | CatalogueRule;
   "workspace_id"?: string | null;
   "per_person"?: Array<PersonAmount>;
   "listed_only"?: boolean;
@@ -5839,6 +5927,7 @@ export type QuotaProration = {
   "ends_on": string;
   "calendar_id": string | null;
   "rounding"?: "down" | "nearest" | "up";
+  "session_unit_quantum"?: number | null;
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | "eligible_duty_days" | null;
   "weekdays"?: Array<number> | null;
   "planned_days"?: number | null;
@@ -5926,6 +6015,9 @@ export type ReadinessGroup = {
   "rule_id"?: string | null;
   "people": number;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
   "assignment_type_id": string;
   "start": string;
   "end": string;
@@ -5939,6 +6031,10 @@ export type ReadinessRecordIssue = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "finding_key"?: string | null;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
+  "effective_state_counts"?: Partial<Record<"current" | "future" | "historical" | "inactive" | "missing", number>>;
   "failure_class"?: "data" | "configuration" | "code";
   "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code";
   "service_id"?: string | null;
@@ -6324,6 +6420,24 @@ export type RevisionRef = {
   "revision": number;
 };
 
+export type RoleEquivalencePolicy = {
+  "schema_version"?: 1;
+  "source_evidence": RoleEquivalenceSource;
+  "target_rank_id": string;
+  "service_ids": Array<string>;
+  "duty_type_ids"?: Array<string>;
+  "location_ids"?: Array<string>;
+  "starts_on": string;
+  "ends_on"?: string | null;
+};
+
+export type RoleEquivalenceSource = {
+  "category_ids"?: Array<string>;
+  "tags"?: Array<string>;
+  "capability_ids"?: Array<string>;
+  "conditions"?: Conditions | null;
+};
+
 export type RoleInput = {
   "identity_id": string;
   "role": "staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing";
@@ -6442,9 +6556,10 @@ export type RotaExtractionWarning = {
 
 export type RotaItemDecision = {
   "item_id": string;
-  "kind": "adjustment" | "gap";
+  "kind": "adjustment" | "gap" | "absence_open_point";
   "accept": boolean;
   "reason"?: string | null;
+  "evidence_hash"?: string | null;
 };
 
 export type RotaRepairCounts = {
@@ -6473,7 +6588,7 @@ export type RotaReviewItem = {
   "sentence"?: string | null;
   "rule_id"?: string | null;
   "id": string;
-  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap";
+  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap" | "absence_open_point";
   "reason": string | null;
   "name"?: string | null;
   "source": Record<string, unknown>;
@@ -6498,6 +6613,7 @@ export type RotaSummary = {
   "workspace_id": string;
   "revision": number;
   "fingerprint": string;
+  "release_evidence"?: Record<string, unknown>;
   "as_of": string;
   "checked": boolean;
   "valid": boolean | null;
@@ -6522,6 +6638,8 @@ export type RotaSummary = {
 export type RotationBlock = {
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "length"?: number;
   "unit"?: "weeks" | "months";
   "department_available"?: boolean;
@@ -6554,6 +6672,8 @@ export type RotationChangeInput = {
   "rotation_id": string;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "starts_on": string;
   "ends_on": string;
   "private_reason": string;
@@ -6594,6 +6714,8 @@ export type RotationInput = {
   "person_id": string;
   "cohort_id": string;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id"?: string | null;
   "department_available"?: boolean;
   "starts_on": string;
@@ -6620,6 +6742,8 @@ export type RotationRecord = {
   "person_id": string;
   "cohort_id": string;
   "service_id": string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id": string | null;
   "department_available": boolean;
   "starts_on": string;
@@ -6667,6 +6791,14 @@ export type RotationTypeInput = {
   "description"?: string;
   "short_name"?: string;
   "leave_policy"?: "not_allowed" | "needs_approval" | "allowed";
+};
+
+export type RotationTypeServiceGrantInput = {
+  "rotation_type_id": string;
+  "programme_id"?: string | null;
+  "service_id": string;
+  "duty_type_ids"?: Array<string>;
+  "duty_mode"?: "any" | "regular" | "overtime";
 };
 
 export type RuleAcknowledgementInput = {
@@ -7007,7 +7139,7 @@ export type RuleSourceBinding = {
   "line_id"?: string | null;
   "slot"?: string | null;
   "number_key": "min" | "max" | "target" | "priority" | "session_priority" | "lead_priority" | "apply";
-  "primitive_kind": "restriction" | "max_hours" | "max_duties" | "min_rest" | "handover_overlap" | "forbidden_transition" | "max_consecutive_days" | "max_consecutive_duty_days" | "rest_after_duty_run" | "max_consecutive_weekends" | "travel_buffer" | "block_quota" | "minimum_cover" | "maximum_participants" | "supervision_limit" | "spread_evenly" | "supervision_continuity" | "team_lead_requirement" | "absence_closure" | "allocation_preference" | "allocation_overtime" | "run_length" | "days_off_run" | "weekend_shape" | "shift_succession" | "together_apart" | "duty_alternation" | "balance_goal" | "staffing_combinations";
+  "primitive_kind": "restriction" | "max_hours" | "max_duties" | "min_rest" | "handover_overlap" | "forbidden_transition" | "max_consecutive_days" | "max_consecutive_duty_days" | "rest_after_duty_run" | "max_consecutive_weekends" | "travel_buffer" | "block_quota" | "minimum_cover" | "maximum_participants" | "supervision_limit" | "spread_evenly" | "supervision_continuity" | "team_lead_requirement" | "absence_closure" | "allocation_preference" | "allocation_overtime" | "run_length" | "days_off_run" | "weekend_shape" | "shift_succession" | "together_apart" | "duty_alternation" | "weekday_rotation" | "slot_fairness" | "day_pairing_limit" | "balance_goal" | "staffing_combinations";
   "precedence_partition": string;
   "source_order"?: number;
   "exception_allowed"?: boolean;
@@ -7726,7 +7858,7 @@ export type ScoreReviewLine = {
   "line"?: number | null;
   "slot"?: string | null;
   "name": string;
-  "kind": "restriction" | "max_hours" | "max_duties" | "min_rest" | "handover_overlap" | "forbidden_transition" | "max_consecutive_days" | "max_consecutive_duty_days" | "rest_after_duty_run" | "max_consecutive_weekends" | "travel_buffer" | "block_quota" | "minimum_cover" | "maximum_participants" | "supervision_limit" | "spread_evenly" | "supervision_continuity" | "team_lead_requirement" | "absence_closure" | "allocation_preference" | "allocation_overtime" | "run_length" | "days_off_run" | "weekend_shape" | "shift_succession" | "together_apart" | "duty_alternation" | "balance_goal" | "staffing_combinations";
+  "kind": "restriction" | "max_hours" | "max_duties" | "min_rest" | "handover_overlap" | "forbidden_transition" | "max_consecutive_days" | "max_consecutive_duty_days" | "rest_after_duty_run" | "max_consecutive_weekends" | "travel_buffer" | "block_quota" | "minimum_cover" | "maximum_participants" | "supervision_limit" | "spread_evenly" | "supervision_continuity" | "team_lead_requirement" | "absence_closure" | "allocation_preference" | "allocation_overtime" | "run_length" | "days_off_run" | "weekend_shape" | "shift_succession" | "together_apart" | "duty_alternation" | "weekday_rotation" | "slot_fairness" | "day_pairing_limit" | "balance_goal" | "staffing_combinations";
   "level": "low" | "medium" | "high" | "critical" | "off";
   "weight": number;
   "lost_points": number;
@@ -8071,6 +8203,8 @@ export type ShiftSuccession = {
   "within_days"?: number;
   "series_length"?: number;
   "rest_days"?: number;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type SkippedPriorityCandidate = {
@@ -8114,6 +8248,12 @@ export type SkippedPriorityService = {
   "reasons": Array<SkippedPriorityReason>;
   "candidates": Array<SkippedPriorityCandidate>;
   "message": string;
+};
+
+export type SlotFairness = {
+  "kind": "slot_fairness";
+  "avoid_consecutive_weeks"?: boolean;
+  "tolerance_units"?: number;
 };
 
 export type SolverConflictBreak = {
@@ -8252,9 +8392,11 @@ export type SolverExclusionCount = {
 export type SpreadEvenly = {
   "kind": "spread_evenly";
   "holder"?: "supervisors";
-  "within"?: "session" | "calendar_week";
-  "mode"?: "levelled" | "maximum_gap";
+  "within"?: "session" | "calendar_week" | "week" | "rota";
+  "mode"?: "levelled" | "maximum_gap" | "round_robin";
   "maximum_gap"?: number;
+  "supervisor_conditions"?: Conditions | null;
+  "tie_breaker"?: "person_id" | "display_name" | "short_code";
 };
 
 export type StaffAccessBulkInput = {
@@ -8359,6 +8501,9 @@ export type SupervisionContinuity = {
   "same_supervisor"?: boolean;
   "chain_rotations"?: boolean;
   "supervisor_conditions"?: Conditions | null;
+  "fallback_period_days"?: number | null;
+  "fallback_minimum_pairings"?: number | null;
+  "primary_miss_percent"?: number | null;
 };
 
 export type SupervisionLimit = {
@@ -8837,6 +8982,8 @@ export type TimelineRotationInput = {
   "ends_on"?: string | null;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "cohort_id"?: string | null;
   "mentor_id"?: string | null;
   "department_available"?: boolean;
@@ -8999,6 +9146,10 @@ export type VisibleContact = {
   "dial_parts"?: Array<ContactDialPart> | null;
   "can_edit": boolean;
   "legacy_field"?: string | null;
+};
+
+export type WeekdayRotation = {
+  "kind": "weekday_rotation";
 };
 
 export type WeekendShape = {
@@ -9488,10 +9639,10 @@ export const SESSION_STATE_LABELS = {"double_booked": "Double-booked", "absent":
 export const ABSENT_WORD = "absent" as const;
 export const SCORE_WEIGHT_LABELS = {"coverage": "Coverage", "rules": "Rules & targets", "fairness": "Fairness", "preferences": "Preferences", "stability": "Stability"} as const;
 export const SCORE_WEIGHT_HELP = {"coverage": "Desired places filled. Required places always come first.", "rules": "Advisory rules and quota targets kept.", "fairness": "Work shared evenly.", "preferences": "Allocation preferences and wishes met.", "stability": "Few changes from the rota before a run."} as const;
-export const RULE_KINDS = [["handover_overlap", "Handover overlap", "Require two qualified people to meet at handover.", "15 minutes between outgoing and incoming staff"], ["team_lead_requirement", "Team leads", "Require qualified named leaders for a duty.", "One qualified leader for the whole duty"], ["min_rest", "Minimum rest", "Require a break between the end of one duty and the start of the next.", "11 hours after a night shift"], ["rest_after_duty_run", "Hours off after a duty run", "Require rest after a run of the selected duty types.", "48 hours off after three nights in a row"], ["max_hours", "Maximum hours", "Cap reserved duty hours per day, week or rolling period.", "48 hours in any 7 days"], ["max_duties", "Maximum number of duties", "Cap the number of duties in a day, week or rolling period.", "No more than 5 duties a week"], ["max_consecutive_days", "Days in a row", "Limit how many days in a row someone can work.", "At most 6 days in a row"], ["max_consecutive_duty_days", "Duty types in a row", "Limit consecutive days with the selected duty types.", "At most 4 nights in a row"], ["max_consecutive_weekends", "Consecutive weekends", "Limit how many weekends in a row someone can work.", "No more than 2 weekends running"], ["forbidden_transition", "Next-day combination", "Stop one duty being followed by another on the next day.", "No clinic the morning after a night"], ["travel_buffer", "Travel time", "Leave time to move between two locations.", "30 minutes from Clinic A to UCC"], ["minimum_cover", "Minimum cover", "Require at least a number of eligible people matching a scope.", "At least 1 consultant in UCC"], ["maximum_participants", "Maximum people", "Cap how many matching people are scheduled at once.", "At most 3 residents per clinic"], ["staffing_combinations", "Staffing combinations", "Prefer an ordered list of staffing mixes for a session.", "Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee"], ["supervision_limit", "Supervision", "Limit which trainees a supervisor takes, or how many.", "Up to 2 residents per consultant"], ["spread_evenly", "Spread evenly", "Distribute selected members evenly across supported session holders.", "Level residents across the consultants in a session"], ["supervision_continuity", "Supervision continuity", "Require or target recurring pairings with the same eligible supervisor across a continuing rotation.", "At least 1 pairing every 28 days with the same supervisor"], ["absence_closure", "Absence closure policy", "Control closure, auto-closure, and workload-target counting when all usual assignees are unavailable.", "Auto-close clinic sessions when usual staff are away"], ["block_quota", "Quota or commitment", "A minimum, maximum and target amount over a period, each week or month.", "Between 6 and 8 session units a week, aim for 7"], ["balance_goal", "Balance goal", "Count something for a group over a period and aim for a fair share, a target or a minimum per pair.", "Fair weekends; each resident sees each consultant twice a block"], ["allocation_preference", "Allocation preference", "Guide auto-schedule towards preferred people or sessions.", "Prefer residents for continuity clinic"], ["allocation_overtime", "Overtime suggestions", "Let auto-schedule suggest overtime after regular staff.", "Offer overtime for UCC nights"], ["restriction", "Time restriction", "Keep matching people off duty at recurring times.", "No duties on Friday mornings for R1"], ["run_length", "Run length", "Prefer working days together, not too few or too many in a row.", "At least 2 and at most 5 days in a row"], ["days_off_run", "Days off together", "Prefer days off in blocks rather than single days.", "At least 2 days off together"], ["weekend_shape", "Weekend shape", "Prefer whole weekends on or off, or the same duty all weekend.", "Work both weekend days or neither"], ["shift_succession", "Shift order", "Prefer forward rotation, avoid quick changes, rest after a run of evenings.", "No morning within 2 days of an evening"], ["together_apart", "Together or apart", "Prefer named people on the same days, or on different days.", "Keep two new residents apart"], ["duty_alternation", "Duty alternation", "Prefer people to take turns at matching duties, by whole day or by session.", "Two consultants alternate clinic days"]] as const;
-export const RULE_HELP = {"handover_overlap": "One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.", "team_lead_requirement": "Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.", "min_rest": "After a duty ends, the person is off for at least this many hours before their next duty starts.", "rest_after_duty_run": "Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.", "max_hours": "Adds up each person\u2019s duty hours in a day, a week or a rolling window, and flags anything over the limit.", "max_duties": "Counts each person\u2019s duties in a day, a week or a rolling window, and flags anything over the limit.", "max_consecutive_days": "Counts the days a person works in a row. A day without a duty starts the count again.", "max_consecutive_duty_days": "Counts each local start date with a selected duty type once. A day without any selected duty types breaks the run.", "max_consecutive_weekends": "Counts the weekends a person works in a row. A weekend off starts the count again.", "forbidden_transition": "Stops one kind of duty being followed by another on the next day, even when the rest hours are met.", "travel_buffer": "Leaves enough minutes between duties at two places for the person to get from one to the other.", "minimum_cover": "Each matching session needs at least this many matching people who are eligible and available.", "maximum_participants": "No more than this many matching people on a session, or in a clinic, at the same time.", "staffing_combinations": "On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.", "supervision_limit": "Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.", "spread_evenly": "Distributes selected members evenly across the supported holders in each session.", "supervision_continuity": "Requires or targets recurring named supervision pairings with the same eligible supervisor in every configured window across a continuing rotation.", "absence_closure": "Controls whether matching recurring sessions may close, auto-close in draft reconciliation or pre-generation, and count toward workload targets when all usual assignees are unavailable.", "block_quota": "Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.", "allocation_preference": "Steers auto-schedule towards preferred people or a fairer spread. It is advice: safety checks always win.", "allocation_overtime": "Lets auto-schedule suggest overtime once regular staff cannot cover. Every limit still applies.", "restriction": "Keeps matching people off duty on the chosen days and times, such as protected teaching time.", "run_length": "A preference for how many days in a row people work: not single isolated days, not long stretches. Auto-schedule follows it when it can; it never blocks a rota.", "days_off_run": "A preference for days off in blocks (for example two together) rather than single days between duties.", "weekend_shape": "A preference for whole weekends on or off, or for the same duty on each weekend day worked.", "shift_succession": "A preference about which duty follows which: forward rotation, a gap after some duties, or rest after a run of evenings or nights.", "together_apart": "A preference that named people work on the same days, or on different days. Only planners see it.", "duty_alternation": "A preference that matching people take turns, by whole day or by session, within the tolerance you set. Auto-schedule follows it when it can; it never blocks a rota."} as const;
-export const RULE_NUMBER_FIELD = {"block_quota": ["amount", "Amount"], "max_hours": ["hours", "Hours"], "max_duties": ["maximum", "Maximum duties"], "max_consecutive_days": ["maximum", "Days in a row"], "max_consecutive_weekends": ["maximum", "Weekends in a row"], "max_consecutive_duty_days": ["maximum", "Days in a row"], "rest_after_duty_run": ["hours", "Rest hours"], "allocation_preference": ["priority", "Priority"], "min_rest": ["hours", "Rest hours"], "minimum_cover": ["minimum", "Minimum people"], "maximum_participants": ["maximum", "Maximum people"], "supervision_limit": ["maximum", "Trainees"], "spread_evenly": ["maximum_gap", "Maximum gap"], "supervision_continuity": ["minimum_pairings", "Minimum pairings"], "travel_buffer": ["minutes", "Minutes"], "team_lead_requirement": ["minimum", "Minimum leaders"]} as const;
-export const RULE_TOPICS = [{"name": "Staffing & cover", "kinds": ["team_lead_requirement", "handover_overlap", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "absence_closure", "staffing_combinations"], "icon": "people", "hint": "How many people each session needs, and how selected members are distributed.", "hue": "teal"}, {"name": "Limits & rest", "kinds": ["min_rest", "rest_after_duty_run", "max_hours", "max_duties", "max_consecutive_days", "max_consecutive_duty_days", "max_consecutive_weekends", "forbidden_transition", "travel_buffer"], "icon": "clock", "hint": "Ceilings that keep workload safe.", "hue": "indigo"}, {"name": "Targets & commitments", "kinds": ["block_quota", "balance_goal"], "icon": "chart", "hint": "What people should reach over a period.", "hue": "amber"}, {"name": "Restrictions & protected time", "kinds": ["restriction"], "icon": "lock", "hint": "Times people are kept off duty.", "hue": "sky"}, {"name": "Preferences & fairness", "kinds": ["allocation_preference", "allocation_overtime", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "duty_alternation"], "icon": "layers", "hint": "Advice for auto-schedule; never blocks a rota.", "hue": "violet"}] as const;
+export const RULE_KINDS = [["handover_overlap", "Handover overlap", "Require two qualified people to meet at handover.", "15 minutes between outgoing and incoming staff"], ["team_lead_requirement", "Team leads", "Require qualified named leaders for a duty.", "One qualified leader for the whole duty"], ["min_rest", "Minimum rest", "Require a break between the end of one duty and the start of the next.", "11 hours after a night shift"], ["rest_after_duty_run", "Hours off after a duty run", "Require rest after a run of the selected duty types.", "48 hours off after three nights in a row"], ["max_hours", "Maximum hours", "Cap reserved duty hours per day, week or rolling period.", "48 hours in any 7 days"], ["max_duties", "Maximum number of duties", "Cap the number of duties in a day, week or rolling period.", "No more than 5 duties a week"], ["max_consecutive_days", "Days in a row", "Limit how many days in a row someone can work.", "At most 6 days in a row"], ["max_consecutive_duty_days", "Duty types in a row", "Limit consecutive days with the selected duty types.", "At most 4 nights in a row"], ["max_consecutive_weekends", "Consecutive weekends", "Limit how many weekends in a row someone can work.", "No more than 2 weekends running"], ["forbidden_transition", "Next-day combination", "Stop one duty being followed by another on the next day.", "No clinic the morning after a night"], ["travel_buffer", "Travel time", "Leave time to move between two locations.", "30 minutes from Clinic A to UCC"], ["minimum_cover", "Minimum cover", "Require at least a number of eligible people matching a scope.", "At least 1 consultant in UCC"], ["maximum_participants", "Maximum people", "Cap how many matching people are scheduled at once.", "At most 3 residents per clinic"], ["staffing_combinations", "Staffing combinations", "Prefer an ordered list of staffing mixes for a session.", "Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee"], ["supervision_limit", "Supervision", "Limit which trainees a supervisor takes, or how many.", "Up to 2 residents per consultant"], ["spread_evenly", "Spread evenly", "Distribute selected members evenly across supported session holders.", "Level residents across the consultants in a session"], ["supervision_continuity", "Supervision continuity", "Require or target recurring pairings with the same eligible supervisor across a continuing rotation.", "At least 1 pairing every 28 days with the same supervisor"], ["absence_closure", "Absence closure policy", "Control closure, auto-closure, and workload-target counting when all usual assignees are unavailable.", "Auto-close clinic sessions when usual staff are away"], ["block_quota", "Quota or commitment", "A minimum, maximum and target amount over a period, each week or month.", "Between 6 and 8 session units a week, aim for 7"], ["balance_goal", "Balance goal", "Count something for a group over a period and aim for a fair share, a target or a minimum per pair.", "Fair weekends; each resident sees each consultant twice a block"], ["allocation_preference", "Allocation preference", "Guide auto-schedule towards preferred people or sessions.", "Prefer residents for continuity clinic"], ["allocation_overtime", "Overtime suggestions", "Let auto-schedule suggest overtime after regular staff.", "Offer overtime for UCC nights"], ["restriction", "Time restriction", "Keep matching people off duty at recurring times.", "No duties on Friday mornings for R1"], ["run_length", "Run length", "Prefer working days together, not too few or too many in a row.", "At least 2 and at most 5 days in a row"], ["days_off_run", "Days off together", "Prefer days off in blocks rather than single days.", "At least 2 days off together"], ["weekend_shape", "Weekend shape", "Prefer whole weekends on or off, or the same duty all weekend.", "Work both weekend days or neither"], ["shift_succession", "Shift order", "Prefer forward rotation, avoid quick changes, rest after a run of evenings.", "No morning within 2 days of an evening"], ["together_apart", "Together or apart", "Prefer named people on the same days, or on different days.", "Keep two new residents apart"], ["duty_alternation", "Duty alternation", "Prefer people to take turns at matching duties, by whole day or by session.", "Two consultants alternate clinic days"], ["weekday_rotation", "Weekday rotation", "Prefer a different weekday for matching duties in consecutive weeks.", "Not the same evening two weeks running"], ["slot_fairness", "Slot fairness", "Prefer to share one recurring half-day or time slot evenly.", "Take turns at the short afternoon session"], ["day_pairing_limit", "Same-day pairs", "Limit how often one person works two chosen duties on the same day.", "At most 1 whole-day pair in 2 weeks"]] as const;
+export const RULE_HELP = {"handover_overlap": "One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.", "team_lead_requirement": "Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.", "min_rest": "After a duty ends, the person is off for at least this many hours before their next duty starts.", "rest_after_duty_run": "Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.", "max_hours": "Adds up each person\u2019s duty hours in a day, a week or a rolling window, and flags anything over the limit.", "max_duties": "Counts each person\u2019s duties in a day, a week or a rolling window, and flags anything over the limit.", "max_consecutive_days": "Counts the days a person works in a row. A day without a duty starts the count again.", "max_consecutive_duty_days": "Counts each local start date with a selected duty type once. A day without any selected duty types breaks the run.", "max_consecutive_weekends": "Counts the weekends a person works in a row. A weekend off starts the count again.", "forbidden_transition": "Stops one kind of duty being followed by another on the next day, even when the rest hours are met.", "travel_buffer": "Leaves enough minutes between duties at two places for the person to get from one to the other.", "minimum_cover": "Each matching session needs at least this many matching people who are eligible and available.", "maximum_participants": "No more than this many matching people on a session, or in a clinic, at the same time.", "staffing_combinations": "On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.", "supervision_limit": "Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.", "spread_evenly": "Distributes selected members evenly across the supported holders in each session.", "supervision_continuity": "Requires or targets recurring named supervision pairings with the same eligible supervisor in every configured window across a continuing rotation.", "absence_closure": "Controls whether matching recurring sessions may close, auto-close in draft reconciliation or pre-generation, and count toward workload targets when all usual assignees are unavailable.", "block_quota": "Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.", "allocation_preference": "Steers auto-schedule towards preferred people or a fairer spread. It is advice: safety checks always win.", "allocation_overtime": "Lets auto-schedule suggest overtime once regular staff cannot cover. Every limit still applies.", "restriction": "Keeps matching people off duty on the chosen days and times, such as protected teaching time.", "run_length": "A preference for how many days in a row people work: not single isolated days, not long stretches. Auto-schedule follows it when it can; it never blocks a rota.", "days_off_run": "A preference for days off in blocks (for example two together) rather than single days between duties.", "weekend_shape": "A preference for whole weekends on or off, or for the same duty on each weekend day worked.", "shift_succession": "A preference about which duty follows which: forward rotation, a gap after some duties, or rest after a run of evenings or nights.", "together_apart": "A preference that named people work on the same days, or on different days. Only planners see it.", "duty_alternation": "A preference that matching people take turns, by whole day or by session, within the tolerance you set. Auto-schedule follows it when it can; it never blocks a rota.", "weekday_rotation": "A preference that a person\u2019s matching duties do not fall on the same weekday two weeks in a row.", "slot_fairness": "A preference that the people of a line take its slot in turn: not two weeks in a row, and about equally often.", "day_pairing_limit": "Counts the days on which a person works both chosen duties, over every run of the chosen number of weeks."} as const;
+export const RULE_NUMBER_FIELD = {"block_quota": ["amount", "Amount"], "max_hours": ["hours", "Hours"], "max_duties": ["maximum", "Maximum duties"], "max_consecutive_days": ["maximum", "Days in a row"], "max_consecutive_weekends": ["maximum", "Weekends in a row"], "max_consecutive_duty_days": ["maximum", "Days in a row"], "rest_after_duty_run": ["hours", "Rest hours"], "allocation_preference": ["priority", "Priority"], "min_rest": ["hours", "Rest hours"], "minimum_cover": ["minimum", "Minimum people"], "maximum_participants": ["maximum", "Maximum people"], "supervision_limit": ["maximum", "Trainees"], "spread_evenly": ["maximum_gap", "Maximum gap"], "supervision_continuity": ["minimum_pairings", "Minimum pairings"], "day_pairing_limit": ["maximum", "Same-day pairs"], "travel_buffer": ["minutes", "Minutes"], "team_lead_requirement": ["minimum", "Minimum leaders"]} as const;
+export const RULE_TOPICS = [{"name": "Staffing & cover", "kinds": ["team_lead_requirement", "handover_overlap", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "absence_closure", "staffing_combinations"], "icon": "people", "hint": "How many people each session needs, and how selected members are distributed.", "hue": "teal"}, {"name": "Limits & rest", "kinds": ["min_rest", "rest_after_duty_run", "max_hours", "max_duties", "max_consecutive_days", "max_consecutive_duty_days", "max_consecutive_weekends", "forbidden_transition", "travel_buffer", "day_pairing_limit"], "icon": "clock", "hint": "Ceilings that keep workload safe.", "hue": "indigo"}, {"name": "Targets & commitments", "kinds": ["block_quota", "balance_goal"], "icon": "chart", "hint": "What people should reach over a period.", "hue": "amber"}, {"name": "Restrictions & protected time", "kinds": ["restriction"], "icon": "lock", "hint": "Times people are kept off duty.", "hue": "sky"}, {"name": "Preferences & fairness", "kinds": ["allocation_preference", "allocation_overtime", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "duty_alternation", "weekday_rotation", "slot_fairness"], "icon": "layers", "hint": "Advice for auto-schedule; never blocks a rota.", "hue": "violet"}] as const;
 export const SUPPORT_HOURS = [1, 4, 8, 24, 72] as const;
 export const FINDING_MESSAGES = {"QUOTA_STRUCTURAL_SHORTFALL": "Workload minimum exceeds available work", "COVERAGE_GAP": "Fewer people than the minimum \u2014 this session still needs someone", "COVERAGE_TARGET": "Fewer people than the preferred number (advisory)", "TIME_OVERLAP": "Already working another duty at this time", "EXTERNAL_ROTATION": "This person is away on another rotation", "NOT_ELIGIBLE": "This person is not eligible for this clinic on this date \u2014 check their rank, membership and clinic eligibility under People", "MEMBERSHIP_MISSING": "This person has no current rank in the department \u2014 add one under People", "ELIGIBILITY_MISSING": "This person is not eligible for this clinic \u2014 add clinic eligibility under People", "PROGRAMME_MISSING": "Not in a programme this duty is for", "PERSON_INACTIVE": "This person is marked inactive", "RANK_NOT_ALLOWED": "This person's rank is not allowed for this duty", "TYPE_INACTIVE": "This duty type is not active on this date \u2014 check its dates in Configuration \u203a Duty types", "TYPE_VERSION_CHANGED": "The duty type was edited after this session was added \u2014 refresh the session to use the new settings", "TODAYS_SUPERVISION": "The duty type changed after this rota was published \u2014 this session is now checked by the supervision it asks for today", "TODAYS_SUPERVISION_MILDER": "The duty type asks for less supervision than when this rota was published, or for none \u2014 this session is now checked by the supervision it asks for today", "SERVICE_INACTIVE": "This clinic is not active on this date \u2014 check its dates in Configuration \u203a Services", "SERVICE_REQUIRED": "Choose a clinic for this staffed duty", "LOCATION_INACTIVE": "This place, or the building it belongs to, is not active on this date", "LOCATION_TYPE_INACTIVE": "This kind of place is not active on this date \u2014 check Configuration \u203a Location types", "LOCATION_TYPE": "This duty cannot run in this kind of place", "LOCATION_CLOSED": "This place is closed at this time", "CALENDAR_CLOSED": "The session is outside the opening hours", "CALENDAR_UNKNOWN": "The opening hours for this place are missing", "CALENDAR_TIME_UNRESOLVED": "The opening hours are ambiguous at this time (e.g. a clock change) \u2014 review the calendar", "CAPABILITY_GAP": "Nobody here has a required skill for the whole session", "DISTINCT_PERSON_GAP": "More different qualified people are needed", "OPEN_EXTRA_COVER": "Extra cover still open \u2014 nobody allowed overtime has taken it yet", "EXTRA_COVER_NOT_OVERTIME": "This extra-cover duty is overtime only \u2014 mark this person as overtime or pick someone allowed overtime", "DURATION_LIMIT": "The session is longer than this duty type allows", "MAXIMUM_PARTICIPANTS": "Session is full: more people than it allows", "SURPLUS_COVER": "More people are scheduled than the configured cover places need", "ROLE_SET_BY_HAND": "The role set by hand is not the one this person has by rank and skill \u2014 open the session and choose Staff member to go by rank again", "SUPERVISION_GAP": "Not enough supervisors for the trainees on this session", "SUPERVISION_LEVEL": "Selected members are not spread evenly across the session supervisors", "SUPERVISION_CONTINUITY": "Trainee did not meet recurring supervision continuity across the continuing rotation", "LEAD_NOT_QUALIFIED": "This person cannot lead this duty \u2014 they do not meet who may lead it, or the duty type has no team lead (Configuration \u203a Duty types \u203a Team lead)", "SUPERVISION_UNCONFIGURED": "Trainees are scheduled but no supervision rule is set up", "SHARED_DUTY_UNAPPROVED": "This duty type cannot be shared between clinics", "RESOURCE_CAPACITY": "Too many sessions at this place at the same time", "POOLED_RESOURCE_CAPACITY": "Not enough of a shared resource (e.g. rooms) at this time", "RESOURCE_INACTIVE": "A required resource is not available on this date", "RESOURCE_UNKNOWN": "A required resource is missing", "RESOURCE_LOCATION": "A required resource belongs to a different place", "PARTICIPATION_INVALID": "Someone's planned presence times are invalid", "REQUIREMENT_OUTSIDE_SHIFT": "A requirement is set outside the session times", "RESOURCE_INTERVAL_OUTSIDE_SHIFT": "A resource is booked outside the session times", "EXTERNAL_LOCATION_UNKNOWN": "An outside duty has no known place, so travel time cannot be checked", "INSUFFICIENT_WHOLE_DUTY_CANDIDATES": "Not enough people can work the whole of this duty", "INSUFFICIENT_CAPABILITY_CANDIDATES": "Not enough people with the required skill can work this duty"} as const;
 export const TEAM_PROBLEM_WORDS = {"needs": "Needs supervisor", "elsewhere": "Not on this session", "unpaired": "Unpaired", "over": "{n} \u00b7 limit {limit}"} as const;
@@ -9582,9 +9733,9 @@ export const BULK_ITEM_KINDS = ["membership.withdraw", "membership.restore", "el
 export type BulkItemKind = typeof BULK_ITEM_KINDS[number];
 export const TAG_LIMITS = {"length": 24, "per_person": 30} as const;
 export const MAX_APPROVALS_REQUIRED = 3;
-export const BULK_LIMITS = {"payload_bytes": 1048576, "resolve_candidates": 5000, "sample_rows": 100} as const;
+export const BULK_LIMITS = {"payload_bytes": 4194304, "resolve_candidates": 100000, "sample_rows": 100, "max_items_ceiling": 50000, "page_size_max": 5000} as const;
 export const REASON_LIMITS = {"min": 3, "max": 500} as const;
-export const BULK_DEFAULTS = {"bulk_max_items": 2000, "bulk_direct_max": 50, "bulk_staged_days": 14, "rate_bulk_preview_per_minute": 30} as const;
+export const BULK_DEFAULTS = {"bulk_max_items": 10000, "bulk_direct_max": 50, "bulk_staged_days": 14, "rate_bulk_preview_per_minute": 30, "bulk_resolve_max": 50000, "bulk_page_size": 200, "bulk_chunk_size": 250, "bulk_async_threshold": 1000} as const;
 export const AUTO_SCHEDULE_LIMITS = {"minimum_minutes": 1, "default_minutes": 5, "default_max_minutes": 60, "maximum_minutes": 1440, "maximum_stall_seconds": 600} as const;
 export const GENERATION_CONTROL_DEFAULTS = {"extension_minutes": 5} as const;
 export const GENERATION_TIME_FIELDS = {"search_minutes": {"title": "Search time", "help": "How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.", "default": 5, "min": 1, "max": 1440, "integer": true, "unit": "minutes"}, "max_search_minutes": {"title": "Maximum search time", "help": "The longest a run may search, Add time included.", "default": 60, "min": 1, "max": 1440, "integer": true, "unit": "minutes"}, "stop_without_improvement_seconds": {"title": "Stop after no improvement", "help": "0 uses the whole search time.", "default": 10, "min": 0, "max": 600, "integer": true, "unit": "seconds"}, "fairness_plateau_seconds": {"title": "Keep improving fairness", "help": "While fair shares still improve, the search goes on until this long passes without progress. 0 uses the whole search time.", "default": 15, "min": 0, "max": 600, "integer": true, "unit": "seconds"}, "diagnostic_seconds": {"title": "Time to explain unfilled places", "help": "Used to say why a place cannot be filled.", "default": 60, "min": 1, "max": 60, "integer": true, "unit": "seconds"}, "extension_minutes": {"title": "Add time step", "help": "Suggested by Add time on a running search. Each press can still choose up to the run\u2019s maximum.", "default": 5, "min": 1, "max": 1440, "integer": true, "unit": "minutes"}} as const;
@@ -9604,10 +9755,10 @@ export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];
 export const BRANDING_DEFAULTS = {"short_name": "Rota", "app_name": "ShiftEZ Clinical", "institution_name": "Organisation", "emblem_url": "brand/emblem.png", "wordmark_url": "", "emblem_alt": "", "wordmark_alt": "ShiftEZ Clinical"} as const;
 export const GENERATION_SEARCH_FINISHED_STAGES: readonly string[] = ["validating", "summarizing", "ready", "explaining"];
 export const GENERATION_PROGRESS_STAGES = {"queued": "Queued", "checking": "Checking rules", "preparing": "Preparing", "finding": "Searching", "improving": "Improving", "searching": "Searching", "scoring": "Scoring", "validating": "Checking result", "summarizing": "Scoring", "ready": "Ready", "explaining": "Explaining conflicts"} as const;
-export const BULK_SETTING_FIELDS = {"bulk_max_items": {"label": "Most items per change", "description": "Maximum affected records in one bulk change.", "minimum": 1, "maximum": 5000, "default": 2000}, "bulk_direct_max": {"label": "Most applied directly", "description": "Maximum ready items applied without opening the review panel; 0 always opens it.", "minimum": 0, "maximum": 2000, "default": 50}, "bulk_staged_days": {"label": "Days staged changes are kept", "description": "Days to keep unapplied staged changes before they expire.", "minimum": 1, "maximum": 365, "default": 14}, "rate_bulk_preview_per_minute": {"label": "Previews per minute", "description": "Previews allowed per person per minute in each session; 0 means no limit.", "minimum": 0, "maximum": 10000, "default": 30}} as const;
-export const SEARCH_COLLECTIONS = {"contact_types": {"text_fields": ["name", "kind", "icon", "edited_by", "legacy_field"], "reference_kinds": [], "scopes": ["all", "self"]}, "date_sets": {"text_fields": ["name"], "reference_kinds": [], "scopes": ["all", "self"]}, "leave_types": {"text_fields": ["short_name", "name", "short_code", "colour"], "reference_kinds": [], "scopes": ["all", "self"]}, "department_content": {"text_fields": ["name", "description", "kind", "url", "importance", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "event_types": {"text_fields": ["name", "description", "colour", "default_start_time", "attendance", "calendar"], "reference_kinds": [], "scopes": ["all", "self"]}, "events": {"text_fields": ["heading", "description", "format", "place", "url", "skip_date_set_id", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "operating_calendars": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "resource_pools": {"text_fields": ["name", "description"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "categories": {"text_fields": ["name", "description", "colour", "short_code"], "reference_kinds": [], "scopes": ["all", "self"]}, "capabilities": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "location_types": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "locations": {"text_fields": ["name", "short_code"], "reference_kinds": ["locations", "tags"], "scopes": ["all", "self", "related"]}, "services": {"text_fields": ["name", "description", "mode", "colour", "short_code"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "people": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}, "tags": {"text_fields": ["short_name", "name", "colour", "description"], "reference_kinds": ["assignment_types", "locations", "people", "programmes", "services"], "scopes": ["all", "self", "related"]}, "assignment_types": {"text_fields": ["name", "short_code", "description"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "programmes": {"text_fields": ["name", "description"], "reference_kinds": ["people", "tags"], "scopes": ["all", "self", "related"]}, "rotation_types": {"text_fields": ["short_name", "name", "description", "leave_policy"], "reference_kinds": [], "scopes": ["all", "self"]}, "cohorts": {"text_fields": ["name"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotations": {"text_fields": [], "reference_kinds": ["cohorts", "people", "rotation_types", "services"], "scopes": ["all", "self", "related"]}, "recurring_series": {"text_fields": ["name", "description"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "programme_memberships": {"text_fields": ["home_programme"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "mentorships": {"text_fields": ["strength"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "programme_calendar_entries": {"text_fields": ["name", "description", "kind"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotation_templates": {"text_fields": ["name", "description"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "eligibilities": {"text_fields": [], "reference_kinds": ["people", "services"], "scopes": ["all", "self", "related"]}, "grants": {"text_fields": ["evidence"], "reference_kinds": ["capabilities", "people", "services"], "scopes": ["all", "self", "related"]}, "memberships": {"text_fields": [], "reference_kinds": ["categories", "people"], "scopes": ["all", "self", "related"]}, "availability": {"text_fields": ["kind", "leave_type"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "requests": {"text_fields": ["kind", "status", "decision_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "availability_patterns": {"text_fields": ["start_time", "end_time", "note", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "wishes": {"text_fields": ["kind", "note", "status", "outcome"], "reference_kinds": ["assignment_types", "people"], "scopes": ["all", "self", "related"]}, "swaps": {"text_fields": ["kind", "status", "reason", "expected_content_hash"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "scheduling_facts": {"text_fields": ["kind", "status", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "policies": {"text_fields": ["name", "kind", "status", "owner", "source"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "policy_lines": {"text_fields": ["name", "note", "catalogue_id"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "exceptions": {"text_fields": ["reason", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "sessions": {"text_fields": ["lineage_id", "cancellation_reason", "closure_policy_id"], "reference_kinds": ["assignment_types", "locations", "people", "services"], "scopes": ["all", "self", "related"]}, "roles": {"text_fields": ["role"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "identities": {"text_fields": ["display_name"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "inbox": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "outbox": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "imports": {"text_fields": ["source_name", "source_hash", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "history": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "feedback": {"text_fields": ["kind", "message", "expected", "route", "page_title", "app_version", "build_commit", "environment", "theme", "user_agent", "fingerprint", "status", "resolved_in", "triage_note", "github_issue_url", "github_export_repo"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "closures": {"text_fields": ["reason"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "issues": {"text_fields": ["message", "code"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "workspaces": {"text_fields": ["name", "status", "origin", "submitted_fingerprint", "urgency", "urgency_reason", "archive_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "audit": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "operations": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "notifications": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "timeline": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}} as const;
-export type BulkCollection = "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history";
-export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {"contact_types": {"edit": "catalogue.update"}, "date_sets": {"edit": "catalogue.update"}, "leave_types": {"edit": "catalogue.update"}, "department_content": {"edit": "catalogue.update", "tag": "tag.members"}, "event_types": {"edit": "catalogue.update"}, "events": {"edit": "catalogue.update", "tag": "tag.members"}, "operating_calendars": {"edit": "catalogue.update"}, "resource_pools": {"edit": "catalogue.update"}, "categories": {"edit": "catalogue.update"}, "capabilities": {"edit": "catalogue.update"}, "location_types": {"edit": "catalogue.update"}, "locations": {"edit": "catalogue.update", "tag": "tag.members"}, "services": {"edit": "catalogue.update", "tag": "tag.members"}, "people": {"edit": "catalogue.update", "tag": "tag.members", "rank": "membership.create", "programme": "catalogue.create", "authorise": "eligibility.create", "grant": "grant.create", "record_leave": "availability.record", "rule_number": "rule.propose", "anonymise": "person.anonymise"}, "tags": {"edit": "catalogue.update"}, "assignment_types": {"edit": "catalogue.update", "tag": "tag.members"}, "programmes": {"edit": "catalogue.update", "tag": "tag.members"}, "rotation_types": {"edit": "catalogue.update"}, "programme_memberships": {"edit": "catalogue.update", "withdraw": "programme_membership.withdraw"}, "mentorships": {"edit": "catalogue.update"}, "programme_calendar_entries": {"edit": "catalogue.update"}, "cohorts": {"edit": "catalogue.update"}, "rotations": {"edit": "catalogue.update", "remove": "rotation.remove"}, "recurring_series": {"edit": "catalogue.update"}, "rotation_templates": {"edit": "catalogue.update"}, "eligibilities": {"update_dates": "eligibility.update_dates", "extend": "eligibility.extend", "end": "eligibility.end", "authorise": "eligibility.create", "withdraw": "eligibility.withdraw"}, "grants": {"update_dates": "grant.update_dates", "revoke": "grant.revoke", "grant": "grant.create"}, "memberships": {"update_dates": "membership.update_dates", "end": "membership.end", "rank": "membership.create", "withdraw": "membership.withdraw"}, "availability": {"update": "availability.update", "retract": "availability.retract", "record": "availability.record"}, "requests": {"decide": "request.decide"}, "availability_patterns": {"propose": "availability_pattern.propose", "decide": "availability_pattern.decide", "end": "availability_pattern.end"}, "wishes": {"update": "wish.update", "withdraw": "wish.withdraw"}, "scheduling_facts": {"workload_propose": "person.workload.propose", "workload_activate": "person.workload.activate", "workload_retire": "person.workload.retire", "overtime_propose": "person.overtime.propose", "overtime_activate": "person.overtime.activate", "overtime_retire": "person.overtime.retire", "protection_propose": "calendar.protection.propose", "protection_activate": "calendar.protection.activate", "protection_retire": "calendar.protection.retire"}, "policies": {"propose": "rule.propose", "activate": "policy.activate", "decline": "policy.decline", "retire": "policy.retire"}, "policy_lines": {"propose": "rule.propose"}, "exceptions": {"propose": "exception.create", "approve": "exception.approve", "end": "exception.end"}, "sessions": {"update": "shift.update", "action": "shift.action", "copy": "shift.copy"}, "roles": {"grant": "role.grant", "revoke": "role.revoke"}, "identities": {"disable": "identity.disable", "enable": "identity.enable"}, "issues": {"resolve": "issues.resolve"}, "swaps": {}, "feedback": {}, "inbox": {}, "outbox": {}, "imports": {}, "history": {}};
+export const BULK_SETTING_FIELDS = {"bulk_max_items": {"label": "Most items per change", "description": "Maximum affected records in one bulk change.", "minimum": 1, "maximum": 50000, "default": 10000}, "bulk_direct_max": {"label": "Most applied directly", "description": "Maximum ready items applied without opening the review panel; 0 always opens it.", "minimum": 0, "maximum": 5000, "default": 50}, "bulk_staged_days": {"label": "Days staged changes are kept", "description": "Days to keep unapplied staged changes before they expire.", "minimum": 1, "maximum": 365, "default": 14}, "rate_bulk_preview_per_minute": {"label": "Previews per minute", "description": "Previews allowed per person per minute in each session; 0 means no limit.", "minimum": 0, "maximum": 10000, "default": 30}, "bulk_resolve_max": {"label": "Most records resolved", "description": "Maximum records selected or browsed in one operation.", "minimum": 100, "maximum": 100000, "default": 50000}, "bulk_page_size": {"label": "Rows per bulk page", "description": "Default number of rows returned by bulk pages.", "minimum": 25, "maximum": 1000, "default": 200}, "bulk_chunk_size": {"label": "Bulk query chunk size", "description": "Maximum identifiers per bulk database query.", "minimum": 50, "maximum": 2000, "default": 250}, "bulk_async_threshold": {"label": "Async bulk threshold", "description": "Affected-record count that uses asynchronous processing.", "minimum": 0, "maximum": 50000, "default": 1000}} as const;
+export const SEARCH_COLLECTIONS = {"contact_types": {"text_fields": ["name", "kind", "icon", "edited_by", "legacy_field"], "reference_kinds": [], "scopes": ["all", "self"]}, "date_sets": {"text_fields": ["name"], "reference_kinds": [], "scopes": ["all", "self"]}, "leave_types": {"text_fields": ["short_name", "name", "short_code", "colour"], "reference_kinds": [], "scopes": ["all", "self"]}, "department_content": {"text_fields": ["name", "description", "kind", "url", "importance", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "event_types": {"text_fields": ["name", "description", "colour", "default_start_time", "attendance", "calendar"], "reference_kinds": [], "scopes": ["all", "self"]}, "events": {"text_fields": ["heading", "description", "format", "place", "url", "skip_date_set_id", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "operating_calendars": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "resource_pools": {"text_fields": ["name", "description"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "categories": {"text_fields": ["name", "description", "colour", "short_code"], "reference_kinds": [], "scopes": ["all", "self"]}, "capabilities": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "location_types": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "locations": {"text_fields": ["name", "short_code"], "reference_kinds": ["locations", "tags"], "scopes": ["all", "self", "related"]}, "services": {"text_fields": ["name", "description", "mode", "colour", "short_code"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "people": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}, "tags": {"text_fields": ["short_name", "name", "colour", "description"], "reference_kinds": ["assignment_types", "locations", "people", "programmes", "services"], "scopes": ["all", "self", "related"]}, "assignment_types": {"text_fields": ["name", "short_code", "description"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "programmes": {"text_fields": ["name", "description"], "reference_kinds": ["people", "tags"], "scopes": ["all", "self", "related"]}, "rotation_types": {"text_fields": ["short_name", "name", "description", "leave_policy"], "reference_kinds": [], "scopes": ["all", "self"]}, "cohorts": {"text_fields": ["name"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotations": {"text_fields": [], "reference_kinds": ["cohorts", "people", "rotation_types", "services"], "scopes": ["all", "self", "related"]}, "recurring_series": {"text_fields": ["name", "description"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "programme_memberships": {"text_fields": ["home_programme"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "mentorships": {"text_fields": ["strength"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "programme_calendar_entries": {"text_fields": ["name", "description", "kind"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotation_templates": {"text_fields": ["name", "description"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotation_type_service_grants": {"text_fields": ["duty_mode"], "reference_kinds": ["programmes", "rotation_types", "services"], "scopes": ["all", "self", "related"]}, "eligibilities": {"text_fields": ["duty_mode"], "reference_kinds": ["people", "services"], "scopes": ["all", "self", "related"]}, "grants": {"text_fields": ["evidence"], "reference_kinds": ["capabilities", "people", "services"], "scopes": ["all", "self", "related"]}, "memberships": {"text_fields": [], "reference_kinds": ["categories", "people"], "scopes": ["all", "self", "related"]}, "availability": {"text_fields": ["kind", "leave_type"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "requests": {"text_fields": ["kind", "status", "decision_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "availability_patterns": {"text_fields": ["start_time", "end_time", "note", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "wishes": {"text_fields": ["kind", "note", "status", "outcome"], "reference_kinds": ["assignment_types", "people"], "scopes": ["all", "self", "related"]}, "swaps": {"text_fields": ["kind", "status", "reason", "expected_content_hash"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "scheduling_facts": {"text_fields": ["kind", "status", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "policies": {"text_fields": ["name", "kind", "status", "owner", "source"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "policy_lines": {"text_fields": ["name", "note", "catalogue_id"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "exceptions": {"text_fields": ["reason", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "sessions": {"text_fields": ["lineage_id", "cancellation_reason", "closure_policy_id"], "reference_kinds": ["assignment_types", "locations", "people", "services"], "scopes": ["all", "self", "related"]}, "roles": {"text_fields": ["role"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "identities": {"text_fields": ["display_name"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "inbox": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "outbox": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "imports": {"text_fields": ["source_name", "source_hash", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "history": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "feedback": {"text_fields": ["kind", "message", "expected", "route", "page_title", "app_version", "build_commit", "environment", "theme", "user_agent", "fingerprint", "status", "resolved_in", "triage_note", "github_issue_url", "github_export_repo"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "closures": {"text_fields": ["reason"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "issues": {"text_fields": ["message", "code"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "workspaces": {"text_fields": ["name", "status", "origin", "submitted_fingerprint", "urgency", "urgency_reason", "archive_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "audit": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "operations": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "notifications": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "timeline": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}} as const;
+export type BulkCollection = "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "rotation_type_service_grants" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history";
+export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {"contact_types": {"edit": "catalogue.update"}, "date_sets": {"edit": "catalogue.update"}, "leave_types": {"edit": "catalogue.update"}, "department_content": {"edit": "catalogue.update", "tag": "tag.members"}, "event_types": {"edit": "catalogue.update"}, "events": {"edit": "catalogue.update", "tag": "tag.members"}, "operating_calendars": {"edit": "catalogue.update"}, "resource_pools": {"edit": "catalogue.update"}, "categories": {"edit": "catalogue.update"}, "capabilities": {"edit": "catalogue.update"}, "location_types": {"edit": "catalogue.update"}, "locations": {"edit": "catalogue.update", "tag": "tag.members"}, "services": {"edit": "catalogue.update", "tag": "tag.members"}, "people": {"edit": "catalogue.update", "tag": "tag.members", "rank": "membership.create", "programme": "catalogue.create", "authorise": "eligibility.create", "grant": "grant.create", "record_leave": "availability.record", "rule_number": "rule.propose", "anonymise": "person.anonymise"}, "tags": {"edit": "catalogue.update"}, "assignment_types": {"edit": "catalogue.update", "tag": "tag.members"}, "programmes": {"edit": "catalogue.update", "tag": "tag.members"}, "rotation_types": {"edit": "catalogue.update"}, "programme_memberships": {"edit": "catalogue.update", "withdraw": "programme_membership.withdraw"}, "mentorships": {"edit": "catalogue.update"}, "programme_calendar_entries": {"edit": "catalogue.update"}, "cohorts": {"edit": "catalogue.update"}, "rotations": {"edit": "catalogue.update", "remove": "rotation.remove"}, "recurring_series": {"edit": "catalogue.update"}, "rotation_templates": {"edit": "catalogue.update"}, "rotation_type_service_grants": {"edit": "catalogue.update"}, "eligibilities": {"update_dates": "eligibility.update_dates", "extend": "eligibility.extend", "end": "eligibility.end", "authorise": "eligibility.create", "withdraw": "eligibility.withdraw"}, "grants": {"update_dates": "grant.update_dates", "revoke": "grant.revoke", "grant": "grant.create"}, "memberships": {"update_dates": "membership.update_dates", "end": "membership.end", "rank": "membership.create", "withdraw": "membership.withdraw"}, "availability": {"update": "availability.update", "retract": "availability.retract", "record": "availability.record"}, "requests": {"decide": "request.decide"}, "availability_patterns": {"propose": "availability_pattern.propose", "decide": "availability_pattern.decide", "end": "availability_pattern.end"}, "wishes": {"update": "wish.update", "withdraw": "wish.withdraw"}, "scheduling_facts": {"workload_propose": "person.workload.propose", "workload_activate": "person.workload.activate", "workload_retire": "person.workload.retire", "overtime_propose": "person.overtime.propose", "overtime_activate": "person.overtime.activate", "overtime_retire": "person.overtime.retire", "protection_propose": "calendar.protection.propose", "protection_activate": "calendar.protection.activate", "protection_retire": "calendar.protection.retire"}, "policies": {"propose": "rule.propose", "activate": "policy.activate", "decline": "policy.decline", "retire": "policy.retire"}, "policy_lines": {"propose": "rule.propose"}, "exceptions": {"propose": "exception.create", "approve": "exception.approve", "end": "exception.end"}, "sessions": {"update": "shift.update", "action": "shift.action", "copy": "shift.copy"}, "roles": {"grant": "role.grant", "revoke": "role.revoke"}, "identities": {"disable": "identity.disable", "enable": "identity.enable"}, "issues": {"resolve": "issues.resolve"}, "swaps": {}, "feedback": {}, "inbox": {}, "outbox": {}, "imports": {}, "history": {}};
 export const PERSON_CODE_MAX = 6 as const;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const DEPARTMENT_SETTING_DEFAULTS = {"score_check_enabled": false, "agent_access_enabled": false, "swap_auto_prepare": true, "swap_auto_publish": true, "policy_retire_approvals_required": 1, "week_start": 6, "share_people_between_departments": false, "weekend_days": [4, 5], "leave_reason_display": "type", "swap_offer_window_days": 7, "swap_open_offer_cap": 25, "swap_kinds_allowed": ["exchange", "give"], "swap_open_offers": true, "announcement_send_time": "07:00", "announcement_reminder_interval_hours": 24, "event_horizon_days": 365, "event_receipt_window_days": 14, "cover_alert_lead_hours": [24, 2]} as const;
@@ -9674,27 +9825,28 @@ export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;
 export const OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168} as const;
-export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false} as const;
+export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false, "absence_can_publish_uncovered": true} as const;
+export const ABSENCE_OPEN_POINT_KINDS = ["supervision", "team_lead", "skill", "place"] as const;
 export const WHEREABOUTS_DEFAULTS = {"area_share": 25, "max_areas": 2} as const;
 export const WHEREABOUTS_LIMITS = {"area_share": [1, 100], "max_areas": [1, 5]} as const;
 export const TIMES_OF_DAY_DEFAULTS = [{"name": "Morning", "code": "M", "start": "06:00", "colour": "blue"}, {"name": "Afternoon", "code": "A", "start": "12:00", "colour": "amber"}, {"name": "Evening", "code": "E", "start": "17:00", "colour": "coral"}, {"name": "Night", "code": "N", "start": "21:00", "colour": "indigo"}] as const;
 export const TIMES_OF_DAY_LIMIT = 12 as const;
 export const ENDED_REASON = "Ended: its dates are past and no rota covers them";
-export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "min_rest", "restriction", "supervision_continuity"];
-export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_continuity", "supervision_limit"];
+export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "day_pairing_limit", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "min_rest", "restriction", "supervision_continuity"];
+export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "day_pairing_limit", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_continuity", "supervision_limit"];
 export const NEVER_OVERRIDDEN: readonly string[] = ["forbidden_transition", "handover_overlap", "max_consecutive_duty_days", "maximum_participants", "min_rest", "minimum_cover", "rest_after_duty_run", "restriction", "spread_evenly", "supervision_limit", "team_lead_requirement"];
-export const LINE_NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["priority", "session_priority"], "block_quota": ["amount"], "max_consecutive_days": ["maximum"], "max_consecutive_duty_days": ["maximum"], "max_consecutive_weekends": ["maximum"], "max_duties": ["maximum"], "max_hours": ["hours"], "maximum_participants": ["maximum"], "min_rest": ["hours"], "minimum_cover": ["minimum"], "rest_after_duty_run": ["hours"], "spread_evenly": ["maximum_gap"], "supervision_continuity": ["minimum_pairings"], "supervision_limit": ["maximum"]};
-export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_continuity": ["period_days", "same_supervisor", "chain_rotations", "supervisor_conditions"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
+export const LINE_NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["priority", "session_priority"], "block_quota": ["amount"], "day_pairing_limit": ["maximum"], "max_consecutive_days": ["maximum"], "max_consecutive_duty_days": ["maximum"], "max_consecutive_weekends": ["maximum"], "max_duties": ["maximum"], "max_hours": ["hours"], "maximum_participants": ["maximum"], "min_rest": ["hours"], "minimum_cover": ["minimum"], "rest_after_duty_run": ["hours"], "spread_evenly": ["maximum_gap"], "supervision_continuity": ["minimum_pairings"], "supervision_limit": ["maximum"]};
+export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode", "supervisor_conditions", "tie_breaker"], "supervision_continuity": ["period_days", "same_supervisor", "chain_rotations", "supervisor_conditions", "fallback_period_days", "fallback_minimum_pairings", "primary_miss_percent"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
 export const ANY_LINE_SETTINGS: readonly string[] = ["block_quota"];
 export const QUOTA_AMOUNT_MAX = 100000 as const;
-export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "handover_overlap": ["minutes", "minutes", "higher"], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_duty_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "rest_after_duty_run": ["hours", "hours", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "supervision_continuity": ["minimum_pairings", "pairings", "higher"], "travel_buffer": ["minutes", "minutes", "higher"]};
+export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "day_pairing_limit": ["maximum", "days", "lower"], "handover_overlap": ["minutes", "minutes", "higher"], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_duty_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "rest_after_duty_run": ["hours", "hours", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "supervision_continuity": ["minimum_pairings", "pairings", "higher"], "travel_buffer": ["minutes", "minutes", "higher"]};
 export const RULE_FAMILIES: readonly (readonly [string, string])[] = [["staffing", "Staffing on a session"], ["workload", "Workload over time"], ["pattern", "Work pattern"], ["gaps", "Gaps between duties"], ["together", "Who works together"], ["protected", "Protected time"], ["preferences", "Preferences & fairness"]];
 export const CATALOGUE_VERSION = 2 as const;
 export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = {"team_leads": "team_leads", "people_per_session": "people_per_session", "kind_per_session": "people_per_session", "supervision": "supervision", "duties_per_week": "workload_limit", "duties_per_month": "workload_limit", "duties_per_period": "workload_limit", "hours_per_week": "workload_limit", "hours_per_period": "workload_limit", "session_units_per_week": "workload_limit", "other_counts_per_period": "workload_limit", "days_in_a_row": "days_in_a_row", "days_off_together": "days_off_together", "weekends_in_a_row": "weekends_in_a_row", "weekend_shape": "weekend_shape", "shift_order": "shift_order", "rest_between_duties": "duty_spacing", "not_after": "duty_spacing", "consecutive_duty_days": "consecutive_duty_days", "rest_after_duty_run": "rest_after_duty_run", "rest_after_series": "rest_after_series", "travel_between_places": "travel_between_places", "together_apart": "together_apart", "companion_cover": "companion_cover", "protected_time": "workload_limit", "keep_off": "workload_limit", "allocation_order": "allocation_order", "preferences": "preferences", "overtime_offers": null, "fair_share": "fair_share"};
 export const QUESTION_GROUP_ORDER: readonly string[] = ["A Who may work where", "B Staffing in each session", "C Supervision", "D Workload per person", "E Workload limits for ranks/groups", "F Fairness and preferences"];
 export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;
 fix_template: {sentence: string; meta: string; [variant: string]: string};
-  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;
+  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean; combining?: string}[]>;
   levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;
   suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;
   safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;

@@ -47,7 +47,7 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_
                                     job_progress_record, progress_mapping, progress_stage,
                                     job_read_metadata, json_value)
 from apps.api.snapshots import currency_hint, fingerprint
-from apps.api.version import build
+from apps.api.version import build, release_evidence
 from apps.api.errors import Problem
 from apps.api.services.generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                                  prune_generation_resume, resume_current,
@@ -71,7 +71,7 @@ from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from . import organisation_faults
-from .failure_logging import database_was_away, failure_code, job_exception_fields
+from .failure_logging import database_was_away, failure_code, job_exception_fields, preparation_input_fields
 from .orderly_stop import HandedOver, OrderlyStop
 
 log = logging.getLogger("rota.worker")
@@ -1069,7 +1069,7 @@ def recover_checkpoint_candidate(snapshot, result):
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
     candidate = overlay(snapshot, result, additions, removals)
-    validation = evaluate(candidate, allocation_round_source=snapshot)
+    validation = {**evaluate(candidate, allocation_round_source=snapshot), 'release_evidence': release_evidence()}
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
@@ -3609,11 +3609,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         progress = dict(progress_mapping(claim.get('progress')) or {
             "stage": progress_stage(claim.get('progress')) or "checking", "elapsed_seconds": 0})
         deferred_generation = claim['kind'] == 'generation' and claim['input'].get('_deferred_generation')
+        prep_phase = 'deferred_preparation' if deferred_generation else 'generation_preparation'
         try:
             if prepare_deferred_generation(engine, claim, settings, cancelled=stopped.is_set) and not deferred_generation:
                 deferred_generation = True
                 progress = dict(claim['progress'])
             if claim['kind'] == 'generation':
+                prep_phase = 'currency_inputs'
                 currency = copy.deepcopy(generation_currency_inputs(claim['input']))
                 claim[JOB_GENERATION_CURRENCY] = currency, digest(currency)
         except Exception as exc:
@@ -3622,8 +3624,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
                     error_detail = problem_payload(exc, cap=PROBLEM_DETAIL_LIMIT)
-            log.warning("generation_preparation_failed", extra={"job_id": claim["id"],
-                "error_code": error, **job_exception_fields(exc)})
+            log.warning("generation_preparation_failed", extra={
+                "job_id": claim["id"],
+                "phase": prep_phase,
+                **preparation_input_fields(claim),
+                "error_code": error,
+                **job_exception_fields(exc),
+            })
         preparation_elapsed = max(0, time.monotonic() - started)
         if deferred_generation and error:
             progress = {**progress, 'elapsed_seconds': preparation_elapsed,
@@ -3696,6 +3703,15 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
         lease_margin = heartbeat_seconds + lease_settings.db_pool_timeout_seconds
         lease_deadline = claim["lease_started"] + JOB_LEASE_SECONDS - lease_margin
+        hard_job_deadline = None
+        if claim['kind'] == 'generation':
+            from packages.contracts.schemas import GenerationOptions
+            run_options = GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
+            # The lease ticker must not turn a solver deadline into an
+            # indefinitely renewable job.  This uses the frozen run option
+            # and a small, explicit finish grace. Search extensions do not
+            # move the outer wall-clock boundary.
+            hard_job_deadline = started + run_options.search_minutes * 60 + run_options.generation_stop_grace_seconds
         def report(update):
             nonlocal progress, needs_resync, progress_reported_at
             with progress_lock:
@@ -4010,7 +4026,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 return alive
         def maintain_lease():
             while True:
-                interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))
+                interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()),
+                               max(0, hard_job_deadline - time.monotonic()) if hard_job_deadline is not None else heartbeat_seconds)
                 page_ready = False
                 if progress_wake is None:
                     if finished.wait(interval):
@@ -4020,7 +4037,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     progress_wake.clear()
                 if finished.is_set():
                     return
-                if time.monotonic() >= lease_deadline:
+                if time.monotonic() >= lease_deadline or (hard_job_deadline is not None and time.monotonic() >= hard_job_deadline):
                     stopped.set()
                     return
                 try:
@@ -4083,7 +4100,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         'release_memory': release_search_memory,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence,
-                                        '_recovering_checkpoint': recovering_checkpoint} if native_cp_sat else {}), **diagnostic)
+                                        '_recovering_checkpoint': recovering_checkpoint,
+                                        '_hard_deadline': hard_job_deadline} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
                 held.computed()  # from here on a stop lets the result be stored

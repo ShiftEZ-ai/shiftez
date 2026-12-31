@@ -127,3 +127,66 @@ def test_the_place_in_the_table_and_what_is_typed_stay_when_it_is_drawn_anew(bro
         assert errors == []
     finally:
         context.close()
+
+
+def test_a_press_on_an_empty_part_of_a_table_row_survives_the_reach_answer(browser, live_server, h):
+    """Issue #5587: holding the mouse button down on an empty part of a .dt-open table row while the reach answer
+    redraws the table keeps the row in place; letting go opens that line on the first release."""
+    clash(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        waiting, lines = reach_held(page), table_of(page)
+        rows = lines.locator('tbody tr.dt-open[data-row]')
+        expect(rows).to_have_count(3)
+        with page.expect_request(REACH):
+            rows.first.locator('td[data-col=reach]').click()
+        panel = page.locator('.rc-line-panel')
+        expect(panel).to_contain_text('Line 1 of 3')
+        second_row = rows.nth(1)
+        # Click on an empty part of the row's Reach cell (plain text/empty cell, not a button/link/checkbox).
+        target_cell = second_row.locator('td[data-col=reach]')
+        held_row = second_row.element_handle()
+        box = target_cell.bounding_box()
+        assert box is not None
+        page.mouse.move(box['x'] + box['width'] - 4, box['y'] + box['height'] / 2)
+        page.mouse.down()
+        answered(page, waiting, lines)
+        # While held down, the table deferred its redraw and kept the pressed row connected.
+        assert held_row.evaluate('n => n.isConnected')
+        expect(lines).to_have_attribute('data-drawn', 'before')
+        page.mouse.up()
+        expect(panel).to_contain_text('Line 2 of 3')
+        expect(lines).not_to_have_attribute('data-drawn', 'before')
+        expect(page.locator('#toast-tray .toast').filter(has_text='nothing was done')).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_press_on_an_inline_editable_cell_survives_the_reach_answer(browser, live_server, h):
+    """Issue #5587: holding the mouse button down on an inline-editable .dt-edit cell while the table redraws keeps
+    the cell connected so letting go opens its editor on the first release."""
+    clash(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        waiting, lines = reach_held(page), table_of(page)
+        rows = lines.locator('tbody tr.dt-open[data-row]')
+        expect(rows).to_have_count(3)
+        with page.expect_request(REACH):
+            rows.first.locator('td[data-col=reach]').click()
+        expect(page.locator('.rc-line-panel')).to_contain_text('Line 1 of 3')
+        edit_cell = rows.nth(1).locator('td.dt-edit:visible').first
+        expect(edit_cell).to_be_visible()
+        held_cell = edit_cell.element_handle()
+        edit_cell.hover()
+        page.mouse.down()
+        answered(page, waiting, lines)
+        assert held_cell.evaluate('n => n.isConnected')
+        expect(lines).to_have_attribute('data-drawn', 'before')
+        page.mouse.up()
+        expect(page.locator('.dt-cell-pop[role="dialog"]')).to_be_visible()
+        expect(lines).not_to_have_attribute('data-drawn', 'before')
+        expect(page.locator('#toast-tray .toast').filter(has_text='nothing was done')).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()

@@ -1,0 +1,3 @@
+import type React from 'react'
+import { Tabs as BaseTabs } from '@base-ui/react/tabs'
+export function Tabs({ tabs, value, onValueChange }: { tabs: Array<{ value: string; label: React.ReactNode; content: React.ReactNode }>; value?: string; onValueChange?: (value: string) => void }) { const selected = value ?? tabs[0]?.value; return <BaseTabs.Root value={selected} onValueChange={onValueChange} className="v2-tabs"><BaseTabs.List role="tablist">{tabs.map(tab => <BaseTabs.Tab key={tab.value} value={tab.value}>{tab.label}</BaseTabs.Tab>)}</BaseTabs.List>{tabs.map(tab => <BaseTabs.Panel key={tab.value} value={tab.value}>{tab.content}</BaseTabs.Panel>)}</BaseTabs.Root> }

@@ -19,14 +19,21 @@ from packages.contracts.schemas import (PATTERN_WISH_KINDS, SHAPE_KINDS, WEEKEND
 
 from . import leadership
 from .recurrence import inactive
-from .time import aware, local_midnight
+from .time import aware, local_midnight, week_start_of
 from .weekends import weekend_of
 
 ONE = timedelta(days=1)
+# Rules about whose turn it is count the published turns before this rota too (`alternation_history_goal`).
+TURN_KINDS = frozenset({'duty_alternation', 'slot_fairness'})
 
 
 def day_of(t, zone):
     return aware(t).astimezone(ZoneInfo(zone)).date()
+
+
+def week_index(day, week_start):
+    """Consecutive numbers for calendar weeks that begin on `week_start` (Monday 0)."""
+    return (day.toordinal() - 1 - week_start) // 7
 
 
 def shape_focus_days(data, focus):
@@ -67,6 +74,15 @@ def shape_duties(data, policy, pid, entries):
             if policy_applies(data, counted, pid, shift, a, b)]
 
 
+def shape_pair_rows(data, policy, pid, entries):
+    """All dated duties needed by directional succession rules, including an unrestricted target side."""
+    rule = policy['definition']['rule']
+    if rule['kind'] != 'shift_succession' or not ('from_where' in rule or 'to_where' in rule):
+        return None
+    zone = data['organisation']['timezone']
+    return [(day_of(a, zone), shift, participant, a, b) for shift, participant, a, b, *choice in entries]
+
+
 def shape_types(rows):
     types = defaultdict(set)
     for day, shift in rows:
@@ -87,7 +103,7 @@ def shape_counts(rule, types):
     return []
 
 
-def breaches(rule, types):
+def breaches(rule, types, *, pair_rows=None, data=None, policy=None, pid=None):
     """Every breach of one shape rule for one person: (first day, last day, code, words); the days span the work involved.
     `types`: day -> duty type ids worked (counted duties only). Together/apart is handled by the caller."""
     kind, days, out = rule['kind'], set(types), []
@@ -101,6 +117,8 @@ def breaches(rule, types):
         for a, b, _, gap, limit in shape_counts(rule, types):
             if gap < limit:
                 out.append((a, b, 'DAYS_OFF_SHORT', f'{gap} day{"s" if gap > 1 else ""} off between duties ({rule["minimum"]} together preferred)'))
+    elif kind == 'weekday_rotation':
+        out.extend((d, d + 7 * ONE, 'WEEKDAY_REPEATED', f'{d:%A} again the week after') for d in sorted(days) if d + 7 * ONE in days)
     elif kind == 'weekend_shape':
         weekends = defaultdict(set)
         for d in days:
@@ -120,6 +138,48 @@ def breaches(rule, types):
             if rule['shape'] == 'identical_types' and len({frozenset(types[d]) for d in worked}) > 1:
                 out.append((span[0], span[-1], 'WEEKEND_TYPES_DIFFER', 'different duties across the weekend'))
     elif kind == 'shift_succession':
+        if pair_rows is not None:
+            from .validation import pair_matches
+            if rule['mode'] == 'forward':
+                rank = {t: i for i, t in enumerate(rule['type_order'])}
+                for d in days:
+                    now = [rank[t] for t in types[d] if t in rank]
+                    later = [rank[t] for t in types.get(d + ONE, ()) if t in rank]
+                    if now and later and min(later) < max(now):
+                        out.append((d, d + ONE, 'SHIFT_ORDER', 'an earlier duty the day after a later one'))
+            elif rule['mode'] == 'avoid':
+                for day, shift, participant, a, b in pair_rows:
+                    if shift.get('assignment_type_id') not in rule['from_type_ids']:
+                        continue
+                    for other_day, other, other_participant, c, d in pair_rows:
+                        distance = (other_day - day).days
+                        if (other.get('assignment_type_id') in rule['to_type_ids'] and 1 <= distance <= rule['within_days']
+                                and pair_matches(data, policy, pid, (shift, participant, a, b), (other, other_participant, c, d))):
+                            out.append((day, day + rule['within_days'] * ONE, 'SHIFT_SUCCESSION', 'a duty that should not follow so soon'))
+                            break
+            elif rule['mode'] == 'rest_after_series':
+                n, r = rule['series_length'], rule['rest_days']
+                by_day = defaultdict(list)
+                for row in pair_rows:
+                    by_day[row[0]].append(row)
+                for day in sorted(by_day):
+                    series = [by_day.get(day - i * ONE) for i in range(n)]
+                    if not all(rows for rows in series):
+                        continue
+                    from_row = next((row for row in by_day[day]
+                                     if row[1].get('assignment_type_id') in rule['from_type_ids']), None)
+                    if from_row is None or any(row[1].get('assignment_type_id') in rule['from_type_ids'] for row in by_day.get(day + ONE, ())):
+                        continue
+                    for offset in range(1, r + 1):
+                        for target in by_day.get(day + offset * ONE, ()):
+                            if pair_matches(data, policy, pid, from_row, target):
+                                out.append((day - (n - 1) * ONE, day + r * ONE, 'REST_AFTER_SERIES',
+                                            f'work within {r} day{"s" if r > 1 else ""} after a series'))
+                                break
+                        else:
+                            continue
+                        break
+            return out
         mode, first = rule['mode'], set(rule['from_type_ids'])
         if mode == 'forward':
             rank = {t: i for i, t in enumerate(rule['type_order'])}
@@ -180,16 +240,17 @@ def duty_alternation_leeway(rule, minimum):
 
 
 def duty_alternation_policies(data):
-    """The advisory alternation rules in force in this rota, exactly as the checks and solvers read them."""
+    """The advisory rules about turns in force in this rota (alternation and slot fairness), exactly as the checks and
+    solvers read them."""
     from .conditions import active_rules, counting_views
     from .fairness import rota_dates
     first, last = rota_dates(data)
-    if not any((rule := p['definition']['rule'])['kind'] == 'duty_alternation'
-               or rule['kind'] == 'catalogue' and rule.get('id') == 'duty_alternation' for p in data.get('policies', ())):
+    if not any((rule := p['definition']['rule'])['kind'] in TURN_KINDS
+               or rule['kind'] == 'catalogue' and rule.get('id') in TURN_KINDS for p in data.get('policies', ())):
         return []
     # The whole rule set: another rule may override one of these.
     rules = [p for p in active_rules(data['policies'], context=data)
-             if p['definition']['rule']['kind'] == 'duty_alternation' and p['definition']['severity'] == 'advisory'
+             if p['definition']['rule']['kind'] in TURN_KINDS and p['definition']['severity'] == 'advisory'
              and p['department_id'] == data['workspace']['department_id']
              and (not p.get('starts_on') or str(p['starts_on']) < str(last))
              and (not p.get('ends_on') or str(first) < str(p['ends_on']))]
@@ -441,6 +502,68 @@ def _evaluate_duty_alternation(data, policy, focus, add):
         prev_worked = dict(worked_today)
 
 
+def slot_turns(data, policy):
+    """One slot (a rule line): its days, who could take it in this rota, and the turns each had before.
+
+    Every day with a session of the line is one turn, for the people the line and the session take at that time. Only days
+    of this rota make a finding; the days around it count. A day is (day, person -> sessions, person -> sessions here)."""
+    context = duty_alternation_context(data, policy)
+    focus = set(data['focus_ids']) if 'focus_ids' in data else None
+    days, people = [], set()
+    for day, sessions in context['units']:
+        everywhere, here = defaultdict(list), defaultdict(list)
+        for session in sessions:
+            for pid in context['eligible'].get(session['id'], ()):
+                everywhere[pid].append(session)
+                if focus is None or session['id'] in focus:
+                    here[pid].append(session)
+        if everywhere:
+            days.append((day, everywhere, here))
+            people.update(here)
+    return days, sorted(people), context['prior_turns']
+
+
+def slot_breaches(rule, week_start, days, people, prior, worked):
+    """Who broke a slot's rotation: (person, code, first day, last day, their last session here, facts).
+
+    `worked(person, sessions)`: the first of the sessions the person works, or None."""
+    turns = {}
+    for pid in people:
+        rows = [(day, worked(pid, sessions.get(pid, ())), worked(pid, inside.get(pid, ()))) for day, sessions, inside in days]
+        turns[pid] = [(day, here is not None, here) for day, taken, here in rows if taken is not None]
+    totals = {pid: prior.get(pid, 0) + len(rows) for pid, rows in turns.items()}
+    lowest, out = min(totals.values(), default=0), []
+    for pid in people:
+        here = [(day, session) for day, inside, session in turns[pid] if inside]
+        if not here:
+            continue
+        if rule.get('avoid_consecutive_weeks', True):
+            by_week = defaultdict(list)
+            for day, inside, session in turns[pid]:
+                by_week[week_index(day, week_start)].append((day, inside, session))
+            for number in sorted(by_week):
+                pair = by_week[number] + by_week.get(number + 1, [])
+                if number + 1 in by_week and any(inside for _, inside, _ in pair):
+                    session = next(session for _, inside, session in reversed(pair) if inside)
+                    out.append((pid, 'SLOT_REPEATED', pair[0][0], pair[-1][0], session, {}))
+        if totals[pid] > lowest + floor(rule.get('tolerance_units', 1)):
+            out.append((pid, 'SLOT_UNEVEN', here[0][0], here[-1][0], here[-1][1],
+                        {'turns': totals[pid], 'fewest_turns': lowest}))
+    return out
+
+
+def _evaluate_slot_fairness(data, policy, add):
+    rule, zone = policy['definition']['rule'], data['organisation']['timezone']
+    days, people, prior = slot_turns(data, policy)
+    words = {'SLOT_REPEATED': 'the same slot two weeks in a row', 'SLOT_UNEVEN': 'more turns at this slot than others'}
+    for pid, code, first, last, session, facts in slot_breaches(
+            rule, week_start_of(data), days, people, prior,
+            lambda pid, sessions: next((s for s in sessions if any(
+                p['person_id'] == pid for p in s['participants'])), None)):
+        add(code, f"{policy['name']}: {words[code]}", session['id'], pid, local_midnight(first, zone),
+            local_midnight(last + ONE, zone), 'warning', policy, {'kind': rule['kind'], **facts})
+
+
 def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None):
     """Findings for every active advisory shape rule. `commitments`: person -> [(shift, participant, start, end)]."""
     zone = data['organisation']['timezone']
@@ -455,6 +578,9 @@ def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None
         if rule['kind'] == 'duty_alternation':
             _evaluate_duty_alternation(data, policy, focus, add)
             continue
+        if rule['kind'] == 'slot_fairness':
+            _evaluate_slot_fairness(data, policy, add)
+            continue
         gap_focus = effective_gap_focus(policy, focus_days) if rule['kind'] == 'days_off_run' else ()
         named = named_people(policy['definition']['scope'])
         counted, focal = {}, {}
@@ -465,7 +591,8 @@ def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None
             if rule['kind'] == 'together_apart' and pid not in rule['person_ids']:
                 continue
             rows = shape_duties(data, policy, pid, entries)
-            if rows:
+            pair_rows = shape_pair_rows(data, policy, pid, entries)
+            if rows or pair_rows:
                 counted[pid] = rows
                 focal[pid] = [(day_of(a, zone), s) for s, _, a, b in entries if s['id'] in focus
                               and policy_applies(data, policy, pid, s, a, b)]
@@ -495,7 +622,7 @@ def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None
             continue
         for pid, rows in counted.items():
             types = shape_types(rows)
-            for a, b, code, words in breaches(rule, types):
+            for a, b, code, words in breaches(rule, types, pair_rows=shape_pair_rows(data, policy, pid, commitments[pid]), data=data, policy=policy, pid=pid):
                 report(pid, a, b, code, words)
 
     shape_wishes = data.get('wishes') if wishes is None else wishes

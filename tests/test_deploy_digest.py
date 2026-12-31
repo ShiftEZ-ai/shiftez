@@ -308,6 +308,62 @@ def test_deploy_digest_happy_path_zero_downtime_swap_and_smoke(tmp_path):
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("agent_exit", [0, 1])
+def test_hosted_agent_check_follows_commit_smoke_and_gates_digest(tmp_path, agent_exit):
+    compose, state, smoke, log, env = _setup_sandbox(tmp_path)
+    # Observe the process boundary without sending credentials to a network endpoint.
+    probe = _write_executable(tmp_path / "python", """#!/usr/bin/env bash
+set -eu
+if [[ "$1" == "-m" ]]; then
+  [[ "$2" == scripts.check_agent_access && "$3" == --base-url && "$4" == "$AGENT_ACCESS_BASE_URL" ]]
+  [[ "$AGENT_ACCESS_USERNAME" == synthetic && "$AGENT_ACCESS_PASSWORD" == synthetic-secret ]]
+  [[ "$5" == --expected-commit && "$6" == "$MOCK_REVISION_LABEL" ]]
+  if [[ "${7:-}" == --check-config ]]; then
+    echo preflight >> "$MOCK_LOG"
+    exit 0
+  fi
+  echo agent >> "$MOCK_LOG"
+  exit "$AGENT_EXIT"
+fi
+[[ -z "${AGENT_ACCESS_USERNAME+x}" && -z "${AGENT_ACCESS_PASSWORD+x}" ]]
+exec "$REAL_PYTHON" "$@"
+""")
+    env.update(PYTHON_BIN=str(probe), REAL_PYTHON=sys.executable, AGENT_EXIT=str(agent_exit),
+               AGENT_ACCESS_USERNAME="synthetic", AGENT_ACCESS_PASSWORD="synthetic-secret",
+               AGENT_ACCESS_BASE_URL="https://staging.example.invalid")
+    args = [BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose),
+            "--state-file", str(state), "--expected-commit", COMMIT_SHA, "--smoke-script", str(smoke)]
+    missing = subprocess.run(args, env=env, capture_output=True, text=True)
+    assert missing.returncode != 0 and "requires both" in missing.stderr and not log.exists()
+    res = subprocess.run([*args, "--smoke-base-url", env["AGENT_ACCESS_BASE_URL"]],
+                         env=env, capture_output=True, text=True)
+    calls = log.read_text().splitlines()
+    assert calls[0] == "preflight"
+    assert next(i for i, line in enumerate(calls) if line.startswith("smoke ")) < calls.index("agent")
+    assert (res.returncode == 0) == (agent_exit == 0)
+    assert state.read_text().split()[0] == (PRIOR_DIGEST if agent_exit else TARGET_DIGEST)
+    assert "synthetic-secret" not in res.stdout + res.stderr + log.read_text()
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("settings,reason", [
+    ({"DEPLOY_AGENT_ACCESS_REQUIRED": "true"}, "requires both"),
+    ({"DEPLOY_AGENT_ACCESS_REQUIRED": "yes"}, "must be true or false"),
+    ({"AGENT_ACCESS_BASE_URL": "https://staging.example.invalid"}, "AGENT_ACCESS_SCHEDULE_START"),
+    ({"AGENT_ACCESS_USERNAME": "synthetic"}, "requires both"),
+])
+def test_incomplete_hosted_qualification_fails_before_deployment(tmp_path, settings, reason):
+    compose, state, smoke, log, env = _setup_sandbox(tmp_path)
+    env = {key: value for key, value in env.items() if not key.startswith(("AGENT_ACCESS_", "DEPLOY_AGENT_ACCESS_"))}
+    res = subprocess.run([BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose),
+                          "--state-file", str(state), "--expected-commit", COMMIT_SHA, "--smoke-script", str(smoke),
+                          "--smoke-base-url", "https://staging.example.invalid"],
+                         env={**env, **settings}, capture_output=True, text=True)
+    assert res.returncode != 0 and reason in res.stderr
+    assert not log.exists() and state.read_text().split()[0] == PRIOR_DIGEST
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
 def test_deploy_digest_piped_via_bash_s_survives_docker_consuming_stdin(tmp_path):
     """Regression test for P0-1: ssh ... bash -s -- ... < scripts/deploy_digest.sh."""
     compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(
@@ -930,8 +986,8 @@ def test_release_workflow_contracts_and_security_hygiene():
         "plan-release",
         "build-and-publish",
         "publish-attested-release",
-        "dispatch-deploy",
         "agent_access",
+        "dispatch-deploy",
         "record-lkgr",
         "github-release",
     ]
@@ -980,7 +1036,7 @@ def test_release_workflow_contracts_and_security_hygiene():
 
     # 3. dispatch-deploy: hands the exact digest to the private repository and touches nothing else
     dispatch_job = jobs["dispatch-deploy"]
-    assert dispatch_job["needs"] == ["plan-release", "build-and-publish"]
+    assert dispatch_job["needs"] == ["plan-release", "build-and-publish", "agent_access"]
     assert dispatch_job["runs-on"] == "ubuntu-24.04"
     assert dispatch_job["timeout-minutes"] == 5
     assert dispatch_job["permissions"] == {"contents": "read"}
@@ -994,24 +1050,9 @@ def test_release_workflow_contracts_and_security_hygiene():
             f"${{{{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.{rolled_back} "
             f"|| needs.build-and-publish.outputs.{built} }}}}")
 
-    # 4. agent_access: read-only staging qualification uses no deployment credentials or host access.
-    agent_job = jobs["agent_access"]
-    assert "github.event_name == 'push'" in agent_job["if"]
-    assert "workflow_dispatch" not in agent_job["if"]
-    assert agent_job["needs"] == ["plan-release", "dispatch-deploy"]
-    assert agent_job["permissions"] == {"contents": "read"}
-    assert agent_job["environment"] == "stg"
-    assert set(agent_job["env"]) == {
-        "AGENT_ACCESS_BASE_URL", "AGENT_ACCESS_ENABLED", "AGENT_ACCESS_CLIENT_ID", "AGENT_ACCESS_REDIRECT_URI",
-        "AGENT_ACCESS_USERNAME", "AGENT_ACCESS_PASSWORD", "AGENT_ACCESS_SCHEDULE_START", "AGENT_ACCESS_SCHEDULE_END",
-    }
-    assert all("PRIVATE_DEPLOY" not in value and "DEPLOY_TAILSCALE" not in value for value in agent_job["env"].values())
-    agent_ref = next(step for step in agent_job["steps"] if step.get("uses", "").startswith("actions/checkout@"))["with"]["ref"]
-    assert "github.sha" in agent_ref and "github.event.repository.default_branch" in agent_ref
-
-    # 5. record-lkgr: red-main fail-closed gate, fetch-depth: 0, monotonicity check, explicit dispatch metadata
+    # 4. record-lkgr: red-main fail-closed gate, fetch-depth: 0, monotonicity check, explicit dispatch metadata
     lkgr_job = jobs["record-lkgr"]
-    assert lkgr_job["needs"] == ["plan-release", "build-and-publish", "dispatch-deploy", "agent_access"]
+    assert lkgr_job["needs"] == ["plan-release", "build-and-publish", "dispatch-deploy"]
     assert lkgr_job["runs-on"] == "ubuntu-24.04"
     assert lkgr_job["permissions"] == {"contents": "read"}
     assert "always()" in lkgr_job["if"]
@@ -1022,8 +1063,6 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "inputs.ci_head_sha != ''" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
     assert "needs.dispatch-deploy.result == 'success'" in lkgr_job["if"]
-    assert "needs.agent_access.result == 'success'" in lkgr_job["if"]
-    assert "needs.plan-release.outputs.run_stg != 'true'" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'skip_build'" in lkgr_job["if"]
     assert "needs.dispatch-deploy.result == 'skipped'" in lkgr_job["if"]
     lkgr_checkout = lkgr_job["steps"][0]
@@ -1237,12 +1276,12 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
                    {"dispatch_res": "skipped"}, {"dispatch_res": "cancelled"}, {"plan_res": "failure"}):
         assert record not in running(**{**from_ci, **failed}), failed
     assert record not in running(**{**docs_only, "build_res": "failure"})
-    assert record not in running(**{**from_ci, "targets": "stg", "agent_res": "failure"})
 
     # Tags and manual builds hand off but never move LKGR.
     for tag, targets in (("v0.1.3", "stg prod"), ("v0.1.3-rc.1", "stg")):
-        expected = [plan, build, dispatch] + (["agent_access"] if "stg" in targets else []) + [publish]
-        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == expected
+        assert running("push", ref=f"refs/tags/{tag}", targets=targets) == [plan, build, "agent_access", dispatch, publish]
+        for result in ("skipped", "cancelled", "failure"):
+            assert dispatch not in running("push", ref=f"refs/tags/{tag}", targets=targets, agent_res=result)
         # No release without a published image, but a failed hand-off does not hold it back.
         for stop in ({"build_res": "failure"}, {"build_res": "cancelled"}, {"build_res": "skipped"}, {"mode": "rollback"}):
             assert publish not in running("push", ref=f"refs/tags/{tag}", targets=targets, **stop), stop
@@ -1252,7 +1291,7 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
     for ref in ("refs/heads/main", "refs/heads/release/v0.1", "refs/tags/v0.1.3"):
         assert publish not in running(**{**from_ci, "ref": ref}), ref
     for ref in ("refs/heads/main", "refs/heads/release/v0.1"):
-        assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch]
+        assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, "agent_access", dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
     assert dispatch not in running("workflow_dispatch", skip_deploy=True, targets="dev stg prod")
 

@@ -6,6 +6,8 @@ on:
   # A draft runs static checks only, so marking it ready starts a new run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
   schedule:
@@ -179,7 +181,7 @@ jobs:
           CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}
           CI_PR_WEB_BLAST_THRESHOLD: ${{ vars.CI_PR_WEB_BLAST_THRESHOLD }}
           CI_PR_FULL_WEB_WORKERS: ${{ vars.CI_PR_FULL_WEB_WORKERS }}
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -234,51 +236,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           overwrite: true
-
-  agent_access:
-    name: Agent access (${{ matrix.environment }})
-    needs: [web-build]
-    # Credentials are reserved for pushes and schedules. A manual run can select an untrusted workflow definition
-    # whose credentialed steps execute before checkout, so workflow_dispatch is deliberately excluded.
-    if: github.event_name == 'push' || github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        environment: [ci, dev, stg]
-    environment: ${{ matrix.environment }}
-    env:
-      AGENT_ACCESS_BASE_URL: ${{ vars.AGENT_ACCESS_BASE_URL }}
-      AGENT_ACCESS_ENABLED: ${{ vars.AGENT_ACCESS_ENABLED || 'false' }}
-      AGENT_ACCESS_CLIENT_ID: ${{ vars.AGENT_ACCESS_CLIENT_ID }}
-      AGENT_ACCESS_REDIRECT_URI: ${{ vars.AGENT_ACCESS_REDIRECT_URI }}
-      AGENT_ACCESS_USERNAME: ${{ secrets.AGENT_ACCESS_USERNAME }}
-      AGENT_ACCESS_PASSWORD: ${{ secrets.AGENT_ACCESS_PASSWORD }}
-      AGENT_ACCESS_SCHEDULE_START: ${{ vars.AGENT_ACCESS_SCHEDULE_START }}
-      AGENT_ACCESS_SCHEDULE_END: ${{ vars.AGENT_ACCESS_SCHEDULE_END }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          # A manual or scheduled run always uses the default branch. A push run uses the trusted pushed commit.
-          # Never let a credentialed job check out a pull-request or other caller-selected ref.
-          ref: ${{ github.event_name == 'push' && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache-dependency-path: requirements/test.lock
-      - name: Install the pinned MCP client
-        run: >-
-          python -m pip install --require-hashes --only-binary=:all: -r requirements/test.lock
-      - name: Verify configured disabled access refuses
-        if: env.AGENT_ACCESS_ENABLED != 'true'
-        run: python scripts/check_agent_access.py --expect-disabled
-      - name: Verify OAuth read-only access
-        if: env.AGENT_ACCESS_ENABLED == 'true'
-        run: python scripts/check_agent_access.py
 
   # Pull requests run the planned selection. Every other event, the full-ci label and a change to a critical path run
   # every test file.
@@ -608,7 +565,7 @@ jobs:
     # A draft's small run reports under another name. The required check of a pull request that was just marked ready is
     # then missing until its own run ends, so auto-merge can never use the draft's result.
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-gate (draft)' || 'ci-gate' }}
-    needs: [static, web-build, plan, tests, browser, agent_access]
+    needs: [static, web-build, plan, tests, browser]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -625,18 +582,12 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
           BROWSER_RESULT: ${{ needs.browser.result }}
-          AGENT_ACCESS_RESULT: ${{ needs.agent_access.result }}
           BROWSER_SHARDS: ${{ needs.plan.outputs.browser }}
         run: |
-          echo "static=$STATIC_RESULT web-build=$WEB_BUILD_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT agent-access=$AGENT_ACCESS_RESULT"
+          echo "static=$STATIC_RESULT web-build=$WEB_BUILD_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
           if [[ "$EVENT_NAME" == pull_request && "$DRAFT" == true ]]; then
             [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == skipped && "$PLAN_RESULT" == skipped && "$TESTS_RESULT" == skipped && "$BROWSER_RESULT" == skipped ]]
             exit 0
-          fi
-          if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group || "$EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$AGENT_ACCESS_RESULT" == skipped ]]
-          else
-            [[ "$AGENT_ACCESS_RESULT" == success ]]
           fi
           [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
           # Only a pull request may plan no browser tests. Every other event runs the full suite, so an empty plan is a fault.

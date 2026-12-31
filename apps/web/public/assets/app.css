@@ -2003,6 +2003,9 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .set-text{min-width:0;padding-top:var(--space-1-5)}
 .set-name{display:inline;font-size:var(--text-base);font-weight:600;color:var(--ink)}
 .set-row.edited .set-name::after{content:'';display:inline-block;width:7px;height:7px;margin-left:var(--space-1-5);border-radius:50%;background:var(--warn);vertical-align:middle}
+/* Keep an edited row findable in a long settings page. The save bar remains the single source of truth for the action. */
+.set-row.edited{background:var(--accent-soft)}
+.set-row.edited:hover{background:var(--accent-soft)}
 .set-line{margin:var(--space-0-5) 0 0;max-width:62ch;font-size:var(--text-sm);line-height:1.5;color:var(--muted)}
 .set-text .link-button{margin-top:var(--space-1)}
 .set-side{display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-1);min-width:0;min-height:34px;justify-content:center}
@@ -5274,6 +5277,7 @@ b.tl-more{color:var(--accent-text)}
 .dt-card-compact .dt-card-line{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);padding:var(--space-0-5) 0 0 0}
 .rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2)}.rc-crumb h2{margin:0;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);min-width:0;overflow-wrap:anywhere}
 .rc-summary{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;margin:0 0 var(--space-3)}
+.rc-pending-approval{display:inline-flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);border:1px solid var(--warn-line);border-radius:var(--radius-sm);background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs);font-weight:600}
 .rc-facts .rule-facts{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-6);padding-block:0;margin:calc(-1 * var(--space-1)) 0 var(--space-3)}
 .rc-facts .rule-facts>div{display:flex;gap:var(--space-1-5);align-items:baseline}
 .rc-facts .rule-facts dt{margin:0}
@@ -5629,6 +5633,9 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rt-n{display:inline-block;min-width:16px;font-family:var(--mono);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:500;line-height:1;color:var(--muted);text-align:right;white-space:nowrap}
 .date-units{display:inline-flex;gap:var(--space-1);flex-wrap:wrap}
 .date-units>span{white-space:nowrap}
+/* Dates with a tip of their own read as the dates beside them; the dots say that there is more. */
+.date-tip{display:inline;min-height:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:inherit;cursor:help;text-underline-offset:3px}
+.date-tip,.date-tip .date-units>span{text-decoration:underline dotted}
 /* A change's checks: who and when stay on one line while Issue wraps (a phone's narrow table wraps them instead). */
 @media (min-width:721px){.preview-findings td:nth-child(-n+2){white-space:nowrap}}
 /* What a change not saved yet does (change_effect.ts): who moves where, then its new and solved issues; the rest is folded. */
@@ -7641,6 +7648,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-effect .badge .icon{width:12px;height:12px}
 .rc-effect .wk-loading{padding:0;gap:var(--space-2);flex:none}
 .rc-effect .wk-loading .spinner{width:14px;height:14px}
+.rc-effect-summary .rc-effect-name{color:var(--muted);font-weight:550}
 .rc-lp-title .icon-button{width:24px;height:24px}
 .rc-lp-title>span{display:inline-flex;align-items:center;gap:var(--space-1)}
 /* B5: the proposer's reason, quoted; a proposed line's clock badge beside its who. */
@@ -8243,4 +8251,29 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :focus-visible:not(#main):not(.config-pane),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
   :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
 }
+}
+
+@layer components {
+  .org-floors-mount:empty{display:none}
+  .org-floors-group{margin:0 0 var(--space-3);border:1px solid var(--line-2);border-radius:var(--radius-lg);background:var(--subtle);color:var(--ink)}
+  .org-floors-summary-head{display:flex;align-items:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-3);cursor:pointer;list-style:none}
+  .org-floors-summary-head::-webkit-details-marker{display:none}
+  .org-floors-summary-head:focus-visible{outline-offset:-2px}
+  .org-floors-lock{display:grid;place-items:center;color:var(--accent-text);flex:none}
+  .org-floors-title{font-weight:650;letter-spacing:-.01em}
+  .org-floor-count{font-size:var(--text-xs);font-variant-numeric:tabular-nums}
+  .org-floors-summary-head>.icon-button{margin-inline-start:var(--space-0-5)}
+  .org-floors-content{padding:0 var(--space-3) var(--space-3)}
+  .org-floors-manage{display:flex;justify-content:flex-end;min-height:28px;margin-block:calc(-1 * var(--space-1)) var(--space-1)}
+  .org-floors-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:var(--space-2);margin:0;padding:0;list-style:none}
+  .org-floor-row{display:grid;gap:var(--space-1);padding:var(--space-2-5);border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surface)}
+  .org-floor-row-head{display:flex;align-items:flex-start;gap:var(--space-2);justify-content:space-between;min-width:0}
+  .org-floor-row-head strong{min-width:0;overflow-wrap:anywhere;font-size:var(--text-sm)}
+  .org-floor-row-badges{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-1);flex:none}
+  .org-floor-badge{font-size:var(--text-xs)}
+  .org-floor-summary{margin:0;color:var(--ink-2);line-height:1.45}
+  .org-floor-date{justify-self:start;font-size:var(--text-xs)}
+  .wr-trace-head .org-floor-layer,.wr-applies-layer{margin-inline-start:auto}
+  .wr-layer-badges{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);margin-inline-start:auto}
+  @media (max-width:600px){.org-floors-summary-head{padding-inline:var(--space-2)}.org-floors-content{padding-inline:var(--space-2)}.org-floor-row-head{display:grid;gap:var(--space-1)}.org-floor-row-badges{justify-content:flex-start}}
 }

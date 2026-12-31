@@ -160,6 +160,8 @@ export const timesOfDay=plannerCode.on('timesOfDay');
 export const planningOf=plannerCode.on('planningOf');
 
 export const rulesCode=lazy(()=>import('./rules_pages.js'));
+export const mountOrganisationFloors=rulesCode.here('mountOrganisationFloors');
+export const organisationFloors=rulesCode.here('organisationFloors');
 export const ruleCataloguePage=rulesCode.here('ruleCataloguePage');
 export const readRuleCatalogue=rulesCode.here('readRuleCatalogue');
 export const relaxForPerson=rulesCode.here('relaxForPerson');
@@ -177,6 +179,8 @@ export const numbersBlock=rulesCode.on('numbersBlock');
 export const perWords=rulesCode.on('perWords');
 export const whoShort=rulesCode.on('whoShort');
 export const whereShort=rulesCode.on('whereShort');
+export const replacedWords=rulesCode.on('replacedWords');
+export const replacesWords=rulesCode.on('replacesWords');
 export const whoWhen=rulesCode.on('whoWhen');
 export const plainLines=rulesCode.on('plainLines');
 export const exceptionList=rulesCode.on('exceptionList');

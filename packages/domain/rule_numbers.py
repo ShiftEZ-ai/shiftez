@@ -4,7 +4,8 @@
 people. In every line it leaves a rule that limits nobody. The catalogue says which numbers are limits; preferences,
 goals and rules that are only on or off need none."""
 from packages.contracts.rule_catalogue import CATALOGUE_MAPPING, catalogue_entry, slot_for_number
-from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FIX, DUTY_RELATIVE_BLOCKED, NO_NUMBER, NO_NUMBER_FIX
+from packages.contracts.schemas import (ADVICE_ONLY, ADVICE_ONLY_FIX, DATES_NEVER_MEET, DATES_NEVER_MEET_FIX,
+                                        DUTY_RELATIVE_BLOCKED, NO_NUMBER, NO_NUMBER_FIX)
 
 from .conditions import effective_severity
 from .rule_lines import _earlier, _later, ends_after_block_year, fact_policy, has_value, tier, when
@@ -27,15 +28,29 @@ def _with_defaults(rule):
     return [row for line in rule.get('lines') or [] for row in (line, line.get('source_default')) if row]
 
 
+def _span(rule, line):
+    """(starts_on, ends_on) a line applies on, or None when its dates and quota block never meet."""
+    start, end = when(rule, line)
+    return None if start and end and str(start) >= str(end) else (start, end)
+
+
+def has_disjoint_number(rule):
+    """Whether any line has a number whose own dates and counting block never meet."""
+    return any(any(has_value(line, key) for key in line.get('numbers') or {}) and _span(rule, line) is None
+               for line in _with_defaults(rule))
+
+
 def _last_number(rule, *, amount=False):
     """The first day on which no line has a number any more: '' when none ever has, None when one always has. `amount`: "No
     duties" is no number then."""
     last = ''
     for line in _with_defaults(rule):
         if any(has_value(line, key) and not (amount and key == 'apply') for key in line.get('numbers') or {}):
-            if (end := when(rule, line)[1]) is None:
+            if (span := _span(rule, line)) is None:
+                continue
+            if span[1] is None:
                 return None
-            last = max(last, str(end))
+            last = max(last, str(span[1]))
     return last
 
 
@@ -77,13 +92,14 @@ def _must_hold(row, day):
         return False
     if (entry := _entry(rule)) is None:
         return effective_severity(rule['kind'], row['definition'].get('severity', 'mandatory')) == 'mandatory'
-    ends = [when(rule, line)[1] for line in rule.get('lines') or []
-            if any(has_value(line, key) and _limit(entry, rule, line, key) for key in line.get('numbers') or {})]
+    ends = [span[1] for line in rule.get('lines') or []
+            if any(has_value(line, key) and _limit(entry, rule, line, key) for key in line.get('numbers') or {})
+            and (span := _span(rule, line)) is not None]
     return any(end is None or str(end) > str(day) for end in ends)
 
 
 def _end(rule):
-    ends = [when(rule, line)[1] for line in rule.get('lines') or []]
+    ends = [span[1] for line in rule.get('lines') or [] if (span := _span(rule, line)) is not None]
     return None if not ends or None in ends else max(map(str, ends))
 
 
@@ -134,16 +150,21 @@ def only_recommends(rule):
 
     broadest = {}  # per number: the broadest line that has one
     for line in lines:
+        if _span(rule, line) is None:
+            continue
         for key in line.get('numbers') or {}:
             if has_value(line, key):
                 broadest[key] = min(tier(line), broadest.get(key, tier(line)))
 
-    none = [when(rule, line) for line in lines for key, number in (line.get('numbers') or {}).items()
+    none = [span for line in lines if (span := _span(rule, line)) is not None
+            for key, number in (line.get('numbers') or {}).items()
             if not has_value(line, key) and number.get('level') and _limit(entry, rule, line, key)
             and broadest.get(key, tier(line)) >= tier(line)]
     if not none or (missing := _last_number(rule)) == '':
         return None
-    binding = [when(rule, line)[1] for line in _with_defaults(rule) if any(_binds(entry, rule, line, key) for key in line.get('numbers') or {})]
+    binding = [span[1] for line in _with_defaults(rule)
+               if any(_binds(entry, rule, line, key) for key in line.get('numbers') or {})
+               and (span := _span(rule, line)) is not None]
     if None in binding:
         return None
     bound = max(map(str, binding), default='')
@@ -203,8 +224,9 @@ def notice(record):
             or waiting and not rule.get('lines')):
         return None
     start, end = _later(policy.get('starts_on'), missing or None), _earlier(policy.get('ends_on'), _end(rule))
-    return _said(policy, start, end, missing, effect='no_number', mandatory=True, correction=NO_NUMBER_FIX,
-                 message=f'{NO_NUMBER} {DUTY_RELATIVE_BLOCKED}' if waiting else NO_NUMBER)
+    words, fix = (DATES_NEVER_MEET, DATES_NEVER_MEET_FIX) if has_disjoint_number(rule) else (NO_NUMBER, NO_NUMBER_FIX)
+    return _said(policy, start, end, missing, effect='no_number', mandatory=True, correction=fix,
+                 message=f'{words} {DUTY_RELATIVE_BLOCKED}' if waiting else words)
 
 
 def _said(policy, start, end, missing, **words):

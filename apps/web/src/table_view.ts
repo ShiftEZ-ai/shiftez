@@ -1,5 +1,5 @@
 import {openChange,sheetCode,stagedNotice} from './openers.js';
-import {readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,syncContainedLayout,toggleClass,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {bidi,readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,syncContainedLayout,toggleClass,pressing,whenPressEnds,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -22,6 +22,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {collator} from './dom.js';  // the one collator for every list's sort and value order
 import {groupToggle as sharedGroupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {focusQuietly,helpKeptShut} from './dom.js';  // help kept shut stays shut through a redraw
 import {panelSearch} from './dom.js';  // the one search box: Esc clears first (UX › controls S9)
 
 /**
@@ -1550,7 +1551,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const scope=():ResolveScope=>({context:'filter',tableKey,collection:spec.collection,asOf:v.as_of||''});
   // Relative values of the Filter, resolved by the server once per change; the list redraws when they arrive.
   const resolving=()=>{const rel=relativeLines(v.conditions).filter(x=>resolvable(x.operand)&&!resolvedNow(x.field,x.operand,scope())&&!resolveFailure(x.field,x.operand,scope()));
-    if(rel.length)void resolveOperands(rel,scope()).then(()=>{if(rel.some(x=>resolvedNow(x.field,x.operand,scope())||resolveFailure(x.field,x.operand,scope())))draw();});};
+    if(rel.length)void resolveOperands(rel,scope()).then(()=>{if(rel.some(x=>resolvedNow(x.field,x.operand,scope())||resolveFailure(x.field,x.operand,scope())))refresh();});};
   // Relative values the server could not resolve: the list says so (Retry) and holds back what needs its matches.
   const unresolved=()=>relativeLines(v.conditions).filter(x=>resolveFailure(x.field,x.operand,scope()));
   // Still resolving, or not resolved: the list's matches are unknown, so selection by matches waits (bulk.ts held).
@@ -2014,7 +2015,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const limited=(k:string,rows:T[],name:string):[T[],HTMLElement|null]=>{const n=spec.groupLimit;if(!n||unlimited.has(k)||rows.length<=n+1)return [rows,null];
     return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);redraw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
   // The redraw replaces the toggle: keep keyboard focus on the same group instead of dropping it to the page.
-  const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':name),n,!closed,()=>{
+  const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':bidi(name)),n,!closed,()=>{
     v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];redraw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
     {cls:'dt-group-toggle',attrs:{'data-group':k}});
   function grouped(items:T[],key:string){
@@ -2047,13 +2048,30 @@ export function dataTable<T>(spec:TableSpec<T>){
   const searchKey=()=>v.q.trim()+'\n'+JSON.stringify(normalSearch(v.search_options)??null);
   // After a change the owning list reads its records again (afterChange) before the rows are drawn anew.
   const reload=async()=>{await spec.afterChange?.();if(root.isConnected)draw();};
+  // A background refresh never rips out a row, cell or control while a press is held down inside this table.
+  let deferredRefresh:{resetScroll:boolean}|null=null;
+  const flushRefresh=()=>{
+    const req=deferredRefresh;deferredRefresh=null;
+    if(!req||!root.isConnected||account!==tableAccount)return;
+    draw(req.resetScroll);
+  };
+  const refresh=(resetScroll=false)=>{
+    if(root.isConnected&&pressing(root)){
+      deferredRefresh={resetScroll:(deferredRefresh?.resetScroll??false)||resetScroll};
+      whenPressEnds(root,flushRefresh);
+      return;
+    }
+    deferredRefresh=null;
+    draw(resetScroll);
+  };
   function draw(resetScroll=false){
+    deferredRefresh=null;
     // Taken first: a page called back below may draw the list itself.
     const byView=viewChange;viewChange=false;
     if(account!==tableAccount)return;  // a delayed search from a signed-out table cannot write into another account
     const scroller=body.querySelector<HTMLElement>(':scope>.table-scroll');
     const left=scroller?.isConnected?scroller.scrollLeft:v.scroll?.left||0,top=scroller?.isConnected?scroller.scrollTop:v.scroll?.top||0;
-    const active=document.activeElement as HTMLElement|null,focused=active&&root.contains(active)?active:null;
+    const active=document.activeElement as HTMLElement|null,focused=active&&root.contains(active)?active:null,quiet=helpKeptShut(focused);
     const focusKey=focused?.getAttribute('data-focus-key')||null;
     const row=focused?.closest<HTMLElement>('[data-row]'),cell=focused?.closest<HTMLElement>('[data-col]'),group=focused?.closest<HTMLElement>('[data-group]');
     const col=cell?`[data-col="${CSS.escape(cell.dataset.col!)}"]`:'';
@@ -2168,7 +2186,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     function drawLayout(){
     const sheet=layout==='sheet'?sheetCode.now():null;
     if(layout==='sheet'&&!sheet){body.replaceChildren(skeleton('table','Loading the Sheet…'));
-      void sheetCode.load().then(()=>draw(),e=>{if(layoutNow().layout==='sheet')body.replaceChildren(readFailed('the Sheet',e,()=>draw()));});}
+      void sheetCode.load().then(()=>refresh(),e=>{if(layoutNow().layout==='sheet')body.replaceChildren(readFailed('the Sheet',e,()=>draw()));});}
     else if(sheet)body.replaceChildren(sheet.sheetLayout({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),total:spec.serverTotal?.(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
       columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,offset:(typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage)?.pageSize&&((typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage)!.page)*((typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage)!.pageSize||0),
@@ -2186,7 +2204,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       body.replaceChildren(spec.timeline!.draw(groupKey?grouped(rows,groupKey).map(([k,items,name])=>({key:k,name:name==='—'?'None':name,rows:items})):[{key:'',name:'',rows}],
         {start:w.start,end:w.end,zoom:zoomNow(),settings:s,collapsed:v.collapsed,toggle:k=>{v.collapsed=v.collapsed.includes(k)?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];draw();},
           sub:r=>shownCols().slice(1,4).map(c=>c.text?.(r)||'').filter(Boolean).join(' · ')}));}
-    else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items,name])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},name==='—'?'None':name),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
+    else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items,name])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},name==='—'?'None':bidi(name)),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
     }
     const serverPage=typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage;
     renderPager(pager,serverPage?{
@@ -2211,12 +2229,13 @@ export function dataTable<T>(spec:TableSpec<T>){
     const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(v.scroll.top!==0||(inPlace?top:left)!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
     if(spec.id==='rule-line-db')syncContainedLayout(typeof root.closest==='function'?root.closest<HTMLElement>('#main.page-contained'):null);
     // Redrawn controls keep keyboard ownership; focusing must not undo the scroll position just restored.
-    if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});  // its row moved
+    const give=(n:HTMLElement)=>{if(quiet)focusQuietly(n);else n.focus({preventScroll:true});};
+    if(focused?.isConnected&&document.activeElement===document.body)give(focused);  // its row moved
     if(focused&&!focused.isConnected&&(focusKey||focusSelector)&&document.activeElement===document.body){
       const byKey=focusKey?root.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`):null;
       const host=focusSelector?root.querySelectorAll<HTMLElement>(focusSelector)[focusAt]:undefined;
       const target=byKey||(focusIndex<0?host:host?.querySelectorAll<HTMLElement>(focusables)[focusIndex]);
-      (target?.matches(':disabled')?pager.querySelector<HTMLElement>('button:not(:disabled)')||next:target||next)?.focus({preventScroll:true});}
+      const to=target?.matches(':disabled')?pager.querySelector<HTMLElement>('button:not(:disabled)')||next:target||next;if(to)give(to);}
   }
   // A pinned preset owns the layout, including when a default supplies the day.
   function apply(d:Definition,id:string,reset=false,preset=''){
@@ -2295,17 +2314,20 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(!alive(root))return;
     if(outcome.status==='unavailable'){
       viewsError=outcome.error;
-      if(endWait()){viewsMissed(outcome.error);draw();}
+      if(endWait()){viewsMissed(outcome.error);refresh();}
       else bar.sync();
       return;
     }
     viewsError=null;saved=outcome.data;const was=endWait();
     // Opened from elsewhere already filtered (a preset or a day): that is what the person asked to see.
     const open=openingView(spec.id,saved);
-    if(open!==undefined&&!preset&&!givenDay&&((open?.id||'')!==v.viewId||!open&&!!v.preset&&v.preset!==pin?.label)){v.hydrated=true;apply(open?open.definition:baseDefinition(),open?.id||'');return;}
+    if(open!==undefined&&!preset&&!givenDay&&((open?.id||'')!==v.viewId||!open&&!!v.preset&&v.preset!==pin?.label)){
+      whenPressEnds(root,()=>{if(!alive(root)||account!==tableAccount)return;v.hydrated=true;apply(open?open.definition:baseDefinition(),open?.id||'');});
+      return;
+    }
     // What each saved view's relative values mean today (its menu shows the dates or "per viewer").
     void resolveOperands(saved.flatMap(x=>relativeLines(x.definition.conditions)),scope()).then(()=>bar.sync());const named=v.viewId?saved.find(x=>x.id===v.viewId):undefined;
-    if(v.viewId&&!named){v.viewId='';draw();return;}
+    if(v.viewId&&!named){v.viewId='';refresh();return;}
     const first=!!named&&!v.hydrated,typing=bar.searchPending();v.hydrated=true;
     // The view's search comes back as saved, its options with it (both or neither: options alone would change a search typed since).
     if(first&&!typing&&!v.q&&!normalSearch(v.search_options)){v.q=named!.definition.q||'';v.search_options=normalSearch(named!.definition.search_options);if(bar.search)bar.search.value=v.q;}
@@ -2313,9 +2335,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     // …unless the day was changed while the views were on their way (that newer choice stays). A list that reads its
     // rows for the day (spec.asOf) redraws once they are read: drawn now, the day would show over the previous day's rows.
     // A page that does not read them anew (its rows are for that day already) leaves the draw to the list.
-    if(first&&!givenDay&&v.as_of===dayAtLoad&&(named!.definition.as_of||'')!==(v.as_of||'')){if(!setAsOf(named!.definition.as_of||''))draw();return;}
+    if(first&&!givenDay&&v.as_of===dayAtLoad&&(named!.definition.as_of||'')!==(v.as_of||'')){if(!setAsOf(named!.definition.as_of||''))refresh();return;}
     // The toolbar already owns the pending input's redraw.
-    if(was||!typing&&searchKey()!==reportedSearch){if(bar.search)bar.search.value=v.q;draw();}else bar.sync();
+    if(was||!typing&&searchKey()!==reportedSearch){if(bar.search)bar.search.value=v.q;refresh();}else bar.sync();
   }).catch(err=>{if(!sessionChanged(err))throw err;});
   /** `parts` lets another toolbar (the planner's) offer this table's Group and Sort. */
   /** Every row's id in the order drawn, over all pages (not just the rows on screen), and one row's place in it. */
@@ -2333,5 +2355,5 @@ export function dataTable<T>(spec:TableSpec<T>){
   const filters=():FilterState=>({filters:{...v.filters},conditions:v.conditions||null});
   /** One row's cell saved from elsewhere on the row (its menu), exactly as an edit in the cell. */
   const change=async(r:T,key:string,value:unknown)=>{const c=spec.columns.find(c=>c.key===key);if(c?.edit)await commit(c,[r],value,()=>{});};
-  return {root,change,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
+  return {root,change,refresh,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
 }

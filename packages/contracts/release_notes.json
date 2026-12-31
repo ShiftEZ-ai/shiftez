@@ -7,6 +7,7 @@
       "published_at": "2026-12-29T05:08:44Z",
       "items": [
         {"kind": "new", "text": "Exported web schedules are interactive so recipients can filter and inspect duties offline."},
+        {"kind": "new", "text": "Department settings for changes to a published rota: whether older problems stop a change defaults to No, and whether an absence can be published before cover defaults to Yes with approver confirmation of each open point."},
         {"kind": "improved", "text": "Reasons why someone cannot take a duty are now shown once per cause, with expandable lists when many reasons apply."},
         {"kind": "improved", "text": "Faster schedule editing, rule checking, published-rota updates, supervisor options, and audit exports."},
         {"kind": "improved", "text": "Right-to-left side-panel resizing, locale formatting, and person profile focus behave smoothly across pages."},

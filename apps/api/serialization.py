@@ -117,7 +117,7 @@ def fast_json_response(value, *, headers=None):
 _WORKSPACE_JSON_CACHE: OrderedDict[tuple, tuple[bytes, bytes | None]] = OrderedDict()
 _WORKSPACE_JSON_LOCK = Lock()
 _WORKSPACE_JSON_BYTES = 0
-_WORKSPACE_JSON_ENTRY_LIMIT = 8
+_WORKSPACE_JSON_ENTRY_LIMIT = 32
 _WORKSPACE_JSON_MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -251,7 +251,7 @@ def invalidate_workspace_json_cache(engine, *, organisation_id=None, workspace_i
                 continue
             if (existing[0]() is root
                     and (organisation_id is None or existing[2] == organisation_id)
-                    and (workspace_id is None or (len(existing) > 4 and existing[4] == workspace_id))):
+                    and (workspace_id is None or (len(existing) > 4 and existing[4] in (workspace_id, None)))):
                 evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
                 if evicted is not None:
                     _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
@@ -429,6 +429,8 @@ def _finish_record(table, value, row=None):
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
         value['mentor_id'] = row.attachment_mentor_id if row is not None else None
+        if not value.get('include_service_ids') and value.get('service_id'):
+            value['include_service_ids'] = [value['service_id']]
     if table == 'publications' and 'validation' in value:
         value['validation'] = without_round_evidence(value['validation'])
     if table == 'workspaces' and 'validation' in value:
@@ -1308,6 +1310,113 @@ def schedule_projection(data):
     if isinstance(workspace.get('validation'), dict):
         workspace = {**workspace, 'validation': schedule_check(workspace['validation'])}
     return {**data, 'workspace': workspace, 'shifts': shifts}
+
+
+_COMPACT_SHIFT_CORE_FIELDS = (
+    'id', 'assignment_type_id', 'location_id', 'service_ids',
+    'start', 'end', 'participants', 'cancelled',
+)
+_COMPACT_PARTICIPANT_CORE_FIELDS = ('id', 'person_id', 'start', 'end')
+_EMPTY_LIST_MARKER = ('__empty_list__',)
+_EMPTY_DICT_MARKER = ('__empty_dict__',)
+
+
+def _compact_default_token(value):
+    if value is None or (type(value) is bool and not value) or (type(value) is str and not value):
+        return (type(value), value)
+    if type(value) is list and not value:
+        return _EMPTY_LIST_MARKER
+    return _EMPTY_DICT_MARKER if type(value) is dict and not value else None
+
+
+def _compact_default_value(token):
+    return [] if token is _EMPTY_LIST_MARKER else {} if token is _EMPTY_DICT_MARKER else token[1]
+
+
+def _pick_row_defaults(rows, *, exclude=()):
+    """Select dominant null/false/empty defaults for non-core keys present on 100% of rows."""
+    if len(rows) < 2:
+        return {}
+    common = set(rows[0]).difference(exclude)
+    for row in rows[1:]:
+        common &= row.keys()
+        if not common:
+            return {}
+    defaults = {}
+    for key in sorted(common):
+        counts = {}
+        for row in rows:
+            if (tok := _compact_default_token(row[key])) is not None:
+                counts[tok] = counts.get(tok, 0) + 1
+        if counts:
+            best_tok, best_count = max(counts.items(), key=lambda item: item[1])
+            if best_count >= 2:
+                defaults[key] = best_tok
+    return defaults
+
+
+def compact_shifts_payload(data, *, field='shifts'):
+    """Opt-in lossless compact wire encoding for shift lists (`?wire=compact` / `X-Shift-Wire: compact`).
+
+    Keeps core shift and participant fields in their canonical JSON shape/types (never integer-indexing IDs
+    or omitting core fields), deduplicates repeated `type_snapshot` and `series_snapshot` objects,
+    and omits non-core null/false/empty defaults present on every row. Caller data is never mutated.
+    """
+    rows = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return data
+    types, type_idx, series, series_idx = [], {}, [], {}
+
+    def intern(value, table, index):
+        key = fast_json_bytes(value)
+        if (idx := index.get(key)) is None:
+            idx = len(table)
+            table.append(value)
+            index[key] = idx
+        return idx
+
+    staged, all_participants = [], []
+    for shift in rows:
+        out = {}
+        for key, value in shift.items():
+            if key == 'type_snapshot' and type(value) is dict:
+                out['_t'] = intern(value, types, type_idx)
+            elif key == 'series_snapshot' and type(value) is dict:
+                out['_s'] = intern(value, series, series_idx)
+            elif key == 'participants' and type(value) is list and value:
+                p_list = []
+                for p in value:
+                    if type(p) is dict:
+                        p_out = dict(p)
+                        p_list.append(p_out)
+                        all_participants.append(p_out)
+                    else:
+                        p_list.append(p)
+                out['participants'] = p_list
+            else:
+                out[key] = value
+        staged.append(out)
+
+    defaults_tok = _pick_row_defaults(staged, exclude=_COMPACT_SHIFT_CORE_FIELDS)
+    p_defaults_tok = _pick_row_defaults(all_participants, exclude=_COMPACT_PARTICIPANT_CORE_FIELDS)
+    if p_defaults_tok:
+        for shift in staged:
+            if type(parts := shift.get('participants')) is list and parts:
+                shift['participants'] = [
+                    {pk: pv for pk, pv in p.items() if pk not in p_defaults_tok or _compact_default_token(pv) != p_defaults_tok[pk]}
+                    if type(p) is dict else p for p in parts]
+    compact_rows = ([{k: v for k, v in s.items() if k not in defaults_tok or _compact_default_token(v) != defaults_tok[k]}
+                     for s in staged] if defaults_tok else staged)
+    wire = {'v': 1, 'field': field}
+    if types:
+        wire['types'] = types
+    if series:
+        wire['series'] = series
+    if defaults_tok:
+        wire['defaults'] = {k: _compact_default_value(tok) for k, tok in defaults_tok.items()}
+    if p_defaults_tok:
+        wire['p_defaults'] = {k: _compact_default_value(tok) for k, tok in p_defaults_tok.items()}
+    return {**data, field: compact_rows, '_shift_wire': wire}
 
 
 def without_round_evidence(check):

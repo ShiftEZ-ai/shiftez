@@ -1083,9 +1083,14 @@ class Eligibility(Withdrawable, InsertionOrdered, Record, DepartmentRecord, Base
     __tablename__ = "eligibilities"
     person_id: Mapped[str] = mapped_column(ForeignKey("people.id"), index=True)
     service_id: Mapped[str] = mapped_column(ForeignKey("services.id"))
+    # Empty means the legacy service grant. A non-empty value is an exact,
+    # department-scoped composite-service grant and is never a standalone grant.
+    scope_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    duty_mode: Mapped[str] = mapped_column(String(16), default="any", server_default="any")
     starts_on: Mapped[date] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
-    __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),)
+    __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
+                      CheckConstraint("duty_mode IN ('any', 'regular', 'overtime')"),)
 
 
 class CapabilityGrant(InsertionOrdered, Record, DepartmentRecord, Base):
@@ -1326,12 +1331,36 @@ class RotationType(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
     __table_args__ = (CheckConstraint("leave_policy IN ('not_allowed','needs_approval','allowed')"),)
 
 
+class RotationTypeServiceGrant(InsertionOrdered, Record, Base):
+    """Organisation-owned additive service authorisation for a rotation type."""
+    __tablename__ = "rotation_type_service_grants"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    rotation_type_id: Mapped[str] = mapped_column(ForeignKey("rotation_types.id"), nullable=False, index=True)
+    programme_id: Mapped[str | None] = mapped_column(ForeignKey("programmes.id"), index=True)
+    service_id: Mapped[str] = mapped_column(ForeignKey("services.id"), nullable=False, index=True)
+    duty_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    duty_mode: Mapped[str] = mapped_column(String(16), default="any", server_default="any", nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"]),
+        CheckConstraint("duty_mode IN ('any','regular','overtime')", name="ck_rotation_type_service_grants_duty_mode"),
+        UniqueConstraint("organisation_id", "id", name="uq_rotation_type_service_grants_organisation_id_id"),
+        Index("ix_rotation_type_service_grants_lookup",
+              "organisation_id", "department_id", "rotation_type_id", "programme_id", "service_id"),
+    )
+
+
 class Rotation(Withdrawable, InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "rotations"
     rotation_type_id: Mapped[str | None] = mapped_column(ForeignKey("rotation_types.id"), index=True)
     person_id: Mapped[str] = mapped_column(ForeignKey("people.id"))
     cohort_id: Mapped[str] = mapped_column(ForeignKey("cohorts.id"))
     service_id: Mapped[str | None] = mapped_column(ForeignKey("services.id"))
+    # Canonical rotation scope. ``service_id`` remains for old clients and is kept in
+    # sync with a one-service include scope by the contract/service writers.
+    include_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")  # noqa: E501
+    exclude_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")  # noqa: E501
     # Retained for old database/snapshot readers; live mentors come from the attachment.
     mentor_id: Mapped[str | None] = mapped_column(ForeignKey("people.id"), deferred=True)
     attachment_link: Mapped["RotationAttachment | None"] = relationship(lazy="selectin", viewonly=True)

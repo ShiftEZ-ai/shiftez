@@ -25,9 +25,10 @@ FIELDS = {
     'people': ('id', 'active', 'inactive_from', 'tags'),
     'tags': ('id', 'name', 'labels', 'members'),
     'memberships': ('id', 'department_id', 'person_id', 'category_id', 'starts_on', 'ends_on'),
-    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'starts_on', 'ends_on'),
+    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'scope_service_ids', 'duty_mode', 'starts_on', 'ends_on'),
     'grants': ('id', 'department_id', 'person_id', 'capability_id', 'service_id', 'starts_on', 'ends_on', 'revoked'),
-    'rotations': ('id', 'department_id', 'person_id', 'rotation_type_id', 'cohort_id', 'service_id', 'mentor_id',
+    'rotations': ('id', 'department_id', 'person_id', 'rotation_type_id', 'cohort_id', 'service_id',  # noqa: E501
+                  'include_service_ids', 'exclude_service_ids', 'mentor_id',
                   'attachment_link', 'department_available', 'starts_on', 'ends_on'),
     'programme_memberships': ('id', 'department_id', 'person_id', 'programme_id', 'starts_on', 'ends_on', 'external', 'home_programme'),
     'mentorships': ('id', 'department_id', 'person_id', 'mentor_id', 'programme_id', 'starts_on', 'ends_on',
@@ -49,6 +50,8 @@ FIELDS = {
     'resource_pools': ('id', 'department_id', 'capacity', 'location_id', 'calendar_id', 'active', 'starts_on', 'ends_on'),
     'programmes': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'rotation_types': ('id', 'department_id', 'leave_policy', 'tags', 'active', 'starts_on', 'ends_on'),
+    'rotation_type_service_grants': ('id', 'organisation_id', 'department_id', 'rotation_type_id', 'programme_id',
+                                     'service_id', 'duty_type_ids', 'duty_mode'),
     'cohorts': ('id', 'department_id', 'programme_id', 'starts_on', 'ends_on', 'tags', 'active'),
     'recurring_series': ('id', 'department_id', 'name', 'description', 'assignment_type_id', 'location_id',
                          'definition', 'active', 'starts_on', 'ends_on'),
@@ -144,9 +147,11 @@ def policy_input(row, *, keep_revision=False, live=False):
         value.pop('revision', None)
     else:
         value = project(row, ('id', 'department_id', 'starts_on', 'ends_on', 'active', 'definition',
-            'template_line', 'count_bucket', '_count_scope', '_quota_full_window', '_protected_interval',
+            'template_line', 'count_bucket', '_count_scope', '_counted_scope', '_lines_together', '_own_scope', '_others', '_by_rank', '_quota_full_window', '_protected_interval',
             '_live_zero', '_legacy_own_lines', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
             '_balance_sources', '_balance_people', '_balance_broad'))
+        if '_others' in value:  # numbers beside it: read like itself, without their names and history
+            value['_others'] = [policy_input(other) for other in value['_others']]
         definition = row['definition']
         rule = definition['rule']
         if rule['kind'] == 'block_quota':
@@ -170,7 +175,7 @@ def _review_selectors(policies, mandatory, cache):
     """Only applicability and inherited levels feed a mandatory copy from other lines."""
     sources, inherited = {}, set()
     for row in mandatory:
-        for scope in (row['definition'].get('scope') or {}, row.get('_count_scope') or {}):
+        for scope in (row['definition'].get('scope') or {}, row.get('_count_scope') or {}, row.get('_counted_scope') or {}):
             refs, levels = selector_dependencies(policies, scope.get('conditions'), cache)
             sources.update((ref['key'], ref) for ref in refs if 'key' in ref)
             inherited.update(levels)
@@ -580,6 +585,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
             scopes.append(definition['scope'])
             if '_count_scope' in row:
                 scopes.append(row['_count_scope'])
+            if '_counted_scope' in row:
+                scopes.append(row['_counted_scope'])
         yield from selector_scopes(active_policies, scopes, selector_cache)
 
     # Rule review binds duty requirements and mandatory selectors. Full checks also bind advisory selectors.

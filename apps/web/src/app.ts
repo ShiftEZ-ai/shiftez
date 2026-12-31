@@ -366,7 +366,7 @@ phoneQuery.addEventListener('change',()=>{if(!me)return;
   if(!phoneQuery.matches)frame?.drawer(false);
   // Same address (only the width changed): parse it again without re-applying a link's resets (search, filters, view).
   if(phoneScope()){if(location.hash===routeSeen)setRoute(location.hash.length>1?location.hash:view);else readRoute(view);renderedView='';applyNavBadges();void redraw();return;}
-  if(view==='schedule'&&!schedSubPage()&&['week','month','day'].includes(schedView))void redraw();});
+  if(view==='schedule'&&!schedSubPage()&&(['week','month','day'].includes(schedView)||Boolean(document.querySelector('#schedule-view.wb-schedule'))!==workbenchOn('schedule',routeQuery)))void redraw();});
 
 /** Phone scope reviewed: on a phone Rota is for employees. A page opens there
  *  only if its `phone` test (paths) passes; any other page shows "Best on a desktop", whose "Continue anyway" opens it as on

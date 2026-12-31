@@ -9973,6 +9973,17 @@ def dns_names(values: list[str]) -> list[str]:
     return sorted(set(normalized))
 
 
+class WorkerFairSharePolicy(Schema):
+    """Per-organisation admission for long-running worker jobs.
+
+    The sparse organisation settings row stores only values that differ from these defaults. Caps are deliberately
+    bounded so a malformed or accidental setting cannot turn one tenant into an unbounded worker consumer.
+    """
+    heavy_running_cap: int = Field(default=1, ge=1, le=100, strict=True)
+    heavy_queued_cap: int = Field(default=20, ge=1, le=10_000, strict=True)
+    weight: int = Field(default=1, ge=1, le=100, strict=True)
+
+
 class OrganisationSettings(Schema):
     """What an organisation decides for all its departments, with the default of each. Only what differs from the
     default is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.
@@ -9983,6 +9994,8 @@ class OrganisationSettings(Schema):
     invitation_email_domains: list[str] = Field(default_factory=list, max_length=50)
     # Whether removing a leaver's personal details also clears the notes and document references on their absence reports.
     clear_leaver_absence_notes: bool = Field(default=True, strict=True)
+    # Heavy worker admission is row-driven and audited with the rest of organisation settings.
+    worker_fair_share: WorkerFairSharePolicy = Field(default_factory=WorkerFairSharePolicy)
 
     @field_validator("invitation_email_domains")
     @classmethod

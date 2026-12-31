@@ -10,6 +10,7 @@ from apps.api import live, models as m
 from apps.api.db import retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.services import generation_reconciliation, generation_sequence
+from apps.api.services.job_slots import heavy_queue_admission
 from apps.worker import main as worker
 from packages.contracts.schemas import GenerationOptions
 from packages.domain import cp_sat
@@ -135,6 +136,29 @@ def test_three_linked_drafts_use_saved_receipts_and_per_apply_undo(cp_sat_engine
     reviewed = detail(h, sequence)
     assert [step['continuation_stale'] for step in reviewed['steps']] == [False, True, True]
     assert h.detail(drafts[1])['workspace']['content_revision'] == completed['steps'][1]['saved_content_revision']
+
+
+def test_sequence_cap_one_reserves_its_child_once(cp_sat_engine):
+    """The sequence wrapper and its first child represent one heavy queue reservation."""
+    h = cp_sat_engine
+    drafts = linked(h, 2)
+    with transaction(h.app.state.engine, write=True) as db:
+        settings = db.scalar(select(m.OrganisationSettings).where(
+            m.OrganisationSettings.organisation_id == h.seed['organisation_id']))
+        values = dict(settings.values) if settings else {}
+        values['worker_fair_share'] = {'heavy_queued_cap': 1, 'heavy_running_cap': 1, 'weight': 1}
+        if settings is None:
+            db.add(m.OrganisationSettings(organisation_id=h.seed['organisation_id'], values=values))
+        else:
+            settings.values = values
+
+    sequence = begin(h, drafts)
+    with transaction(h.app.state.engine) as db:
+        rows = list(db.scalars(select(m.Job).where(m.Job.kind.in_((generation_sequence.KIND, 'generation')))))
+        admission = heavy_queue_admission(db, h.seed['department_id'])
+    assert any(row.id == sequence and row.kind == generation_sequence.KIND for row in rows)
+    assert sum(row.kind == 'generation' and row.status == 'queued' for row in rows) == 1
+    assert admission['queued'] == admission['queued_cap'] == 1
 
 
 @pytest.mark.parametrize('after_freeze', [False, True])

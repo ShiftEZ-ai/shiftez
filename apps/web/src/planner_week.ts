@@ -553,6 +553,11 @@ export function coverOf(data:WorkspaceData){
   return out;
 }
 export const LOCKED_WORDS='Locked: kept as-is by auto-schedule';
+/** Padlock mark for one or more locked draft sessions, shared across every Schedule layout. */
+export function lockMark(key?:Legend|null,n=1):HTMLElement{
+  const words=n>1?`${n} locked`:'locked',
+    mark=el('span',{class:'wl-lock',role:'img','data-export-skip':'','aria-label':words,'data-tip':`${words[0].toUpperCase()+words.slice(1)}: auto-schedule keeps it as it is`},icon('lock'));
+  return key?key.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),LOCKED_WORDS):mark;}
 /** Beside a session, or a count of them, whose check is out of date: the clock, in words on hover, for a reader and on paper. */
 export function waitMark(w:{id?:unknown;validation?:unknown}|null|undefined,key?:Legend|null,n=0):HTMLElement{
   const words=waitSays(w,n),paper=weekView.forPrint,
@@ -775,6 +780,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :gap?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(gap):null,
         others.length?agIssue(others):null,
+        o.data&&!s.context&&s.locked&&!weekView.forPrint?lockMark(key):null,
         o.data&&!o.hidePlanningBadges&&!isClosed(s)&&outOfDate(o.data.workspace).has(String(s.id))?waitMark(o.data.workspace,key):null);
       // Open places, rule issues and closures are written on the item; the key explains its colour (Colour by) and marks.
       b.classList.add('duty-'+colours.seen(s,b));
@@ -830,10 +836,10 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     const items=[...inDay.get(day)||[]].sort((a,b)=>String(a.start).localeCompare(String(b.start)));
     const mine=items.filter(s=>!isClosed(s)&&s.participants.some((p:Row)=>p.person_id===me)).length;
     // The day's issues rolled up on its heading (D78), as the Week grid's day header does.
-    const dayIssues=issuesOn(day);
+    const dayIssues=issuesOn(day),waits=planner&&!hidePlanningBadges?items.filter(s=>!isClosed(s)&&outOfDate(planner.data.workspace).has(String(s.id))).length:0;
     return el('section',{class:'ag-day','aria-label':formatDate(day,zone)},
       (planner?(h:HTMLElement)=>tag(h,{kind:'day',label:dayTitle(day),day,days:[day],shifts:items.map(s=>s.id)},{pin:true}):(h:HTMLElement)=>h)(el('h3',{class:'ag-head',...(day===today?{'aria-current':'date'}:{})},el('span',{},formatDay(day,'UTC')),day===today?el('span',{class:'ag-today'},'Today'):null,
-        dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),
+        dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),waits?waitMark(planner!.data.workspace,key,waits):null,
         mine&&!onlyMine?el('span',{class:'ag-mine-count'},mine===1?'Your duty':`${mine} of your duties`):el('span',{class:'muted'},items.length?String(items.length):''),
         planner?.add?(()=>{const b=el('button',{type:'button',class:'icon-button ag-add','aria-label':'Add session on '+formatDate(day,zone),'data-tip':'Add session'},icon('plus'));b.addEventListener('click',()=>planner.add!(day));return b;})():null)),
       items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
@@ -859,10 +865,10 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const earlier=(to:number)=>{
     const past=period.days.slice(0,to),sessions=past.flatMap(d=>inDay.get(d)||[]).filter(s=>!isClosed(s)),w=planner?.data.workspace;
     const open=sessions.reduce((n,s)=>n+openBeside(cover.get(s.id),false),0),gap=planner&&hidePlanningBadges&&!open?sessions.map(s=>roleGap(planner.data,s.id,cover.get(s.id))).find(Boolean):'';
-    const waits=!!w&&!hidePlanningBadges&&sessions.some(s=>outOfDate(w).has(String(s.id)));
+    const waitCount=w&&!hidePlanningBadges?sessions.filter(s=>outOfDate(w).has(String(s.id))).length:0;
     const words=open?`${open} open`:gap?ROLE_GAP_WORDS[gap]:'';
     const b=carryIssues(el('button',{type:'button',class:'ag-gap ag-earlier','data-focus-key':'ag-earlier','aria-label':[`Earlier · ${plural(to,'day')}`,open?plural(open,'open place'):words].filter(Boolean).join(' · ')},el('span',{},`Earlier · ${plural(to,'day')}`),words?el('span',{class:'ag-open'},words):null),
-      past.flatMap(d=>issuesOn(d,true)),{title:'Earlier days',key,wait:waits?{mark:waitMark(w!,key),words:checkWords(w!).toLowerCase()}:null});
+      past.flatMap(d=>issuesOn(d,true)),{title:'Earlier days',key,wait:waitCount?{mark:waitMark(w!,key,waitCount),words:waitSays(w!,waitCount).toLowerCase()}:null});
     b.addEventListener('click',()=>{earlierOpen.add(at);const all=rows(0,to);b.replaceWith(...all);all[0].tabIndex=-1;all[0].focus();});
     return b;
   };
@@ -1314,7 +1320,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const short=t.short,over=!short&&t.over;
     const pub=inForce(day),unread=!t.need&&t.old>0;  // only sessions that wait for their check: "0/0" would read as nobody needed
     // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
-    const bar=tallies&&checked&&!unread?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
+    const bar=tallies&&checked&&!unread&&(!t.old||short)?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
     const label=(checked&&checks?unread?waitingWords(t.old,t.ended):staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
     const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outsideWords(data,day)||label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
@@ -1330,7 +1336,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const dayShifts=onDay(day),ids=new Set(dayShifts.map(s=>s.id));
       const errs=checks?findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)):[],warns=checks?findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id)):[];
       const byRule=new Map<string,number>();for(const f of errs)byRule.set(f.message,(byRule.get(f.message)||0)+1);
-      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.short?line('warn','Session staffing',`${plural(t.open,'place')} still open${t.over?` · ${t.have} assigned across ${t.need} needed`:''}`):t.over?line('info','Session staffing',`Overfilled: ${t.have} assigned for ${plural(t.need,'needed place')}`):line('ok','Session staffing','Every session meets its minimum'),
+      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.short?line('warn','Session staffing',`${plural(t.open,'place')} still open${t.over?` · ${t.have} assigned across ${t.need} needed`:''}`):t.over?line('info','Session staffing',`Overfilled: ${t.have} assigned for ${plural(t.need,'needed place')}`):t.old?line('na','Session staffing',staffingWords(t)):line('ok','Session staffing','Every session meets its minimum'),
         ...[...byRule.entries()].slice(0,4).map(([m,n])=>line('err',m,n>1?`${n} times on this day`:'Once on this day')),
         warns.length?line('info',`${warns.length} suggestion${warns.length>1?'s':''}`,'Optional preferences and targets'):null,
         ...wished.slice(0,4).map(x=>line('info',fullNameOf(people.get(x.person_id))||'Someone','Wish: '+wishWords(x,ctx.catalogues.assignment_types||[])))].filter(Boolean) as HTMLElement[];
@@ -1417,7 +1423,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const heads=all.filter(s=>dayOf(s)===day&&!isClosed(s)).reduce((n,s)=>n+s.participants.length,0);
     const tip=checked&&t.need&&heads!==t.have?{'data-tip':`${heads} on the grid · ${t.have} count towards the minimum`}:{};
     const state=t.short?'short':t.over?'over':'ok',word=t.short?' short':t.over?' over':t.old?'':' filled',mark=t.old&&checks?waitMark(w,key,t.old):null;
-    const own=weekView.forPrint||!t.sessions||!checked||!t.need?null:weekView.look?.summary({waiting:mark,shut:isCollapsed,sessions:all.filter(s=>dayOf(s)===day),have:t.have,need:t.need,state,note:[word.trim()||waitingWords(t.old),tip['data-tip']].filter(Boolean).join(' · '),
+    const own=weekView.forPrint||!t.sessions||!checked||!t.need?null:weekView.look?.summary({waiting:mark,shut:isCollapsed,sessions:all.filter(s=>dayOf(s)===day),have:t.have,need:t.need,state,note:[word.trim()||waitingWords(t.old,t.ended),tip['data-tip']].filter(Boolean).join(' · '),
       trouble:s=>checks&&!isClosed(s)&&(!!openPlaces(cover.get(s.id))||errorsFor(s.id).length>0),words:s=>`${dayLabel(day)} ${time(s)}`,hour,open:s=>hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id})});
     if(own)return el('div',{class:'wk-cell wk-sum wg-day'+dayCls(day),role:'gridcell'},...own);
     return el('div',{class:'wk-cell wk-sum'+dayCls(day),role:'gridcell'},!t.sessions?el('span',{class:'wk-none'},'—'):checked&&t.need?el('span',{class:state==='ok'&&t.old?'wk-none':state,...tip},el('b',{},`${t.have}/${t.need}`),word):el('span',{class:'wk-none'},`${t.sessions} session${t.sessions>1?'s':''}`),mark);
@@ -1459,7 +1465,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Status only (SI-07): what it needs and how it stands; who may work it and supervision are configuration.
       const t=tally(r.shifts);
       return [hcHead(String(req||mins[0]||'–'),r.type,`${r.time} · ${r.place} · ${r.shifts.length} day${r.shifts.length>1?'s':''} this ${unit}`,`duty-${r.colour}`),el('ul',{class:'hc-lines'},
-        line(t.short?'warn':'info',mins.length?`Needs ${Math.max(...mins)} ${Math.max(...mins)===1?'person':'people'}`:'No minimum staffing set',checked&&t.need?`${t.have}/${t.need} ${t.short?'short':t.over?'over':'filled'} this ${unit}`:''),
+        line(t.short?'warn':'info',mins.length?`Needs ${Math.max(...mins)} ${Math.max(...mins)===1?'person':'people'}`:'No minimum staffing set',checked&&t.need?`${t.have}/${t.need} ${t.short?'short':t.over?'over':t.old?waitingWords(t.old,t.ended):'filled'} this ${unit}`:''),
         ...[...byRule.entries()].slice(0,2).map(([m,n])=>line('err',m,`${n} time${n>1?'s':''} this ${unit}`))),
         ...ruleSummary(rt)];
     },400);
@@ -1542,6 +1548,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // A session's marks a Month cell leaves out (its lock, clash and later chips) are not entered in the key.
     cell.append(...drawnMarks(()=>{const chips:HTMLElement[]=[];for(const s of list){if(chips.length>=limit)break;chips.push(...chipsOf([s]).filter(n=>!n.querySelector('.wk-pending')));}return chips.slice(0,limit);},c=>c));
     const twice=bookedHere(list,cell);if(twice.length)cell.append(el('span',{class:'wk-cell-mark'},issueMarker(twice,{title:`${groupName}, ${formatDate(d,zone)}`,key})));
+    const locked=list.filter(s=>s.locked&&!s.context).length;if(locked&&!weekView.forPrint)cell.append(lockMark(key,locked));
     const waits=list.filter(s=>stale.has(s.id)&&!s.saving).length;if(waits&&total<=limit)cell.append(el('span',{class:'wk-cell-mark'},waitMark(w,key,waits)));
     if(total>limit){
       const more=overflowMore(total-limit,['entry','entries'],{of:`on ${formatDate(d,zone)}, ${groupName}`,action:'show all',cls:'pchip more',

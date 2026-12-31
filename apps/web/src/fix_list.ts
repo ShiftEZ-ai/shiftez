@@ -130,6 +130,10 @@ export interface FixHooks{
   rows?:{key:string;all:(()=>void)[]};
   /** Live check status and Check again action for the gate (shared by the Schedule Fix panel and the Fix list page). */
   check?:FixGateCheck|((s:FixSummary)=>FixGateCheck|null)|null;
+  /** Sessions changed since the rota's last check (scope command_changes): causes only about these wait for the new check. */
+  waitingShifts?:ReadonlySet<string>;
+  /** True when this cause's row comes from the last check before the new one has answered (no Assign offered). */
+  rowWaits?:(c:FixCause)=>boolean;
 }
 /** A place with more sessions at a time than it holds (RESOURCE_CAPACITY). The limit is the location's own, no rule's, so
  *  there is no rule to open: the way out is another time or place, one session fewer, or the location. The worst moment. */
@@ -276,10 +280,11 @@ export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;de
   const place=h.act?h.place?.(c)||null:null,meta=place?.line||fixLine(c);
   // Every safety cause says so (it changes what may be done: no waiver), at both levels and on every surface.
   const text=needText([c.sentence,c.new?badge('New','info','fix-tag'):'',c.safety?safetyTag():''],meta,{id,cls:'fix-meta',tip:meta});  // SW-22: one line; cut, the shared hover card says it all, and focus in the row unclamps it
-  const focus=h.act?h.fill?.(c)||null:null,assign=h.act&&!focus?h.assign?.(c)||null:null;
+  const waits=!!h.rowWaits?.(c);
+  const focus=h.act&&!waits?h.fill?.(c)||null:null,assign=h.act&&!waits&&!focus?h.assign?.(c)||null:null;
   const replace=h.act&&!focus&&!assign&&!place?h.replace?.(c)||null:null;
   const own=place?place.run?formButton('Edit session',place.run,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):null
-    :h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign&&!replace?'primary':'secondary')+' small',{'aria-describedby':id}):null;
+    :h.act&&c.action&&!(waits&&ASSIGN_KINDS.has(c.action.kind))?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign&&!replace?'primary':'secondary')+' small',{'aria-describedby':id}):null;
   // Assign (open place) or Find a replacement (mandatory session breach) is the row's direct fix; the cause's own action then joins its other fixes (▾).
   const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id,'data-busy':'Applying…'})
     :replace?button('Find a replacement',replace,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):own;
@@ -424,14 +429,26 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
     since,statusNode);
 }
 const gateCheckOf=(h:FixHooks,s:FixSummary)=>typeof h.check==='function'?h.check(s):h.check;
+/** Rows from the last check never offer Assign before the new check has answered (unless scoped to untouched sessions). */
+function hooksForCheck(h:FixHooks,s:FixSummary,gate:FixGateCheck):FixHooks{
+  const wholeOld=!!s.check_stop||!!(s as {stale?:boolean}).stale||gateWarns(gate.kind)||(gateBusy(gate.kind)&&!h.waitingShifts);
+  const rowWaits=(c:FixCause)=>{
+    if(h.rowWaits?.(c)||wholeOld)return true;
+    if(!gateBusy(gate.kind)||!h.waitingShifts?.size)return false;
+    const sids=c.shift_ids?.length?c.shift_ids:c.action?.scope?.shift_ids||[];
+    return sids.length>0&&sids.every(id=>h.waitingShifts!.has(String(id)));
+  };
+  return {...h,rowWaits};
+}
 /** The Planner's Fix list panel (FIXLIST-UX direction A): the gate, every must-fix cause open (the one in focus with its
  *  fix in place), then Could improve collapsed. The same rows as the page, Home and the run card (fixRow). */
 export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTMLElement[]{
   const must=byLevel(list,'must'),could=byLevel(list,'could');h.all=list.causes;h.key=legend('Key');h.rows={key:`${list.workspace_id||''}|panel`,all:[]};
-  const levels=[...(must.length?[fixLevel('must',must,h,{primary:true,panel:false})]:[]),
-    ...(could.length?[fixLevel('could',could,h,{primary:!must.length,panel:false,collapsed:!!must.length})]:[])];
+  const gate=gateCheckOf(h,list.summary),rh=hooksForCheck(h,list.summary,gate??summaryGateCheck(list.summary));
+  const levels=[...(must.length?[fixLevel('must',must,rh,{primary:true,panel:false})]:[]),
+    ...(could.length?[fixLevel('could',could,rh,{primary:!must.length,panel:false,collapsed:!!must.length})]:[])];
   // The key follows the rows shown (a collapsed level, a row hidden in place): dom.ts legend `follow`.
-  return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...ruleProblemMark(list.rule_notices,h.openNotice),...levels,h.key.follow(levels)];
+  return [fixGate(list.summary,undefined,undefined,step,gate),...ruleProblemMark(list.rule_notices,h.openNotice),...levels,h.key.follow(levels)];
 }
 
 /** THE rota health in the footer (A2/A7; UIUX-AUDIT C3: one health for a draft and the published rota): "⚠ 3 must fix"
@@ -583,14 +600,14 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     const must=shown.filter(c=>c.level==='must'),could=shown.filter(c=>c.level==='could'),filtered=narrows(view);
     const summary=h.checkSummary?.(list.summary)??list.summary;
     const gateState=gateCheckOf(h,summary)??summaryGateCheck(summary);
-    const busy=gateBusy(gateState.kind);
+    const busy=gateBusy(gateState.kind),rh=hooksForCheck(h,summary,gateState);
     const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState),...ruleProblemMark(list.rule_notices,h.openNotice)];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}
-      [...by].forEach(([name,causes],i)=>parts.push(fixLevel(causes.some(c=>c.level==='must')?'must':'could',causes,h,{heading:name,all:true,primary:i===0})));
-    }else if(view.group==='scheduling'&&planning)parts.push(...groupSections(shown,planning,h,{mine:planning.group_id}));
-    else{if(must.length)parts.push(fixLevel('must',must,h,{primary:true}));if(could.length)parts.push(fixLevel('could',could,h,{primary:!must.length}));}
+      [...by].forEach(([name,causes],i)=>parts.push(fixLevel(causes.some(c=>c.level==='must')?'must':'could',causes,rh,{heading:name,all:true,primary:i===0})));
+    }else if(view.group==='scheduling'&&planning)parts.push(...groupSections(shown,planning,rh,{mine:planning.group_id}));
+    else{if(must.length)parts.push(fixLevel('must',must,rh,{primary:true}));if(could.length)parts.push(fixLevel('could',could,rh,{primary:!must.length}));}
     // R2: the gate stays rota-wide; what this view leaves out is one panel of the other views' counts.
     if(filtered){const others=views.filter(v=>v.id!==activeId&&narrows(v.definition));
       const rest=list.causes.filter(c=>c.level==='must'&&!inView(c)),elsewhere=rest.filter(c=>!others.some(v=>inView(c,stateOf(v.definition))));

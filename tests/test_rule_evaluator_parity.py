@@ -1,6 +1,7 @@
 """Pure contract parity tests for Wave C1-A's shared evaluator boundary."""
 from copy import deepcopy
 from datetime import date
+import pytest
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 from packages.domain.rule_evaluator import (
     RuleEvaluationSnapshot,
@@ -87,3 +88,43 @@ def test_mandatory_safety_kind_cannot_be_downgraded():
     assert kind in evaluate_schedule_rules(
         RuleEvaluationSnapshot.from_inputs(snapshot.people_period, snapshot.calendar_snapshot, [rule], snapshot.target_window)
     ).mandatory_kinds
+
+
+def test_capability_scope_is_dated_and_unknown_fields_fail_closed():
+    people = _snapshot().domain_data()
+    people["grants"] = [{"person_id": "p1", "capability_id": "skill-a", "starts_on": "2020-01-01"}]
+    people["capabilities"] = {"skill-a": {"id": "skill-a", "active": True}}
+    snapshot = RuleEvaluationSnapshot.from_inputs(people, {}, {"kind": "team_leads"}, (date(2027, 1, 1), date(2027, 1, 2)))
+    rule = {"kind": "team_leads", "scope": {"conditions": {
+        "conditions": [{"field": "capability_ids", "values": ["skill-a"]}],
+    }}}
+    assert evaluate_rule_reach(snapshot, rule).matched_person_ids == frozenset({"p1"})
+    with pytest.raises(ValueError, match="Unsupported person condition field"):
+        evaluate_rule_reach(snapshot, {"kind": "team_leads", "scope": {"conditions": {
+            "conditions": [{"field": "future_person_dimension", "values": ["anything"]}],
+        }}})
+
+
+def test_tag_scope_names_and_canonical_ids_have_identical_reach_and_pool():
+    snapshot = _snapshot()
+    by_name = {**_lead_rule(), "scope": {"tags": ["Lead Primary"], "service_id": "clinic"}}
+    by_id = {**_lead_rule(), "scope": {"tags": ["tag-primary"], "service_id": "clinic"}}
+    name_reach = evaluate_rule_reach(snapshot, by_name, query_day=date(2027, 1, 1))
+    id_reach = evaluate_rule_reach(snapshot, by_id, query_day=date(2027, 1, 1))
+    assert name_reach.matched_person_ids == id_reach.matched_person_ids == frozenset({"p1"})
+    assert evaluate_staffing_pool(snapshot, by_name).matched_person_ids == frozenset({"p1"})
+    assert evaluate_staffing_pool(snapshot, by_name).eligible_person_ids == frozenset({"p1"})
+
+
+def test_composite_service_eligibility_matches_each_scoped_service_only_on_active_dates():
+    people = _snapshot().domain_data()
+    people["eligibilities"] = [{
+        "person_id": "p1", "service_id": "a", "scope_service_ids": ["a", "b"],
+        "starts_on": "2027-01-01", "ends_on": "2027-01-03",
+    }]
+    people["services"] = {"a": {"id": "a"}, "b": {"id": "b"}}
+    rule = {"kind": "team_leads", "minimum": 1, "scope": {"service_id": "b"}}
+    active = RuleEvaluationSnapshot.from_inputs(people, {}, rule, (date(2027, 1, 2), date(2027, 1, 3)))
+    outside = RuleEvaluationSnapshot.from_inputs(people, {}, rule, (date(2027, 1, 3), date(2027, 1, 4)))
+    assert evaluate_staffing_pool(active, rule).eligible_person_ids == frozenset({"p1"})
+    assert evaluate_staffing_pool(outside, rule).eligible_person_ids == frozenset()

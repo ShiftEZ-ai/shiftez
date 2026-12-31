@@ -84,7 +84,11 @@ def _eligible_services(data: Mapping[str, Any], people: set[str], service_ids: s
     result = set()
     for row in data.get("eligibilities") or ():
         pid = str(row.get("person_id"))
-        if pid not in people or not service_ids.intersection({str(row.get("service_id")), *(str(value) for value in row.get("service_ids") or ())}):
+        row_services = {str(value) for value in row.get("scope_service_ids") or () if value is not None}
+        row_services.update(str(value) for value in row.get("service_ids") or () if value is not None)
+        if row.get("service_id") is not None:
+            row_services.add(str(row["service_id"]))
+        if pid not in people or not service_ids.intersection(row_services):
             continue
         starts, ends = _day(row.get("starts_on")), _day(row.get("ends_on"))
         if starts and end.date() <= starts or ends and start.date() >= ends:

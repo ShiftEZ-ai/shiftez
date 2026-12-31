@@ -243,8 +243,9 @@ def narrowed(page, prop, *values):
     page.get_by_role('button', name='Filter', exact=True).click()
     line(page, prop).click()
     window = page.get_by_role('dialog')
-    for box in window.get_by_role('checkbox', checked=True).all():
-        box.uncheck()
+    clear = window.get_by_role('button', name='Clear', exact=True)
+    if clear.count():
+        clear.click()
     for value in values:
         window.get_by_role('checkbox', name=re.compile('^' + re.escape(value))).check()
     page.keyboard.press('Escape')
@@ -874,7 +875,10 @@ def test_nothing_spills_and_every_pill_is_of_one_size(browser, client_modules, t
 def teams_page(browser, client_modules, tmp_path):
     """Two supervisors on one duty with trainees written in any order, somebody with no team, and a trainee who is with another supervisor the next day."""
     period = days('2026-12-07', 7)
-    under = lambda who, head: {'person_id': who, 'participation': 'trainee', 'supervisor_person_id': head}
+
+    def under(who, head):
+        return {'person_id': who, 'participation': 'trainee', 'supervisor_person_id': head}
+
     data = schedule([session(0, period[0], [under('p025', 'p018'), 'p018', under('p026', 'p019'), 'p019', 'p020', under('p027', 'p018')], type_name='Taught clinic', service=0),
                      session(1, period[1], ['p019', under('p025', 'p019')], kind=1, type_name='Ward day', service=1), session(2, period[2], ['p020'], kind=2, type_name='Lone duty', service=1)], people(28), period)
     return read_page(browser, made(client_modules, tmp_path, data, filters=[], left=None)[0])

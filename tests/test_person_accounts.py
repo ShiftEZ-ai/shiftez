@@ -186,6 +186,7 @@ def test_admin_and_self_can_revoke_one_session_with_audit_and_revision(linked):
     with transaction(linked.app.state.engine) as db:
         audit = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "session.revoke"))
         assert audit.actor_id == linked.seed["identities"]["staff"] and audit.target_id == target["id"]
+        assert audit.detail["identity_id"] == linked.seed["identities"]["staff"]
         assert audit.reason == "Lost device" and not {"token_hash", "csrf_hash"} & audit.detail.keys()
         subject = db.scalar(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == 'session',
                                                                m.DefinitionHistory.object_id == target['id']))

@@ -215,8 +215,30 @@ SHARED_DECISION_STATES = {'approved', 'rejected', 'withdrawn'}
 _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_decision_reason', 'previous_decided_at'}
 
 
+def _owns_revoked_session(identity_id):
+    """Legacy commands can lack an owner and sessions can be pruned. Every known owner must agree."""
+    event = m.AuditEvent
+    paired = aliased(m.AuditEvent)
+    owners = union_all(
+        select(event.detail['identity_id'].as_string().label('owner')).correlate(event),
+        select(m.Session.identity_id).where(
+            m.Session.department_id == event.department_id,
+            m.Session.id == event.target_id,
+        ).correlate(event),
+        select(paired.detail['identity_id'].as_string()).where(
+            paired.department_id == event.department_id,
+            paired.action == 'auth.session_revoke',
+            paired.correlation_id == event.correlation_id,
+            paired.target_id == event.target_id,
+        ).correlate(event),
+    ).subquery()
+    # MIN and MAX ignore absent IDs and both return NULL when no owner is known.
+    return select(and_(func.min(owners.c.owner) == identity_id,
+                       func.max(owners.c.owner) == identity_id)).scalar_subquery()
+
+
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    """An operator without an admin or auditor role reads only its own account activity. Support access reads no billing:
     not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
     if actor.support_grant_id is not None:
         e = m.AuditEvent
@@ -229,7 +251,17 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')), owner == actor.identity_id)
+        auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in')
+        session_scope = or_(
+            ~e.action.in_((*auth_actions, 'session.revoke')),
+            and_(e.action == 'session.revoke', _owns_revoked_session(actor.identity_id)),
+            and_(e.action.in_(auth_actions), owner == actor.identity_id),
+        )
+        account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
+                                           'account.password_change', 'account.reset_link',
+                                           'account.end_other_sessions', 'account.end_sessions')),
+                          e.actor_id == actor.identity_id)
+        return and_(session_scope, account_scope)
     return true()
 
 

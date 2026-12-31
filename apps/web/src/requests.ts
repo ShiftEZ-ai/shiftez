@@ -120,8 +120,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   const me=ctx.me,team=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),zone=me.organisation.timezone;
   const scope=person?.id||hooks.query.get('person')||'';
   // The staff API deliberately substitutes self for a foreign filter. Never label that reply as a colleague's history.
-  // Readers with team/fact capability read their server-permitted scope (trainees for programme leads, scheduling facts for auditors).
-  if(scope&&!canReadOthersRequests(ctx)&&!(ctx.permits(CAPABILITY.STAFF)&&scope===me.person_id)){
+  // Readers with team/fact capability read their server-permitted scope (trainees for programme leads, department requests for auditors).
+  if(scope&&!canReadOthersRequests(ctx)&&!(ctx.permits(CAPABILITY.STAFF,CAPABILITY.CREDENTIALER)&&scope===me.person_id)){
     target.append(note('You can view only your own requests.'));return;
   }
   // Whose request it is, driven directly by the server capability to read others' requests or scheduling facts.
@@ -176,6 +176,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
     :withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
   const head=!person?sectionHead('Requests','',headerNew):null;
   if(head)target.append(head);
+  const auditView=!team&&ctx.permits(CAPABILITY.AUDITOR);
+  if(head&&auditView)target.append(el('p',{class:'muted'},'All requests in this department · Read-only audit access'));
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
   const wishes=!person&&page.wishes?wishControls(ctx,page.wishes):null;
   const list=el('div',{class:'requests'});
@@ -269,7 +271,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
     // A decider's first view is Waiting for you (counted as their queue, counts.to_decide); the others are counted on the
     // whole list, so while Waiting for you is shown their counts come from one light read without it.
     views:()=>{const mine=decides&&!!tableFilters(key)[FOR_ME]?.length,n=mine?everyStages():page.counts.stages||{},decide=person?0:page.counts.to_decide;  // the waiting-for-you count is department-wide
-      const factOnly=!team&&!decides&&!unlinkedCollectionBlocked(me)&&!canCreateRequest(ctx);
+      const factOnly=!auditView&&!team&&ctx.permits(CAPABILITY.PROGRAMME_LEAD)&&!decides&&!unlinkedCollectionBlocked(me)&&!canCreateRequest(ctx);
       const stages=[{label:'All requests',filters:{},count:Object.values(n).reduce((a,x)=>a+x,0)},
         ...ORDER.filter(s=>n[s]||s==='waiting'||(tableFilters(key).status||[]).includes(stageWord(s))).map(s=>({label:stageWord(s),filters:{status:[stageWord(s)]},count:n[s]||0,
           warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined,

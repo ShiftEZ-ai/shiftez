@@ -1461,7 +1461,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
+            require_permission(actor, "schedule.read")
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
             tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
                                            collection_filter=collection_filter, include_colleagues=include_colleagues)
@@ -1480,7 +1480,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import schedule_view
         with duty_reader() as db:
             actor = actor_for(request, db)
-            require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
+            require_permission(actor, "schedule.read")
             require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
                     f"Ask for 1 to {s.SCHEDULE_SESSIONS_MAX_DAYS} days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},

@@ -38,7 +38,8 @@ def test_auditor_and_team_readers_see_display_names_and_preserve_read_boundaries
     # Unlinked coordinator proposes a separate fact (must keep display label with proposer_person_id=None).
     unlinked_fact = propose(h, "overtime_offer", person=person_one)
 
-    # Private operational requests for person_one that an auditor must NEVER see.
+    # Private operational requests for person_one are visible to an auditor only
+    # through the department request projection, with private fields redacted.
     day = (clock_now().date() + timedelta(days=10)).isoformat()
     next_day = (clock_now().date() + timedelta(days=11)).isoformat()
     private_leave = h.command("staff", "request.create", {
@@ -53,15 +54,18 @@ def test_auditor_and_team_readers_see_display_names_and_preserve_read_boundaries
         "person_id": person_one, "first_day": day, "last_day": day, "kind": "prefer_off", "points": 1,
     })
 
-    # Auditor reads all department scheduling facts (person and calendar), never private requests.
+    # Auditor reads department scheduling facts and requests, with private request
+    # fields redacted just as the request projection requires.
     auditor_page = h.get("auditor", "/api/requests/all")
     s.RequestListPage.model_validate(auditor_page)
     auditor_ids = {item["id"] for item in auditor_page["items"]}
-    assert auditor_ids == {person_fact["id"], cal_fact["id"], unlinked_fact["id"]}
-    assert private_leave["id"] not in auditor_ids
-    assert all(item["source"] == "scheduling_fact" for item in auditor_page["items"])
+    assert auditor_ids == {item["id"] for item in h.get("approver", "/api/requests/all")["items"]}
+    assert {person_fact["id"], cal_fact["id"], unlinked_fact["id"], private_leave["id"]} <= auditor_ids
+    assert {item["source"] for item in auditor_page["items"]} == {"scheduling_fact", "request", "pattern", "wish"}
+    assert next(item for item in auditor_page["items"] if item["id"] == private_leave["id"]).get("private_reason") is None
     assert "raw_coord_login" not in str(auditor_page)
-    h.get("auditor", "/api/requests/all?id=" + private_leave["id"], status=404)
+    auditor_leave = h.get("auditor", "/api/requests/all?id=" + private_leave["id"])
+    assert auditor_leave["item"].get("private_reason") is None
 
     by_id = {item["id"]: item for item in auditor_page["items"]}
     assert by_id[person_fact["id"]]["person_id"] == person_one

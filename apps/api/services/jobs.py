@@ -813,7 +813,13 @@ def cancel_job(db, actor, command):
     from .generation_sequence import KIND as SEQUENCE_KIND
     require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
-    guard_job_control(db, actor, job)
+    # Match the visibility check used at creation, including private drafts.
+    if job.kind == "feasibility" and (actor.permits("approver") or job.requested_by == actor.identity_id):
+        from .workspace_access import require_visible
+        require_visible(db, actor, scoped(db, m.Workspace, job.workspace_id, actor))
+    else:
+        require_role(actor, "coordinator", "operator")
+        guard_job_control(db, actor, job)
     # Every cancellation takes the Job row lock before inspecting state. Generation jobs use the row-first command
     # path, while swap-audience and other jobs enter the shared writer queue first, preserving one lock order.
     db.refresh(job, with_for_update=True)

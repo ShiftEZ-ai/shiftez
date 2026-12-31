@@ -147,7 +147,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     "billing.details.save": BILLING,
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), BILLING),
     **dict.fromkeys(("branding.undo", "branding.update"), INST_ADMIN),
-    "job.cancel": roles("coordinator", "operator"),
+    "job.cancel": roles("coordinator", "approver", "operator"),
     "bulk.stage": roles("coordinator", "approver", "credentialer", "programme_lead", "operator"),
     "swap.undo": roles("staff", "coordinator", "approver"),
 }

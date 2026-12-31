@@ -2919,15 +2919,21 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
   const started=new Map<string,string>();
   // Draft results load independently of the safety check for self-approval.
   // The drafts' effect checks this panel queues: at most CHECKS_AT_ONCE at a time (the server runs them one by one), and
-  // none once it is closed; a coordinator's close also cancels the ones it queued (approvers may not cancel jobs).
+  // none once it is closed. Close cancels only checks started by this review, including late replies.
   const safety=new AbortController();
-  const life={closed:false,jobs:new Set<string>()},mayStop=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.OPERATOR);
+  const life={closed:false,jobs:new Set<string>()},mayStop=ctx.permits('job.cancel');
+  const cancelOnClose=()=>{
+    if(!mayStop||!life.jobs.size)return;
+    const items=[...life.jobs].map(target_id=>({target_id,payload:{only_if_queued:true}}));
+    life.jobs.clear();
+    void command('bulk.apply',{item_kind:'job.cancel',reason:'Closed the rule review before its checks finished',items})
+      .catch(err=>{if(!sessionChanged(err))reportError(err);});
+  };
   let stopReviewPoll=()=>{};
   dockPanel({key:'rule-proposal',className:'rc-line-panel',title,width:560,
     sub:[p.created_by_name||(mine?'You':'Another person'),when].filter(Boolean).join(' · '),
     onClose:()=>{life.closed=true;safety.abort();stopReviewPoll();
-      if(mayStop&&life.jobs.size)void command('bulk.apply',{item_kind:'job.cancel',reason:'Closed the rule review before its checks finished',
-        items:[...life.jobs].map(id=>({target_id:id}))}).catch(()=>undefined);},
+      cancelOnClose();},
     build:d=>{
       const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
       // What each line says now; how it stands against the broader line once the review has answered.
@@ -2980,7 +2986,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         // In the order the drafts are listed (what the person sees first), CHECKS_AT_ONCE at a time; none after close.
         const queue=[...xs];
         const worker=async()=>{for(let x=queue.shift();x&&!life.closed;x=queue.shift()){const one=x;
-          await checkEffect(String(p.id),Number(p.revision),one).then(r=>{const id=(r as Row|undefined)?.job?.id;if(id)life.jobs.add(String(id));},
+          await checkEffect(String(p.id),Number(p.revision),one).then(r=>{const id=(r as Row|undefined)?.job?.id;if(id&&reviewSession===sessionKey()){life.jobs.add(String(id));if(life.closed)cancelOnClose();}},
             err=>{started.delete(one.workspace_id);if(!sessionChanged(err))startError='Some drafts couldn’t start their check.';});}};
         await Promise.all(Array.from({length:Math.min(CHECKS_AT_ONCE,queue.length)},worker));
         started.clear();};
@@ -3003,7 +3009,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         if(effectKey!==paintedEffects){list.replaceChildren(...effectRows(effects,review?.summary||undefined));paintedEffects=effectKey;}
         const fresh=rows.some(needsFirstCheck);
         recheck.textContent=fresh?'Check':CHECK_AGAIN;recheck.hidden=!canCheck||checking()||!rows.some(effectRecheckable);
-        if(stop)stop.hidden=!rows.some(effectRunning);
+        if(stop)stop.hidden=!rows.some(x=>x.job_id&&effectRunning(x));
         failure.replaceChildren(...(startError?[note(startError,'warning')]:[]),
           // maintenance: a review read that fails is said, with Retry, and polling goes on (it used to stop for good while the
           // elapsed time kept counting: the sweep's "Checking · 12:51").

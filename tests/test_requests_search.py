@@ -106,14 +106,14 @@ def test_private_request_and_availability_reasons_never_affect_search_or_counts_
         if role not in h.seed["identities"]:
             identity(h, role, [role])
         response = h.client(role).get("/api/requests/all", params={"q": "Confidential needle"})
-        if role not in ("admin", "coordinator", "approver", "staff", "auditor", "programme_lead"):
+        if role in ("operator", "installation_admin", "billing"):
             assert response.status_code == 403, response.text
             continue
         assert response.status_code == 200, response.text
         hidden = response.json()
         assert hidden["items"] == [] and hidden["total"] == 0 and not hidden["has_more"]
         assert sum(hidden["counts"]["stages"].values()) == 0
-        if role in ("auditor", "programme_lead"):
+        if role in ("credentialer", "programme_lead"):
             assert read(h, role, q="Visible clinician")["total"] == 0
             continue
         people = 1 if role == "staff" else 2
@@ -123,7 +123,7 @@ def test_private_request_and_availability_reasons_never_affect_search_or_counts_
         assert read(h, role, q="clinic change")["total"] == people
         visible = read(h, role, q="recorded leave")
         assert visible["total"] == people
-        assert all(("private_reason" in row) == (display == "details" and role != "staff") for row in visible["items"])
+        assert all(("private_reason" in row) == (display == "details" and role in {"admin", "coordinator", "approver"}) for row in visible["items"])
 
 
 def test_person_filters_search_and_counts_preserve_role_and_department_scope(both):
@@ -149,12 +149,14 @@ def test_person_filters_search_and_counts_preserve_role_and_department_scope(bot
         assert result["total"] == sum(result["counts"]["stages"].values()) == 0
         assert result["items"] == []
     identity(h, "programme_lead", ["programme_lead"])
-    for role in ("credentialer", "operator"):
-        response = h.client(role).get("/api/requests/all", params={"q": "Scope needle", "person_ids": me})
-        assert response.status_code == 403
-    for role in ("auditor", "programme_lead"):
-        response = read(h, role, q="Scope needle", person_ids=me)
-        assert response["items"] == [] and response["total"] == 0
+    response = h.client("credentialer").get("/api/requests/all", params={"q": "Scope needle", "person_ids": me})
+    assert response.status_code == 200 and response.json()["items"] == []
+    assert h.client("operator").get("/api/requests/all", params={"q": "Scope needle", "person_ids": me}).status_code == 403
+    response = read(h, "auditor", q="Scope needle", person_ids=me)
+    assert response["total"] == 1 and response["items"][0]["person_id"] == me
+    assert "private_reason" not in response["items"][0]
+    response = read(h, "programme_lead", q="Scope needle", person_ids=me)
+    assert response["items"] == [] and response["total"] == 0
 
 
 def test_unlinked_staff_cannot_read_requests_patterns_or_availability(both):

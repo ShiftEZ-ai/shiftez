@@ -111,7 +111,9 @@ def _people_query(actor):
 def collection_readers(collection):
     """The rows guard and generated record-type picker share these read permissions."""
     if collection in {"sessions", "issues"}:
-        return s.PERMISSIONS["schedule.read_team"]
+        # Draft sessions and findings are planning records.  Published Schedule
+        # readers such as credentialers must not inherit this private scope.
+        return s.PERMISSIONS["planning.read"]
     if collection == "requests":
         return ("staff", "coordinator", "approver", "programme_lead")
     if collection in {"availability", "swaps"}:

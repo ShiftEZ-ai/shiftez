@@ -139,7 +139,7 @@ def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatc
         for role, client in clients.items():
             for path in ('/api/home', '/api/requests/all'):
                 response = client.get(path)
-                assert response.status_code == (403 if path.endswith('/all') and role in {'credentialer', 'operator', INSTALLATION_ADMIN_ROLE, BILLING_ROLE} else 200)
+                assert response.status_code == (403 if path.endswith('/all') and role in {'operator', INSTALLATION_ADMIN_ROLE, BILLING_ROLE} else 200)
                 result[role, path] = response.content, response.headers.get('etag')
         return result
 

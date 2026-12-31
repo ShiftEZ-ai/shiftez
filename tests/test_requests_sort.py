@@ -110,10 +110,11 @@ def test_sort_keeps_search_filters_stage_counts_and_private_fields_scoped(both):
     identity(h, 'unlinked_staff', ['staff'])
     identity(h, 'programme_lead', ['programme_lead'])
     assert read(h, 'unlinked_staff', sort_by='person', person_ids=me)['total'] == 0
-    for role in ('credentialer', 'operator'):
-        assert h.client(role).get('/api/requests/all', params={'sort_by': 'when'}).status_code == 403
-    for role in ('auditor', 'programme_lead'):
-        assert h.get(role, '/api/requests/all?sort_by=when')['items'] == []
+    assert h.client('credentialer').get('/api/requests/all', params={'sort_by': 'when'}).status_code == 200
+    assert h.client('operator').get('/api/requests/all', params={'sort_by': 'when'}).status_code == 403
+    auditor = h.get('auditor', '/api/requests/all?sort_by=when')
+    assert auditor['items'] and all('private_reason' not in row for row in auditor['items'])
+    assert h.get('programme_lead', '/api/requests/all?sort_by=when')['items'] == []
 
 
 def test_explicit_sort_reaches_the_opposite_end_and_default_is_unchanged(both):

@@ -1150,18 +1150,22 @@ def link_request_rota(db, actor, command):
 
 def request_read_scope(db, actor):
     """Visibility of a request for both the list and receipt projections."""
-    if actor.permits("coordinator", "approver"):
+    if actor.permits("coordinator", "approver", "auditor"):
         return true()
     from .training import change_person_scope, request_scope
-    own = change_person_scope([actor.person_id]) if actor.person_id and actor.permits("staff", "programme_lead") else false()
+    own = change_person_scope([actor.person_id]) if actor.person_id and actor.permits("staff", "credentialer", "programme_lead") else false()
     return or_(own, request_scope(db, actor)) if actor.permits("programme_lead") else own
 
 
+def _request_details(actor, row):
+    return actor.permits("coordinator", "approver") or row.person_id == actor.person_id
+
+
 def list_requests(db, actor, status=None):
-    require_role(actor, "staff", "coordinator", "approver", "programme_lead")
+    require_role(actor, *s.PERMISSIONS["requests.read"])
     query = select(m.RequestRecord, m.Workspace.status).outerjoin(m.Workspace, m.RequestRecord.workspace_id == m.Workspace.id).where(
         m.RequestRecord.department_id == actor.department_id, request_read_scope(db, actor))
-    team = actor.permits("coordinator", "approver")
+    team = actor.permits("coordinator", "approver", "auditor")
     if status:
         query = query.where(m.RequestRecord.status == status)
     rows = db.execute(query.order_by(_stage_order("request"), m.RequestRecord.created_at.desc(), m.RequestRecord.seq.desc()).limit(200)).all()
@@ -1169,7 +1173,9 @@ def list_requests(db, actor, status=None):
     shared = shared_decision_narratives(db, {row.id for row, _ in rows if row.status in SHARED_DECISION_STATES})
     result = []
     for row, rota_status in rows:
-        item = absence_report_record(row, actor, db, include_private_reason=True, erased=erased, shared=shared)
+        item = absence_report_record(row, actor, db,
+                                     include_private_reason=_request_details(actor, row),
+                                     erased=erased, shared=shared)
         item["rota_status"] = rota_status
         # Staff may see progress on their request, never a colleague's draft or its identifier.
         if not team:
@@ -1235,8 +1241,8 @@ def requests_etag(db, actor, representation):
     # The Requests projection reads swap audience state from the durable offer
     # outbox payload; its revision changes when the worker freezes that payload.
     stamp.append((head[8], head[9], head[10]))
-    # Expire durable projections built before viewer turnaround facts were attached to swaps.
-    return revision_etag("requests-v7", actor.department_id, actor.identity_id, actor.person_id,
+    # Invalidate durable projections built before the department auditor scope.
+    return revision_etag("requests-v8", actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), representation, stamp)
 
 
@@ -1333,10 +1339,10 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
                                    F.calendar_entry_id.in_(calendars),
                                    case(scheduling_facts.FACT_LABELS, value=F.kind).ilike(like, escape="\\")))
         out["scheduling_fact"] = (query, F.created_at, F.status == "proposed", F.id)
-    # Auditors read only this approval projection, never the private Requests of other people; programme leads also
-    # read their trainees' requests (they decide them: may_decide).
+    # Auditors read the department request projection with private fields
+    # redacted. Programme leads read only their trainees' requests.
     lead = actor.permits("programme_lead") and not team and not personal
-    if not actor.permits("staff", "coordinator", "approver") and not lead:
+    if not actor.permits("staff", "coordinator", "approver", "credentialer", "auditor") and not lead:
         return _filter_sources(db, actor, out, collection_filter)
     type_name = lambda cls: select(m.LeaveType.name).where(m.LeaveType.id == cls.leave_type_id,
         m.LeaveType.department_id == actor.department_id).scalar_subquery()
@@ -1352,7 +1358,7 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
                           stage_in(REQUEST_STAGE, R.status), *scope,
                           *matching((R.person_id, R.details["swap"]["person_id"].as_string()), type_name(R), func.replace(R.kind, "_", " "),
                                     case((R.kind == "leave", "leave"), else_="other"))), R.start, R.status == "submitted", R.id)
-    if not actor.permits("staff", "coordinator", "approver"):
+    if not team and not actor.permits("staff"):
         return _filter_sources(db, actor, out, collection_filter)
     if want("leave", "weekly") and (not stages or stages & {"approved", "withdrawn", "unresolved"}):
         A = m.Availability
@@ -1507,7 +1513,8 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
                                               proposer_refs=proposer_refs, calendar_entries=calendar_entries)
     if source == "request":
         # Staff see progress on their request, never the rota's identifier: _links reads the state, then drops the id.
-        item = {**absence_report_record(row, actor, db, include_private_reason=True, erased=erased, shared=shared),
+        item = {**absence_report_record(row, actor, db, include_private_reason=_request_details(actor, row),
+                                        erased=erased, shared=shared),
                 "type": "leave" if row.kind == "leave" else "other",
                 "stage": effective_status(row) if effective_status(row) == 'unresolved' else REQUEST_STAGE.get(row.status, 'expired')}
         if row.kind == "absence_report":
@@ -1614,7 +1621,7 @@ def _impact(db, actor, items, *, horizon=...):
     want = [i for i in want if i.get('counts_as_unavailable', True)]
     if not want:
         return
-    team = actor.permits("coordinator", "approver")
+    team = actor.permits("coordinator", "approver", "auditor")
     current = or_(m.Publication.current.is_(True), m.Workspace.status.in_(('draft', 'submitted', 'approved'))) if team else m.Publication.current.is_(True)
     if horizon is ...:
         horizon = db.scalar(select(func.max(m.Workspace.ends_on)).outerjoin(m.Publication, m.Publication.workspace_id == m.Workspace.id).where(
@@ -2048,13 +2055,15 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     Home uses `personal=True` for own rows and visible open offers, independently of team decision authority, and
     `include_details=False` for the same page items without unused counts, impact or workflow enrichment."""
     from . import swaps
-    require_role(actor, "staff", "coordinator", "approver", "programme_lead", "auditor")
-    team = actor.permits("coordinator", "approver")
+    require_role(actor, *s.PERMISSIONS["requests.read"])
+    # Auditors match approver row coverage only inside their active department
+    # grant.  _recorded_details keeps private leave reasons redacted for them.
+    team = actor.permits("coordinator", "approver", "auditor")
     # Keep department and organisation alive on the call stack so downstream db.get() calls reuse the identity map.
     department, organisation = db.execute(select(m.Department, m.Organisation)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Department.id == actor.department_id)).one()
-    recorded_details = team and department.leave_reason_display == "details"
+    recorded_details = _recorded_details(db, actor)
     today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
     people = {}
 

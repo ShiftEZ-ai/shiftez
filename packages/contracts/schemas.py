@@ -141,7 +141,7 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
         'operating_calendars', 'resource_pools', 'categories', 'capabilities', 'location_types',
         'locations', 'services', 'people', 'tags', 'assignment_types', 'programmes', 'rotation_types',
         'cohorts', 'rotations', 'recurring_series', 'programme_memberships', 'mentorships',
-        'programme_calendar_entries', 'rotation_templates', 'memberships', 'eligibilities', 'grants',
+        'programme_calendar_entries', 'rotation_templates', 'rotation_type_service_grants', 'memberships', 'eligibilities', 'grants',
         'closures', 'tag_members',
     )},
     **{kind: {'permission': 'rules.read'} for kind in ('policies', 'policy_lines', 'exceptions')},
@@ -1436,6 +1436,14 @@ class RotationTypeInput(NamedInput):
         default='not_allowed', json_schema_extra={"bulk": True})
 
 
+class RotationTypeServiceGrantInput(Schema):
+    rotation_type_id: ID
+    programme_id: ID | None = None
+    service_id: ID
+    duty_type_ids: list[ID] = Field(default_factory=list, max_length=64)
+    duty_mode: Literal['any', 'regular', 'overtime'] = 'any'
+
+
 class LeaveTypeInput(Schema):
     short_name: str = Field(default="", max_length=40, json_schema_extra={"bulk": True})
     name: Name = Field(json_schema_extra={"bulk": True})
@@ -1931,6 +1939,8 @@ DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the w
 # A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
 NO_NUMBER = 'This rule has no number, so it limits nothing.'
 NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+DATES_NEVER_MEET = 'A line’s dates and counting block never meet, so this rule applies on no day.'
+DATES_NEVER_MEET_FIX = 'Choose dates that overlap, or retire the rule.'
 LIMIT_ALREADY_ENDED = 'This limit would already have ended on {day}. Enter a later start.'
 # A mandatory limit counted over one block, which the app itself ends after a year (rule_lines.limits_running_out).
 LIMIT_RUNS_OUT = 'This mandatory limit runs out. After its last day it is no longer checked.'
@@ -4463,6 +4473,8 @@ class AbsenceClosurePolicy(Schema):
     auto_close: bool = False
     exclude_from_workload_targets: bool = True
     block_when_mandatory_cover_affected: bool = True
+    mandatory_cover_block_scope: Literal['external_only', 'all_mandatory'] = Field(
+        default='external_only', exclude_if=lambda value: value == 'external_only')
 
     @model_validator(mode='after')
     def consistent_auto_close(self):
@@ -6298,6 +6310,21 @@ class OpposingMaximum(Schema):
     text: str
 
 
+class OpenPlaceLimitBlock(Schema):
+    """How many eligible people one mandatory limit stops from covering an open place.
+    Personal-record limits omit name and rule_id so private record content is never exposed."""
+    name: str | None = None
+    rule_id: str | None = None
+    personal: bool = False
+    count: int = Field(ge=1)
+
+
+class OpenPlaceLimitBlocks(Schema):
+    """Mandatory limits that stop every unassigned eligible person from taking an open place."""
+    eligible_people: int = Field(ge=1)
+    limits: list[OpenPlaceLimitBlock] = Field(min_length=1)
+
+
 class LeadPoolBreakdown(Schema):
     category: int = Field(ge=0)
     service_eligibility: int = Field(ge=0)
@@ -6309,6 +6336,7 @@ class LeadPoolBreakdown(Schema):
 class FindingCause(Schema):
     code: FindingCauseCode
     maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
+    limit_blocks: OpenPlaceLimitBlocks | None = Field(default=None, exclude_if=lambda value: value is None)
     eligible_people_basis: Literal['potential_cover_known_records'] | None = None
     eligible_people_breakdown: LeadPoolBreakdown | None = Field(default=None, exclude_if=lambda value: value is None)
     sessions_found: int = Field(ge=0)
@@ -13065,6 +13093,7 @@ CATALOGUE_SCHEMAS = {
     "programme_calendar_entries": ProgrammeCalendarInput,
     "cohorts": CohortInput, "rotations": RotationInput, "recurring_series": SeriesInput,
     "rotation_templates": RotationTemplateInput,
+    "rotation_type_service_grants": RotationTypeServiceGrantInput,
 }
 
 
@@ -14375,6 +14404,7 @@ _BULK_CATALOGUE_LABELS = {
     'programme_calendar_entries': 'Academic calendar entries', 'recurring_series': 'Recurring sessions',
     'department_content': 'Department information', 'event_types': 'Event types', 'events': 'Events',
     'rotation_templates': 'Rotation templates',
+    'rotation_type_service_grants': 'Rotation service grants',
 }
 BULK_COLLECTIONS = {key: _bulk_collection(_BULK_CATALOGUE_LABELS[key], cls, catalogue=key,
     actions={'edit': 'catalogue.update', **({'tag': 'tag.members'} if key in TAG_KINDS else {}),

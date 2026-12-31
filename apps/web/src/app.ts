@@ -9448,7 +9448,7 @@ const catalogueSection=(kind:string)=>!isSettings(kind)&&!!editRoles(kind)&&cata
 /** Only form-backed, named records with an existing permitted page are palette destinations. */
 function catalogueSources():[string,string[]][]{
   return [['configuration',allowed('configuration')?configKinds().filter(k=>!isSettings(k)&&catalogueEditable(k)&&configSections().includes(k)):[]],
-    ['programmes',allowed('programmes')?['programmes','cohorts','rotation_types','programme_calendar_entries']:[]]];
+    ['programmes',allowed('programmes')?['programmes','cohorts','rotation_types','programme_calendar_entries','rotation_type_service_grants']:[]]];
 }
 let catalogueSource:(Awaited<ReturnType<typeof catalogueForm>>&{clear:()=>void})|null=null;
 const unavailableRecord=(target:HTMLElement,kind:string)=>target.append(el('div',{class:'record-unavailable'},note('This record is not available. Choose one from the list.','warning'),button('Choose from list',()=>navigate('configuration/'+addressOf(kind)),'secondary small')));
@@ -10081,7 +10081,11 @@ async function peoplePage(target:HTMLElement){
   const none=()=>el('span',{class:'muted'},'—');
   // A person carries a tag by membership or (older records) by its name: either finds a picked tag.
   const tagIds=new Map(rows('tags').map(t=>[String(t.name).toLowerCase(),t.id as string]));
-  const tagIdsOf=(p:Row)=>[...tagsFor(ctx(),'people',p.id).map(t=>t.id as string),...((p.tags||[]) as string[]).map(t=>tagIds.get(t.toLowerCase())||'')];
+  const tagIdsOf=(p:Row)=>[...new Set([
+    ...((p.tag_ids||[]) as string[]),
+    ...tagsFor(ctx(),'people',p.id).map(t=>t.id as string),
+    ...((p.tags||[]) as string[]).map(t=>tagIds.get(t.toLowerCase())||''),
+  ].filter(Boolean))];
   const records:Column<Row>[]=!full?[]:[
     // Rank groups read in the department's rank order (Configuration › Ranks), not A–Z.
     // A person with two current ranks is grouped once, under the first in that order (groupFirst); Filter matches either.
@@ -10094,7 +10098,7 @@ async function peoplePage(target:HTMLElement){
       cell:p=>of(p).skills.length?chipsOf('capabilities',of(p).skills,['skill','skills'],'tag-chip'):none()},
     {key:'programme',label:'Programme',text:p=>of(p).programmes.map(id=>name('programmes',id)).join(' '),search:'related',terms:p=>of(p).programmes.map(id=>name('programmes',id)),refs:{kind:'programmes',ids:p=>of(p).programmes},facet:p=>of(p).programmes.map(id=>name('programmes',id)),
       cell:p=>of(p).programmes.length?chipsOf('programmes',of(p).programmes,['programme','programmes'],'tag-chip'):none()},
-    {key:'tags',label:'Tags',text:p=>(p.tags||[]).join(' '),search:'related',terms:p=>(p.tags||[]) as string[],refs:{kind:'tags',ids:p=>tagIdsOf(p)},facet:p=>(p.tags||[]) as string[],
+    {key:'tags',label:'Tags',text:p=>(p.tags||[]).join(' '),search:'related',terms:p=>(p.tags||[]) as string[],ids:p=>tagIdsOf(p),refs:{kind:'tags',ids:p=>tagIdsOf(p)},facet:p=>(p.tags||[]) as string[],
       cell:p=>{const names=(p.tags||[]) as string[],named=new Set(names.map(n=>n.toLowerCase())),linked=tagsFor(ctx(),'people',p.id);
         // A confirmed inline edit can precede refreshed membership metadata; show its names without stale counts.
         return linked.length&&linked.length===named.size&&linked.every(t=>typeof t.name==='string'&&named.has(t.name.toLowerCase()))?tagRefs(ctx(),'people',p.id,openTag):names.length?pillList(names.map(t=>el('span',{class:'tag-chip','data-ctip':t},el('span',{class:'chip-text'},t))),{label:['tag','tags']}):none();},
@@ -10419,7 +10423,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
 }
 /** Programmes: the rotation board first (trainees on a timeline), then the training records it is built from. A trainee
  *  without a planning role sees only their own board (My training). What blocks duties is in the page's help (?). */
-const PROGRAMME_KINDS=['board','programmes','programme_memberships','cohorts','rotation_types','rotation_templates','rotations','mentorships','programme_calendar_entries'];
+const PROGRAMME_KINDS=['board','programmes','programme_memberships','cohorts','rotation_types','rotation_templates','rotations','mentorships','programme_calendar_entries','rotation_type_service_grants'];
 async function programmesPage(target:HTMLElement,mySerial:number){
   if(!permits(...paths.programmes.roles)){await rotationBoard(target,{ctx:ctx(),zone:zone(),mine:true});return;}
   await renderCatalogue(target,PROGRAMME_KINDS,mySerial);}

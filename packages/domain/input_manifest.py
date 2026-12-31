@@ -50,6 +50,8 @@ FIELDS = {
     'resource_pools': ('id', 'department_id', 'capacity', 'location_id', 'calendar_id', 'active', 'starts_on', 'ends_on'),
     'programmes': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'rotation_types': ('id', 'department_id', 'leave_policy', 'tags', 'active', 'starts_on', 'ends_on'),
+    'rotation_type_service_grants': ('id', 'organisation_id', 'department_id', 'rotation_type_id', 'programme_id',
+                                     'service_id', 'duty_type_ids', 'duty_mode'),
     'cohorts': ('id', 'department_id', 'programme_id', 'starts_on', 'ends_on', 'tags', 'active'),
     'recurring_series': ('id', 'department_id', 'name', 'description', 'assignment_type_id', 'location_id',
                          'definition', 'active', 'starts_on', 'ends_on'),

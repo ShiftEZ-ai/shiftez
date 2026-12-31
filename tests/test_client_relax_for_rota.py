@@ -92,6 +92,15 @@ const [staysRow]=effectRows([stays]);
 assert.ok(!staysRow.textContent.includes('Clears 1 problem'),staysRow.textContent);
 assert.ok(staysRow.textContent.includes('Would not clear this row'),staysRow.textContent);
 
+// Multiple drafts with the same unchecked state share one concise row. The single Check
+// action beside the section remains the only action needed to start them.
+const compact=effectRows([
+  {workspace_id:'w1',name:'Week one',status:'not_checked'},
+  {workspace_id:'w2',name:'Week two',status:'not_checked'},
+]);
+assert.equal(compact.length,1);
+assert.match(compact[0].textContent,/2 drafts not checked/);
+
 // 3. A row no number can clear (e.g. work outside the rota): renders exact server message and next step.
 const noNum={workspace_id:'w1',name:'Oct week',status:'ready',clears:0,adds:0,effect:'no_change',
   row_effect:{status:'no_number_clears_row',clears_row:false,can_clear_with_number:false,

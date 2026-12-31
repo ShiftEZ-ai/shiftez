@@ -70,10 +70,11 @@ CATALOGUES = {
     "mentorships": m.Mentorship,
     "programme_calendar_entries": m.ProgrammeCalendarEntry,
     "rotation_templates": m.RotationTemplate,
+    "rotation_type_service_grants": m.RotationTypeServiceGrant,
 }
 # Training records: admins, coordinators and programme leads keep them (commands.command_roles, catalogue.write_catalogue).
 PROGRAMME_CATALOGUES = frozenset({"rotation_types", "programmes", "cohorts", "rotations", "programme_memberships", "mentorships",
-                                  "programme_calendar_entries", "rotation_templates"})
+                                  "programme_calendar_entries", "rotation_templates", "rotation_type_service_grants"})
 
 
 def is_department_content_write(kind, payload):

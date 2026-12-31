@@ -31,7 +31,8 @@ from packages.domain.validation import ENGINE_VERSION, TYPE_LABEL_FIELDS, prepar
 from .settings import Settings, quota_policy_limit
 
 
-FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
+FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities',
+                               'rotation_type_service_grants')
 COVER_EVIDENCE_FORMAT = 2
 COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
 COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
@@ -97,6 +98,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
+    SnapshotInputSpec('rotation_type_service_grants', m.RotationTypeServiceGrant, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
     SnapshotInputSpec('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('memberships', m.Membership, 'general', 'department', 'listed', frozenset(),
@@ -1200,14 +1203,15 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None):
     return fresh | current_amendments(db, amendments, checks, current)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=None, review_inputs=None):
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=None, review_inputs=None,
+                       revision_stamps=None):
     """Use stored hints and verify canonical full projections for the requested workspace IDs."""
     from packages.domain.input_manifest import feasibility_token
     from .services.events import projection_expiry
 
     current_toolchain = current_toolchain_digest()
     departments = {}
-    revision_stamps = {}
+    revision_stamps = dict(revision_stamps) if revision_stamps else {}
     result = {}
     context_hints = context_draft_hints(db, workspaces)
     unresolved = {}
@@ -3163,7 +3167,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 for p in own_department if p.workspace_id in used]
             result["quota_context"]["planned_publication_intervals"] = planned_intervals
     from .services.planning_population import applied_population
-    if coverage_window is None:
+    if coverage_window is None and not rule_map_bindings:
         pop_key = workspace.id
         if _edit_sources is not None and 'applied_population' in _edit_sources and _edit_sources['applied_population'][0] == pop_key:
             population = _edit_sources['applied_population'][1]

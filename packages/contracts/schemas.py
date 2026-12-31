@@ -14705,6 +14705,7 @@ def _bulk_action_fields(key, name, action):
         exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys'})
     if kind == 'availability.record':
         exclude.add('leave_type')  # legacy free text; new forms choose the existing leave-type reference
+        exclude.update(ProvenanceProjection.model_fields)  # where a record came from is the writer's to state, not a form choice
     if kind == 'request.decide':
         exclude.add('balance_confirmation')
     return _bulk_fields(cls, inputs=True, exclude=exclude)

@@ -263,21 +263,11 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         if combine:
             breach(cost, *rows, include_fixed=True)
 
-    by_shift_person_entries = None
     by_shift_person = {}
-
-    def shift_person_var(sid, pid):
-        nonlocal by_shift_person_entries
-        if by_shift_person_entries is None:
-            by_shift_person_entries = defaultdict(list)
-            for pid_key, entries in by_person.items():
-                for s, _, _, _, x in entries:
-                    by_shift_person_entries[s['id'], pid_key].append(x)
-        key = (sid, pid)
-        if key not in by_shift_person:
-            xs = by_shift_person_entries.get(key)
-            by_shift_person[key] = score.any(xs) if xs else 0
-        return by_shift_person[key]
+    for pid, entries in by_person.items():
+        for s, _, _, _, x in entries:
+            key = s['id'], pid
+            by_shift_person[key] = by_shift_person[key] + x if key in by_shift_person else x
 
     def record_turn_breach(policy, cost, pid, flag):
         """A broken turn costs the same whichever turn rule found it."""
@@ -299,7 +289,7 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
             return
 
         def works(pid, sessions):
-            return score.any([shift_person_var(s['id'], pid) for s in sessions])
+            return score.any([by_shift_person.get((s['id'], pid), 0) for s in sessions])
 
         taken = {pid: [works(pid, sessions.get(pid, ())) for _, sessions, _ in days] for pid in people}
         inside = {pid: [works(pid, sessions.get(pid, ())) for _, _, sessions in days] for pid in people}
@@ -347,7 +337,7 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                 if leads is not None:
                     return leads.get((sid, pid), 0)
                 return int(any(p['person_id'] == pid and p.get('team_lead') for p in shift.get('participants', ())))
-            return shift_person_var(sid, pid)
+            return by_shift_person.get((sid, pid), 0)
 
         def record_breach(pid, flag, *, weight_mult=10):
             if record_turn_breach(policy, cost, pid, flag) and alternation_losses is not None:

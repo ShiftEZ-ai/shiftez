@@ -6680,7 +6680,7 @@ button.tl-ag-item{cursor:pointer}
 /* The export's own table (export_render.ts): the same in the preview, print, PNG and the HTML file. Words wrap or widen
    their column and are never cut; a bar covers its hours in a week, and its days in a longer range. */
 .xl-mast{display:flex;flex-direction:row;flex-wrap:wrap;align-items:flex-end;gap:var(--space-1) var(--space-6);padding-bottom:var(--space-2);margin-bottom:var(--space-3);border-bottom:2px solid var(--ink)}
-.xl-mast-main{display:flex;flex-direction:column;flex:1 1 auto;min-width:0}
+.xl-mast-main{display:flex;flex-direction:column;flex:1 1 45%;min-width:0}
 .xl-mast .export-title{margin:0;font-size:var(--text-4xl);line-height:1.15;font-weight:700;letter-spacing:-.02em}
 .xl-mast-when{font-size:var(--text-lg);line-height:1.35;font-weight:500;color:var(--ink-2)}
 .xl-mast-side{display:flex;flex-direction:column;align-items:flex-end;max-width:50%;font-size:var(--text-xs);line-height:1.45;color:var(--ink-2);text-align:right}

@@ -6,7 +6,7 @@ from operator import itemgetter
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
-from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
+from sqlalchemy import DateTime, and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
@@ -2658,6 +2658,23 @@ def copied_closures(db, workspace, old, shift_id):
         for row in old.get('capacity_slot_closures') or ()]
 
 
+def without_people(old):
+    """Session `old` for a copy without its people. One person's closed place goes with that person: on an empty session
+    it would be the only place known, and close the whole session. A closure of the whole session stays."""
+    kept = [row for row in old.get('capacity_slot_closures') or () if row['closure_scope'] == 'whole_session']
+    return {**{key: value for key, value in old.items() if key != 'capacity_slot_closures'}, 'participants': [],
+            **({'capacity_slot_closures': kept} if kept else {})}
+
+
+def deleted_closures(workspace, rows):
+    """The closures that went with the deleted sessions `rows`, as Undo recorded them: the same evidence under its own
+    ids, in this rota."""
+    columns = m.CapacitySlotAbsenceClosure.__table__.c
+    return [{**{column.key: aware(row[column.key]) if isinstance(column.type, DateTime) else row[column.key] for column in columns},
+             'workspace_id': workspace.id, 'department_id': workspace.department_id, 'shift_id': old['id']}
+            for old in rows for row in old.get('capacity_slot_closures') or ()]
+
+
 def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_series=False, session_map=None, leave_out=None,
                        saved_rows=None):
     """`leave_out`: told of each session that does not belong to this rota, which then stays out; else it refuses the copy.
@@ -2824,8 +2841,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         if same_period_fork:
             copied = copy.deepcopy(fork_base_content)
             if not value.copy_people:
-                for row in copied['shifts']:
-                    row['participants'] = []
+                copied['shifts'] = [without_people(row) for row in copied['shifts']]
             copy_snapshot_into(db, actor, workspace, copied, session_map=fork_session_map, saved_rows=saved_rows)
             workspace.rule_adjustments = copy.deepcopy(source.rule_adjustments or [])
             workspace.target_overrides = copy.deepcopy(source.target_overrides or [])
@@ -2834,6 +2850,8 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         zone = db.get(m.Organisation, actor.organisation_id).timezone
         local_zone, days = ZoneInfo(zone), (value.starts_on - source.starts_on).days
         source_shifts = [] if same_period_fork else fork_base_content['shifts']
+        if not value.copy_people:
+            source_shifts = [without_people(row) for row in source_shifts]
         prime_shift_batch(db, actor, batch, (
             (m.AssignmentType, {r['assignment_type_id'] for r in source_shifts}),
             (m.Location, {r['location_id'] for r in source_shifts}),
@@ -2850,7 +2868,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                 setup['skipped'] += 1
                 continue
             try:
-                row = copied_session(old if value.copy_people else {**old, 'participants': []}, days,
+                row = copied_session(old, days,
                                      batch['inputs'][m.AssignmentType, old['assignment_type_id']].definition, zone)
                 participants = [s.ParticipantInput(person_id=p['person_id'], start=p['start'], end=p['end'],
                     fixed=p.get('fixed', bool(old.get('series_id'))),
@@ -4478,8 +4496,11 @@ def put_back(db, actor, workspace, snapshot, current):
     before_shifts = {r['id']: r for r in snapshot['shifts']}
     same = {r['id'] for r in current['shifts'] if before_shifts.get(r['id']) == r}
     changed_ids = [r['id'] for r in current['shifts'] if r['id'] not in same]
-    # Closure evidence is no part of an edit: a session written again under its own id keeps it.
-    closure, closures = m.CapacitySlotAbsenceClosure, []
+    # Closure evidence is no part of an edit: a session written again under its own id keeps it, and a deleted session
+    # comes back with what it had.
+    present = {r['id'] for r in current['shifts']}
+    closure = m.CapacitySlotAbsenceClosure
+    closures = deleted_closures(workspace, [r for i, r in before_shifts.items() if i not in present])
     for chunk in chunks([ident for ident in changed_ids if ident in before_shifts]):
         closures += [dict(row) for row in db.execute(
             select(*closure.__table__.c).where(closure.shift_id.in_(chunk))).mappings()]

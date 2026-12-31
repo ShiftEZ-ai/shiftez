@@ -208,6 +208,55 @@ def test_undo_keeps_a_closure_and_a_deleted_draft_takes_it_along(backend):
     assert h.detail(undone)['shifts'] == [] and stored() == []
 
 
+def closure_rows(h):
+    with transaction(h.app.state.engine) as db:
+        return {row.id: snapshots.record(row) for row in db.scalars(select(m.CapacitySlotAbsenceClosure))}
+
+
+def test_undo_of_a_deleted_session_brings_its_closed_places_back(backend):
+    h = backend
+    workspace, shift = staffed(h)
+    # A second session, so that the edit is stored as a delta as well as (below) in full.
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                        people=h.seed['people'][:2])['workspace']
+    other, = (row for row in h.detail(workspace)['shifts'] if row['id'] != shift['id'])
+    closed = close(h, shift, h.seed['people'][0], service_id=shift['service_ids'][0])
+    kept = close(h, other, h.seed['people'][1])
+    before, projected = closure_rows(h), h.snapshot(workspace)['shifts']
+    assert set(before) == {closed['id'], kept['id']}
+
+    def step(kind, payload, target=None):
+        revision = h.detail(workspace)['workspace']['revision']
+        h.command('coordinator', kind, {'reason': REASON, **payload}, target, revision)
+
+    for removed, left in (([shift['id']], {kept['id']}), ([shift['id'], other['id']], set())):
+        step('shift.action', {'workspace_id': workspace['id'], 'shift_ids': removed, 'action': 'remove'})
+        assert set(closure_rows(h)) == left
+        step('workspace.undo', {}, workspace['id'])
+        assert closure_rows(h) == before, 'the same evidence, active, in its own organisation, rota and session'
+        for old, new in zip(projected, h.snapshot(workspace)['shifts'], strict=True):
+            assert new['capacity_slot_closures'] == old['capacity_slot_closures']
+            assert new['capacity_absence'] == old['capacity_absence']
+        # Redo deletes them again, and its own Undo brings them back again.
+        step('workspace.redo', {}, workspace['id'])
+        assert set(closure_rows(h)) == left
+        step('workspace.undo', {}, workspace['id'])
+        assert closure_rows(h) == before
+
+
+def test_undo_of_a_deleted_session_leaves_a_reopened_place_open(backend):
+    h = backend
+    workspace, shift = staffed(h)
+    row = close(h, shift, h.seed['people'][0])
+    assert h.client('coordinator').delete(f"{URL}/{row['id']}?expected_revision=1").status_code == 200
+    for kind, payload, target in (
+            ('shift.action', {'workspace_id': workspace['id'], 'shift_ids': [shift['id']], 'action': 'remove'}, None),
+            ('workspace.undo', {}, workspace['id'])):
+        h.command('coordinator', kind, {'reason': REASON, **payload}, target, h.detail(workspace)['workspace']['revision'])
+    restored, = h.snapshot(workspace)['shifts']
+    assert restored['id'] == shift['id'] and 'capacity_slot_closures' not in restored
+
+
 def test_a_published_session_shows_the_state_and_never_the_written_reason(backend):
     h = backend
     own, colleague = h.seed['people'][:2]
@@ -358,6 +407,29 @@ def test_a_copied_draft_keeps_the_closed_places_and_leaves_the_original_alone(ba
     later = h.command('coordinator', 'workspace.create', {
         **copy, 'starts_on': '2026-10-11', 'ends_on': '2026-10-18'})['workspace']
     assert not any('capacity_slot_closures' in row for row in h.snapshot(later)['shifts'])
+
+
+@pytest.mark.parametrize('purpose,visibility', [('sandbox', 'private'), ('alternative', 'shared')])
+def test_a_copy_without_people_closes_no_session_for_one_persons_place(backend, purpose, visibility):
+    h = backend
+    workspace, one = staffed(h)
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                        people=h.seed['people'][:2])['workspace']
+    whole, = (row for row in h.detail(workspace)['shifts'] if row['id'] != one['id'])
+    close(h, one, h.seed['people'][0])
+    close(h, whole, h.seed['people'][0], closure_scope='whole_session')
+    before = stored_closures(h)
+    assert [bool(row.get('closed')) for row in h.snapshot(workspace)['shifts']] == [False, True]
+    target = h.command('coordinator', 'workspace.create', {
+        'name': 'Synthetic copy', 'visibility': visibility, 'purpose': purpose, 'source_workspace_id': workspace['id'],
+        'source_revision': h.detail(workspace)['workspace']['revision'], 'copy_people': False,
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
+    opened, still = h.snapshot(target)['shifts']
+    assert opened['participants'] == [] == still['participants']
+    assert not opened.get('closed') and 'capacity_slot_closures' not in opened and 'capacity_absence' not in opened
+    assert still['closed'] and [row['closure_scope'] for row in still['capacity_slot_closures']] == ['whole_session']
+    after = stored_closures(h)
+    assert {ident: after[ident] for ident in before} == before and len(after) == len(before) + 1
 
 
 def test_a_new_copy_is_checked_with_the_closures_it_saved(h, monkeypatch):

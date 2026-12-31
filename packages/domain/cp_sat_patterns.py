@@ -10,12 +10,14 @@ inequalities for weekends, succession and together/apart.
 from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction
+from math import floor
 
 from .patterns import (SHAPE_KINDS, day_of, duty_alternation_context, effective_gap_focus, gap_touches_focus,
-                       shape_focus_days, weekend_of, wish_days, wish_shape)
+                       shape_focus_days, slot_turns, week_index, weekend_of, wish_days, wish_shape)
 from .allocation_score import rotation_leeway
 from .validation import counting_policy, pair_matches, policy_applies
 from .cp_sat_score import ScoreModel
+from .time import week_start_of
 
 ONE = timedelta(days=1)
 
@@ -180,6 +182,10 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                         interior = [fixed_prefix[first + g + 1] - fixed_prefix[first + 1],
                                     0 if before is after else after - before]
                     emit(([W(d), W(d + (g + 1) * ONE)], interior, 1), span=(d, d + (g + 1) * ONE))
+        elif kind == 'weekday_rotation':
+            for d in days:
+                if d + 7 * ONE in by_day:
+                    emit(([W(d), W(d + 7 * ONE)], [], 1), span=(d, d + 7 * ONE))
         elif kind == 'weekend_shape':
             for first in sorted({weekend_of(d, rule) for d in days} - {None}):
                 span = [first + i * ONE for i in range(rule['weekend_days'])]
@@ -263,6 +269,52 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
             key = s['id'], pid
             by_shift_person[key] = by_shift_person[key] + x if key in by_shift_person else x
 
+    def record_turn_breach(policy, cost, pid, flag):
+        """A broken turn costs the same whichever turn rule found it."""
+        if isinstance(flag, int) and not flag:
+            return False
+        if shape_breaches is not None:
+            shape_breaches.setdefault((rule_copy_key(policy), pid), []).append(flag)
+            terms.append(cost * flag)
+        else:
+            terms.append((cost, [flag]))
+        worst[0] += cost
+        return True
+
+    def add_slot_fairness(policy, cost):
+        """The same turns, weeks and lowest count as `patterns.slot_breaches`, on choices instead of bookings."""
+        rule = policy['definition']['rule']
+        days, people, prior = slot_turns(data, policy)
+        if not days or not people:
+            return
+
+        def works(pid, sessions):
+            return score.any([by_shift_person.get((s['id'], pid), 0) for s in sessions])
+
+        taken = {pid: [works(pid, sessions.get(pid, ())) for _, sessions, _ in days] for pid in people}
+        inside = {pid: [works(pid, sessions.get(pid, ())) for _, _, sessions in days] for pid in people}
+        bound = len(days) + max(prior.values(), default=0)
+        totals = {pid: score.var(prior.get(pid, 0) + sum(taken[pid])) for pid in people}
+        lowest = score.minimum(list(totals.values()), bound)
+        weeks, week_start = defaultdict(list), week_start_of(data)
+        for index, (day, _, _) in enumerate(days):
+            weeks[week_index(day, week_start)].append(index)
+        for pid in people:
+            if check:
+                check()
+            flags = []
+            if rule.get('avoid_consecutive_weeks', True):
+                for week in sorted(weeks):
+                    if week + 1 in weeks:
+                        here, later = weeks[week], weeks[week + 1]
+                        flags.append(score.minimum([score.any([taken[pid][i] for i in here]),
+                                                    score.any([taken[pid][i] for i in later]),
+                                                    score.any([inside[pid][i] for i in (*here, *later)])], 1))
+            ahead = score.positive(score.var(totals[pid] - lowest - floor(rule.get('tolerance_units', 1))))
+            flags.append(score.minimum([score.any(inside[pid]), ahead], 1))
+            for flag in flags:
+                record_turn_breach(policy, cost, pid, flag)
+
     def add_duty_alternation(policy, cost):
         rule = policy['definition']['rule']
         ctx = duty_alternation_context(data, policy)
@@ -288,15 +340,7 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
             return by_shift_person.get((sid, pid), 0)
 
         def record_breach(pid, flag, *, weight_mult=10):
-            if isinstance(flag, int) and not flag:
-                return
-            if shape_breaches is not None:
-                shape_breaches.setdefault((rule_copy_key(policy), pid), []).append(flag)
-                terms.append(cost * flag)
-            else:
-                terms.append((cost, [flag]))
-            worst[0] += cost
-            if alternation_losses is not None:
+            if record_turn_breach(policy, cost, pid, flag) and alternation_losses is not None:
                 alternation_losses.append(weight_mult * flag)
 
         for unit_idx, (day, unit_shifts) in enumerate(units):
@@ -377,6 +421,9 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         cost = 1000 * strengths[policy['definition'].get('strength', 'medium')]
         if rule['kind'] == 'duty_alternation':
             add_duty_alternation(policy, cost)
+            continue
+        if rule['kind'] == 'slot_fairness':
+            add_slot_fairness(policy, cost)
             continue
         gap_focus = (effective_gap_focus(policy, focus_days)
                      if shape_breaches is not None and rule['kind'] == 'days_off_run' else ())

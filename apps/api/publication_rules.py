@@ -29,16 +29,17 @@ ROW = frozenset({'id', 'revision', 'department_id', 'kind', 'status', 'active', 
 MARKS = frozenset({'_source_policy_id', '_current_safety_scope', '_skip_safety_scope', '_live_mandatory_recheck', '_live_zero'})
 NUMBERS = frozenset({'apply', 'max', 'min', 'priority', 'session_priority', 'target'})
 KINDS = frozenset({
-    'absence_closure', 'allocation_overtime', 'allocation_preference', 'balance_goal', 'block_quota', 'days_off_run',
-    'duty_alternation', 'forbidden_transition', 'handover_overlap', 'max_consecutive_days', 'max_consecutive_duty_days',
+    'absence_closure', 'allocation_overtime', 'allocation_preference', 'balance_goal', 'block_quota', 'day_pairing_limit',
+    'days_off_run', 'duty_alternation', 'forbidden_transition', 'handover_overlap', 'max_consecutive_days', 'max_consecutive_duty_days',
     'max_consecutive_weekends', 'max_duties', 'max_hours', 'maximum_participants', 'min_rest', 'minimum_cover',
-    'rest_after_duty_run', 'restriction', 'run_length', 'shift_succession', 'spread_evenly', 'staffing_combinations',
+    'rest_after_duty_run', 'restriction', 'run_length', 'shift_succession', 'slot_fairness', 'spread_evenly', 'staffing_combinations',
     'supervision_continuity', 'supervision_limit', 'team_lead_requirement', 'together_apart', 'travel_buffer',
-    'weekend_shape'})
+    'weekday_rotation', 'weekend_shape'})
 DEFINITION = frozenset('''
     aggregation aim allow_closure alternation_unit amount anchor_on apply_max_deficit assignment_type_id
     assignment_type_ids auto_close balance_between_people balance_by balance_target_mode balance_target_share
-    balance_weight balance_window balance_window_days block_when_mandatory_cover_affected calendar_entry_id
+    balance_weight balance_window balance_window_days block_when_mandatory_cover_affected
+    mandatory_cover_block_scope calendar_entry_id
     capability_ids catalogue_id catalogue_version category_id category_ids chain_rotations combinations companion_count
     comparison conditions continuity count count_scope credit_conditions credit_minimum_others days destination_line_id
     distribution distribution_period effective_on end_time ends_on exception_allowed exclude_fixed_schedule
@@ -64,7 +65,10 @@ DEFINITION = frozenset('''
     to_type_id to_type_ids token tolerance_percent tolerance_units trainee_category_ids trainee_place turn_period
     type_id type_order type_revision unit value values volunteer_required weekdays weekend_days weekend_start weight
     when_conditions when_person_ids where who window window_alignment window_anchor_on window_days within within_days
-    workload_mode workspace_id from_where to_where'''.split())
+    workload_mode workspace_id from_where to_where
+    adjust_by adjust_end_time adjust_mode adjust_start_time adjust_weekdays adjust_when avoid_consecutive_weeks
+    fallback_minimum_pairings fallback_period_days first_end_time first_start_time first_where primary_miss_percent
+    second_end_time second_start_time second_where window_weeks'''.split())
 KEPT = ROW | MARKS | NUMBERS | KINDS | DEFINITION
 # Names and free text, each read from its present row instead. An entry of a date set is kept by its place (entry_refs).
 LEFT_OUT = frozenset({'name', 'owner', 'source', 'reason', 'note', 'entry_names', 'approval_transition'})

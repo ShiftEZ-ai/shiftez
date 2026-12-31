@@ -423,6 +423,37 @@ def test_zero_lingering_evaluation_snapshots_after_evaluate():
         gc.enable()
 
 
+@pytest.mark.parametrize('canonical_invalid', [False, True], ids=['snapshot_only', 'canonical'])
+def test_invalid_type_definition_validation_error_does_not_leak_evaluation_snapshot(canonical_invalid):
+    """Caching TypeDefinition validation errors must not retain ValidationError tracebacks or EvaluationSnapshot."""
+    data, _ = _multi_clinic_department(n_people=6, n_days=2, n_clinics=1)
+    cap_id = '00000000-0000-0000-0000-000000000001'
+    shifts = data['shifts'][:2]
+    data['shifts'] = shifts
+    data['focus_ids'] = [s['id'] for s in shifts]
+    bad_def = copy.deepcopy(shifts[0]['type_snapshot']['definition'])
+    bad_def['requirements'][0]['capabilities'] = [{'capability_id': cap_id, 'minimum': 1}]
+    bad_def['requirements'][0]['distinct_capability_seats'] = True
+    for shift in shifts:
+        shift['type_snapshot']['definition'] = bad_def
+    if canonical_invalid:
+        data['types'][shifts[0]['assignment_type_id']]['definition'] = bad_def
+
+    def lingering():
+        return [obj for obj in gc.get_objects() if type(obj) is conditions.EvaluationSnapshot]
+
+    gc.collect()
+    assert not lingering()
+    checked = validation.evaluate(data, explain_findings=False)
+    invalid = [f for f in checked['findings'] if f['code'] == 'CUSTOM_FIELD_INVALID']
+    assert len(invalid) == 2
+    assert invalid[0]['message'] == invalid[1]['message']
+    assert 'Distinct seats require at least two capability clauses' in invalid[0]['message']
+    del checked, invalid
+    gc.collect()
+    assert not lingering()
+
+
 def test_applicable_policies_omitted_policies_key_does_not_raise_keyerror():
     """Minimal snapshots omitting both 'policies' and '_active_policies' must not treat None is None as a cache hit."""
     from packages.domain import quotas

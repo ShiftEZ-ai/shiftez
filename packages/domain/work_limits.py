@@ -170,7 +170,7 @@ class _Limit:
         self.scope, self.tree, self.named = scope, scope_tree(scope), named_people(scope)
         # Every duty in its scope counts: no overtime, participation or fixed schedule is left out.
         counts_all = not (rule.get('include_overtime') is False or rule.get('overtime', 'include') != 'include'
-                          or rule.get('participation') or rule.get('exclude_fixed_schedule'))
+                          or rule.get('participation') or rule.get('exclude_fixed_schedule') or rule.get('adjust_mode'))
         # "Hours off after a run" asks for nothing while the run goes on: no one is sure to meet it.
         self.whole = (counts_all and not _chooses_duties(scope) and rule['kind'] != 'rest_after_duty_run'
                       and share is not None)

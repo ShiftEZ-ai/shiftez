@@ -55,7 +55,7 @@ MODELS = {**CATALOGUES, "eligibilities": m.Eligibility, "grants": m.CapabilityGr
           "exceptions": m.PolicyException, "sessions": m.Shift, "roles": m.RoleBinding,
           "identities": m.Identity, "inbox": m.Notification, "outbox": m.Outbox,
           "imports": m.ImportBatch, "history": m.AuditEvent, "feedback": m.FeedbackReport,
-          "closures": m.LocationClosure, "issues": m.Workspace}
+          "closures": m.LocationClosure, "planning_groups": m.PlanningGroupVersion, "issues": m.Workspace}
 PRIVATE = ("private_reason", "private_undo_note", "password_hash", "rows", "screenshot", "screenshot_media_type", "payload")
 # Cache only page identities, never personal record values or ORM objects. Writes always resolve live.
 _ROWS_CACHE = WeakKeyDictionary()
@@ -122,6 +122,8 @@ def collection_readers(collection):
         return ("staff", "coordinator", "approver", "programme_lead", "auditor")
     if collection in {"identities", "roles"}:
         return ("admin", *s.PERMISSIONS["access.system_roles"])
+    if collection == "planning_groups":
+        return s.PERMISSIONS["planning.read"]
     if collection in {"department_content", "events"}:
         return ("admin", "coordinator")
     if collection in {"history", "outbox"}:
@@ -202,6 +204,10 @@ def _base_query(db, actor, collection):
         if actor.permits("programme_lead") and not actor.permits("admin", "coordinator", "approver", "auditor"):
             from .scheduling_facts import scoped_query
             query = query.where(cls.id.in_(scoped_query(db, actor).with_only_columns(cls.id)))
+    elif collection == "planning_groups":
+        latest = select(m.PlanningGroupVersion.group_id, func.max(m.PlanningGroupVersion.revision).label("revision")).where(
+            m.PlanningGroupVersion.department_id == actor.department_id).group_by(m.PlanningGroupVersion.group_id).subquery()
+        query = query.join(latest, and_(cls.group_id == latest.c.group_id, cls.revision == latest.c.revision))
     return query
 
 
@@ -489,9 +495,15 @@ def _parent_ids(row, field):
     return set(value if isinstance(value, list) else [value] if value else [])
 
 
+# Here a record's status is its place in time; its stored status says whether its source is settled (effective_status).
+DATED_STATUS_MODELS = frozenset({m.Availability})
+
+
 def _status_column(cls, day, zone):
     ended = [getattr(cls, flag).is_(True) for flag in ("revoked", "retracted") if hasattr(cls, flag)]
-    if hasattr(cls, "status"):
+    if cls in DATED_STATUS_MODELS:
+        ended.append(cls.status == "retired")
+    if hasattr(cls, "status") and cls not in DATED_STATUS_MODELS:
         status = cls.status
     elif cls is m.Person:
         from .people import active_people_on

@@ -18,7 +18,7 @@ from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
-from apps.api.serialization import json_value, record
+from apps.api.serialization import TYPED_LEAVE_TEXT, json_value, record
 from apps.api.snapshots import shift_record, snapshot_hash
 from packages.domain.time import LocalTimeUnresolved, aware, local_stamp, repeated_ends, same_clock, zone_info
 from packages.domain.participation import on_another_day
@@ -36,10 +36,12 @@ MODELS = {
     "availability": m.Availability, "request": m.RequestRecord,
     "availability_pattern": m.AvailabilityPattern, "tag": m.Tag, "rule": m.Policy,
     "policy": m.Policy, "exception": m.PolicyException, "person": m.Person,
+    "closure": m.LocationClosure,
     "wish": m.StaffWish, "role": m.RoleBinding, "identity": m.Identity,
+    "planning_group": m.PlanningGroupVersion,
     "job": m.Job,
 }
-PRIVATE = {"private_reason", "password_hash", "token", "token_ciphertext"}
+PRIVATE = {*TYPED_LEAVE_TEXT, "password_hash", "token", "token_ciphertext"}
 INDEPENDENCE_CODES = {"SELF_APPROVAL", "SELF_ATTESTATION", "INDEPENDENCE"}
 NO_REASON = {"membership.create", "eligibility.create", "grant.create", "availability.record",
              "availability_pattern.propose", "wish.create", "wish.update", "shift.create", "shift.update"}
@@ -55,7 +57,13 @@ AGGREGATE_MUTATION_FIELDS = {
 
 
 def _payload(kind, payload, reason):
-    return payload if kind in NO_REASON else {**payload, "reason": reason}
+    if kind in NO_REASON:
+        return payload
+    # A closure's reason is stored business data.  The bulk reason is its audit
+    # context and must not replace an existing closure reason during an edit or Undo.
+    if kind in {"closure.create", "closure.update"} and "reason" in payload:
+        return payload
+    return {**payload, "reason": reason}
 
 
 def _source_record(row, actor, db, kind=None):
@@ -85,6 +93,13 @@ def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdraw
     if cls is m.Identity:
         from .access import identity_for_change
         return identity_for_change(db, actor, target)
+    if cls is m.PlanningGroupVersion:
+        version = db.scalar(select(cls).where(cls.department_id == actor.department_id, cls.id == target))
+        group_id = version.group_id if version is not None else target
+        row = db.scalar(select(cls).where(cls.department_id == actor.department_id, cls.group_id == group_id)
+                        .order_by(cls.revision.desc()))
+        require(row is not None, "NOT_FOUND", "Record not found", 404)
+        return row
     row = scoped(db, cls, target, actor, include_withdrawn=include_withdrawn or kind in {
         'membership.restore', 'eligibility.restore', 'programme_membership.restore', 'rotation.restore'})
     catalogue = next((name for name in PROGRAMME_CATALOGUES if CATALOGUES[name] is cls), None)
@@ -236,7 +251,7 @@ def prepare(db, actor, payload, settings, *, fingerprint=None):
         # The catalogue is part of a selection's type, never supplied by an individual row.
         collection = resolved["collection"]
         records = resolved["records"]
-        if collection in CATALOGUES:
+        if collection in CATALOGUES or collection in s.TAG_KINDS:
             value["common"] = {**value.get("common", {}), "catalogue": collection}
         if collection == "policy_lines":
             items = _rule_items(db, actor, value, resolved["records"])
@@ -478,12 +493,29 @@ def _commands(item, value):
 
 
 def _source_model(kind, payload, changes):
+    if payload.get("catalogue") == "policies" and kind in {"catalogue.update", "catalogue.bulk_update", "catalogue.create"}:
+        return m.Policy
+    catalogue = payload.get("catalogue")
+    if catalogue in s.TAG_KINDS and (kind == "tag.members" or any(_tag_change(change, payload) for change in changes)):
+        return CATALOGUES.get(catalogue) or (m.Policy if catalogue == "policies" else None)
     model = _model(kind or "", payload)
     if model or kind:
         return model
     registry = s.BULK_COLLECTIONS.get(payload.get("catalogue"), {}).get("actions", {})
-    actions = [registry.get(name, {}).get("kind", name) for change in changes
-               if (name := change.get("item_kind") or change.get("action"))]
+    actions = [action for change in changes
+               if (name := change.get("item_kind") or change.get("action"))
+               if (action := registry.get(name, {}).get("kind", name)) is not None]
+    if not actions:
+        actions = [
+            next((descriptor["kind"] for collection in s.BULK_COLLECTIONS.values()
+                  for name, descriptor in collection["actions"].items() if name == change.get("item_kind") or
+                  descriptor["kind"] == change.get("item_kind") or name == change.get("action") or
+                  descriptor["kind"] == change.get("action")), change.get("item_kind") or change.get("action"))
+            for change in changes
+            if (change.get("item_kind") or change.get("action")) is not None
+        ]
+    if any(isinstance(action, str) and action.startswith("planning_group.") for action in actions):
+        return m.PlanningGroupVersion
     if any(action in {"membership.create", "eligibility.create", "grant.create", "availability.record"} for action in actions):
         return m.Person
     return _model(actions[0], payload) if actions else None
@@ -598,7 +630,8 @@ def _source_row(db, actor, item, value, checked=None):
     for action, part in intended:
         other = _model(action, part)
         require(not cls or not other or cls is other or cls is m.Person and action in child_creates
-                or action == "tag.members" and any(_tag_change(change, payload) for change in changes),
+                or action == "tag.members" and (payload.get("catalogue") in s.TAG_KINDS or
+                                                 any(_tag_change(change, payload) for change in changes)),
                 "NOT_FOUND", "Record not found", 404)
         if target and cls is m.RequestRecord:
             if action == "request.decide_many":
@@ -980,6 +1013,8 @@ def _expand(db, actor, item, value, *, include_leavers=False):
     target, revision = item.get("target_id"), item.get("expected_revision")
     if workspace_source:
         target = source.id
+    if isinstance(source, m.PlanningGroupVersion):
+        target = source.group_id
     cls = _source_model(kind, payload, changes)
     if kind is None and cls is m.Person:
         payload.setdefault("catalogue", "people")
@@ -1033,6 +1068,8 @@ def _expand(db, actor, item, value, *, include_leavers=False):
                 destination = {"starts_on": before.get("starts_on"), "ends_on": before.get("ends_on"), **payload}
             elif kind == "availability.update":
                 destination = {k: before.get(k) for k in ("kind", "leave_type_id", "start", "end") } | payload
+            elif kind == "closure.update":
+                destination = {k: before[k] for k in s.ClosureInput.model_fields if k in before} | payload
             elif kind == "wish.update":
                 # The weekend is left out, so that `wishes.save` keeps or chooses it for the kind this change ends with.
                 destination = {k: before[k] for k in s.StaffWishInput.model_fields
@@ -1518,7 +1555,8 @@ def _bulk_workspace_patch(rows):
 
 
 def _public_row(reply):
-    return reply.get("record") or reply.get("fact") or reply.get("pattern") or reply.get("wish") or reply.get("view") or reply.get("workspace") or reply.get("job") or {}
+    return (reply.get("record") or reply.get("fact") or reply.get("group") or reply.get("pattern") or
+            reply.get("wish") or reply.get("view") or reply.get("workspace") or reply.get("job") or {})
 
 
 def _reverse(command, before, reply, reason):
@@ -1562,6 +1600,14 @@ def _reverse(command, before, reply, reason):
             schema = s.CATALOGUE_SCHEMAS[catalogue]
             data["value"] = schema.model_validate({**{key: after[key] for key in schema.model_fields if key in after},
                                                   **lifecycle}).model_dump(mode="json")
+    elif kind == "closure.create":
+        reverse = "closure.remove"
+    elif kind == "closure.update":
+        reverse = "closure.update"
+        data.update(reply.get("previous_value") or {key: before[key] for key in s.ClosureInput.model_fields if key in before})
+    elif kind == "closure.remove":
+        return [{"item_kind": "closure.create", "payload": {
+            **(reply.get("previous_value") or {})}}]
     elif kind in {"eligibility.create", "grant.create", "membership.create"}:
         reverse = kind.split(".")[0] + ".undo_create"
         data["items"] = [{"id": after["id"], "revision": after["revision"]}]
@@ -1998,7 +2044,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
         if command.kind == "issues.resolve":
             state.setdefault("resolved_issue_sources", set()).update((after["id"], key)
                 for key in reply.get("issues", {}).get("removed", []))
-        removed |= bool(before.get("id") and before["id"] in reply.get("removed_ids", []))
+        removed |= command.kind == "closure.remove" or bool(before.get("id") and before["id"] in reply.get("removed_ids", []))
         if command.kind == "tag.members" and (reply.get("added") or reply.get("removed")):
             related[command.kind] = {"tag_id": after["id"], "added": reply.get("added", []), "removed": reply.get("removed", [])}
         # Reverse commands run in reverse order; each uses the revision produced by the forward command.
@@ -2509,7 +2555,7 @@ def _redact_anonymised_rows(db, rows):
             ident, person = part.get("id"), part.get("person_id")
             clean = anonymised.get(ident, {}) if isinstance(ident, str) else {}
             owned = bool(clean) or isinstance(person, str) and person in anonymised
-            return {key: "" if owned and key in {"note", "private_reason"} else scrub(clean.get(key, value))
+            return {key: "" if owned and key in {"note", *TYPED_LEAVE_TEXT} else scrub(clean.get(key, value))
                     for key, value in part.items()}
         return [scrub(value) for value in part] if isinstance(part, list) else part
 
@@ -3234,6 +3280,9 @@ def apply(db, actor, command, settings):
                 "The selected records or inputs changed; preview this change again", 409)
     only = set(value["only"]) if value.get("only") is not None else None
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
+    from . import bulk_jobs
+    if async_reply := bulk_jobs.enqueue_if_needed(db, actor, value, items, settings):
+        return async_reply
     write = partial(_apply_prepared, db, actor, value, items, settings, only=only, undo_source=undo_source,
                     stage_owner=stage_owner, stage_review_role=stage_review_role)
     db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)

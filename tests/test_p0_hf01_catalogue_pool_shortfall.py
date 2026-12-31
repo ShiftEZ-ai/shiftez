@@ -11,6 +11,8 @@ from apps.api.services import rule_catalogue
 from apps.api.services import people as people_service
 from packages.contracts.rule_catalogue import CATALOGUE_BY_ID
 from packages.domain import leadership
+from packages.domain.conditions import tag_scope
+from packages.domain.rule_lines import scope_of
 from packages.domain.validation import qualified
 
 
@@ -90,6 +92,50 @@ def test_pool_warning_materializes_raw_period_tags_without_mutating_snapshot():
         data=data, a=A, b=B)
     assert warnings[0]['kind'] == 'pool_shortfall'
     assert warnings[0]['eligible_people'] == 0
+
+
+def test_pool_warning_expands_setup_tags_before_duty_witnessing():
+    """Raw warning lines must resolve service tags just like the reach projection."""
+    data = _data()
+    data['services'] = {'clinic': {'id': 'clinic', 'starts_on': '2020-01-01'}}
+    data['eligibilities'] = [{'person_id': 'p1', 'service_id': 'clinic', 'starts_on': '2020-01-01'}]
+    data['tags']['tag-clinic'] = {
+        'id': 'tag-clinic', 'name': 'Tagged clinic', 'members': {'services': ['clinic']},
+    }
+    line = {
+        'id': 'tagged-service-line',
+        'where': {'conditions': [{'field': 'service_ids', 'values': ['tag-clinic']}]},
+        'numbers': {'min': {'value': 1, 'level': 'mandatory'}},
+        'settings': {},
+    }
+    rule = {'id': 'team_leads', 'catalogue_version': 2, 'settings': {}, 'lines': [line]}
+
+    # Before this fix the raw ``scope_of(line)`` contained the tag ID, so the
+    # synthetic setup had no matching service and returned an empty pool even
+    # though the person-side reach contained p1.  The shared pool boundary now
+    # resolves the same tag expansion as the catalogue reach path.
+    assert tag_scope(data, scope_of(line))['service_ids'] == ['tag-clinic', 'clinic']
+    assert leadership.catalogue_staffing_pool(
+        data, {'p1'}, scope_of(line), A, B, rule=rule, line=line) == {'p1'}
+    assert leadership.catalogue_staffing_pool(
+        data, {'p1'}, {'service_id': 'tag-clinic', 'service_ids': []}, A, B) == {'p1'}
+    assert rule_catalogue._pool_shortfall_warnings(
+        CATALOGUE_BY_ID['team_leads'], rule, [line], {'tagged-service-line': {'p1'}},
+        data=data, a=A, b=B) == []
+
+
+@pytest.mark.parametrize('selector', [
+    {'location_id': 'empty'},
+    {'location_ids': ['empty']},
+    {'conditions': [{'field': 'location_ids', 'op': 'all', 'values': ['empty']}]},
+    {'conditions': [{'field': 'location_ids', 'count': 'each', 'values': ['empty']}]},
+])
+def test_empty_setup_tag_cannot_admit_a_reachable_candidate(selector):
+    data = _data()
+    data['locations']['room'] = {'id': 'room', 'starts_on': '2020-01-01'}
+    data['tags']['empty'] = {'name': 'Empty', 'members': {}}
+    assert leadership.catalogue_staffing_pool(data, {'p1'}, {'location_id': 'room'}, A, B) == {'p1'}
+    assert leadership.catalogue_staffing_pool(data, {'p1'}, selector, A, B) == set()
 
 
 def test_period_records_carries_rotation_service_grants_into_people_period(monkeypatch):
@@ -202,6 +248,78 @@ def test_catalogue_get_period_pool_keeps_rotation_grants_and_setup_where(h):
     shown = next(entry for entry in body['entries'] if entry['id'] == 'team_leads')
     assert shown['reach'][line_id] == 2
     assert not [warning for warning in shown['warnings'] if warning['kind'] == 'pool_shortfall']
+
+
+@pytest.mark.parametrize(('kind', 'field', 'empty'), [
+    (None, None, False),
+    ('locations', 'location_ids', False),
+    ('assignment_types', 'assignment_type_ids', False),
+    ('locations', 'location_ids', True),
+], ids=['service', 'service-location', 'service-duty-type', 'empty-location'])
+def test_catalogue_get_future_day_keeps_setup_tag_witnesses(h, kind, field, empty):
+    service = h.configure('services', {
+        'name': 'Synthetic tagged clinic', 'short_code': 'TGC', 'starts_on': '2020-01-01',
+    })['record']['id']
+    tag = h.configure('tags', {
+        'name': 'Tagged clinic group', 'labels': ['services'],
+    })['record']
+    h.command('admin', 'tag.members', {
+        'add': [{'kind': 'services', 'id': service}], 'remove': [],
+        'reason': 'Synthetic tagged clinic setup',
+    }, tag['id'], tag['revision'])
+    conditions = [{'field': 'service_ids', 'values': [tag['id']]}]
+    if kind:
+        setup_tag = h.configure('tags', {'name': 'Duty scope', 'labels': [kind]})['record']
+        if not empty:
+            member = h.seed['locations'][0] if kind == 'locations' else h.seed['type']
+            h.command('admin', 'tag.members', {
+                'add': [{'kind': kind, 'id': member}], 'remove': [],
+                'reason': 'Synthetic tagged duty scope',
+            }, setup_tag['id'], setup_tag['revision'])
+        conditions.append({'field': field, 'values': [setup_tag['id']]})
+    lead_tags = [
+        h.configure('tags', {'name': 'Future lead tier one', 'labels': ['people']})['record'],
+        h.configure('tags', {'name': 'Future lead tier two', 'labels': ['people']})['record'],
+    ]
+    for pid, lead_tag in zip(h.seed['people'][:2], lead_tags, strict=True):
+        person = next(row for row in h.get('admin', '/api/catalogues')['people'] if row['id'] == pid)
+        h.configure('people', {
+            'display_name': person['display_name'], 'tags': [lead_tag['name']],
+        }, pid, person['revision'])
+    for pid in h.seed['people'][:2]:
+        h.command('credentialer', 'eligibility.create', {
+            'person_id': pid, 'service_id': service, 'starts_on': '2027-01-01',
+        })
+
+    line_id = str(uuid4())
+    line = {
+        'id': line_id,
+        'starts_on': '2027-01-01', 'ends_on': '2027-01-02',
+        'where': {'conditions': conditions},
+        'numbers': {'min': {'value': 2, 'level': 'mandatory'}},
+    }
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'team_leads', 'catalogue_version': 2,
+        'settings': {'team_lead_requirement': {'selection_order': [
+            {'conditions': [{'field': 'tags', 'values': [lead_tags[0]['id']]}]},
+            {'conditions': [{'field': 'tags', 'values': [lead_tags[1]['id']]}]},
+        ]}},
+        'lines': [line],
+        'reason': 'Synthetic future setup-tag HF-01 regression',
+    })['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic regression review'},
+              proposal['id'], proposal['revision'])
+
+    body = h.get('coordinator', '/api/rules/catalogue?day=2027-01-01')
+    shown = next(entry for entry in body['entries'] if entry['id'] == 'team_leads')
+    shortfalls = [warning for warning in shown['warnings'] if warning['kind'] == 'pool_shortfall']
+    if empty:
+        assert shown['reach'][line_id] == 0
+        [warning] = shortfalls
+        assert (warning['line_id'], warning['required'], warning['eligible_people']) == (line_id, 2, 0)
+    else:
+        assert shown['reach'][line_id] == 2
+        assert shortfalls == []
 
 
 CLINICS = ('a', 'b', 'c', 'x')

@@ -4,7 +4,7 @@ from datetime import date
 from functools import partial
 import json
 
-from .conditions import (EvaluationSnapshot, _condition_points, _session_answer, absolute_values, active_rules,
+from .conditions import (FLAT_ONE, TAG_FIELDS, EvaluationSnapshot, _condition_points, _session_answer, absolute_values, active_rules,
                          change_points, flat_scope_values, reported_rule_id, safety_scope_inputs,
                          scope_matches_throughout, scope_segments, setup_excludes, tag_scope)
 from .staffing_selection import first_tier
@@ -594,7 +594,8 @@ def ordered_candidate_pool(data, shift, requirements_, candidates, a, b, *, over
 
 
 _STAFFING_KINDS = ('team_lead_requirement', 'minimum_cover', 'handover_overlap')
-_SETUP_FIELDS = frozenset({'service_ids', 'assignment_type_ids', 'location_ids'})
+_STAFFING_SCALARS = {**FLAT_ONE, 'service_ids': 'service_id', 'person_ids': 'person_id'}
+_SETUP_FIELDS = ('service_ids', 'assignment_type_ids', 'location_ids')
 _MAX_DNF_BRANCHES = 64
 
 
@@ -620,10 +621,8 @@ def _normalize_scope_tree(scope):
     if not scope:
         return None
     leaves = []
-    for many, single in (('service_ids', 'service_id'),
-                         ('assignment_type_ids', 'assignment_type_id'),
-                         ('location_ids', 'location_id')):
-        vals = flat_scope_values(scope, many, single)
+    for many in _SETUP_FIELDS:
+        vals = flat_scope_values(scope, many, _STAFFING_SCALARS[many])
         if vals:
             leaves.append({'field': many, 'op': 'any', 'values': list(vals)})
     cond = scope.get('conditions')
@@ -659,6 +658,9 @@ def _setup_dnf(node):
         if op not in {'any', 'all', 'none'}:
             return [[]]
         values = _leaf_setup_values(node)
+        if values == () and op != 'none':
+            # An empty tag expanded by all/each cannot witness a duty.
+            return []
         if not values:
             return [[]]
         return [[(field, op, frozenset(values))]]
@@ -759,6 +761,19 @@ def _selection_order_for(*, rule=None, line=None, selection_order=None):
         if configured is not None and configured.get('selection_order'):
             return tuple(configured['selection_order'])
     return ()
+
+
+def _tagged_staffing_scope(data, scope):
+    """Undo scalar shortcuts for tags flattened by scope_of before the warning projection."""
+    if not scope or not data.get('tags'):
+        return scope
+    scope = dict(scope)
+    for many, single in _STAFFING_SCALARS.items():
+        if many in TAG_FIELDS and not scope.get(many) and scope.get(single) in data['tags']:
+            scope[many] = [scope.pop(single)]
+    if isinstance(scope.get('conditions'), list):
+        scope['conditions'] = {'match': 'all', 'conditions': scope['conditions']}
+    return tag_scope(data, scope)
 
 
 def _setup_change_points(data, branches, a, b, zone):
@@ -946,6 +961,7 @@ def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=No
         a, b = dated_span(line, a, b, zone)
     if a >= b:
         return set()
+    scope = _tagged_staffing_scope(data, scope)
     order = _selection_order_for(rule=rule, line=line, selection_order=selection_order)
     branches = _compile_setup_branches(scope)
     if not branches:

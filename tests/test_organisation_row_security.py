@@ -11,21 +11,24 @@ import re
 import uuid
 
 import pytest
+from alembic import command
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import column, func, select, table, text
 from sqlalchemy.exc import DBAPIError
 
-from apps.api import models as m
+from apps.api import models as m, schema
 from apps.api.auth import PASSWORDS
 from apps.api.db import OrganisationContextError, bind_organisation, make_engine, retry_write, transaction
 from apps.api.settings import Settings
+from scripts.manage import alembic_config
 from . import once_a_minute
-from .conftest import TEST_PASSWORD
+from .conftest import Harness, ROLES, TEST_PASSWORD, postgres_database, seed_demo
 from .test_agent_transport import call, install_grant
 from .test_organisation_isolation import OTHER, second_organisation
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 SLICE = importlib.import_module("migrations.versions.0170_published_rota_ownership")
+EXPAND = importlib.import_module("migrations.versions.0197_published_rota_composite_ownership")
 KEYS = {"workspaces": "id", "publications": "id", "shifts": "id", "assignments": "id",
         "publication_people": "publication_id"}
 START, END = "2026-10-05T08:00:00+00:00", "2026-10-05T12:00:00+00:00"
@@ -105,6 +108,10 @@ def owned(pg, runtime):  # noqa: F811
     with owner.begin() as db:
         first.update(_rows(db, first))
         second.update(_rows(db, second))
+    # Exercise the real FK first; the later RLS matrix can reject the same
+    # write before the database reaches its referential integrity checks.
+    composite_keys_without_row_security(runtime, first, second)
+    with owner.begin() as db:
         for table in SLICE.TABLES:
             db.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
             db.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
@@ -121,7 +128,7 @@ def denied(db, statement, values=None):
     """A write row security refuses outright: a new row outside the context's organisation."""
     with pytest.raises(DBAPIError) as error, db.begin_nested():
         db.execute(text(statement), values or {})
-    assert error.value.orig.sqlstate in {"42501", "23503"}, error.value
+    assert error.value.orig.sqlstate == "42501", error.value
 
 
 def changed(db, statement, values):
@@ -147,7 +154,7 @@ def matrix(engine, first, second):
                       ":start, :end, 'staff', false, false, false, '[]')")
             values = {**assignment, "id": str(uuid.uuid4()), "start": START, "end": END}
             if label == "right":
-                changed(db, insert, values)
+                assert changed(db, insert, values) == 1
                 inserted = True
             else:
                 denied(db, insert, values)
@@ -166,7 +173,7 @@ def matrix(engine, first, second):
 
 def denies_no_and_wrong_organisation_and_allows_the_right_one(engine, first, second):
     with engine.connect() as db:
-        assert not db.scalar(text("SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = current_user"))
+        assert not db.scalar(text("SELECT rolbypassrls OR rolsuper OR rolinherit FROM pg_roles WHERE rolname = current_user"))
     outcomes = matrix(engine, first, second)
     nothing = dict.fromkeys(KEYS, 0)
     # One person is on each publication, so its publication_people key list also counts its rows.
@@ -212,35 +219,18 @@ def child_rows_cannot_point_at_another_organisations_parent(h, first, second):
         # A draft replacing the other organisation's publication.
         denied(db, "UPDATE workspaces SET replaces_publication_id = :publication WHERE id = :id",
                {"publication": second["publication"], "id": first["draft"]})
-        # Every workspace/publication link carries the organisation key.  RLS alone is
-        # insufficient because the target row can be hidden while its globally unique id
-        # remains valid to a single-column foreign key.
-        denied(db, "UPDATE workspaces SET context_draft_id = :workspace WHERE id = :id",
-               {"workspace": second["draft"], "id": first["draft"]})
-        denied(db, "UPDATE workspaces SET base_publication_id = :publication WHERE id = :id",
-               {"publication": second["publication"], "id": first["draft"]})
         # A publication naming a workspace of another department, in this organisation or the other one.
         for workspace in (first["sibling"], second["draft"]):
             denied(db, "INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence, "
                        "starts_on, ends_on, current, supersedes_id, calendar_lineage, published_by, snapshot, validation, "
                        "fingerprint, effective_until) SELECT :id, revision, created_at, department_id, :workspace, "
-                       "sequence + 1000, starts_on, ends_on, false, :supersedes, calendar_lineage, published_by, "
+                       "sequence + 1000, starts_on, ends_on, false, supersedes_id, calendar_lineage, published_by, "
                        "snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source",
-                   {"id": str(uuid.uuid4()), "workspace": workspace, "supersedes": second["publication"],
-                    "source": first["publication"]})
-        # Keep the workspace in this organisation and department so the supersession
-        # composite foreign key is the boundary that rejects the other organisation.
-        denied(db, "INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence, "
-                   "starts_on, ends_on, current, supersedes_id, calendar_lineage, published_by, snapshot, validation, "
-                   "fingerprint, effective_until) SELECT :id, revision, created_at, department_id, :workspace, "
-                   "sequence + 2000, starts_on, ends_on, false, :supersedes, calendar_lineage, published_by, "
-                   "snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source",
-               {"id": str(uuid.uuid4()), "workspace": first["draft"], "supersedes": second["publication"],
-                "source": first["publication"]})
+                   {"id": str(uuid.uuid4()), "workspace": workspace, "source": first["publication"]})
 
 
-def pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second):
-    url = h.settings.database_url
+def pooled_connections_never_carry_an_organisation_into_the_next_transaction(source, first, second):
+    url = source.url.render_as_string(hide_password=False)
     settings = Settings(environment="test", database_url=url, db_pool_size=1, db_max_overflow=0)
     engine = make_engine(url, settings=settings)
 
@@ -394,7 +384,104 @@ def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     for engine in (h.app.state.engine, h.worker_engine):
         denies_no_and_wrong_organisation_and_allows_the_right_one(engine, first, second)
     child_rows_cannot_point_at_another_organisations_parent(h, first, second)
-    pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second)
+    for engine in (h.app.state.engine, h.worker_engine):
+        pooled_connections_never_carry_an_organisation_into_the_next_transaction(engine, first, second)
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)
     agent_tool_reads_its_own_organisations_published_rota(h, first, second)
     worker_serves_each_organisation(h, first, second)
+
+
+def composite_keys_without_row_security(h, first, second):
+    def refused(statement, constraint, **params):
+        with pytest.raises(DBAPIError) as error, db.begin_nested():
+            db.execute(text(statement) if isinstance(statement, str) else statement, params)
+        assert error.value.orig.sqlstate == "23503"
+        assert error.value.orig.diag.constraint_name == constraint
+
+    with transaction(h.app.state.engine) as db:
+        assert not db.scalar(text("""SELECT bool_or(relrowsecurity OR relforcerowsecurity)
+                                     FROM pg_class WHERE relnamespace = current_schema()::regnamespace
+                                     AND relname = ANY(:tables)"""), {"tables": list(KEYS)})
+        bind_organisation(db, first["id"])
+        for key, target in (("context_draft_id", "draft"), ("base_publication_id", "publication"),
+                            ("replaces_publication_id", "publication")):
+            workspaces = m.Workspace.__table__
+            refused(workspaces.update().where(workspaces.c.id == first["draft"]).values({key: second[target]}),
+                    f"fk_workspaces_org_{key}")
+        for key in ("person_id", "supervisor_person_id", "shift_id"):
+            assignments = m.Assignment.__table__
+            other = second["draft_shift"] if key == "shift_id" else second["people"][1]
+            refused(assignments.update().where(assignments.c.shift_id == first["draft_shift"]).values({key: other}),
+                    f"fk_assignments_org_{key}")
+        refused("UPDATE shifts SET workspace_id = :other WHERE id = :shift", "fk_shifts_org_workspace_id",
+                other=second["draft"], shift=first["draft_shift"])
+        refused("INSERT INTO publication_people (publication_id, person_id) VALUES (:pub, :person)",
+                "fk_publication_people_org_person_id", pub=first["publication"], person=second["people"][1])
+        refused("INSERT INTO publication_people (publication_id, person_id) VALUES (:pub, :person)",
+                "fk_publication_people_org_publication_id", pub=second["publication"], person=first["people"][1])
+        for workspace, supersedes, constraint in (
+            (first["draft"], second["publication"], "fk_publications_org_supersedes_id"),
+            (first["sibling"], None, "fk_publications_department_workspace"),
+        ):
+            refused("""INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence,
+                       starts_on, ends_on, current, supersedes_id, calendar_lineage, published_by, snapshot, validation,
+                       fingerprint, effective_until) SELECT :id, revision, created_at, department_id, :workspace,
+                       sequence + 1000, starts_on, ends_on, false, :supersedes, calendar_lineage, published_by,
+                       snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source""",
+                    constraint, id=str(uuid.uuid4()), workspace=workspace, supersedes=supersedes, source=first["publication"])
+
+
+@pytest.mark.postgres
+def test_expand_preserves_published_evidence_and_protects_new_writes(postgres_worker_url, monkeypatch):
+    with postgres_database(postgres_worker_url, "rota_test_" + uuid.uuid4().hex) as url:
+        config = alembic_config(url)
+        command.upgrade(config, EXPAND.down_revision)
+        engine = make_engine(url)
+        try:
+            with transaction(engine, write=True) as db:
+                seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+            # Exercise the previous application's schema check against its
+            # actual predecessor database, then restore the current release.
+            with monkeypatch.context() as old:
+                old.setattr(schema, "supported_revision", lambda: EXPAND.down_revision)
+                h = Harness(url, seed)
+                try:
+                    h.publish(h.shift(h.workspace())["workspace"])
+                finally:
+                    for client in h.clients.values():
+                        client.close()
+                    h.app.state.engine.dispose()
+            with engine.begin() as db:
+                snapshots = {}
+                for name, key in KEYS.items():
+                    rows = table(name, column(key))
+                    snapshots[name] = select(func.to_jsonb(rows.table_valued())).order_by(rows.c[key])
+                before = {name: list(db.scalars(query)) for name, query in snapshots.items()}
+                assert all(before.values())
+            command.upgrade(config, EXPAND.revision)
+            with engine.begin() as db:
+                for name, query in snapshots.items():
+                    assert list(db.scalars(query)) == [
+                        {**row, "organisation_id": seed["organisation_id"]} for row in before[name]]
+                for statement in ("UPDATE publications SET sequence = sequence + 1",
+                                  "UPDATE shifts SET locked = NOT locked",
+                                  "UPDATE assignments SET fixed = NOT fixed"):
+                    with pytest.raises(DBAPIError, match="immutable"), db.begin_nested():
+                        db.execute(text(statement))
+                # Legacy writes omit the new column and have no transaction setting.
+                assert db.scalar(text("""INSERT INTO workspaces
+                    (id, revision, created_at, department_id, name, starts_on, ends_on, status,
+                     content_revision, created_by, last_edited_by)
+                    SELECT :id, 1, created_at, department_id, name, starts_on, ends_on, 'draft',
+                           1, created_by, last_edited_by FROM workspaces LIMIT 1 RETURNING organisation_id"""),
+                                 {"id": str(uuid.uuid4())}) == seed["organisation_id"]
+            # A later transaction can validate every constraint on clean history.
+            with engine.begin() as db:
+                pending = db.execute(text("""SELECT conrelid::regclass::text, conname FROM pg_constraint
+                    WHERE contype = 'f' AND NOT convalidated AND connamespace = current_schema()::regnamespace
+                    AND conrelid::regclass::text = ANY(:tables)"""), {"tables": list(KEYS)}).all()
+                assert len(pending) == 14
+                for relation, name in pending:
+                    db.exec_driver_sql(f"ALTER TABLE {relation} VALIDATE CONSTRAINT {name}")
+        finally:
+            engine.dispose()

@@ -30,7 +30,7 @@ def apply_grants(engine, schema, role, *, worker_role=None):
     source=(Path(__file__).resolve().parents[1]/'infra/database-roles.sql').read_text()
     sql='\n'.join(line for line in source.splitlines() if not line.strip().startswith('--'))
     sql=sql.replace('SCHEMA public','SCHEMA '+schema).replace('public.policy_seed_lines',schema+'.policy_seed_lines').replace('rota_app',role)
-    sql=sql.replace('rota_worker',worker_role or role+'_worker').replace('rota_migrator',role)
+    sql=sql.replace('rota_worker',worker_role or role+'_worker')
     sql=re.sub(r'^\s*(BEGIN|COMMIT);\s*$', '', sql, flags=re.M)
     with engine.begin() as db:
         db.exec_driver_sql(sql)
@@ -102,7 +102,7 @@ def runtime(pg, request):
             identity=db.execute(text('SELECT current_user,session_user')).one()
             expected=worker_name if getattr(request, 'param', 'api') == 'worker' else name
             assert tuple(identity)==(expected,expected)
-            assert not db.scalar(text('SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls FROM pg_roles WHERE rolname=current_user'))
+            assert not db.scalar(text('SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolinherit OR rolreplication FROM pg_roles WHERE rolname=current_user'))
         yield harness
     finally:
         if harness:
@@ -156,6 +156,29 @@ def test_predecessor_grants_and_0109_preserve_append_only_runtime_access(pg, run
         engine.dispose()
         with pg.app.state.engine.begin() as db:
             db.execute(text('DROP SCHEMA '+schema+' CASCADE'))
+
+
+def test_runtime_attributes_rejected_by_grants_and_preflight(pg, runtime):
+    from scripts.preflight import runtime_privilege_findings
+
+    owner = pg.app.state.engine
+    with owner.connect() as db:
+        schema = db.scalar(text("SELECT current_schema()"))
+    for role, engine in ((runtime.api_role, runtime.app.state.engine), (runtime.worker_role, runtime.worker_engine)):
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT current_user")) == role
+            assert runtime_privilege_findings(db) == []
+        for attribute in ("INHERIT", "BYPASSRLS", "SUPERUSER"):
+            try:
+                with owner.begin() as db:
+                    db.exec_driver_sql(f"ALTER ROLE {role} {attribute}")
+                with pytest.raises(DBAPIError, match="unsafe runtime role attributes"):
+                    apply_grants(owner, schema, runtime.api_role, worker_role=runtime.worker_role)
+                with engine.connect() as db:
+                    assert "RUNTIME_ROLE_ATTRIBUTES" in runtime_privilege_findings(db)
+            finally:
+                with owner.begin() as db:
+                    db.exec_driver_sql(f"ALTER ROLE {role} NO{attribute}")
 
 
 def test_preflight_detects_dangerous_grants_on_tables_outside_runtime_metadata(pg, runtime):
@@ -367,7 +390,7 @@ def test_provisioned_worker_credentials_commit_housekeeping_and_api_failure_cann
     api_engine, worker_engine = runtime.app.state.engine, runtime.worker_engine
     with worker_engine.connect() as db:
         assert db.scalar(text('SELECT current_user')) == runtime.worker_role != runtime.api_role
-        assert not db.scalar(text('SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls FROM pg_roles WHERE rolname=current_user'))
+        assert not db.scalar(text('SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolinherit OR rolreplication FROM pg_roles WHERE rolname=current_user'))
     with transaction(api_engine, write=True) as db:
         ids = expired_security_state(db, runtime.seed)
         expired, recent = add_event(db, 40), add_event(db, 0)

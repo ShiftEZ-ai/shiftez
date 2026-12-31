@@ -4,40 +4,20 @@
 -- using approved credentials/IAM. No passwords are stored in this file.
 -- Migrations run as rota_migrator. API connects as rota_app; provision the worker's
 -- separate rota_worker login before applying these grants, never superuser.
+-- Provision both logins with NOINHERIT NOSUPERUSER NOBYPASSRLS. The
+-- schema owner applying these grants need not be able to alter login roles.
 BEGIN;
--- Runtime logins are deliberately weaker than the migration owner.  Fail closed if
--- provisioning omitted either login instead of silently applying partial grants.
 DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rota_app') THEN
-        RAISE EXCEPTION 'missing runtime role rota_app';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rota_worker') THEN
-        RAISE EXCEPTION 'missing runtime role rota_worker';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rota_migrator') THEN
-        RAISE EXCEPTION 'missing migration owner role rota_migrator';
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('rota_app', 'rota_worker')
+               AND (rolinherit OR rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)) THEN
+        RAISE EXCEPTION 'unsafe runtime role attributes';
     END IF;
 END $$;
-ALTER ROLE rota_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
-ALTER ROLE rota_worker NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
--- Runtime roles must never inherit a grant from another login.  The migration
--- owner is the only role allowed to own schema objects or run DDL.
-REVOKE rota_migrator FROM rota_app, rota_worker;
-REVOKE rota_app, rota_worker FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO rota_app, rota_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO rota_app, rota_worker;
 REVOKE TRUNCATE ON ALL TABLES IN SCHEMA public FROM rota_app, rota_worker;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO rota_app, rota_worker;
--- New objects receive read access only by default.  The release step reapplies
--- explicit DML grants after each migration, so a newly-created audit or evidence
--- table cannot accidentally become mutable by a runtime login.
-ALTER DEFAULT PRIVILEGES FOR ROLE rota_migrator IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;
-ALTER DEFAULT PRIVILEGES FOR ROLE rota_migrator IN SCHEMA public REVOKE ALL ON TABLES FROM rota_app, rota_worker;
-ALTER DEFAULT PRIVILEGES FOR ROLE rota_migrator IN SCHEMA public GRANT SELECT ON TABLES TO rota_app, rota_worker;
-ALTER DEFAULT PRIVILEGES FOR ROLE rota_migrator IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC;
-ALTER DEFAULT PRIVILEGES FOR ROLE rota_migrator IN SCHEMA public REVOKE ALL ON SEQUENCES FROM rota_app, rota_worker;
-ALTER DEFAULT PRIVILEGES FOR ROLE rota_migrator IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO rota_app, rota_worker;
 REVOKE UPDATE, DELETE ON audit_events, definition_history, approvals, command_receipts, review_decisions, swap_events FROM rota_app, rota_worker;
 -- Upgrade rehearsals also apply these grants to the previous release's schema.
 DO $$ BEGIN

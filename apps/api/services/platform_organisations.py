@@ -24,9 +24,7 @@ from . import billing, invoices
 from .audit_log import command_event
 from .departments import is_test_deployment, possible_first_admins
 from .organisations import provision
-from .platform_cursor import decode as decode_cursor
-from .platform_cursor import encode as encode_cursor
-from .platform_cursor import opaque_reference
+from .platform_cursor import name_matches, name_page, opaque_reference
 
 PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
@@ -76,26 +74,15 @@ def _rows(db, actor, organisations):
 
 def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
     require_permission(actor, PERMISSION)
-    O = m.Organisation
     search = (search or '').strip()
     require(len(search) <= s.PLATFORM_ORGANISATION_LIMITS['max_search'], 'SEARCH_TOO_LONG', 'Search is too long', 422)
     limit = limit or s.PLATFORM_ORGANISATION_LIMITS['page']
     require(1 <= limit <= s.PLATFORM_ORGANISATION_LIMITS['page'], 'INVALID_LIMIT', 'Page size is out of range', 422)
-    query = select(O)
-    count_query = select(func.count()).select_from(O)
+    page, next_cursor = name_page(db, m.Organisation, kind='organisations', search=search, cursor=cursor,
+                                  limit=limit, settings=settings, full_rows=True)
+    count_query = select(func.count()).select_from(m.Organisation)
     if search:
-        condition = func.lower(O.name).contains(search.casefold())
-        query, count_query = query.where(condition), count_query.where(condition)
-    bound = decode_cursor(cursor, kind='organisations', search=search.casefold(), settings=settings) if settings else None
-    if bound:
-        last_name, last_id = bound
-        query = query.where(or_(func.lower(O.name) > last_name,
-                                (func.lower(O.name) == last_name) & (O.id > last_id)))
-    rows = list(db.scalars(query.order_by(func.lower(O.name), O.id).limit(limit + 1)))
-    page, more = rows[:limit], len(rows) > limit
-    next_cursor = (encode_cursor(kind='organisations', search=search.casefold(),
-                                 key=(page[-1].name.casefold(), page[-1].id), settings=settings)
-                   if more and settings else None)
+        count_query = count_query.where(name_matches(m.Organisation.name, search))
     return {'organisations': _rows(db, actor, page), 'total': db.scalar(count_query), 'next_cursor': next_cursor}
 
 

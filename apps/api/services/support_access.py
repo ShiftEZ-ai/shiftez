@@ -28,6 +28,7 @@ from . import independence
 from .audit_log import record_event
 from .platform_cursor import decode as decode_cursor
 from .platform_cursor import encode as encode_cursor
+from .platform_cursor import name_matches, name_page
 from .platform_organisations import PERMISSION, _acting_in, _found, _write
 
 G = m.SupportGrant
@@ -52,7 +53,7 @@ def _views(db, actor, *where, redact=False, settings=None, cursor=None, search='
     limit = limit or s.SUPPORT_LIMITS['rows']
     query = select(G, m.Department.name, literal(None), literal(None)) if redact else select(
         G, m.Department.name, asker.display_name, decider.display_name)
-    bound = decode_cursor(cursor, kind='support-grants', search=search.casefold(), settings=settings) if settings else None
+    bound = decode_cursor(cursor, kind='support-grants', search=search, settings=settings) if settings else None
     if bound:
         stamp, grant_id = bound
         stamp = aware(datetime.fromisoformat(stamp))
@@ -63,7 +64,7 @@ def _views(db, actor, *where, redact=False, settings=None, cursor=None, search='
     rows = db.execute(query.where(*where)
         .order_by(G.created_at.desc(), G.id.desc()).limit(limit + 1)).all()
     page, more = rows[:limit], len(rows) > limit
-    next_cursor = (encode_cursor(kind='support-grants', search=search.casefold(),
+    next_cursor = (encode_cursor(kind='support-grants', search=search,
                                  key=(aware(page[-1][0].created_at).isoformat(), page[-1][0].id), settings=settings)
                    if more and settings else None)
     views = [json_value({'id': grant.id, 'department': department,
@@ -83,22 +84,10 @@ def _in_organisation(organisation_id):
 
 
 def _department_page(db, organisation_id, settings, *, search, cursor, limit):
-    department_query = select(m.Department.id, m.Department.name).where(m.Department.organisation_id == organisation_id)
-    if search:
-        department_query = department_query.where(func.lower(m.Department.name).contains(search.casefold()))
-    bound = decode_cursor(cursor, kind='support-departments', search=search.casefold(), settings=settings) if settings else None
-    if bound:
-        last_name, last_id = bound
-        department_query = department_query.where(or_(func.lower(m.Department.name) > last_name,
-                                                      (func.lower(m.Department.name) == last_name)
-                                                      & (m.Department.id > last_id)))
-    rows = db.execute(department_query.order_by(func.lower(m.Department.name), m.Department.id)
-                      .limit(limit + 1)).all()
-    page, more = rows[:limit], len(rows) > limit
-    next_cursor = (encode_cursor(kind='support-departments', search=search.casefold(),
-                                 key=(page[-1].name.casefold(), page[-1].id), settings=settings)
-                   if more and settings else None)
-    return [dict(row._mapping) for row in page], next_cursor
+    page, next_cursor = name_page(db, m.Department, kind='support-departments', search=search,
+                                  cursor=cursor, limit=limit, settings=settings,
+                                  where=(m.Department.organisation_id == organisation_id,))
+    return [{'id': row.id, 'name': row.name} for row in page], next_cursor
 
 
 def platform_view(db, actor, organisation_id, settings, *, search=None, cursor=None, department_cursor=None, limit=None):
@@ -114,7 +103,7 @@ def platform_view(db, actor, organisation_id, settings, *, search=None, cursor=N
     if search:
         grant_scope = and_(grant_scope, G.department_id.in_(select(m.Department.id).where(
             m.Department.organisation_id == organisation_id,
-            func.lower(m.Department.name).contains(search.casefold()))))
+            name_matches(m.Department.name, search))))
     grants, next_cursor = _views(db, actor, grant_scope, redact=True, settings=settings,
                                  cursor=cursor, search=search, limit=limit, return_page=True)
     return {'departments': departments, 'departments_next_cursor': departments_next_cursor,

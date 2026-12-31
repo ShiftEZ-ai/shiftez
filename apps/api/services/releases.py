@@ -7,7 +7,7 @@ import logging
 from datetime import UTC
 from pathlib import Path
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
@@ -21,8 +21,7 @@ from packages.contracts import schemas as s
 from .audit_log import record_event
 from .common import expected
 from .feature_flags import reaches
-from .platform_cursor import decode as decode_cursor
-from .platform_cursor import encode as encode_cursor
+from .platform_cursor import name_page
 
 log = logging.getLogger("rota.api")
 BUNDLE_PATH = Path(__file__).resolve().parents[3] / "packages/contracts/release_notes.json"
@@ -211,20 +210,8 @@ def _organisation_selector(db, *, search='', cursor=None, limit=None, settings=N
     limit = limit or (s.PLATFORM_ORGANISATION_LIMITS['page'] if settings else s.PLATFORM_ORGANISATION_LIMITS['rows'])
     maximum = s.PLATFORM_ORGANISATION_LIMITS['page'] if settings else s.PLATFORM_ORGANISATION_LIMITS['rows']
     require(1 <= limit <= maximum, 'INVALID_LIMIT', 'Page size is out of range', 422)
-    O = m.Organisation
-    query = select(O.id, O.name)
-    if search:
-        query = query.where(func.lower(O.name).contains(search.casefold()))
-    bound = decode_cursor(cursor, kind='rollout-organisations', search=search.casefold(), settings=settings)
-    if bound:
-        last_name, last_id = bound
-        query = query.where(or_(func.lower(O.name) > last_name,
-                                (func.lower(O.name) == last_name) & (O.id > last_id)))
-    rows = list(db.execute(query.order_by(func.lower(O.name), O.id).limit(limit + 1)))
-    page, more = rows[:limit], len(rows) > limit
-    next_cursor = (encode_cursor(kind='rollout-organisations', search=search.casefold(),
-                                 key=(page[-1].name.casefold(), page[-1].id), settings=settings)
-                   if more and settings else None)
+    page, next_cursor = name_page(db, m.Organisation, kind='rollout-organisations', search=search,
+                                  cursor=cursor, limit=limit, settings=settings)
     return [{'id': row.id, 'name': row.name} for row in page], next_cursor
 
 

@@ -124,6 +124,35 @@ def test_platform_list_is_cursor_paged_and_hides_administrator_identity(harbour)
     assert all(event["actor"] is None for event in detail["events"])
 
 
+@pytest.mark.parametrize("path, collection, cursor, next_cursor", [
+    (PATH, "organisations", "cursor", "next_cursor"),
+    ("/api/feature-rollouts", "organisations", "organisation_cursor", "organisations_next_cursor"),
+    (PATH + "/{organisation}/support", "departments", "department_cursor", "departments_next_cursor"),
+])
+def test_selector_pages_use_the_database_order_for_non_ascii_names(
+        harbour, owner_engine, path, collection, cursor, next_cursor):
+    h, organisation, _ = harbour
+    # The first page exposes Python casefold vs SQL lower. The second must fit a full-length Unicode name.
+    names = ["Cursor Straße A", "Cursor Straße B" + "界" * 145, "Cursor Straße C"]
+    with transaction(owner_engine, write=True) as db:
+        if collection == "departments":
+            db.add_all(m.Department(organisation_id=organisation, name=name) for name in names)
+        else:
+            db.add_all(m.Organisation(name=name) for name in names)
+
+    params = {"search": "Cursor", "limit": 1}
+    for index, name in enumerate(names):
+        response = h.client("operator").get(path.format(organisation=organisation), params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert [row["name"] for row in page[collection]] == [name]
+        assert bool(page[next_cursor]) == (index < len(names) - 1)
+        params[cursor] = page[next_cursor]
+        if index == 0:
+            changed = h.client("operator").get(path.format(organisation=organisation), params={**params, "search": "Other"})
+            assert changed.status_code == 422 and changed.json()["error"]["code"] == "INVALID_CURSOR"
+
+
 def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
     h, organisation, client = harbour
     with transaction(h.app.state.engine, write=True) as db:

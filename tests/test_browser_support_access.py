@@ -1,5 +1,6 @@
 """Support access in the browser: ask, approve, read under the bar, leave, and lose it at once."""
 import re
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -116,31 +117,34 @@ def test_a_paused_organisations_sign_in_screen_can_sign_out(harbour, browser, li
         context.close()
 
 
-def test_platform_support_follows_cursor_pages(harbour, browser, live_server):  # noqa: F811
+@pytest.mark.parametrize("department_pages", [1, 2, 3])
+def test_platform_support_follows_cursor_pages(harbour, browser, live_server, department_pages):  # noqa: F811
     context, page = sign_in(browser, live_server, "operator")
     requests = []
     try:
         def support(route):
-            query = route.request.url.split("?", 1)[1] if "?" in route.request.url else ""
+            query = parse_qs(urlsplit(route.request.url).query)
             requests.append(query)
-            start = 50 if "cursor=next" in query else 0
-            department_page = "department_cursor=departments-next" in query
+            start = 50 if query.get("cursor") == ["next"] else 0
+            department_page = int(query.get("department_cursor", ["1"])[0])
             grants = [{"id": str(uuid4()), "department": f"Synthetic department {n}", "requested_by": None, "mine": True,
                        "reason": None, "hours": 4, "state": "ended", "created_at": "2026-01-01T00:00:00Z",
                        "decided_by": None, "decided_at": None, "expires_at": None, "ended_at": "2026-01-01T01:00:00Z"}
                       for n in range(start + 1, min(start + 50, 51) + 1)]
-            departments = [{"id": str(uuid4()), "name": "Synthetic department 51" if department_page
-                            else "Synthetic department"}]
+            departments = [{"id": str(uuid4()), "name": f"Synthetic department {1 + (department_page - 1) * 50}"}]
             route.fulfill(json={"departments": departments, "grants": grants,
                                 "next_cursor": "next" if start == 0 else None,
-                                "departments_next_cursor": "departments-next" if not department_page else None})
+                                "departments_next_cursor": str(department_page + 1)
+                                if department_page < department_pages else None})
 
         page.route(re.compile(r"/api/platform/organisations/.*/support"), support)
         navigate(page, "console/organisations")
         page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
         expect(page.get_by_text("Synthetic department 51", exact=False)).to_be_visible()
+        expect(page.locator(".support-access li")).to_have_count(51)
         page.get_by_role("button", name="Request access", exact=True).click()
-        expect(page.get_by_label("Department", exact=True).locator("option").filter(has_text="Synthetic department 51")).to_have_count(1)
-        assert len(requests) == 2 and "cursor=next" in requests[1], requests
+        options = page.get_by_label("Department", exact=True).locator("option:not([disabled])")
+        expect(options).to_have_text([f"Synthetic department {1 + n * 50}" for n in range(department_pages)])
+        assert len(requests) == max(2, department_pages) and requests[1].get("cursor") == ["next"], requests
     finally:
         context.close()

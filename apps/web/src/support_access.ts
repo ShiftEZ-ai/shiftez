@@ -16,17 +16,18 @@ const reason=(g:SupportGrantView)=>g.reason||'Details hidden';
 const time=(g:SupportGrantView,zone:string)=>g.state==='active'?`Until ${when(g.expires_at!,zone)}`
   :g.ended_at?`Ended ${when(g.ended_at,zone)}`:g.state==='expired'?`Expired ${when(g.expires_at!,zone)}`:length(g.hours);
 const ours='/api/support-access';
-const PAGE_SIZE=50;
 const send=<T,>(path:string,body?:unknown)=>request<T>(path,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
 async function allPlatformSupport(path:string):Promise<PlatformSupport>{
-  const grants:SupportGrantView[]=[];let cursor:string|undefined;let departmentCursor:string|undefined;
-  const departments:PlatformSupport['departments']=[];
+  const grants:SupportGrantView[]=[],departments:PlatformSupport['departments']=[];
+  // Each response contains both lists. Once one ends, ignore its repeated first page.
+  let cursor:string|null|undefined,departmentCursor:string|null|undefined;
   do{
-    const query=new URLSearchParams({limit:String(PAGE_SIZE)});if(cursor)query.set('cursor',cursor);
+    const query=new URLSearchParams();
+    if(cursor)query.set('cursor',cursor);
     if(departmentCursor)query.set('department_cursor',departmentCursor);
-    const page=await request<PlatformSupport>(`${path}?${query}`,{method:'GET',cache:'no-store'});
-    grants.push(...page.grants);departments.push(...page.departments);
-    cursor=page.next_cursor||undefined;departmentCursor=page.departments_next_cursor||undefined;
+    const page=await request<PlatformSupport>(query.size?`${path}?${query}`:path,{method:'GET',cache:'no-store'});
+    if(cursor!==null){grants.push(...page.grants);cursor=page.next_cursor??null;}
+    if(departmentCursor!==null){departments.push(...page.departments);departmentCursor=page.departments_next_cursor??null;}
   }while(cursor||departmentCursor);
   return {grants,departments,next_cursor:null,departments_next_cursor:null};
 }

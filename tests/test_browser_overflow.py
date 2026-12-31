@@ -147,6 +147,10 @@ class Guard:
         page.keyboard.press('Shift')  # keyboard modality: a focused control draws its :focus-visible ring
         for width in CHECK_WIDTHS:
             page.set_viewport_size({'width': width, 'height': 900})
+            if page.locator('#main.page').count():
+                page.evaluate('() => new Promise(r => requestAnimationFrame(r))')
+                expect(page.locator('#main.page[data-loaded-view]')).to_have_count(1, timeout=20000)
+                wait_for_checks(page)
             for scheme in ('dark', 'light'):
                 page.emulate_media(color_scheme=scheme)
                 focus = scheme == 'light'  # ring geometry does not change with the theme

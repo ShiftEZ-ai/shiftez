@@ -161,6 +161,37 @@ def test_template_round_trip_preserves_demand(h):
         assert all(not r['participants'] for r in copied)
 
 
+@pytest.mark.usefixtures('score_check_enabled', 'cp_sat_engine')
+def test_publication_template_audits_whole_rota_without_changing_amendment_check(h):
+    publication = fast_publish(h, fast_shift(h, fast_workspace(h))['workspace'])['publication_id']
+    prepared = download(h)
+    assert prepared.sheets['Reference'][4, 2] == 'publication'
+    prepared.sheets['Schedule'][2, 9] = 'Staff 01(test)'
+    contents = workbook({sheet: {f'{parser._column(c)}{r}': v for (r, c), v in cells.items()}
+                         for sheet, cells in prepared.sheets.items()})
+    value = upload(h, ('published.xlsx', contents, XLSX_MEDIA))
+    for item in check(h, value)['items']:
+        decide(h, value, item, {'kind': 'acknowledge'})
+        value = current(h, value)
+    draft = change(h, value, 'save')['workspace_id']
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft)
+        revision, original = workspace.revision, workspace.validation
+        assert original['scope'] == 'published_changes' and 'score' not in original
+    live = h.get('coordinator', '/api/benchmark?workspace=' + draft)
+    assert live['coverage_basis'] == 'complete_sessions'
+    assert live['provenance']['baseline_publication_id'] == publication
+    assert live['sides'][0]['score'] is not None
+    auto = h.command('coordinator', 'score_check.auto', {'workspace_id': draft}, revision=revision)['workspace']
+    saved = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [draft, auto['id']]})['benchmark']
+    manual, empty = saved['frontend']['sides']
+    assert manual['score'] == live['sides'][0]['score'] and manual['not_covered'] == 0
+    assert empty['score'] < manual['score'] and empty['not_covered'] == 1
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, draft).validation == original
+        assert db.get(m.Workspace, auto['id']).validation['scope'] == 'published_changes'
+
+
 @pytest.mark.parametrize('old,new', [('08:00', '09:00'), ('Room', 'Elsewhere'), ('Clinic', 'Other'),
     ('scheduled', 'cancelled'), ('Consultation', 'Duty'), ('10-04', '10-05'), ('12:00', '13:00')])
 def test_repeated_session_conflicts(old, new):

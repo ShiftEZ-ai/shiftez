@@ -456,6 +456,12 @@ def compare_report(db, actor, workspaces):
     """Evaluate current inputs without saving checks or benchmark history."""
     first = workspaces[0]
     publication = _baseline(db, actor, first)
+    coverage_basis = _coverage_basis(db, actor, workspaces)
+    # A complete import and its same-demand solver drafts can be evaluated independently
+    # of the issued checks. Ordinary amendments and assignment lists still require full evidence.
+    whole_rota_audit = (publication is not None and coverage_basis == 'complete_sessions'
+                        and sum(w.origin == 'import' for w in workspaces) == 1
+                        and all(w.origin in ('import', 'auto') for w in workspaces))
     shared = snapshots.snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
     rotas, contexts, checks, open_by_side, demand, common = [], [], [], [], None, None
     for workspace in workspaces:
@@ -470,7 +476,8 @@ def compare_report(db, actor, workspaces):
                 'Compare rotas with exactly the same sessions, types, places, clinics, times and attributes', 409)
         demand = keys
         captured = []
-        check = planning.revalidate(db, workspace, store=False, shared_inputs=shared, data_out=captured)
+        check = planning.revalidate(db, workspace, store=False, shared_inputs=shared, data_out=captured,
+                                    whole_rota_audit=whole_rota_audit)
         stability = captured[0].get('score_baseline')
         require(not check.get('scope'), 'BENCHMARK_SCOPE', 'Compare complete rotas rather than partial published-change checks', 409)
         inputs = _common_inputs(captured[0])
@@ -505,7 +512,6 @@ def compare_report(db, actor, workspaces):
             'score_review_lines': review['lines'], 'finding_details': finding_details,
             'findings_truncated': findings_truncated, 'findings_total': findings_total,
             'schedule_sessions': schedule_sessions, 'sessions_truncated': sessions_truncated})
-    coverage_basis = _coverage_basis(db, actor, workspaces)
     provenance = {'evaluated_at': m.now().isoformat(), 'baseline_publication_id': publication.id if publication else None,
                   'common_inputs_fingerprint': snapshots.snapshot_hash({'inputs': common, 'sessions': demand,
                       'baseline_publication_id': publication.id if publication else None}),

@@ -834,7 +834,8 @@ def _branch_environment(data, branch, lo, hi, zone):
 
 
 def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=True):
-    from .validation import person_rows, qualified, valid_dates
+    from .validation import (active_eligibilities_for_shift, active_rotation_service_grants,
+                             person_rows, qualified, valid_dates)
 
     if env is None:
         return False
@@ -849,6 +850,25 @@ def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=
             and (not services_map or row['service_id'] not in services_map
                  or valid_dates(services_map[row['service_id']], lo, hi, zone))
         }
+        # Composite eligibility rows authorize the complete service set they
+        # name. Keep those services in the rough witness set so the canonical
+        # ``qualified`` check below can validate the exact composite instead
+        # of rejecting it before a duty type is considered.
+        for row in person_rows(data, 'eligibilities', pid):
+            if (row.get('scope_service_ids') and valid_dates(row, lo, hi, zone)
+                    and (not services_map or all(
+                        service_id not in services_map
+                        or valid_dates(services_map[service_id], lo, hi, zone)
+                        for service_id in row['scope_service_ids']))):
+                eligible_sids.update(row['scope_service_ids'])
+        # Rotation-scoped grants are additive service authorisations. They do
+        # not have person dates of their own, so include their services for the
+        # same rough filtering before ``qualified`` applies duty type and mode.
+        for tid, definition, _ in candidate_types or ():
+            grant_shift = {'assignment_type_id': tid, 'service_ids': [],
+                           'location_id': None, 'start': lo, 'end': hi}
+            _, granted = active_rotation_service_grants(data, pid, grant_shift, lo, hi, definition)
+            eligible_sids.update(granted)
         if not (branch.svc_all <= eligible_sids):
             return False
         witness_sids.update(branch.svc_all)
@@ -861,6 +881,19 @@ def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=
                 return False
             witness_sids.add(min(choices))
     if not check_types or candidate_types is None:
+        if candidate_types is None and witness_sids:
+            # Service-only branches still need the same legacy/composite
+            # semantics as a real duty. A composite row must cover the whole
+            # requested service set, while single-service rows are checked by
+            # service ID. There is no duty type here, so rotation-scoped grants
+            # cannot be proven and remain fail-closed.
+            service_shift = {'assignment_type_id': None, 'service_ids': sorted(witness_sids),
+                             'location_id': None, 'start': lo, 'end': hi}
+            rows, composite, legacy = active_eligibilities_for_shift(
+                data, pid, service_shift, {}, lo, hi)
+            del rows
+            if not (composite or all(service_id in legacy for service_id in witness_sids)):
+                return False
         return True
     sorted_sids = sorted(witness_sids)
     for tid, definition, witness_lid in candidate_types:

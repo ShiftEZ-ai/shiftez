@@ -25,7 +25,7 @@ from .time import (
     aware, duration_hours, local_midnight, union_hours, overlaps, dated_span,
     week_start_of,
 )
-from .assignment_override import has_override_reason
+from .assignment_override import availability_rows_overrideable, has_override_reason
 from .request_leave_provenance import effective_status
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
@@ -77,6 +77,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 97: weekly duty strength is anchored at the duty start (#5097).
 # 98: reserved engine tuple for PR #5372 after syncing origin/main.
 # 99: day pairing limits, weekday and slot rotation, and quota numbers that other duties change.
+# 100: preserve unlocked bookings with typed reasons in Rebalance (#5344).
 # 101: post-midnight hours stay counted on a dated quota line's last night (#4669).
 ALGORITHM_VERSION = "bounded-greedy-101"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
@@ -1978,7 +1979,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 away = rotation_blocks(data, pid, a, b)
                 absent = any(r['person_id'] == pid and overlaps(a, b, aware(r['start']), aware(r['end']))
                              for r in data['availability'])
-                if away or absent:
+                if (away or absent) and not (
+                        has_override_reason(participant)
+                        and availability_rows_overrideable(data, pid, a, b, require_match=False)):
                     shift['participants'].remove(participant)
                     removals.append({'shift_id': shift['id'], 'assignment_id': participant['id'],
                         'person_id': pid, 'start': participant['start'], 'end': participant['end'],

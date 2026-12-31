@@ -1,6 +1,7 @@
 """One dated interpretation of the named leader role, including frozen legacy inputs."""
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 import json
 
 from .conditions import (EvaluationSnapshot, _condition_points, _session_answer, absolute_values, active_rules,
@@ -774,7 +775,8 @@ def _setup_change_points(data, branches, a, b, zone):
     types_map = data.get('types') or {}
     services_map = data.get('services') or {}
     locations_map = data.get('locations') or {}
-    if any(br.type_allowed is not None or br.type_none for br in branches):
+    # A line that names no duty type is still answered by the department's duty types on each day.
+    if any(br.constrained for br in branches):
         add_dates(types_map.values())
     if any(br.svc_any or br.svc_all for br in branches):
         add_dates(services_map.values())
@@ -784,7 +786,14 @@ def _setup_change_points(data, branches, a, b, zone):
 
 
 def _branch_environment(data, branch, lo, hi, zone):
-    from .validation import ancestor_ids, effective_type_definition, valid_dates
+    """The duties a branch can mean in [lo, hi): (duty type, definition, location) choices, or None when there are none.
+
+    A branch without a duty type means every valid duty type. A snapshot without duty types has one untyped choice,
+    which can prove clinic permission only."""
+    from .validation import _programme_key, ancestor_ids, eligibility_mode, valid_dates
+
+    if not branch.constrained:
+        return ()
 
     matching_lids = None
     if branch.loc_any or branch.loc_all or branch.loc_none:
@@ -804,104 +813,118 @@ def _branch_environment(data, branch, lo, hi, zone):
         elif branch.loc_all & branch.loc_none or any(not (group - branch.loc_none) for group in branch.loc_any):
             return None
 
-    candidate_types = None
     types_map = data.get('types') or {}
-    if branch.type_allowed is not None or (branch.type_none and types_map):
-        type_ids = branch.type_allowed if branch.type_allowed is not None else (frozenset(types_map) - branch.type_none)
-        candidate_types = []
-        locations = data.get('locations') or {}
-        for tid in sorted(type_ids):
-            type_row = types_map.get(tid)
-            if not type_row or not valid_dates(type_row, lo, hi, zone):
-                continue
-            definition = type_row.get('definition') or effective_type_definition(
-                data, {'assignment_type_id': tid, 'service_ids': [], 'location_id': None, 'start': lo, 'end': hi})
-            witness_lid = None
-            if matching_lids is not None:
-                allowed_loc_types = definition.get('allowed_location_type_ids') or ()
-                if allowed_loc_types:
-                    compat = [lid for lid in matching_lids
-                              if (locations.get(lid) or {}).get('location_type_id') in allowed_loc_types]
-                    if not compat:
-                        continue
-                    witness_lid = compat[0]
-                else:
-                    witness_lid = matching_lids[0]
-            candidate_types.append((tid, definition, witness_lid))
-        if not candidate_types:
-            return None
-    return matching_lids, candidate_types
+    if not types_map and branch.type_allowed is None:
+        return ((None, {}, matching_lids[0] if matching_lids else None),)
+    type_ids = branch.type_allowed if branch.type_allowed is not None else frozenset(types_map) - branch.type_none
+    # Duty types that `qualified` cannot tell apart give everyone the same answer, so one of them is enough.
+    candidate_types = {}
+    grants = data.get('rotation_type_service_grants') or ()
+    locations = data.get('locations') or {}
+    for tid in sorted(type_ids):
+        type_row = types_map.get(tid)
+        if not type_row or not valid_dates(type_row, lo, hi, zone):
+            continue
+        definition = type_row.get('definition') or {}
+        witness_lid = None
+        if matching_lids is not None:
+            allowed_loc_types = definition.get('allowed_location_type_ids') or ()
+            if allowed_loc_types:
+                compat = [lid for lid in matching_lids
+                          if (locations.get(lid) or {}).get('location_type_id') in allowed_loc_types]
+                if not compat:
+                    continue
+                witness_lid = compat[0]
+            else:
+                witness_lid = matching_lids[0]
+        alike = (type_row.get('department_id'), tuple(definition.get('allowed_category_ids') or ()),
+                 *_programme_key(definition, {}), eligibility_mode({}, definition),
+                 frozenset(n for n, grant in enumerate(grants) if tid in (grant.get('duty_type_ids') or ())))
+        candidate_types.setdefault(alike, (tid, definition, witness_lid))
+    return tuple(candidate_types.values()) or None
+
+
+def _permitted_clinics(data, pid, branch, lo, hi, zone):
+    """The clinics of a branch this person may hold one by one, and their shared-duty clinic sets inside the branch.
+
+    Both are generous: duty mode, duty type, programme and rotation scope are left to the canonical check."""
+    from .validation import person_rows, valid_dates
+
+    services = data.get('services') or {}
+
+    def open_clinic(sid):
+        return sid not in services or valid_dates(services[sid], lo, hi, zone)
+
+    singles, shared = set(), set()
+    for row in person_rows(data, 'eligibilities', pid):
+        if not valid_dates(row, lo, hi, zone):
+            continue
+        if row.get('scope_service_ids'):
+            shared.add(frozenset(row['scope_service_ids']))
+        elif row.get('service_id') is not None:
+            singles.add(row['service_id'])
+    grants = data.get('rotation_type_service_grants') or ()
+    if grants:
+        held = {row.get('rotation_type_id') for row in person_rows(data, 'rotations', pid)}
+        singles.update(grant['service_id'] for grant in grants
+                       if grant.get('service_id') and grant.get('rotation_type_id') in held)
+    wanted = branch.svc_all.union(*branch.svc_any) - branch.svc_none
+    return ({sid for sid in singles & wanted if open_clinic(sid)},
+            sorted((clinics for clinics in shared
+                    if branch.svc_all <= clinics and not clinics & branch.svc_none
+                    and all(clinics & group for group in branch.svc_any)
+                    and all(map(open_clinic, clinics))), key=sorted))
+
+
+def _holds_a_clinic_set(passes, branch, singles, shared):
+    """Whether `passes` accepts some clinic set of the branch.
+
+    A set passes the canonical check when a shared permission names exactly that set, or when every clinic in it
+    passes alone. So the person's own shared sets, and one passing clinic for each clinic condition, are all the
+    sets worth asking about: no combination of clinics is searched."""
+    alone = {}
+
+    def passes_alone(sid):
+        if sid not in alone:
+            alone[sid] = sid in singles and passes((sid,))
+        return alone[sid]
+
+    chosen = set(branch.svc_all) if all(passes_alone(sid) for sid in sorted(branch.svc_all)) else None
+    for group in branch.svc_any if chosen is not None else ():
+        if chosen & group:
+            continue
+        found = next((sid for sid in sorted(group & singles) if passes_alone(sid)), None)
+        if found is None:
+            chosen = None
+            break
+        chosen.add(found)
+    if chosen is not None and (len(chosen) == 1 or passes(chosen)):
+        return True
+    return any(passes(clinics) for clinics in shared)
 
 
 def _person_matches_branch(data, pid, branch, env, lo, hi, zone, *, check_types=True):
-    from .validation import (active_eligibilities_for_shift, active_rotation_service_grants,
-                             person_rows, qualified, valid_dates)
+    """Whether some duty inside the branch is one this person qualifies for (`check_types=False`: has the clinics for)."""
+    from .validation import has_eligibility_for_shift, qualified
 
     if env is None:
         return False
-    _, candidate_types = env
-    witness_sids = set()
-    if branch.svc_all or branch.svc_any:
-        services_map = data.get('services')
-        eligible_sids = {
-            row['service_id'] for row in person_rows(data, 'eligibilities', pid)
-            if row.get('service_id') is not None
-            and valid_dates(row, lo, hi, zone)
-            and (not services_map or row['service_id'] not in services_map
-                 or valid_dates(services_map[row['service_id']], lo, hi, zone))
-        }
-        # Composite eligibility rows authorize the complete service set they
-        # name. Keep those services in the rough witness set so the canonical
-        # ``qualified`` check below can validate the exact composite instead
-        # of rejecting it before a duty type is considered.
-        for row in person_rows(data, 'eligibilities', pid):
-            if (row.get('scope_service_ids') and valid_dates(row, lo, hi, zone)
-                    and (not services_map or all(
-                        service_id not in services_map
-                        or valid_dates(services_map[service_id], lo, hi, zone)
-                        for service_id in row['scope_service_ids']))):
-                eligible_sids.update(row['scope_service_ids'])
-        # Rotation-scoped grants are additive service authorisations. They do
-        # not have person dates of their own, so include their services for the
-        # same rough filtering before ``qualified`` applies duty type and mode.
-        for tid, definition, _ in candidate_types or ():
-            grant_shift = {'assignment_type_id': tid, 'service_ids': [],
-                           'location_id': None, 'start': lo, 'end': hi}
-            _, granted = active_rotation_service_grants(data, pid, grant_shift, lo, hi, definition)
-            eligible_sids.update(granted)
-        if not (branch.svc_all <= eligible_sids):
-            return False
-        witness_sids.update(branch.svc_all)
-        for group in branch.svc_any:
-            allowed = group - branch.svc_none
-            if witness_sids & allowed:
-                continue
-            choices = eligible_sids & allowed
-            if not choices:
-                return False
-            witness_sids.add(min(choices))
-    if not check_types or candidate_types is None:
-        if candidate_types is None and witness_sids:
-            # Service-only branches still need the same legacy/composite
-            # semantics as a real duty. A composite row must cover the whole
-            # requested service set, while single-service rows are checked by
-            # service ID. There is no duty type here, so rotation-scoped grants
-            # cannot be proven and remain fail-closed.
-            service_shift = {'assignment_type_id': None, 'service_ids': sorted(witness_sids),
-                             'location_id': None, 'start': lo, 'end': hi}
-            rows, composite, legacy = active_eligibilities_for_shift(
-                data, pid, service_shift, {}, lo, hi)
-            del rows
-            if not (composite or all(service_id in legacy for service_id in witness_sids)):
-                return False
+    if not branch.constrained:
         return True
-    sorted_sids = sorted(witness_sids)
-    for tid, definition, witness_lid in candidate_types:
-        shift = {'assignment_type_id': tid, 'service_ids': sorted_sids,
-                 'location_id': witness_lid, 'start': lo, 'end': hi}
-        if qualified(data, pid, shift, definition, lo, hi):
-            return True
-    return False
+    names_clinics = bool(branch.svc_all or branch.svc_any)
+    singles, shared = _permitted_clinics(data, pid, branch, lo, hi, zone) if names_clinics else ((), ())
+    if names_clinics and not singles and not shared:
+        return False
+
+    def passes(choice, clinics):
+        tid, definition, witness_lid = choice
+        check = qualified if check_types and tid is not None else has_eligibility_for_shift
+        return check(data, pid, {'assignment_type_id': tid, 'service_ids': sorted(clinics),
+                                 'location_id': witness_lid, 'start': lo, 'end': hi}, definition, lo, hi)
+
+    # Rank, membership and programme do not depend on the clinic: one question settles them for each duty type.
+    return any(passes(choice, ()) and (not names_clinics or _holds_a_clinic_set(
+        partial(passes, choice), branch, singles, shared)) for choice in env)
 
 
 def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=None, selection_order=None):
@@ -915,6 +938,8 @@ def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=No
     candidates = set(candidates)
     if not candidates:
         return set()
+    from .validation import index_person_rows
+
     zone = data['organisation']['timezone']
     a, b = aware(a), aware(b)
     if line is not None and (line.get('starts_on') or line.get('ends_on')):
@@ -930,6 +955,8 @@ def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=No
     setup_points = _setup_change_points(data, branches, a, b, zone)
     tier_scopes = tuple(tag_scope(data, {'conditions': tier}) for tier in order)
     env_cache = {}
+    # Each candidate is asked about several duties: index the dated person rows once, beside the caller's snapshot.
+    indexed = data if data.get('_person_rows') is not None else {**data, '_person_rows': index_person_rows(data)}
 
     def env_for(idx, branch, lo, hi):
         key = (idx, lo, hi)
@@ -945,7 +972,7 @@ def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=No
             for tier in order:
                 pts.update(_condition_points(data, tier, pid, a, b))
         else:
-            pts = set(change_points(data, pid, a, b))
+            pts = set(change_points(indexed, pid, a, b))
         pts.update(setup_points)
         person = people_map.get(pid)
         if person and person.get('inactive_from'):
@@ -954,7 +981,7 @@ def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None, rule=No
                 pts.add(point)
         sorted_pts = sorted(pts)
         for lo, hi in zip(sorted_pts, sorted_pts[1:] + [b], strict=True):
-            if not any(_person_matches_branch(data, pid, branch, env_for(idx, branch, lo, hi), lo, hi, zone)
+            if not any(_person_matches_branch(indexed, pid, branch, env_for(idx, branch, lo, hi), lo, hi, zone)
                        for idx, branch in enumerate(branches)):
                 continue
             if tier_scopes and not any(scope_matches_throughout(data, tier_scope, pid, None, lo, hi)

@@ -56,8 +56,9 @@ Placement target
   one organisation; the code path is the same.
 
 Locks, counters and caches
-- The planned write lock is per department and per workspace rather than one global lock. Its key carries the
-  organisation, and locks are always taken in the order organisation, department, workspace.
+- Ordinary writers take the installation lock exclusively. Publishers take that lock in shared mode first,
+  then take an exclusive PostgreSQL advisory lock for their organisation. This keeps publication inputs stable
+  while allowing different organisations to publish concurrently.
 - Revision counters, caches and read projections are keyed by organisation and department, so one organisation's
   writes never invalidate or serve another organisation's reads.
 
@@ -317,6 +318,7 @@ FORMATS_BY_WRITER = {
     "process_memory:memory_probe:open": platform("Process memory diagnostics"),
     "worker/main:_touch_alive_file:open": platform("Worker heartbeat file"),
     "domain/schedule_export:_xlsx_workbook:open": scoped("workspaces"),
+    "domain/schedule_export:_xlsx_workbook:ZipFile": scoped("workspaces"),
     "api/services/score_check_isolation:_main:fdopen": scoped("score_check_extraction_jobs"),
     "api/services/score_check_isolation:_main:open": platform("Isolated parser output sink"),
     "web/src/account_memory:KEY": platform("Remembered sign-in"),
@@ -356,6 +358,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 
 # Shared and transaction-local namespaces. A function-local memo dies with the call.
 CACHES = {
+    "contracts/schemas:explanation_drops_logged": platform("Schema explanation diagnostics"),
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
     "session:_organisation_settings_cache": scoped("organisations"),
@@ -398,6 +401,8 @@ CACHES = {
     "web/public/assets/sw:SHELL": platform("Public application shell"),
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),
     "api/main:list_cache": scoped("departments"),
+    "api/main:list_building": scoped("departments"),
+    "api/services/imports:_IMPORT_MAPPING": platform("Deployment import mapping"),
     **_names("api/live", "_events _waiters _versions _changes _evicted _organisations", scoped("departments")),
     "api/live:_held": scoped("organisations"),
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
@@ -434,8 +439,10 @@ CACHES = {
     **_names("worker/main", "_cover_look_ended _payment_lookup_ended _published_limit_notices_progress",
              platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
+    "worker/email_delivery:_ACCEPTED": scoped("outbox"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
+    "api/db:_quarantined": platform("Quarantined database connections"),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_writer_queues": platform("Per-engine waiting-writer admission counts"),
     "api/db:_deadline_connection": platform("Database deadline state"),

@@ -37,6 +37,16 @@ def _require_editable(db, actor, workspace_id):
     require_open_draft(workspace)
 
 
+def _require_interval(value, shift):
+    """An active closure closes a place for the whole session. One for part of it would close nothing, because the person
+    still works the rest and every rule keeps applying (capacity_absence.closures_in_force), so it is refused."""
+    start, end = aware(value.effective_start), aware(value.effective_end)
+    require(start < aware(shift.end) and end > aware(shift.start),
+            'INVALID_INTERVAL', 'The closure must overlap the session', 422)
+    require(value.status != 'active' or start <= aware(shift.start) and aware(shift.end) <= end,
+            'INVALID_INTERVAL', 'The closure must cover the whole session. To close part of it, split the session first', 422)
+
+
 def _references(db, actor, value, shift):
     if value.service_id is not None:
         service = scoped(db, m.Service, value.service_id, actor)
@@ -68,8 +78,7 @@ def create(db, actor, payload):
     shift = _shift(db, actor, value.shift_id)
     _require_editable(db, actor, shift.workspace_id)
     _references(db, actor, value, shift)
-    require(aware(value.effective_start) < aware(shift.end) and aware(value.effective_end) > aware(shift.start),
-            'INVALID_INTERVAL', 'The closure must overlap the session', 422)
+    _require_interval(value, shift)
     row = m.CapacitySlotAbsenceClosure(
         organisation_id=actor.organisation_id, department_id=actor.department_id,
         workspace_id=shift.workspace_id, **value.model_dump(mode='python'))
@@ -89,8 +98,7 @@ def update(db, actor, closure_id, payload, expected_revision=None):
     if shift.workspace_id != row.workspace_id:
         _require_editable(db, actor, shift.workspace_id)
     _references(db, actor, value, shift)
-    require(aware(value.effective_start) < aware(shift.end) and aware(value.effective_end) > aware(shift.start),
-            'INVALID_INTERVAL', 'The closure must overlap the session', 422)
+    _require_interval(value, shift)
     previous = record(row)
     for key, val in value.model_dump(mode='python').items():
         setattr(row, key, val)

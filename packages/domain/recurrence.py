@@ -137,7 +137,9 @@ def series_state(data, shift):
     state = {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': absent}
     if has_capacity_evidence(shift):
         # An earlier derived `closed` is never evidence; only recorded closures and absences are.
-        projection = project_recorded_closures({**shift, 'closed': False}, {row['person_id'] for row in absent})
+        # Someone away for part of the duty still works the rest of it, so their place stays open.
+        projection = project_recorded_closures({**shift, 'closed': False},
+                                               {row['person_id'] for row in absent if row['fully_unavailable']})
         if projection['closed_session']:
             state.update(closed=True, closure_reason='all_capacity_slots_unavailable')
         state[CAPACITY_STATE_FIELD] = projection

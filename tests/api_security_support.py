@@ -40,6 +40,7 @@ PEER_LEAVE_REASON = "SYNTHETIC_PEER_PRIVATE_LEAVE_REASON_92b"
 SIBLING_LEAVE_REASON = "SYNTHETIC_SIBLING_DEPT_LEAVE_REASON_93c"
 ORG2_LEAVE_REASON = "SYNTHETIC_OTHER_ORG_LEAVE_REASON_94d"
 COMPETING_WISH_REASON = "SYNTHETIC_COMPETING_WISH_DETAIL_95e"
+CLOSURE_REASON = "SYNTHETIC_CAPACITY_CLOSURE_REASON_95f"
 PEER_PRIVATE_CONTACT = "peer-private-96f@synthetic.invalid"
 ORG2_CONTACT = "org2-private-97g@synthetic.invalid"
 SIBLING_NOTICE_TEXT = "SYNTHETIC_SIBLING_DEPARTMENT_NOTICE_98h"
@@ -332,6 +333,12 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     # Workspaces, shifts, publication, job.
     workspace = h.shift(h.workspace("Synthetic security rota"), people=[person])["workspace"]
     shift_id = h.detail(workspace)["shifts"][0]["id"]
+    # A colleague's place on that session, closed for a reason that only the planners' closures route may tell.
+    session = h.detail(workspace)["shifts"][0]
+    closed = h.client("coordinator").post("/api/capacity-slot-absence-closures", json={
+        "shift_id": shift_id, "person_id": peer, "closure_scope": "person_capacity", "reason": CLOSURE_REASON,
+        "effective_start": session["start"], "effective_end": session["end"]})
+    assert closed.status_code == 200, closed.text
     other_draft = h.workspace("Synthetic comparison rota")
     publication_id = h.publish(workspace)["publication_id"]
 

@@ -2645,15 +2645,16 @@ def selected_series(db, actor, ids):
     return [scoped(db, m.RecurringSeries, sid, actor) for sid in ids]
 
 
-def copied_closures(db, workspace, old, shift_id):
+def copied_closures(db, workspace, old, shift_id, reasons):
     """The closures in force on session `old`, for its copy on the same day in another draft. A place closed there is
-    closed here too; the original keeps its own rows and their history."""
+    closed here too; the original keeps its own rows and their history. `reasons`: `snapshots.closure_reasons`."""
     organisation_id = db.get(m.Department, workspace.department_id).organisation_id if old.get('capacity_slot_closures') else None
     return [m.CapacitySlotAbsenceClosure(
         id=command_id(db), created_at=command_time(db), updated_at=command_time(db), organisation_id=organisation_id, department_id=workspace.department_id,
         workspace_id=workspace.id, shift_id=shift_id,
         effective_start=aware(row['effective_start']), effective_end=aware(row['effective_end']),
-        **{key: row[key] for key in ('service_id', 'person_id', 'capacity_slot_key', 'closure_scope', 'reason',
+        reason=reasons[row['id']],
+        **{key: row[key] for key in ('service_id', 'person_id', 'capacity_slot_key', 'closure_scope',
                                      'source_leave_id', 'status')})
         for row in old.get('capacity_slot_closures') or ()]
 
@@ -2666,11 +2667,12 @@ def without_people(old):
             **({'capacity_slot_closures': kept} if kept else {})}
 
 
-def deleted_closures(workspace, rows):
+def deleted_closures(workspace, rows, reasons):
     """The closures that went with the deleted sessions `rows`, as Undo recorded them: the same evidence under its own
-    ids, in this rota."""
-    columns = m.CapacitySlotAbsenceClosure.__table__.c
+    ids, in this rota. `reasons`: what the recorded pre-state keeps beside its sessions."""
+    columns = [column for column in m.CapacitySlotAbsenceClosure.__table__.c if column.key != 'reason']
     return [{**{column.key: aware(row[column.key]) if isinstance(column.type, DateTime) else row[column.key] for column in columns},
+             'reason': reasons[row['id']],
              'workspace_id': workspace.id, 'department_id': workspace.department_id, 'shift_id': old['id']}
             for old in rows for row in old.get('capacity_slot_closures') or ()]
 
@@ -2685,6 +2687,9 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_
         (m.Person, {pid for old in source['shifts'] for p in old['participants']
                     for pid in (p['person_id'], p.get('supervisor_person_id')) if pid}),
         (m.Service, {sid for old in source['shifts'] for sid in old['service_ids']})), saved_people=True)
+    # Undo puts back its own rows (`put_back`), and a copy to another day leaves that day's absence behind.
+    copies_closures = not preserve_ids and not detach_series
+    reasons = snapshots.closure_reasons(db, source['shifts']) if copies_closures else {}
     for old in source["shifts"]:
         lineage = old.get('lineage_id')
         if not preserve_ids:
@@ -2734,9 +2739,8 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_
                                   fixed=p.get('fixed', bool(old.get('series_id'))),
                                   supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
                                   segments=shifted_segments(p, timedelta(0))))
-        # Undo puts back its own rows (`put_back`), and a copy to another day leaves that day's absence behind.
-        if not preserve_ids and not detach_series:
-            batch['links'] += copied_closures(db, workspace, old, row.id)
+        if copies_closures:
+            batch['links'] += copied_closures(db, workspace, old, row.id, reasons)
     saved = flush_shift_batch(db, batch)
     if saved_rows is not None:
         saved_rows += snapshots.saved_shift_records(*saved)
@@ -2859,6 +2863,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             (m.Person, {pid for r in source_shifts for p in r['participants']
                         for pid in (p['person_id'], p.get('supervisor_person_id')) if pid} if value.copy_people else set())),
             saved_people=True)
+        closure_reasons = {} if days else snapshots.closure_reasons(db, source_shifts)
         for old in source_shifts:
             if old['cancelled']:
                 setup['closed'] = setup.get('closed', 0) + 1
@@ -2883,7 +2888,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                 left_out.append(copy_left_out(old, refusal, zone))
                 continue
             if not days:
-                batch.setdefault('links', []).extend(copied_closures(db, workspace, old, made.id))
+                batch.setdefault('links', []).extend(copied_closures(db, workspace, old, made.id, closure_reasons))
             setup['created'] += 1
             repeated += session_repeats(made.id, workspace.id, row, zone)
     saved_rows += snapshots.saved_shift_records(*flush_shift_batch(db, batch))
@@ -4500,7 +4505,8 @@ def put_back(db, actor, workspace, snapshot, current):
     # comes back with what it had.
     present = {r['id'] for r in current['shifts']}
     closure = m.CapacitySlotAbsenceClosure
-    closures = deleted_closures(workspace, [r for i, r in before_shifts.items() if i not in present])
+    closures = deleted_closures(workspace, [r for i, r in before_shifts.items() if i not in present],
+                                snapshot.get(snapshots.CLOSURE_REASONS_KEY) or {})
     for chunk in chunks([ident for ident in changed_ids if ident in before_shifts]):
         closures += [dict(row) for row in db.execute(
             select(*closure.__table__.c).where(closure.shift_id.in_(chunk))).mappings()]

@@ -972,14 +972,15 @@ def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *,
 
 
 def with_closure_state(shift):
-    """A published session with what its closures mean, without the records: their reason can describe an absence."""
+    """A published session with what its closures mean, without the records, which are the planners' own."""
     if 'capacity_slot_closures' not in shift:
         return shift
     # A closure recorded after publication counts too, so the issued projection is not reused.
-    state = projection_for_shift({key: value for key, value in shift.items() if key != 'capacity_absence'})
-    row = {**shift, 'capacity_absence': state, 'closed': bool(shift.get('closed') or state['closed_session'])}
-    del row['capacity_slot_closures']
-    return row
+    row = {key: value for key, value in shift.items() if key not in ('capacity_absence', 'capacity_slot_closures')}
+    state = projection_for_shift({**row, 'capacity_slot_closures': shift['capacity_slot_closures']})
+    if state is None:  # closures of only part of the session close nothing
+        return row
+    return {**row, 'capacity_absence': state, 'closed': bool(shift.get('closed') or state['closed_session'])}
 
 
 def staff_capacity(state, person_ids):

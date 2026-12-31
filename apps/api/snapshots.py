@@ -533,6 +533,25 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     return result
 
 
+# Beside the sessions of an edit's stored pre-state, for Undo only: {closure id: its written reason}.
+CLOSURE_REASONS_KEY = '_closure_reasons'
+
+
+def closure_record(row):
+    """A closure as every session record, snapshot and publication holds it: without the written reason, which can describe
+    someone's absence. Only the planners' own closures route answers with that."""
+    return record(row, exclude=('reason',))
+
+
+def closure_reasons(db, shifts):
+    """{closure id: its written reason} for the closures on these session records, to copy or restore them. Never part of
+    an answer. A rota without closures costs no statement."""
+    closure = m.CapacitySlotAbsenceClosure
+    ids = [row['id'] for shift in shifts for row in shift.get('capacity_slot_closures') or ()]
+    return {ident: reason for chunk in _shift_id_chunks(db, ids, fixed_variables=32)
+            for ident, reason in db.execute(select(closure.id, closure.reason).where(closure.id.in_(chunk)))}
+
+
 def capacity_slot_closures(db, ids):
     """{session id: its closures in force}, in a fixed order. Read only for sessions known to have some."""
     closure, found = m.CapacitySlotAbsenceClosure, defaultdict(list)
@@ -541,7 +560,7 @@ def capacity_slot_closures(db, ids):
                 closure.shift_id.in_(chunk), closure.status == 'active',
                 closure.effective_start < m.Shift.end, closure.effective_end > m.Shift.start)
                 .order_by(closure.effective_start, closure.id)):
-            found[row.shift_id].append(record(row))
+            found[row.shift_id].append(closure_record(row))
     return dict(found)
 
 
@@ -552,7 +571,7 @@ def saved_shift_records(shifts, links) -> list[dict]:
         if isinstance(link, m.ShiftService):
             services[link.shift_id].append(link.service_id)
         elif isinstance(link, m.CapacitySlotAbsenceClosure):
-            closures[link.shift_id].append(record(link))
+            closures[link.shift_id].append(closure_record(link))
         else:
             people[link.shift_id].append(record(link))
     return [{**record(row), 'service_ids': sorted(services[row.id]),
@@ -915,8 +934,11 @@ def workspace_snapshot_record(workspace) -> dict:
 def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
-    return {"workspace": workspace_snapshot_record(workspace),
-            "shifts": read_shifts(db, workspace.id) if shifts is None else shifts}
+    shifts = read_shifts(db, workspace.id) if shifts is None else shifts
+    # Undo of a deleted session brings its closures back, reasons included; the session records never hold those.
+    reasons = closure_reasons(db, shifts)
+    return {"workspace": workspace_snapshot_record(workspace), "shifts": shifts,
+            **({CLOSURE_REASONS_KEY: reasons} if reasons else {})}
 
 
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):

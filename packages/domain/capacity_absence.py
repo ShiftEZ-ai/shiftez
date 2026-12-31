@@ -5,6 +5,8 @@ the same result without mutating the snapshot they were given.
 """
 from collections.abc import Iterable, Mapping
 
+from packages.domain.time import aware
+
 
 CLOSED_SESSION = "closed_session"
 UNAVAILABLE_STAFF = "unavailable_staff"
@@ -35,13 +37,34 @@ def _slots(shift: Mapping) -> tuple[dict, ...]:
     return tuple(people)
 
 
-def _closure_slots(shift: Mapping) -> tuple[dict, ...]:
-    """The places only a closure names, once nobody is on the session. They stay closed, but say nothing about how many
-    places the session has."""
-    return tuple({"capacity_slot_key": row.get("capacity_slot_key") or row.get("slot_key"),
-                  "person_id": row.get("person_id"), "required": True,
-                  "closed": bool(row.get("closed"))}
-                 for row in shift.get("capacity_slot_closures") or () if isinstance(row, Mapping))
+def _covers_duty(shift: Mapping, start, end) -> bool:
+    """Whether this interval takes in the whole duty. Without all four times nothing proves it, so it does not."""
+    if not (start and end and shift.get("start") and shift.get("end")):
+        return False
+    return aware(start) <= aware(shift["start"]) and aware(shift["end"]) <= aware(end)
+
+
+def closures_in_force(shift: Mapping) -> tuple[Mapping, ...]:
+    """The active closures of the whole duty. A closure of part of it closes nothing: the person still works the rest, so
+    every rest, consecutive-duty and cover rule keeps applying. One can remain after a session is made longer."""
+    return tuple(row for row in shift.get("capacity_slot_closures") or ()
+                 if isinstance(row, Mapping) and row.get("status", "active") == "active"
+                 and _covers_duty(shift, row.get("effective_start"), row.get("effective_end")))
+
+
+def _closed_places(shift: Mapping, slots: tuple[dict, ...]) -> tuple[dict, ...]:
+    """The places only a closure names, because its person is no longer on the session. They stay closed."""
+    people = {str(slot["person_id"]) for slot in slots if slot.get("person_id")}
+    unnamed = {str(slot["capacity_slot_key"]) for slot in slots if slot.get("capacity_slot_key") and not slot.get("person_id")}
+    keys, result = set(), []
+    for row in closures_in_force(shift):
+        person, key = row.get("person_id"), row.get("capacity_slot_key") or row.get("slot_key") or row.get("person_id")
+        # A person is one place, whatever key each closure gives it; a closure without a person names its place by key.
+        if str(key) in unnamed or (str(person) in people if person else str(key) in people | keys):
+            continue
+        (people if person else keys).add(str(person or key))
+        result.append({"capacity_slot_key": key, "person_id": person, "required": True, "closed": True})
+    return tuple(result)
 
 
 def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable[str] = (),
@@ -55,8 +78,10 @@ def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable
     fail closed by leaving the session closed when no usable capacity remains.
     """
     slots = _slots(shift)
-    known_places = len(slots)
-    slots = slots or _closure_slots(shift)
+    closed_places = _closed_places(shift, slots)
+    # Closures alone say nothing about how many places the session has: with nobody on it, it stays open.
+    known_places = len(slots) + len(closed_places) if slots else 0
+    slots += closed_places
     absent = frozenset(str(pid) for pid in absent_person_ids)
     closed_keys = frozenset(str(key) for key in closed_capacity_slots)
     covers = frozenset(str(pid) for pid in valid_cover_person_ids)
@@ -104,16 +129,16 @@ def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable
 def has_capacity_evidence(shift: Mapping) -> bool:
     """Whether this session uses capacity slots at all; every other session keeps its existing states."""
     definition = (shift.get("series_snapshot") or {}).get("definition") or {}
-    return bool(shift.get("capacity_slots") or shift.get("capacity_slot_closures")
+    return bool(shift.get("capacity_slots") or closures_in_force(shift)
                 or definition.get("capacity_slot_absence_closure"))
 
 
 def project_recorded_closures(shift: Mapping, absent_person_ids: Iterable[str]) -> dict:
-    """Project a session's active closure records together with the people known to be away."""
+    """Project a session's closures in force together with the people known to be away for all of it."""
     absent = frozenset(absent_person_ids)
     covers = {row.get("person_id") for row in shift.get("participants") or ()
               if row.get("person_id") and row.get("person_id") not in absent}
-    active = tuple(row for row in shift.get("capacity_slot_closures") or () if row.get("status", "active") == "active")
+    active = closures_in_force(shift)
     # A durable person-capacity row may identify the person without repeating the configured slot key. Match both
     # forms so the same evidence closes the slot in snapshots that use either representation.
     closed = {value for row in active
@@ -139,7 +164,8 @@ def projection_for_shift(shift: Mapping) -> dict | None:
         return None
     absent = {row.get("person_id") for row in shift.get("absence_reports") or () if row.get("person_id")}
     absent.update(row.get("person_id") for row in shift.get("double_booking_conflicts") or ()
-                  if row.get("person_id") and row.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"})
+                  if row.get("person_id") and row.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"}
+                  and _covers_duty(shift, row.get("start"), row.get("end")))
     return project_recorded_closures(shift, absent)
 
 

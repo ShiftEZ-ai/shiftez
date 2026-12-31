@@ -399,7 +399,7 @@ def test_default_new_month_supports_drag_move_and_exchange_with_undo(
         expect(page.locator('.toast', has_text='Both sides of the exchange were saved together.')).to_be_visible(timeout=20000)
         assert seated() == {s1: [b], s2: [a], s3: []}
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
-        expect(page.locator('.toast')).to_contain_text('Undone', timeout=20000)
+        expect(page.locator('.toast', has_text='Undone')).to_be_visible(timeout=20000)
         assert seated() == {s1: [a], s2: [b], s3: []}
         assert not errors, errors
     finally:

@@ -180,6 +180,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/bulk/resolve"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/bulk/rows"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/bulk/staged/{staged_id}/reopen"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
+    ("POST", "/api/bulk/jobs/{job_id}/cancel"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=True),
     ("POST", "/api/catalogue/preview"): WriteRouteSpec(CAT_READ, csrf=True, mutates=False),
     ("POST", "/api/commands"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("POST", "/api/commands/preview"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),

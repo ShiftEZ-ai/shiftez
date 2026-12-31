@@ -185,7 +185,7 @@ REQUIRED = {**dict.fromkeys(("/api/calendar", "/api/timeline", "/api/people/{per
             "/api/schedule/overlaps": WINDOW, "/api/time/resolve": {"local": START + "T12:00"},
             "/api/workspaces/{workspace_id}/compare": {"other_id": "{other_workspace_id}"}}
 # Kinds that seed_security_world() gives no id for, read from the department's own rows.
-ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "service_id": m.Service, "location_id": m.Location,
+ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "bulk_job_id": m.BulkJob, "service_id": m.Service, "location_id": m.Location,
         "assignment_type_id": m.AssignmentType, "category_id": m.Category, "programme_id": m.Programme, "policy_id": m.Policy,
         "publication_id": m.Publication, "grant": m.AgentGrant, "date_set": m.DateSet, "group_version": m.PlanningGroupVersion,
         "history": m.DefinitionHistory, "audit_event": m.AuditEvent, "actor": m.RoleBinding, "content_id": m.DepartmentContent}

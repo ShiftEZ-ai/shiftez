@@ -47,7 +47,7 @@ from .fairness import goal_applies, ranked_turns
 from packages.contracts.schemas import safety_rule
 
 from .solver_rules import COMPILER_VERSION, compatibility_issues, PLANNING_LIMITS, session_span_days
-from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpired
+from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpired, generation_ceiling
 from .solver_progress import precheck_issues
 from .solver_provenance import policy_name
 from .generation_scope import pooled_anchor, population_allows, protects_existing, scope_receipt, selected_session_ids
@@ -498,16 +498,15 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError('Search budget is outside the supported range or workers are outside 1-8')
     if diagnostic_proposal and feasibility_only:
         raise ValueError("A diagnostic proposal cannot certify feasibility")
-    # Search time is the run's hard wall-clock allowance for live generation.
-    # Deterministic callers use CP-SAT work units, so their configured
-    # diagnostic allowance must remain intact unless the caller explicitly
-    # supplies an outer wall-clock deadline.  Reused controls retain the
-    # worker's original boundary across nested generation calls.
+    # Work-unit benchmarks retain their deterministic budgets. A nested
+    # generation shares its caller's elapsed phase times and outer deadline.
+    if not deterministic and not control.phase_remaining:
+        control.limit_phases()
     if _hard_deadline is not None:
         control.hard_deadline = (_hard_deadline if control.hard_deadline is None
                                  else min(control.hard_deadline, _hard_deadline))
     elif not deterministic and control.hard_deadline is None:
-        control.hard_deadline = control.started + time_budget_seconds + options.generation_stop_grace_seconds
+        control.hard_deadline = control.started + generation_ceiling(options)
     if _on_model is not None and not feasibility_only:
         raise ValueError('Model capture requires feasibility-only compilation')
     if _on_objectives is not None and feasibility_only:
@@ -533,7 +532,13 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                     control.validated_result = None
                     control.full_model_witness = False
                     control.flush_checkpoint_solution = None
-            result = group_generate(snapshot, solve_joint, control=control)
+
+            def save_projection(candidate):
+                if checkpoint is not None and not deterministic:
+                    checkpoint({'before_summary': True, 'result': _run_receipt(
+                        snapshot, candidate, control, options, time_budget_seconds)})
+
+            result = group_generate(snapshot, solve_joint, control=control, save_validated=save_projection)
         else:
             result, final_checkpoint = _generate(
                 snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
@@ -593,8 +598,8 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         if coupled:
             from .group_generation import completion_receipt
             result.update(completion_receipt(snapshot))
+        validated = control.validated_result
         if isinstance(exc, StopGraceExpired):
-            validated = control.validated_result
             if completed is not None:
                 result = completed
             elif validated is not None:
@@ -604,21 +609,30 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                     result['solver_status'] = 'FEASIBLE'
                 if control.flush_checkpoint_solution is not None:
                     control.flush_checkpoint_solution()
+                stop_message = 'Stopped; canonical validation not completed. The incumbent remains available to resume.'
             if validated is not None and not result.get('score_completed'):
                 stop_message = 'Stopped; final score not completed.'
-                control.progress({**control.context, 'stage': 'ready', 'best_score': None,
-                                  'shared_validation_passed': result['validation']['valid'],
-                                  'elapsed_seconds': time.monotonic() - control.started,
-                                  'search_elapsed_seconds': control.search_spent,
-                                  'search_waited_seconds': control.search_waited(),
-                                  'phase_timings': control.timings()})
-            elif completed is None and validated is None:
-                stop_message = 'Stopped; canonical validation not completed. The incumbent remains available to resume.'
+        elif validated is not None and (isinstance(exc, TimeLimit) or control.summarizing()):
+            # The worker can still finish only while it owns the running attempt.
+            # Explicit job cancellation and stale-input checks remain authoritative.
+            result = validated
+            stop_message = 'Summary incomplete. The checked schedule is available for review.'
+        elif (completed or {}).get('status') == 'requirements_conflict' and isinstance(exc, TimeLimit):
+            result = {**completed, 'summary_partial': True}
+        if validated is not None and stop_message and not result.get('score_completed'):
+            result = {**result, 'summary_partial': True}
+            control.progress({**control.context, 'stage': 'ready', 'best_score': None,
+                              'shared_validation_passed': result['validation']['valid'],
+                              'elapsed_seconds': time.monotonic() - control.started,
+                              'search_elapsed_seconds': control.search_spent,
+                              'search_waited_seconds': control.search_waited(),
+                              'phase_timings': control.timings()})
+    result.pop('_deterministic_search_seconds', None)
     result.setdefault('score_completed', False)
-    from .generation_outcome import SCORE_OPTIMISATION_UNFINISHED, generation_outcome, score_value, solver_status
+    from .generation_outcome import SCORE_OPTIMISATION_UNFINISHED, score_value, solver_status
     if not feasibility_only and result['status'] == 'candidate_feasible' and not result['score_completed']:
         if not result.get('optimality_proven'):
-            stop_message = SCORE_OPTIMISATION_UNFINISHED
+            stop_message = stop_message or SCORE_OPTIMISATION_UNFINISHED
         if (saved := (result.get('summary') or {}).get('score_saved')) is not None:
             saved['score_completed'] = False
     if stop_message and stop_message not in (result.get('message') or ''):
@@ -644,6 +658,14 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                                    'data' if issue_classes == {'data'} else 'configuration')
     elif status_kind in {'unsupported_rules', 'requirements_conflict'}:
         result['failure_class'] = 'code' if (result.get('conflict') or {}).get('implementation_error') else 'configuration'
+    result = _run_receipt(snapshot, result, control, options, time_budget_seconds)
+    if final_checkpoint is not None and result['status'] in {'candidate_feasible', 'candidate_with_gaps'}:
+        checkpoint({**final_checkpoint, 'search_elapsed_seconds': control.search_spent, 'result': result})
+    return result
+
+
+def _run_receipt(snapshot, result, control, options, time_budget_seconds):
+    from .generation_outcome import generation_outcome
     outcome = generation_outcome(result)
     final_stop_reason = 'optimal' if result.get('optimality_proven') else control.stop_reason
     if result.get('status') == 'requirements_conflict':
@@ -664,7 +686,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     search_seconds = result.get('search_elapsed_seconds', control.search_spent)
     if not isinstance(search_seconds, (int, float)) or search_seconds < 0:
         search_seconds = 0
-    result = {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
+    return {**result, 'on_conflict': options.on_conflict, 'stop_reason': final_stop_reason, 'search_stop': {
                 'reason': search_stop_reason, 'search_seconds': search_seconds, 'detail': search_stop_detail},
             'generation_outcome': outcome, **scope_receipt(snapshot), 'phase_timings': control.timings(),
             'score_completion_seconds': control.completion_spent,
@@ -674,15 +696,12 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             **({'search_waited_seconds': control.search_waited()} if control.search_began is not None else {}),
             'time_limit_seconds': control.search_budget if control.search_budget is not None else time_budget_seconds,
             'elapsed_seconds': time.monotonic() - control.started}
-    if final_checkpoint is not None and result['status'] in {'candidate_feasible', 'candidate_with_gaps'}:
-        checkpoint({**final_checkpoint, 'search_elapsed_seconds': control.search_spent, 'result': result})
-    return result
 
 
 def validation_reserve(data, measured_seconds):
     """Three final-check passes, scaled from measured input validation to the projected assignment count.
 
-    Final validation, score-context validation and summaries share this allowance; expiry still fails closed.
+    Used to reserve room for validation during operator stop, independent of the phase ceilings.
     """
     shifts = data['shifts']
     existing = sum(len(s['participants']) for s in shifts)
@@ -4424,6 +4443,18 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         _discard_model(prepared)
         control.release_memory()
 
+    def save_validated(candidate):
+        # Only a live job has a wall-clock summary budget. A joint witness
+        # is never handed out as the requesting group's proposal.
+        if checkpoint is None or deterministic or feasibility_only:
+            return
+        from .generation_outcome import solver_status
+        partial = {**candidate, 'solver_status': solver_status(candidate),
+                   'score_completed': False, 'score': None, 'summary_partial': True}
+        partial.pop('_deterministic_search_seconds', None)
+        checkpoint({**state, 'search_elapsed_seconds': control.search_spent, 'before_summary': True,
+                    'result': _run_receipt(snapshot, partial, control, options, time_budget_seconds)})
+
     if checkpoint is not None:
         control.checkpoint_solution = keep_hint
         control.flush_checkpoint_solution = flush_incumbent
@@ -4433,7 +4464,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                          checkpoint_fixations=checkpoint_fixations,
                          hint_verified=state.get('provisional') is False,
                          confirmed_hint=(confirmed or {}).get('hint'),
-                         saved_staffing=saved_staffing, discard_model=discard_model,
+                         saved_staffing=saved_staffing, discard_model=discard_model, save_validated=save_validated,
                          record_strict_attempts=(options.on_conflict == 'report' and not feasibility_only
                                                  and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
     finally:
@@ -4468,12 +4499,12 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         if checkpoint is not None:
             checkpoint(state)
         result = _search(snapshot, diagnostic_budget, workers, control, options, feasibility_only,
-                         True, deterministic, hint=[], has_solution=False, discard_model=discard_model, **prepared)
+                         True, deterministic, hint=[], has_solution=False, discard_model=discard_model,
+                         save_validated=save_validated, **prepared)
     if checkpoint is not None and (control.stopped or result['status'] in {'translation_error', 'model_invalid'}):
         flush_incumbent()
     # These callbacks hold the prepared rota, which holds the control: let go of it now, not at the next collection.
     control.checkpoint_solution = control.flush_checkpoint_solution = None
-    result.pop('_deterministic_search_seconds', None)
     return result, state if checkpoint is not None else None
 
 
@@ -4506,7 +4537,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
             ranked_eligible=(), record_strict_attempts=False, score_program=None,
-            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None):
+            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None,
+            save_validated=None):
     from .cp_sat_score import SCORE_SCALE
     from .ranked_turns import KEPT_LINKS, VOLUME_PREFIX, order_reserve, start_order, unnamed_links
     from .score import publication_baseline, saved_rota_score, selected_audience
@@ -5536,10 +5568,13 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             repair_place_counts(data, focus_shifts, place_rules, options, editable),
             repair_place_counts(before, {sid: s for s in before['shifts'] if (sid := s['id']) in focus_shifts},
                                 place_rules, options, editable))
-    control.validated_result = {**result,
-        **({'warnings': result['warnings'].copy()} if 'warnings' in result else {}),
-        'status': 'candidate_with_gaps' if diagnostic_proposal or not validation_ok else 'candidate_feasible',
-        'first_solution_seconds': control.first_solution_seconds}
+    proposal = {'status': 'candidate_feasible' if validation_ok else 'candidate_with_gaps',
+                'first_solution_seconds': control.first_solution_seconds}
+    if diagnostic_proposal or (locked_staffing and not validation_ok):
+        proposal.update(status='candidate_with_gaps', optimality_proven=False,
+                        message=(DIAGNOSTIC_PROPOSAL_MESSAGE if diagnostic_proposal else
+                                 'Locked sessions still have open places. The editable sessions have been scheduled; no locked assignments were changed.'))
+    control.validated_result = {**result, **proposal, **({'warnings': result['warnings'].copy()} if 'warnings' in result else {})}
     if not feasibility_only:
         from .solver_diagnostics import explain_unmet_requirements
         result['allocation_diagnostics'] = explain_unmet_requirements(data, validation, tiers)
@@ -5553,6 +5588,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             baseline=score_baseline, allocation_round_source=launch)['components']
         control.validated_result['objective_components'] = result['objective_components']
         result['compiled_component_values'] = compiled_component_values
+        control.validated_result['compiled_component_values'] = compiled_component_values
 
     control.check()
     from .wish_reasons import declined_wishes
@@ -5562,11 +5598,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if not any(f['severity'] == 'error' and f['code'] not in _PERMITTED_DIAGNOSTIC_DEFICITS and not kept_finding(f)
                and citation_finding_key(f) not in locked_supervision_keys
                for f in validation_observations):
+        if save_validated is not None:
+            save_validated(control.validated_result)
         control.phase('summary')
         control.stage('summarizing')
         from .solver_summary import summarise
         from .work_limits import rota_work_limits
         result['summary'] = summarise(data, validation, evidence, editable, diagnostics=result.get('diagnostics', []))
+        control.check()
         result['summary'].update(replacement_summary(data, result['removals']), work_limits=rota_work_limits(data))
         result['summary']['score_before'] = before_score
         if selected_audience(before_data) and not (result['additions'] or result['removals']):
@@ -5593,16 +5632,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['summary']['message'] = result['message']
     ready_score = {} if compiled_score_complete else {'best_score': None}
     ready_validation = {'shared_validation_passed': validation_ok}
-    result = {**result, 'status': 'candidate_feasible' if validation_ok else 'candidate_with_gaps',
-              'first_solution_seconds': control.first_solution_seconds,
-              'elapsed_seconds': time.monotonic() - control.started}
-    if diagnostic_proposal or (locked_staffing and not validation_ok):
-        result.update(status='candidate_with_gaps', optimality_proven=False,
-                      message=(DIAGNOSTIC_PROPOSAL_MESSAGE if diagnostic_proposal else
-                               'Locked sessions still have open places. The editable sessions have been scheduled; no locked assignments were changed.'))
-    else:
+    result = {**result, **proposal, 'elapsed_seconds': time.monotonic() - control.started}
+    if not diagnostic_proposal and not (locked_staffing and not validation_ok):
         ready_validation['selected_scope_validation_passed'] = not any(
             f['severity'] == 'error' and in_scope(f) for f in validation_observations)
+    control.check()
     control.validated_result = result
     if result.get('score_completed') and control.has_progress:
         from .score import progress_score

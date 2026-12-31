@@ -477,16 +477,23 @@ def test_group_projection_is_one_partition_and_coupling_blocks_both(h):
     assert sum(payload['planning_context']['counts'].values()) == len(payload['causes'])
 
 
-@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_group_job_scope_default_lookahead_and_actual_witness_projection(h):
+def _coupled_group_job(h, *, require_other=False):
     h.settings = replace(h.settings, generation_engine='cp_sat')
     h.app = create_app(h.settings)
-    h.policy({'kind':'block_quota', 'metric':'duties', 'comparison':'minimum', 'amount':1,
-        'starts_on':'2026-10-04', 'ends_on':'2026-10-11'}, {'person_id':h.seed['people'][0]})
+    own, other = h.seed['people'][:2]
+    for person in (own, other) if require_other else (own,):
+        h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1,
+            'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': person})
     workspace, _, first = integrated(h)
-    group(h, people=[h.seed['people'][1]], owner='admin')
+    group(h, people=[other], owner='admin')
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
         'planning_group_version_id': first['id']}, revision=workspace['revision'])['job']
+    return workspace, first, job
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_group_job_scope_default_lookahead_and_actual_witness_projection(h):
+    workspace, first, job = _coupled_group_job(h)
     with transaction(h.app.state.engine) as db:
         data = deepcopy(db.get(m.Job, job['id']).input_snapshot)
     assert data['planning_group_id'] == first['group_id']
@@ -544,6 +551,70 @@ def test_group_job_scope_default_lookahead_and_actual_witness_projection(h):
         db.get(m.Job, job['id']).result = original_result
     applied = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])['workspace']
     assert {p['person_id'] for row in h.detail(applied)['shifts'] for p in row['participants']} == {h.seed['people'][0]}
+
+
+@pytest.mark.parametrize('ending,require_other', [
+    ('expired', False), ('exhausted', False), ('exhausted', True), ('cancel', False),
+])
+def test_group_projection_survives_worker_loss_at_summary(h, monkeypatch, ending, require_other):
+    from apps.worker import main as worker
+    from packages.domain import group_generation
+    from packages.domain.input_manifest import digest
+    from .test_autoschedule_budget_worker import expire
+
+    workspace, first, job = _coupled_group_job(h, require_other=require_other)
+    engine = h.app.state.engine
+    stored = []
+
+    def interrupted_summary(actual, checked, *args):
+        with transaction(engine) as db:
+            row = db.get(m.Job, job['id'])
+            stored.append((checked, row.status, row.result, row.resume_state, row.resume_checkpoint,
+                           db.scalar(select(func.count()).where(m.JobCandidateEvidence.job_id == row.id))))
+        raise SystemExit('Interrupted during group summary')
+
+    monkeypatch.setattr(group_generation, 'summarise', interrupted_summary)
+    with pytest.raises(SystemExit, match='Interrupted during group summary'):
+        worker.process_one(engine)
+
+    [(checked, status, saved, state, checkpoint, evidence_count)] = stored
+    assert status == 'running' and saved and saved['summary_partial']
+    assert state is checkpoint is None and evidence_count == 0
+    assert not {'candidate_evidence', 'candidate_evidence_ref', 'checkpoint_assignments', 'objectives',
+                'objective_components', 'declined_wishes', 'compiled_component_values'}.intersection(saved)
+    assert saved['validation'] == checked and saved['planning_group_version_id'] == first['id']
+    if require_other:
+        # The second group's mandatory addition exists only in the completion proof.
+        assert saved['completion']['witness_hash'] != digest({key: saved[key] for key in ('additions', 'removals')})
+    else:
+        assert checked['valid']
+    assert saved['completion']['witness_hash'] and saved['completion']['status'] == 'OPTIMAL'
+    assert saved['completion']['input_fingerprint'] == saved['input_fingerprint']
+    assert saved['optimality_proven'] is False and saved['solver_status'] == 'OPTIMAL'
+    assert saved['score_completed'] is False and saved['score'] is None and not saved['summary']
+    assert [a['participant']['person_id'] for a in saved['additions']] == [h.seed['people'][0]]
+    assert not saved['removals']
+
+    if ending == 'cancel':
+        h.command('coordinator', 'job.cancel', {'reason': REASON}, job['id'])
+    else:
+        with transaction(engine, write=True) as db:
+            expire(db, job['id'], exhausted=ending == 'exhausted')
+    assert worker.claim_pending(engine) is None
+    with transaction(engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.attempts == (3 if ending == 'exhausted' else 1)
+        assert row.status == ('cancelled' if ending == 'cancel' else 'succeeded')
+    if ending == 'cancel':
+        assert h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
+            'reason': REASON}, revision=workspace['revision'], status=409)['error']['code'] == 'JOB_STATE'
+        return
+    result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
+    assert result['additions'] == saved['additions'] and result['completion'] == saved['completion']
+    assert result['solver_status'] == saved['solver_status']
+    applied = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
+        'reason': REASON}, revision=workspace['revision'])['workspace']
+    assert [p['person_id'] for row in h.detail(applied)['shifts'] for p in row['participants']] == [h.seed['people'][0]]
 
 
 def test_group_owner_submission_and_unowned_coordinator_are_enforced(h):

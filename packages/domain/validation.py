@@ -4961,7 +4961,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
              allocation_round_source=None, apply_round_source=None, _ranked_proof=None, previous_scope=None,
-             session_focus=None) -> dict:
+             session_focus=None, _person_blockers_only=False) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -5722,7 +5722,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 conflict['shift_id'], conflict['person_id'], aware(conflict['start']), aware(conflict['end']),
                 extra=detail)
     ordered_groups = ()
-    if eval_pidx['has_allocation_order'] and (partial is None or complete_partial or partial['shifts']):
+    # Allocation order reports a session pair, never a person. A summary's hypothetical
+    # placement reads only personal errors and cannot certify a schedule.
+    if not _person_blockers_only and eval_pidx['has_allocation_order'] and (
+            partial is None or complete_partial or partial['shifts']):
         from .fill_priority import mandatory_order_groups
         cached_order = (partial.get('mandatory_order_groups') if partial else None) or data.get('_mandatory_order_groups')
         ordered_groups = (cached_order[2] if cached_order and cached_order[:2] == (focus, shifts_by_id.keys())
@@ -7069,6 +7072,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          else {**goal_data, '_known_goal_people': known_who})
     goals = (evaluate_goals(goal_data, add, quota_report=quota_report or {})
              if include_fairness_goals and data.get("workspace") and not data.get('_skip_staffing_quota') else [])
+    if _person_blockers_only:
+        # The remaining reports are advisory or session-wide. Never return a validity
+        # verdict for this reduced check. Keep personal quota and fairness errors above.
+        check()
+        return {'findings': checked_findings(without_replaced_older(findings), data)}
     if data.get('workspace') and not data.get('_skip_staffing_quota') and eval_pidx['has_lead_turns']:
         from .allocation_score import least_used_lead_items
         from .generation import allocation_strengths, least_used_lead_goals

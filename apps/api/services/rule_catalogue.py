@@ -2329,13 +2329,31 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
     require(policy_id is None or selected is not None, 'NOT_FOUND', 'Rule not found', 404)
     require(line_id is None or selected is not None and any(line['id'] == line_id for line in selected['definition']['rule'].get('lines') or []),
             'NOT_FOUND', 'Rule line not found', 404)
+    # A deep link to a future line is an inspection of that line's first active
+    # day. Re-read the catalogue and people snapshot at that effective day so
+    # the entry reach, embedded check, and detail reach all use one day.
+    if selected is not None and line_id is not None:
+        selected_line = next(line for line in selected['definition']['rule'].get('lines') or [] if line['id'] == line_id)
+        line_starts_on = selected_line.get('starts_on')
+        effective_day = max(day, date.fromisoformat(str(line_starts_on))) if line_starts_on else day
+        if effective_day != day:
+            day = effective_day
+            people = people_data(db, actor, day)
+            found = _catalogue_uncached(db, actor, version, True, day, catalogue_id=catalogue_id, people=people)
+            [entry], data, policies, strength_changes_by_policy = found['entries'], found['inputs'], found['in_force'], found['strength_changes']
+            _, a, b = people
+            in_force_ids = {policy['id'] for policy in policies}
+            choices = [policy for policy in (entry['rule'], entry['proposed']) if policy is not None]
+            if policy_id in {row['id'] for row in entry['also_in_force']}:
+                choices += [policy for policy in policies if policy['id'] == policy_id]
+            selected = next((policy for policy in choices if policy_id is None or policy['id'] == policy_id), None)
     found = None
     if selected is not None and selected['definition']['rule']['kind'] == 'catalogue' and actor.permits('coordinator', 'approver'):
         rule = selected['definition']['rule']
         lines = [{k: v for k, v in line.items() if k != 'mandatory_reasons'} for line in rule.get('lines') or []]
         found = _check(db, actor, entry, {**rule, 'lines': lines,
             'balance_between_people': selected['definition'].get('balance_between_people', True)}, people=people,
-            policy_ends_on=selected.get('ends_on'), stored=True)
+            policy_ends_on=selected.get('ends_on'), stored=True, check_day=day)
         if selected is entry['rule']:
             found['applied_strengths'] = entry['applied_strengths']
             found['strength_changes'] = strength_changes_by_policy.get(selected['id'], {})
@@ -2619,7 +2637,8 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
     reach_line_id = (body.get('reach_line_id')
                      if want_reach and isinstance(body.get('reach_line_id'), str) and body.get('reach_line_id') else None)
     result = _check(db, actor, entry, body, reach_preview=want_reach, reach_refusals=not want_reach,
-                    strength_context=context, reach_line_id=reach_line_id)
+                    strength_context=context, reach_line_id=reach_line_id,
+                    check_day=context.day if context is not None else None)
     if context is not None and context.reply in ('compact', 'incremental') and 'reach_details' in result:
         result['reach_details'] = _compact_reach(result['reach_details'])
     if preview is not None:
@@ -3137,7 +3156,7 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
 
 
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_refusals=False, policy_ends_on=None,
-           stored=False, strength_context=None, reach_line_id=None, relations_only=False):
+           stored=False, strength_context=None, reach_line_id=None, relations_only=False, check_day=None):
     """`relations_only`: just how each line relates to the broader ones, for a reader of nothing else (`review`)."""
     from pydantic import ValidationError
     from packages.domain.rule_lines import counting_attention, inherited, ends_after_block_year, outranking_by_number, shadowed_lines, tier, winning_today
@@ -3145,7 +3164,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     from . import independence
     catalogue_id = entry["id"]
     from packages.domain.rule_lines import default_line_strengths, line_relations, uncounted_elsewhere
-    today = independence.today(db, actor.department_id)
+    # A detail/check request may explicitly inspect a future catalogue day. Keep
+    # the check's effective day aligned with the catalogue and reach projections,
+    # instead of silently evaluating the line against the server's calendar day.
+    today = check_day or independence.today(db, actor.department_id)
     strength_day = (strength_context.day or today) if strength_context is not None else None
     # Only new omitted levels acquire defaults; sparse historical lines keep their stored meaning.
     current = catalogue_version(db, actor, catalogue_id, 'active')

@@ -4251,7 +4251,7 @@ def undated_quota(rule, line):
     entry = _entry(rule)
     keys = [k for k in (line.get('numbers') or {}) if k in entry['numbers']]
     block = _settings(rule, line).get('block_quota', {})
-    if block.get('repeat'):
+    if block.get('repeat') or line.get('accounting_calendar_id'):
         return False
     return (any(_slot(entry, k, rule, line, keys)['kind'] == 'block_quota' for k in keys)
             and not (line.get('starts_on') and line.get('ends_on')) and not (block.get('starts_on') and block.get('ends_on')))
@@ -4278,7 +4278,8 @@ def _line_with_block(rule, line, start, own_block_start):
             # A typed Workload line (measure × period) is read as the settings it stands for, as validation reads it.
             line = RuleLine.model_validate(line).model_dump(mode='json', exclude_unset=True)
         block = _settings(rule, line).get('block_quota', {})
-        if block.get('repeat') and not (line.get('starts_on') or block.get('starts_on')) and start is not None:
+        repeating = block.get('repeat') or line.get('accounting_calendar_id')
+        if repeating and not (line.get('starts_on') or block.get('starts_on')) and start is not None:
             line = {**line, 'starts_on': str(start), 'ends_on': line.get('ends_on')}
         if undated_quota(rule, line):
             first = line.get('starts_on') or (str(start) if start is not None else None)

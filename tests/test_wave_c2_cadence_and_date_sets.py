@@ -80,6 +80,9 @@ def test_rule_quota_windows_follow_named_calendar_and_keep_inline_compatibility(
     assert [(r['starts_on'], r['ends_on']) for r in windows] == [
         ('2026-10-04', '2026-10-06'), ('2026-10-06', '2026-10-09'), ('2026-10-09', '2026-11-01')]
     assert quota == before
+    later = {**snapshot, 'workspace': {**snapshot['workspace'], 'starts_on': '2027-11-01', 'ends_on': '2027-12-01'}}
+    assert [(p['definition']['rule']['starts_on'], p['definition']['rule']['ends_on'])
+            for p in applicable_policies(later)] == [('2027-11-01', '2027-12-01')]
     legacy = {'kind': 'block_quota', 'window_alignment': 'fixed', 'window_days': 4, 'window_anchor_on': '2026-10-02'}
     resolved = resolve_rule_accounting_calendar(legacy, None, h.seed['organisation_id'],
                                                 h.seed['department_id'], date(2026, 10, 4))

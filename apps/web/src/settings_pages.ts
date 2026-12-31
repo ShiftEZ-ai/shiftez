@@ -4,7 +4,7 @@
 import {membersCode,organisationGovernance} from './page_code.js';
 import {CAPABILITY,announce,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,onSessionReset,sessionChanged,undoInPlace,type Undone} from './api.js';
-import {answered,sideBySide} from './two_editors.js';
+import {answered,sideBySide,twoEditorsStyle} from './two_editors.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
@@ -62,6 +62,7 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   const savedKey=`department:${p.base.dept.id}`;
   const {asks:both,lost}=kept?.kind===p.kind?rows.putBack(kept.typed):{asks:[],lost:[]};if(kept?.kind===p.kind)kept=null;
   const asked=el('div',{class:'two-editors',role:'group','aria-label':'Changed by someone else',hidden:!both.length&&!lost.length},...lost.map(x=>note(x,'warning')),...(both.length?[note('You both changed this. Choose one.','warning'),sideBySide(both)]:[]));
+  if(!asked.hidden)twoEditorsStyle();
   /** What was typed for a setting that both changed, while it waits for its answer: unsaved, though the rows hold the
    *  newer value. It keeps Save on, so all that asks "is anything unsaved" by it (both Undos, leaving, the bar) knows. */
   const waiting=():Change[]=>[...asked.querySelectorAll('tbody tr')].flatMap((r,i)=>r.querySelector('input:checked')?[]:both[i].lines.map(l=>({label:l.label,was:l.theirs,now:l.mine})));

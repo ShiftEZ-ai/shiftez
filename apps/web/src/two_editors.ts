@@ -123,8 +123,15 @@ export interface Words{label:(kind:string,key:string)=>string;both:(kind:string,
 /** One question: a line for each field it decides, both sides written out. */
 export interface Pair{lines:{label:string;mine:string;theirs:string}[];/** Chosen already. */side?:Side;pick:(side:Side)=>void}
 let sets=0;
+/** The comparison's own stylesheet, beside this module in the versioned bundle: read once when first needed. */
+export function twoEditorsStyle(){
+  if(!document.head)return;
+  const href=new URL('./two_editors.css',import.meta.url).href;
+  if(![...document.querySelectorAll<HTMLLinkElement>('link[rel=stylesheet]')].some(l=>l.href===href))document.head.append(el('link',{rel:'stylesheet',href}));
+}
 /** What differs, one's own values beside the other person's; each row holds one answer. */
 export function sideBySide(pairs:readonly Pair[]):HTMLElement{
+  twoEditorsStyle();
   const set=++sets;
   return el('table',{class:'two-editors-table'},el('thead',{},el('tr',{},...['Field','Use mine','Use theirs'].map(t=>el('th',{scope:'col'},t)))),
     el('tbody',{},...pairs.map(({lines,side:chosen,pick},i)=>{const label=lines.map(l=>l.label).join(', ');
@@ -147,6 +154,7 @@ export function answered(root:ParentNode){
 }
 /** `read`: what the form would send now. Call it once the form holds every field: that is what it opened with. */
 export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,read:()=>Values,say:Words,o:{department?:boolean;meant?:string[]}={}):TwoEditors{
+  if(row)twoEditorsStyle();
   // A stored record the form cannot read back: every field then counts as this person's.
   let opened:Values={};if(row)try{opened=read();}catch{/* said on Save */}
   const slot=el('div',{class:'span-2 two-editors',role:'group','aria-label':'Changed by someone else'});

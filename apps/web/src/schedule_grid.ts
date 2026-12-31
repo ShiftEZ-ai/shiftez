@@ -2,7 +2,7 @@
  *  groups (Group by → Then by), collapsible and saved with the view; cells as items or counts. One renderer for the
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
-import {el,legend,nameByShown,saidBeside,type Legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,departmentToday} from './dom.js';
+import {bidi,el,legend,nameByShown,saidBeside,type Legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,departmentToday} from './dom.js';
 import {coverOf,placeRow,groupWay,scheduleWidths,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen,emptyRow,showPairs,waitMark} from './planner_week.js';
 import {dutyColour,weekView,collapsed,shownGroups} from './week_state.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
@@ -10,7 +10,7 @@ import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson
 import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
 import {tag,addsToSelection,ruleTargetOpen} from './planner_rules.js';
 import {openDetails} from './details.js';
-import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
+import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel,alsoPast} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
 import {isClosed,staffingTally,staffingWords,placesNumber,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck,paperCounts} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column} from './schedule_dimensions.js';
@@ -123,14 +123,14 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     cell.replaceChildren(...totals!.flatMap((t,i)=>{
       const match=group&&!personDim(group)?undefined:quotaOf!(pid,t.key),q=match?.row,over=!!match?.over||quotaOver(q,match?.period?undefined:n[t.key]),own=q&&!match!.period?q.amount:undefined;
       if(over)anyOver=true;if(own!==undefined)most=Math.max(most,Math.min(1,n[t.key]/Math.max(1e-9,own)));
-      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over,q?'':match?.period));
-      if(q&&match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q.actual,q.amount)}`);
+      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over,q?'':match?.period,match?.also));
+      if(q&&match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q.actual,q.amount)}${alsoPast(q.actual,match.also)}`);
       return [...(i?[' · ']:[]),el('span',{class:'wg-tot'+(over?' over':'')},totalText(t.key,n[t.key],own))];}));
     if(most>=0){const bar=el('span',{class:'pg-bar'+(anyOver?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(most));cell.append(bar);}
     if(anyOver)cell.prepend(icon('alert'));cell.classList.toggle('over',anyOver);
     nameByShown(cell,said.join(', '));cell.dataset.tip=said.join(' · ');};
   const totalsAt=new WeakMap<HTMLElement,{pid:string;n:Record<string,number>}>();
-  const dayCell=(c:Bucket)=>shade(el('div',{class:'pg-day'+ctxCls(c)+(time?'':' sg-cat-head'),role:'columnheader','aria-label':c.label},time?el('small',{},c.head):null,el('span',{class:time?'':'truncate',title:time?undefined:c.label},time?c.sub:c.head)),c);
+  const dayCell=(c:Bucket)=>shade(el('div',{class:'pg-day'+ctxCls(c)+(time?'':' sg-cat-head'),role:'columnheader','aria-label':c.label},time?el('small',{},c.head):null,el('span',{class:time?'':'truncate',title:time?undefined:c.label},time?c.sub:bidi(c.head))),c);
   grid.append(el('div',{class:'pg-row pg-head'+(dressed?' wk-head':''),role:'row'},el('div',{class:'pg-name',role:'columnheader'},[group&&dimWord(group),sub&&dimWord(sub),rowsWord.label].filter(Boolean).join(' · ')),
     ...columns.map(c=>{
       if(!dressed)return dayCell(c);
@@ -170,7 +170,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const s=u.s,problem=all.length>1?heldIssues(all):issuesOf(all),clash=clashTag(s,u.pid||undefined),words=itemWords(parts),{lead,alone}=pairOf(u);
     const b=el('button',{type:'button',class:`pg-chip${s.context?' sd-greychip':''}`,'data-session':s.id,'data-person':u.pid},
       ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),problem.some(x=>x.code==='TIME_OVERLAP')?null:clash,
-      lead&&pairs?key.mark(el('span',{class:'pr'},'↳ '+hooks.code(lead)),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1):null);
+      lead&&pairs?key.mark(el('span',{class:'pr'},'↳ ',bidi(hooks.code(lead))),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1):null);
     // The chip is the drawn mark of its code and its hue (dom.ts legend `mark`).
     // The place is in its name unless a shown property says it (QA-127a): a row may be a person, not a place.
     const place=parts.some(x=>x.key==='location')?'':', '+labelOf(locations.get(s.location_id));
@@ -224,7 +224,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       if(itemSaysWords(parts))grid.classList.add('it-words');  // what is drawn decides, never the property alone
       if(units.length===1){node.append(chip(units[0],label+', ',parts));continue;}
       const c=chip(units[0],label,parts,units);c.classList.add('sg-more');
-      const head=c.querySelector<HTMLElement>(':scope>b');if(head)head.textContent=`${units.length}×${head.textContent}`;else c.prepend(el('b',{},`${units.length}×`));if(table)nameByShown(c,saidBeside(c)!);
+      const head=c.querySelector<HTMLElement>(':scope>b');if(head)head.prepend(`${units.length}×`);else c.prepend(el('b',{},`${units.length}×`));if(table)nameByShown(c,saidBeside(c)!);
       more.set(c,{units,title:label});node.append(c);
     }
     const rest=codes.slice(drawn.length).flatMap(x=>x.units);
@@ -267,7 +267,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const hoursWords=(n:number)=>`· ${Math.round(n)} h`;
   const head=(name:string,id:string,keys:Set<string>,level:number,by:Dim,held:Map<string,Map<string,Line>>)=>{
     const shut=collapsed.has(id),sum=totals?.some(x=>x.key==='hours')?sumHours([...held.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units))):null,hours=sum===null?undefined:{at:el('span',{class:'wk-count'},hoursWords(sum)),sum};
-    const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,
+    const t=groupToggle(el('strong',{class:'clamp-2',title:name},bidi(name)),plural(keys.size,rowsWord.one,rowsWord.many),!shut,
       ()=>{shut?collapsed.delete(id):collapsed.add(id);look?.folded?.();
         refocus=id;const next=scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window),again=next.querySelector<HTMLElement>(`[data-group="${CSS.escape(id)}"] .group-toggle`);root.replaceWith(next);if(again)focusFold(again);},
       // A Then-by head says which group it is in: a grid's row heading has no level of its own to carry it.
@@ -310,7 +310,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const asPerson=(line:Line,node:HTMLElement)=>{
     const p=table&&line.pid?people.get(line.pid):null;if(!p)return node;
     const list=breaches?.get(p.id),code=hooks.code(p);
-    node.append(el('small',{class:'truncate'},list?breachTag(key,list):'',line.name.includes(code)?'':code,...tagChips(p)));
+    node.append(el('small',{class:'truncate'},list?breachTag(key,list):'',line.name.includes(code)||!code?'':bidi(code),...tagChips(p)));
     return attachMenu(tag(node,{kind:'person',person:p.id,label:fullNameOf(p),sub:hooks.code(p),days,shifts:sessionsOf(line.units).map(s=>String(s.id))},{pin:true}),hooks.menu,{person_id:p.id,day:days[0]},'Actions for '+fullNameOf(p));};
   const lineRow=(line:Line,id:string)=>{
     const by=new Map<string,Unit[]>();for(const u of line.units)for(const k of colsOf(u))by.set(k,[...(by.get(k)||[]),u]);
@@ -325,7 +325,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       for(const t of totals)n[t.key]=totalCount(t.key,duties,zone,src.times);
       totalsAt.set(last,{pid:line.pid,n});drawTotals(last,line.pid,n);
       if(!duties.length&&!last.querySelector('.pg-bar'))last.textContent='0';}
-    const row=el('div',{class:'pg-row'+(table&&line.pid?' person-group':''),role:'row','data-group':id,...(line.pid?{'data-row-person':line.pid}:{})},asPerson(line,el('div',{class:'pg-name'+(line.colour?' duty-'+line.colour:''),role:'rowheader',...(line.colour?{'data-lg-self':true}:{})},line.pid?describePerson(el('strong',{class:'truncate'},line.name),line.pid,fullNameOf(people.get(line.pid))):el('strong',{class:'truncate',title:line.name},line.name))),
+    const row=el('div',{class:'pg-row'+(table&&line.pid?' person-group':''),role:'row','data-group':id,...(line.pid?{'data-row-person':line.pid}:{})},asPerson(line,el('div',{class:'pg-name'+(line.colour?' duty-'+line.colour:''),role:'rowheader',...(line.colour?{'data-lg-self':true}:{})},line.pid?describePerson(el('strong',{class:'truncate'},bidi(line.name)),line.pid,fullNameOf(people.get(line.pid))):el('strong',{class:'truncate',title:line.name},bidi(line.name)))),
       ...columns.map(b=>cell(by.get(b.key)||[],`${line.name}, ${b.label}`,b,line.pid)),last);
     // The room the row takes until it is drawn: its name's lines (tags and a breach wrap to a second), else its fullest day.
     if(far)row.style.setProperty('--row-h',(uniform?33:Math.max((people.get(line.pid!)?.tags||[]).length||breaches?.has(line.pid!)?45:34,...[...by.values()].map(x=>Math.min(x.length,2)*24+5)))+'px');

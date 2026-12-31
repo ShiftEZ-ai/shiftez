@@ -50,6 +50,19 @@ CASES = {
 
 
 @pytest.fixture(scope='module')
+def session_unit_words(client_modules):
+    return node(DOM_GLOBALS + f"""
+const m=await import({json.dumps((client_modules / 'person_hours.js').as_uri())});
+console.log(JSON.stringify([0,1,4,1.5].map(m.sessionUnitWords)));""")
+
+
+@pytest.mark.parametrize('value,expected', [(0, '0 units'), (1, '1 unit'), (4, '4 units'), (1.5, '1.5 units')])
+def test_session_unit_words_are_shared_for_people_views(session_unit_words, value, expected):
+    """The compact card and People detail drawer consume one formatter for these exact labels."""
+    assert session_unit_words[[0, 1, 4, 1.5].index(value)] == expected
+
+
+@pytest.fixture(scope='module')
 def answers(client_modules):
     return node(DOM_GLOBALS + f"""
 const m=await import({json.dumps((client_modules / 'person_hours.js').as_uri())}),cases={json.dumps({k: v[0] for k, v in CASES.items()})};

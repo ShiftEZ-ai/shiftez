@@ -123,6 +123,9 @@ def digest(engine, organisation_id, department_ids):
             columns = table.columns
             if "department_id" in columns:
                 where = columns.department_id.in_(department_ids)
+                if columns.department_id.nullable and "organisation_id" in columns:
+                    # Include organisation defaults as well as department overrides.
+                    where |= columns.department_id.is_(None) & (columns.organisation_id == organisation_id)
             elif "organisation_id" in columns:
                 where = columns.organisation_id == organisation_id
             elif name == "organisations":
@@ -555,6 +558,40 @@ def test_service_free_overtime_observations_stay_in_their_department(tenants):
         assert observed(h.seed["department_id"]) == [["2026-10-05", []]]
         assert observed(sibling["id"]) == observed(other["department_id"]) == []
         assert observed(sibling["id"], draft["id"]) == observed(other["department_id"], draft["id"]) == []
+
+
+def test_overtime_context_date_sets_stay_in_their_department(tenants):
+    from apps.api.auth import authenticate
+    from apps.api.services.overtime_availability import _context
+
+    h, owner, other, sibling = tenants
+    own_set = h.configure("date_sets", {
+        "name": "Own synthetic date set",
+        "entries": [{"name": "Own day", "first_day": "2026-10-05", "last_day": "2026-10-05"}],
+    })["record"]
+    other_set = h.command(OTHER + "admin", "catalogue.create", {
+        "catalogue": "date_sets",
+        "value": {"name": "Other org synthetic date set",
+                  "entries": [{"name": "Other org day", "first_day": "2026-10-05", "last_day": "2026-10-05"}]},
+        "reason": "Synthetic other-org date set",
+    })["record"]
+    with transaction(owner, write=True) as db:
+        sibling_set = m.DateSet(
+            department_id=sibling["id"],
+            name="Sibling synthetic date set",
+            entries=[{"id": str(uuid4()), "name": "Sibling day", "repeat": "once",
+                      "first_day": "2026-10-05", "last_day": "2026-10-05", "overrides": []}],
+        )
+        db.add(sibling_set)
+        db.flush()
+        sibling_set_id = sibling_set.id
+    client = h.client("coordinator")
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies["rota_session"])
+        data = _context(db, actor, h.seed["people"][0], date(2026, 10, 4), date(2026, 10, 11))
+    assert set(data["date_sets"]) == {own_set["id"]}
+    assert other_set["id"] not in data["date_sets"]
+    assert sibling_set_id not in data["date_sets"]
 
 
 def test_shared_rule_map_body_stays_with_its_rota(tenants):

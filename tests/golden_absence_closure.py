@@ -47,6 +47,7 @@ def check_absence_closure(data, ids, spec):
     assert resolved is not None and resolved['policy_id'] == closure_id
     assert resolved['allow_closure'] is True and resolved['auto_close'] is True
     assert resolved['block_when_mandatory_cover_affected'] is True
+    assert resolved['mandatory_cover_block_scope'] == expected['mandatory_cover_scope']
     assert resolved['exclude_from_workload_targets'] is True
 
     assert automatic_closure_candidates(data) == []

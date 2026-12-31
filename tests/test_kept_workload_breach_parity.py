@@ -6,7 +6,7 @@ Covers `max_consecutive_days` with `overtime_extension_days` (and `has_exception
 with 3-way parity across `validation.evaluate`, `cp_sat.generate`, and `generation.generate`.
 """
 import copy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -16,7 +16,7 @@ from tests.rota_strategies import DEPARTMENT, participant, policy, snapshot, uid
 
 P0, P1, SUP1, SUP2 = uid('p0'), uid('p1'), uid('sup1'), uid('sup2')
 TRAINEE, SKILL = uid('trainee-rank'), uid('skill')
-MONDAY = datetime(2027, 6, 14, tzinfo=timezone.utc)
+MONDAY = datetime(2027, 6, 14, tzinfo=UTC)
 
 EXT_RULE = {'kind': 'max_consecutive_days', 'maximum': 2, 'overtime_extension_days': 1}
 SUP_WEEK_RULE = {'kind': 'max_duties', 'maximum': 1, 'window': 'week', 'group_by': 'supervisor'}
@@ -59,7 +59,7 @@ def _single_person_rota(slots, rule, *, mode='fill_gaps', locked_kept=True, pin_
     ]
     data['generation_options'] = {'mode': mode}
     open_ids = []
-    for shift, (day, hour, role, overtime, required) in zip(data['shifts'], slots):
+    for shift, (day, hour, role, overtime, required) in zip(data['shifts'], slots, strict=True):
         start = MONDAY + timedelta(days=day, hours=hour)
         shift.update(start=start.isoformat(), end=(start + timedelta(hours=3)).isoformat())
         shift['locked'] = role == 'kept' and locked_kept
@@ -97,10 +97,10 @@ def _supervised_rota(slots, rule, *, mode='fill_gaps', locked_kept=True, pin_kep
                              'complete': True, 'publications': []}
     people_ids = [P0, P1, SUP1, SUP2]
     old_people = list(data['people'].values())
-    data['people'] = {pid: {**row, 'id': pid, 'display_name': pid[:8]} for pid, row in zip(people_ids, old_people)}
-    for row, pid in zip(data['memberships'], people_ids):
+    data['people'] = {pid: {**row, 'id': pid, 'display_name': pid[:8]} for pid, row in zip(people_ids, old_people, strict=True)}
+    for row, pid in zip(data['memberships'], people_ids, strict=True):
         row['person_id'] = pid
-    for row, pid in zip(data['eligibilities'], people_ids):
+    for row, pid in zip(data['eligibilities'], people_ids, strict=True):
         row['person_id'] = pid
     data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] in {P0, SUP1, SUP2}]
     data['policies'] = [policy('limit', rule, {'person_id': P0}, exception_allowed=False)]
@@ -119,7 +119,7 @@ def _supervised_rota(slots, rule, *, mode='fill_gaps', locked_kept=True, pin_kep
                        *(row['type_snapshot']['definition'] for row in data['shifts'])]:
         definition['supervision'] = dict(setup)
     open_ids = []
-    for shift, (day, hour, role, supervisors, required_trainee) in zip(data['shifts'], slots):
+    for shift, (day, hour, role, supervisors, required_trainee) in zip(data['shifts'], slots, strict=True):
         start = MONDAY + timedelta(days=day, hours=hour)
         shift.update(start=start.isoformat(), end=(start + timedelta(hours=3)).isoformat())
         shift['locked'] = role == 'kept' and locked_kept

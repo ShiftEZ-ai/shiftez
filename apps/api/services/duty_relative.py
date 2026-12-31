@@ -157,14 +157,16 @@ def department_notices(db, department_id, day, *, waiting=True, ended=False):
         if notice['workspace_id'] is None]
 
 
-def rota_notices(db, department_id, workspaces):
+def rota_notices(db, department_id, workspaces, *, today=None):
     """{rota id: the rules in force that can apply on its days}: one read for any number of rotas. The rules as they are
     now, so a corrected or retired one is gone at once, before the rota is checked again. A limit that runs out is said of the
     rotas being planned that have a day after it, however far ahead; a published one keeps the rules it was checked with."""
+    if not workspaces:
+        return {}
     dated, numberless, rules = _said(db, department_id, ('active',))
     running_out = _running_out(db, department_id, rules, {
         workspace.id: (workspace.starts_on, workspace.ends_on) for workspace in workspaces if workspace.status in LIVE},
-                               lambda: independence.today(db, department_id))
+                               (lambda: today) if today is not None else (lambda: independence.today(db, department_id)))
     return {workspace.id: [notice for notice in rule_numbers.one_each([
         *(notice for notice in dated if within(notice, workspace.starts_on, workspace.ends_on)),
         *rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on), *running_out.get(workspace.id, [])])

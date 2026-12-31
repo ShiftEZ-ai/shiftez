@@ -12,9 +12,10 @@ from apps.api.schema import supported_revision
 EMPTY_ROW_REVISION_STAMP = hashlib.sha256(b'').hexdigest()
 
 
-def row_revision_stamp(db, query):
+def row_revision_stamp(db, query, *, dialect_name=None):
     """Digest an ordered stream of (ID, revision) pairs in the database."""
-    if db.get_bind().dialect.name == 'sqlite':
+    dialect = dialect_name or db.get_bind().dialect.name
+    if dialect == 'sqlite':
         # The ordered subquery also supports SQLite versions before ORDER BY in aggregates.
         rows = query.order_by(query.selected_columns.id).subquery()
         pairs = func.group_concat(func.json_array(rows.c.id, rows.c.revision), '')
@@ -48,7 +49,7 @@ def conditional_response(request, tag, *, cache_control="private, no-cache"):
     return headers
 
 
-def conditional_json(request, value, actor, *, tag=None):
+def conditional_json(request, value, actor, *, tag=None, extra_vary=None):
     from apps.api.serialization import fast_json_response
 
     if isinstance(value, BaseModel):
@@ -61,7 +62,8 @@ def conditional_json(request, value, actor, *, tag=None):
         digest.update(response.body)
         # Weak validators identify the same JSON before middleware chooses gzip or identity encoding.
         tag = 'W/"' + digest.hexdigest() + '"'
-    headers = {"ETag": tag, "Cache-Control": "private, no-cache", "Vary": "Cookie, Accept-Encoding"}
+    vary = f"Cookie, Accept-Encoding, {extra_vary}" if extra_vary else "Cookie, Accept-Encoding"
+    headers = {"ETag": tag, "Cache-Control": "private, no-cache", "Vary": vary}
     known = ",".join(request.headers.getlist("if-none-match"))
     if known.strip() == "*" or any(part.strip().removeprefix("W/") == tag.removeprefix("W/")
                                   for part in known.split(",")):

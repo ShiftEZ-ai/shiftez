@@ -1466,28 +1466,12 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             from .rule_lines import tier
             row['specificity'] = tier(source)
         unobserved = _reach_unobserved(rule, a, b) if not loaded and not copy.get('_unlimited') else []
-        count_sig = None
-        if loaded and not copy.get('_unlimited') and rule['kind'] in {
-                'max_duties', 'max_hours', 'max_consecutive_days', 'max_consecutive_weekends',
-                'run_length', 'days_off_run', 'min_rest', 'travel_buffer'}:
-            count_sig = json.dumps([
-                rule,
-                copy['definition'].get('severity'),
-                copy.get('_counted_scope'),
-                copy.get('_own_scope'),
-                copy.get('_lines_together'),
-                copy.get('_current_safety_scope'),
-                copy.get('_outrank_whole_window'),
-                [(other['id'], other.get('starts_on'), other.get('ends_on'),
-                  other.get('template_line'), other['definition'])
-                 for other in copy.get('_others') or ()],
-            ], sort_keys=True, default=str)
         for pid, paths in sorted(scope_people[key].items()):
             counts = []
             if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]
             elif rule['kind'] in {'max_duties', 'max_hours'}:
-                metric_key = (key, pid, copy['department_id'], copy['id'], count_sig)
+                metric_key = (key, pid, copy['department_id'], json.dumps([rule, copy.get('_counted_scope')], sort_keys=True))
                 if metric_key not in count_cache:
                     selected, unknown = workload_selected(view, copy, pid, duties.get(pid, ()))
                     decide = deciding(view, copy, pid, duties.get(pid, ()))
@@ -1526,7 +1510,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     if count['status'] == 'unresolved':
                         count['actual'] = None
             elif rule['kind'] in {'max_consecutive_days', 'max_consecutive_weekends', 'run_length', 'days_off_run', 'min_rest', 'travel_buffer'}:
-                metric_key = (key, pid, copy['id'], count_sig)
+                metric_key = (key, pid, json.dumps([rule, copy.get('_counted_scope')], sort_keys=True))
                 if metric_key not in count_cache:
                     count_cache[metric_key] = _reach_workload_observations(view, copy, pid, duties.get(pid, ()), a, b)
                 counts = count_cache[metric_key]

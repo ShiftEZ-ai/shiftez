@@ -695,9 +695,6 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         if row['id'] in versioned:
             # Concurrent versions can share a line and slot. Neither may overwrite the other.
             key += ':' + str(row.get('revision', 1))
-        if by_rank := row.get('_by_rank'):
-            # The two readings for people whose rank changes keep distinct manifest entries.
-            key += ':' + by_rank
         registry = row.get('_catalogue_sources')
         if registry is not None and id(registry) not in registries:
             registries.add(id(registry))

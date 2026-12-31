@@ -54,15 +54,25 @@ export function accountParts(a:BillingAccount,payer=false):HTMLElement[]{
 const party=(label:string,p:Invoice['seller'],taxName:string)=>el('div',{},el('span',{class:'muted'},label),el('strong',{},p.name),
   p.address?el('span',{},p.address):null,p.tax_number?el('span',{},`${taxName} number ${p.tax_number}`):null);
 
-function invoiceSheet(i:Invoice):HTMLElement{
+function invoiceSheet(i:Invoice,phone=false):HTMLElement{
   const of=(minor:number)=>money(minor,i.currency),row=(cells:Child[],cls='')=>el('tr',{class:cls},...cells.map((c,n)=>el('td',{class:n?'num':''},c)));
-  return el('article',{class:'invoice'},
+  const headings=['Item','Quantity','Price','Amount'];
+  const lines=i.lines.map(l=>[l.description,l.quantity.toLocaleString(),of(l.unit_minor),of(l.amount_minor)]);
+  const totals=[['Before '+i.tax_name,of(i.subtotal_minor)],...i.taxes.map(t=>[`${i.tax_name} ${percent(t.rate_bp)}`,of(t.amount_minor)])];
+  const total=of(i.total_minor);
+  const sheet=el('article',{class:'invoice'},
     el('div',{class:'invoice-parties'},party('From',i.seller,i.tax_name),party('To',i.buyer,i.tax_name)),
-    ruleFacts([['Issued',formatDate(i.issued_on)],['Due',formatDate(i.due_on)],['Period',`${formatDate(i.period_starts_on)} to ${formatDate(lastDay(i.period_ends_on))}`]]),
-    el('table',{class:'plain-table'},el('thead',{},el('tr',{},...['Item','Quantity','Price','Amount'].map((h,n)=>el('th',{scope:'col',class:n?'num':''},h)))),
-      el('tbody',{},...i.lines.map(l=>row([l.description,l.quantity.toLocaleString('en-GB'),of(l.unit_minor),of(l.amount_minor)]))),
-      el('tfoot',{},row(['Before '+i.tax_name,'','',of(i.subtotal_minor)]),...i.taxes.map(t=>row([`${i.tax_name} ${percent(t.rate_bp)}`,'','',of(t.amount_minor)])),
-        row(['Total','','',of(i.total_minor)],'invoice-total'))));
+    ruleFacts([['Issued',formatDate(i.issued_on)],['Due',formatDate(i.due_on)],['Period',`${formatDate(i.period_starts_on)} to ${formatDate(lastDay(i.period_ends_on))}`]]));
+  if(phone){
+    sheet.append(billingRows(headings,lines),el('dl',{class:'dt-card-props'},
+      ...totals.flatMap(([label,amount])=>[el('dt',{},label),el('dd',{},amount)]),
+      el('dt',{},'Total'),el('dd',{},el('strong',{},total))));
+  }else{
+    sheet.append(el('table',{class:'plain-table'},el('thead',{},el('tr',{},...headings.map((h,n)=>el('th',{scope:'col',class:n?'num':''},h)))),
+      el('tbody',{},...lines.map(line=>row(line))),
+      el('tfoot',{},...totals.map(([label,amount])=>row([label,'','',amount])),row(['Total','','',total],'invoice-total'))));
+  }
+  return sheet;
 }
 /** Print the invoice and nothing else of the page. The host's id and the body class are the export's (app.css), whose
  *  print rules hide everything around it. */
@@ -76,7 +86,7 @@ function printInvoice(i:Invoice){
   try{window.print();}catch(error){done();throw error;}
 }
 function openInvoice(i:Invoice){
-  dockPanel({key:'invoice',item:i.number,title:`Invoice ${i.number}`,width:620,build:({body})=>body.append(invoiceSheet(i),
+  dockPanel({key:'invoice',item:i.number,title:`Invoice ${i.number}`,width:620,build:({body})=>body.append(invoiceSheet(i,phoneQuery.matches),
     el('div',{class:'form-actions'},button('Print or save as PDF',()=>printInvoice(i),'primary')))});
 }
 

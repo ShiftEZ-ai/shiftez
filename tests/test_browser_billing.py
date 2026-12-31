@@ -44,6 +44,9 @@ def test_phone_billing_keeps_prices_limits_and_actions_in_reach(h, browser, live
         page.keyboard.press('Escape')
         view.tap()
         expect(page.get_by_text('Synthetic seller')).to_be_visible()
+        sheet = page.locator('.invoice')
+        expect(sheet.locator('dt', has_text=re.compile('^Total$')).locator('+ dd')).to_have_text(f'SAR {total / 100:,.2f}')
+        assert sheet.evaluate('e => e.scrollWidth <= e.clientWidth')
     finally:
         context.close()
 

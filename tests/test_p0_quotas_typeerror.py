@@ -198,7 +198,10 @@ def test_cp_sat_split_period_session_units_use_only_the_clipped_day_parts(h):
         'session_units': 12,
         'session_unit_basis': 'proportional',
     })
-    data['policies'][0]['definition']['rule'].update(metric='session_units', amount=4)
+    for line in data['policies'][0]['definition']['rule']['lines']:
+        line['settings']['block_quota']['metric'] = 'session_units'
+    report = evaluate(copy.deepcopy(data))['quota_report']
+    assert {row['metric'] for row in report['rows']} == {'session_units'}
     model = cp_model.CpModel()
     var = model.new_bool_var('split_period_session_units')
     pid = participant['person_id']

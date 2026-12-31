@@ -57,6 +57,8 @@ def capture_issued_sources(db, organisation_id, workspaces):
         m.PublicationRules.__tablename__: _raw_rows(db, m.PublicationRules, m.PublicationRules.publication_id.in_(
             select(m.Publication.id).where(m.Publication.workspace_id.in_(workspace_ids)))),
         m.Shift.__tablename__: _raw_rows(db, m.Shift, external_shifts),
+        m.CapacitySlotAbsenceClosure.__tablename__: _raw_rows(db, m.CapacitySlotAbsenceClosure,
+            m.CapacitySlotAbsenceClosure.shift_id.in_(shifts)),
         m.ShiftService.__tablename__: _raw_rows(db, m.ShiftService, m.ShiftService.shift_id.in_(shifts)),
         m.Assignment.__tablename__: _raw_rows(db, m.Assignment, m.Assignment.shift_id.in_(shifts)),
     }
@@ -115,6 +117,7 @@ def capture_catalogue_sources(db, organisation_id, workspaces, *, captured_at, i
             workspace_scope | m.Workspace.id.in_(external))),
         m.PlanningGroupVersion: department(m.PlanningGroupVersion),
         m.Shift: own_shifts,
+        m.CapacitySlotAbsenceClosure: m.CapacitySlotAbsenceClosure.shift_id.in_(own_shift_ids),
         m.ShiftService: m.ShiftService.shift_id.in_(own_shift_ids),
         m.Assignment: m.Assignment.shift_id.in_(own_shift_ids),
         m.AvailabilityPattern: department(m.AvailabilityPattern) & (m.AvailabilityPattern.status == 'active'),

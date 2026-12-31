@@ -18,6 +18,14 @@ export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILAB
 const EVIDENCE_WORDS:Record<EvidenceState,string>={unknown:'Not recorded',confirmed_ineligible:'Ruled out'};
 type EvidenceState=NonNullable<PlanningExclusion['evidence_state']>;
 const evidenceWord=(state?:EvidenceState|null)=>state?EVIDENCE_WORDS[state]:'';
+const EFFECTIVE_STATE_WORDS:Record<NonNullable<PlanningExclusion['effective_state']>,string>={
+  current:'Current record',future:'Future record',historical:'Historical record',inactive:'Inactive record',missing:'Missing record',
+};
+const effectiveStateWord=(state?:PlanningExclusion['effective_state']|null)=>state?EFFECTIVE_STATE_WORDS[state]:'';
+const effectiveStateCountsWord=(counts?:Partial<Record<NonNullable<PlanningExclusion['effective_state']>,number>>|null)=>Object.entries(counts||{})
+  .filter(([,count])=>count)
+  .map(([state,count])=>`${count} ${EFFECTIVE_STATE_WORDS[state as keyof typeof EFFECTIVE_STATE_WORDS]||state}`)
+  .join(', ');
 const RECORD_WORDS:Record<PlanningRecordReference['collection'],string>={memberships:'Membership',eligibilities:'Clinic eligibility',grants:'Capability',rotations:'Rotation',availability:'Absence',programme_memberships:'Programme membership'};
 
 /** Whether a stored run still fits its rota. Only the server says an auto-schedule result is current
@@ -103,7 +111,8 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
       const poolBlock=pool.length?[el('p',{},el('strong',{},'Incomplete active candidate records')),
         el('ul',{class:'why-list','aria-label':'Candidate pool record gaps'},...pool.map(g=>{
           const fc=failureClassBadge(g.failure_class);
-          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],evidenceWord(g.evidence_state),
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],effectiveStateWord(g.effective_state),
+            effectiveStateCountsWord(g.effective_state_counts),evidenceWord(g.evidence_state),
             g.service_id?o.name('services',g.service_id):'',g.assignment_type_id?o.name('assignment_types',g.assignment_type_id):'',
             ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
         }))]:[];
@@ -111,7 +120,8 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
       out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),...poolBlock,el('p',{},el('strong',{},`Recorded for the people already assigned · ${plural(r.sessions,'session')}`)),
         r.groups.length?el('ul',{class:'why-list'},...r.groups.map(g=>{
           const fc=failureClassBadge(g.failure_class);
-          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],evidenceWord(g.evidence_state),g.service_id?o.name('services',g.service_id):'',
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],effectiveStateWord(g.effective_state),
+            evidenceWord(g.evidence_state),g.service_id?o.name('services',g.service_id):'',
             o.name('assignment_types',g.assignment_type_id),span(g.start,g.end,o.zone),
             ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
         })):emptyLine('Nothing recorded rules them out.'),

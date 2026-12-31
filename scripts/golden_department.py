@@ -380,6 +380,12 @@ def build_clinic(build, pack, groups, history_months):
          kind='together_apart', settings={'mode': 'apart', 'level': 'session', 'person_ids': ['$p005', '$p006']})
     line('duty_alternation', 'response-turns', {'apply': number(level='medium')}, who=person('p011', 'p012'),
          where=duty('response-am'), kind='duty_alternation', settings={'alternation_unit': 'day'})
+    line('weekday_rotation', 'response-weekdays', {'apply': number(level='medium')}, who=person('p011'),
+         where=duty('response-am'))
+    line('slot_fairness', 'saturday-response', {'apply': number(level='medium')}, who=person('p011', 'p012'),
+         where=duty('response-am'), weekdays=[5])
+    line('day_pairing_limit', 'early-and-mid', {'max': number(0)}, who=person('p014'), kind='day_pairing_limit',
+         settings={'window_weeks': 1, 'first_where': duty('early'), 'second_where': duty('mid')})
     line('supervision_continuity', 'same-supervisor', {'min': number(2, 'medium')}, who=person('p005'), where=duty('teaching'),
          kind='supervision_continuity', settings={'period_days': 28, 'same_supervisor': True})
     line('absence_closure', 'clinic', {'apply': number()}, where=local,

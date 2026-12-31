@@ -243,6 +243,7 @@ def test_typescript_lean_row_hash_numeric_and_json_parity(client_modules):
         {"id": "one_half", "v": 1.5},
         {"id": "neg_two_quarter", "v": -2.25},
         {"id": "e16", "v": 1e16},
+        {"id": "large_exact_integer", "v": 2**53},
         {"id": "e20", "v": 1e20},
         {"id": "e21", "v": 1e21},
         {"id": "e_neg300", "v": 1e-300},
@@ -288,6 +289,7 @@ def test_typescript_lean_row_hash_numeric_and_json_parity(client_modules):
 
 def test_typescript_lean_row_hash_surrogates_unicode_and_escapes(client_modules):
     vectors = [
+        {"id": "del", "v": {"\x7f": "a\x7fb"}},
         {"id": "lone_high", "v": "\ud800"},
         {"id": "lone_low", "v": "\udc00"},
         {
@@ -386,7 +388,7 @@ def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
         [
             # Server ranks new cause 'd' ahead of 'a', clears 'b', patches 'a'
             # via set/dict diffs, and clears stale 'new' on 'a' and 'c' (Rule 3).
-            _full_cause("d", shifts=("s9",), new=True, shift_id="s9"),
+            {**_full_cause("d", shifts=("s9",), new=True, shift_id="s9"), "absence_open": "supervision"},
             _full_cause(
                 "a",
                 shifts=("s2", "s3"),
@@ -414,6 +416,7 @@ def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
         and delta["cleared"] == ["b"]
     )
     assert [c["id"] for c in delta["causes"]] == ["d"]
+    assert delta["causes"][0]["absence_open"] == after_lean["causes"][0]["absence_open"] == "supervision"
     assert "new" not in delta["causes"][0] and "row_hash" not in delta["causes"][0]
     assert "a" in delta["patches"]
 

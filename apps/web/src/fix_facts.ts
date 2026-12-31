@@ -83,7 +83,7 @@ function canonicalNumber(value:number):string{
   return `${sign}${coeff}e${normExp}`;
 }
 function canonicalString(value:string):string{
-  return JSON.stringify(value).replace(/[\u0080-\uffff]/g,ch=>
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g,ch=>
     '\\u'+ch.charCodeAt(0).toString(16).padStart(4,'0'));
 }
 function canonicalJson(value:unknown):string{

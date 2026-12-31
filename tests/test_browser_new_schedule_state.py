@@ -395,9 +395,8 @@ def test_default_new_month_supports_drag_move_and_exchange_with_undo(
         expect(swap_btn).to_be_enabled(timeout=20000)
         swap_btn.click()
         expect(swap_dlg).to_have_count(0, timeout=20000)
-        expect(page.locator('.toast')).to_contain_text(
-            'Both sides of the exchange were saved together.', timeout=20000
-        )
+        # Another message may still be up, such as the one that the whole rota is loaded.
+        expect(page.locator('.toast', has_text='Both sides of the exchange were saved together.')).to_be_visible(timeout=20000)
         assert seated() == {s1: [b], s2: [a], s3: []}
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
         expect(page.locator('.toast')).to_contain_text('Undone', timeout=20000)

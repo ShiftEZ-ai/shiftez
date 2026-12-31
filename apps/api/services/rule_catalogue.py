@@ -23,6 +23,10 @@ from sqlalchemy.sql.visitors import replacement_traverse
 from packages.contracts import schemas as s
 from packages.domain import rule_catalogue_migration as migration
 from packages.domain.rule_serialization import stored_definition
+from packages.domain.rule_evaluator import effective_day_for_ui
+from packages.domain.rule_evaluator.catalogue import (
+    STAFFING_KINDS, catalogue_population, evaluate_catalogue_pool, needs_duty_witness as _reach_scope_needs_duty_witness,
+)
 from packages.domain.input_manifest import digest
 from apps.api import models as m
 from apps.api.auth import can_read_rules, require_catalogue_read, require_permission, require_role
@@ -329,30 +333,7 @@ def work_limits(db, actor, day):
         return attempted(lambda: limits.read(people))
 
 
-def _reach_scope_needs_duty_witness(scope):
-    """Whether a scope can change with a synthetic duty context.
-
-    Ordinary people/rank/programme/tag and clinic/location selectors are
-    person-side reach. Capability and dated duty predicates need the existing
-    coherent witness check because a person may hold a capability only at one
-    clinic or on part of the window.
-    """
-    if scope.get('capability_ids'):
-        return True
-    pending = [scope.get('conditions')]
-    while pending:
-        node = pending.pop()
-        if not node:
-            continue
-        if 'conditions' in node:
-            pending.extend(node.get('conditions') or ())
-            continue
-        if node.get('field') in {'capability_ids', 'date', 'date_set_ids'}:
-            return True
-    return False
-
-
-def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=None):
+def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=None, pools=None):
     """Per catalogue line, on [a, b) clipped to that line's own dates: (the people it would hold for alone, the people
     it holds for once more specific lines take theirs). Each distinct people side is asked once per span between the
     date boundaries of the lines sharing it, so overlapping dated lines share answers; a line naming people asks only
@@ -400,8 +381,8 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
             if everyone:
                 asked[key, lo, hi] = candidates
             elif witness:
-                asked[key, lo, hi] = {pid for pid in candidates
-                                      if scope_has_duty_witness(data, scope, pid, lo, hi, department_id, budget=context_budget)}
+                asked[key, lo, hi] = catalogue_population(
+                    data, scope, candidates, lo, hi, department_id=department_id, witness=True, budget=context_budget)
             else:
                 if key not in people_asked:
                     who = person_side_scope(scope)
@@ -409,7 +390,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
                     people_asked[key] = people_asked.setdefault(who_key, (who, {}))
                 who, answers = people_asked[key]
                 if (lo, hi) not in answers:
-                    answers[lo, hi] = {pid for pid in candidates if scope_applies(data, who, pid, None, lo, hi)}
+                    answers[lo, hi] = catalogue_population(data, who, candidates, lo, hi, applies=scope_applies)
                 asked[key, lo, hi] = answers[lo, hi]
         return asked[key, lo, hi]
 
@@ -423,7 +404,6 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
             found |= segment(key, scope, department_id, bounds[n], bounds[n + 1])
         return found
 
-    staffing_kinds = {'team_lead_requirement', 'minimum_cover', 'handover_overlap'}
     asked_ids = only and {line['id'] for row in rows if row['id'] in only for line in row['definition']['rule'].get('lines') or []}
     for row in rows:
         if only is not None and row['id'] not in only and not any(
@@ -436,7 +416,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
             line = c["template_line"]["id"]
             lines_seen.add(line)
             copy_rule = c["definition"]["rule"]
-            staffing = copy_rule if copy_rule.get("kind") in staffing_kinds else None
+            staffing = copy_rule if copy_rule.get("kind") in STAFFING_KINDS else None
             steps.append(('would', line, ask(c["definition"]["scope"], c), staffing))
         lines = row["definition"]["rule"].get("lines") or []
         for line in lines:  # a line of explicit Nones writes no copy: who it names, on its dates
@@ -455,7 +435,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
             line = copy['template_line']['id']
             numeric.add(line)
             copy_rule = copy["definition"]["rule"]
-            staffing = copy_rule if copy_rule.get("kind") in staffing_kinds else None
+            staffing = copy_rule if copy_rule.get("kind") in STAFFING_KINDS else None
             steps.append(('held', line, ask(copy['definition']['scope'], copy), staffing))
         for line in lines:
             if line['id'] not in numeric:
@@ -464,31 +444,24 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
     # Reach is a person-side projection, but staffing lines also have factual
     # duty-side admission boundaries.  Apply the same pool boundary used by
     # lead validation and the solver before returning preview answers.
-    from packages.domain.leadership import catalogue_staffing_pool
     staffing_would, staffing_held = {}, {}
     for step, line, n, staffing_rule in steps:
-        if step == 'would':
-            matched = people(questions[n])
-            if staffing_rule is not None:
-                question = questions[n]
-                if matched and question is not None:
-                    _, copy_scope, _, lo, hi = question
-                    matched = catalogue_staffing_pool(data, matched, copy_scope, lo, hi, rule=staffing_rule)
-                staffing_would[line] = staffing_would.get(line, set()) | matched
-            would[line] = would.get(line, set()) | matched
-        elif step == 'would_none':
-            would[line] = people(questions[n])
-        elif step == 'held':
-            matched = people(questions[n])
-            if staffing_rule is not None:
-                question = questions[n]
-                if matched and question is not None:
-                    _, copy_scope, _, lo, hi = question
-                    matched = catalogue_staffing_pool(data, matched, copy_scope, lo, hi, rule=staffing_rule)
-                staffing_held[line] = staffing_held.get(line, set()) | matched
-            held.setdefault(line, set()).update(matched)
-        else:
+        if step == 'held_none':
             held[line] = would.get(line, set())
+            continue
+        question = questions[n]
+        matched = people(question)
+        if staffing_rule is not None:
+            if question is not None:
+                _, copy_scope, _, lo, hi = question
+                pool = evaluate_catalogue_pool(data, matched, copy_scope, lo, hi, rule=staffing_rule)
+                if pools is not None and step == 'would':
+                    pools.setdefault(line, []).append(pool)
+                matched = pool.eligible_person_ids
+            bounded = staffing_held if step == 'held' else staffing_would
+            bounded.setdefault(line, set()).update(matched)
+        target = held if step == 'held' else would
+        target.setdefault(line, set()).update(matched)
     for line_id, bounded in staffing_would.items():
         would[line_id] = bounded
     for line_id, bounded in staffing_held.items():
@@ -1931,7 +1904,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         and (catalogue_id is None or p['definition']['rule']['id'] == catalogue_id)}
                        if capture is None else None)
     shown = {p['id'] for p in active if p['definition']['rule']['id'] == catalogue_id} if catalogue_id is not None else None
-    would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies, only=shown)
+    pools = {}
+    would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies, only=shown, pools=pools)
     waiting_by_entry = {}
     for row in rows:
         if row['status'] == 'proposed':
@@ -2050,7 +2024,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                 raw_lines = visible_raw.get(entry['id'], raw_policy['definition']['rule']['lines'])
                 entry['warnings'] = _saved_rule_warnings(
                     db, actor, entry, raw_policy, tagged_policy, raw_lines, day,
-                    data, clean_data, a, b, would, by_number, inh, active_rows, period_cache)
+                    data, clean_data, a, b, would, by_number, inh, active_rows, period_cache, pools)
     for entry in entries:
         entry['numbers'] = _display_safety_slots(entry['numbers'])
         for key in ('rule', 'proposed'):
@@ -2335,7 +2309,7 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
     if selected is not None and line_id is not None:
         selected_line = next(line for line in selected['definition']['rule'].get('lines') or [] if line['id'] == line_id)
         line_starts_on = selected_line.get('starts_on')
-        effective_day = max(day, date.fromisoformat(str(line_starts_on))) if line_starts_on else day
+        effective_day = effective_day_for_ui(day, line_starts_on)
         if effective_day != day:
             day = effective_day
             people = people_data(db, actor, day)
@@ -2959,7 +2933,7 @@ def _check_window(rule, today):
         first = parse_date(str(start)) if start else today
         if end is None:
             # Sample ongoing lines on the queried day and future lines on their first day.
-            first = max(first, today)
+            first = effective_day_for_ui(today, first)
             last = first + day
         else:
             last = parse_date(str(end))
@@ -2974,7 +2948,7 @@ def _check_window(rule, today):
 
 def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, would, a, b, today,
                       compared, copies, by_number, both, inherited_now, *, replaced=(), stored=False,
-                      ends_on=None, previous_ids=None, strengths=None, active_rows=None):
+                      ends_on=None, previous_ids=None, strengths=None, active_rows=None, pools=None):
     """All check warnings for a catalogue rule: shared between POST /check and saved-rule catalogue reads."""
     from packages.domain.rule_conflicts import cannot_be_met
     from packages.domain.rule_lines import _quota_block, contradictions, ending_facts, weaker_lines
@@ -2984,7 +2958,7 @@ def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, wo
     rule = row['definition']['rule']
     lines = untagged_rule['lines']
     warnings = []
-    warnings.extend(_pool_shortfall_warnings(entry, rule, lines, would, data=data, a=a, b=b))
+    warnings.extend(_pool_shortfall_warnings(entry, rule, lines, would, data=data, a=a, b=b, pools=pools))
     for n, line in enumerate(lines):
         block = _quota_block(rule, line)
         numbers = line.get('numbers') or {}
@@ -3060,7 +3034,7 @@ def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, wo
 
 
 def _saved_rule_warnings(db, actor, entry, raw_policy, tagged_policy, visible_lines, day,
-                         data, clean_data, a, b, would, by_number, inherited_now, active_rows, period_cache):
+                         data, clean_data, a, b, would, by_number, inherited_now, active_rows, period_cache, pools):
     """Saved rule check warnings for GET /api/rules/catalogue, reusing catalogue inputs on the common undated window."""
     from packages.domain.rule_lines import duplicates as same_lines, inherited, outranking_by_number
     raw_rule = raw_policy['definition']['rule']
@@ -3094,7 +3068,8 @@ def _saved_rule_warnings(db, actor, entry, raw_policy, tagged_policy, visible_li
         raw_visible_row = {**raw_policy, 'starts_on': '2000-01-01', 'ends_on': None,
                            'definition': {**raw_policy['definition'], 'rule': untagged_rule}}
         [rule_row] = _tagged(rule_data, [raw_visible_row])
-        rule_would, _ = _reach(rule_data, [rule_row], rule_a, rule_b, include_held=False)
+        pools = {}
+        rule_would, _ = _reach(rule_data, [rule_row], rule_a, rule_b, include_held=False, pools=pools)
         use_by_number = None
         use_inherited = None
     duplicate_pairs = same_lines(untagged_rule)
@@ -3111,19 +3086,16 @@ def _saved_rule_warnings(db, actor, entry, raw_policy, tagged_policy, visible_li
     return _collect_warnings(
         db, actor, entry, untagged_rule, rule_row, once, rule_data, near, rule_would, rule_a, rule_b, day,
         compared, copies, effective_by_number, both, effective_inherited,
-        replaced=[raw_policy['id']], stored=False, ends_on=raw_policy.get('ends_on'), active_rows=active_rows)
+        replaced=[raw_policy['id']], stored=False, ends_on=raw_policy.get('ends_on'), active_rows=active_rows, pools=pools)
 
 
 def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
-                             data=None, a=None, b=None):
+                             data=None, a=None, b=None, pools=None):
     from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
     from packages.domain.conditions import with_tags
+    from packages.domain.rule_lines import scope_of
+    from packages.domain.rule_evaluator.catalogue import pool_counts
 
-    # Period projections can carry the tag table while their person rows still
-    # lack the materialized membership facts used by staffing-pool selectors.
-    # ``with_tags`` mutates its input, so isolate this warning-only view from
-    # the shared catalogue snapshot before materializing it.
-    pool_data = with_tags(copy.deepcopy(data)) if data is not None else None
     found = []
     for n, line in enumerate(lines):
         if active_only is not None and not active_only(line):
@@ -3132,23 +3104,20 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
         if minimum.get('value') is None or minimum.get('level') == 'off':
             continue
         slot = slot_for_number(entry, 'min', rule, line, line['numbers'])
-        if slot['kind'] not in {'minimum_cover', 'team_lead_requirement', 'handover_overlap'}:
+        if slot['kind'] not in STAFFING_KINDS:
             continue
-        # Union over the line's effective dates is a cheap, conservative upper bound.
-        pool_people = set(would.get(line['id'], ()))
-        if pool_data is not None and a is not None and b is not None:
-            from packages.domain.leadership import catalogue_staffing_pool
-            from packages.domain.rule_lines import scope_of
-            from packages.domain.time import dated_span
-            zone = pool_data['organisation']['timezone']
-            lo, hi = dated_span(line, a, b, zone)
-            pool_people = catalogue_staffing_pool(
-                pool_data, pool_people, scope_of(line), lo, hi, rule=rule, line=line)
-        pool = len(pool_people)
+        results = (pools or {}).get(line['id'])
+        if not results and data is not None and a is not None and b is not None:
+            # Standalone checks receive raw person rows. with_tags copies changed people on write.
+            view = with_tags({'people': data['people'], 'tags': data.get('tags')})
+            results = [evaluate_catalogue_pool({**data, **view}, would.get(line['id'], ()),
+                                               scope_of(line), a, b, rule=rule, line=line)]
+        counts = pool_counts(results) if results else {}
+        pool = counts['stage_counts']['after_availability'] if counts else len(would.get(line['id'], ()))
         required = 2 if slot['kind'] == 'handover_overlap' else minimum['value']
         if required > pool:
             found.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
-                          'required': required, 'eligible_people': pool,
+                          'required': required, 'eligible_people': pool, **counts,
                           'message': staffing_pool_message(entry['name'], required, pool)})
     return found
 
@@ -3229,7 +3198,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         [row] = _tagged(data, [row])  # a #tag who is a group, as every check reads it
         reach_day = strength_day or today
         same_reach_day = first == reach_day and last == reach_day + timedelta(days=1)
-        would, held = _reach(data, [row], a, b, include_held=same_reach_day)
+        pools = {}
+        would, held = _reach(data, [row], a, b, include_held=same_reach_day, pools=pools)
         defaults_changed = False
         settings_available = definition['rule']['settings'] or any(line['settings'] for line in lines)
         levels = {number['level'] for line in lines for number in line['numbers'].values()}
@@ -3286,7 +3256,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                             refusals=reach_refusals)['details'].get(row['id'], {'lines': []})
         rule, tagged = row["definition"]["rule"], row["definition"]["rule"]["lines"]
         if defaults_changed:
-            would, held = _reach(data, [row], a, b, include_held=same_reach_day)
+            pools = {}
+            would, held = _reach(data, [row], a, b, include_held=same_reach_day, pools=pools)
         if strength_day is not None:
             from packages.domain.time import local_midnight
             zone = data['organisation']['timezone']
@@ -3383,7 +3354,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             compared, copies, by_number, both, inherited_now,
             replaced=[current.id] if current else [], stored=stored,
             ends_on=policy_ends_on if stored else current.ends_on if current else None,
-            previous_ids=previous_ids, strengths=strengths)
+            previous_ids=previous_ids, strengths=strengths, pools=pools)
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "line_holds_again": line_holds_again, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],

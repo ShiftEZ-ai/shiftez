@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
+from .rule_evaluator.catalogue import STAFFING_KINDS, evaluate_catalogue_pool
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, SESSION_SETUP_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_person_lines, has_session_lines, read_for, replaced_people, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
 from .time import (
     aware, dated_span, local_midnight, parse_date, week_start_of, zone_info,
@@ -1272,7 +1273,11 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
                           if possible and lo < (end := min(hi, active_ends[pid]))
                           and (scope_has_duty_witness(data, scope, pid, lo, end, c['department_id'])
                                if dated or pid in clinic_people else scope_applies(data, scope, pid, None, lo, end))}
-        out[c['id']] |= seen[key]
+        reached = seen[key]
+        rule = c['definition']['rule']
+        if c.get('template_line') and rule['kind'] in STAFFING_KINDS:
+            reached = evaluate_catalogue_pool(data, reached, scope, lo, hi, rule=rule).eligible_person_ids
+        out[c['id']] |= reached
     return {rid: len(found) for rid, found in out.items()}
 
 
@@ -1482,7 +1487,12 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                   other.get('template_line'), other['definition'])
                  for other in copy.get('_others') or ()],
             ], sort_keys=True, default=str)
-        for pid, paths in sorted(scope_people[key].items()):
+        reached = scope_people[key]
+        if not loaded and line and rule['kind'] in STAFFING_KINDS:
+            lo, hi = dated_span(copy, a, b, zone)
+            eligible = evaluate_catalogue_pool(view, reached, scope, lo, hi, rule=rule).eligible_person_ids
+            reached = {pid: paths for pid, paths in reached.items() if pid in eligible}
+        for pid, paths in sorted(reached.items()):
             counts = []
             if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]

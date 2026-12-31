@@ -118,7 +118,7 @@ def test_v2_multi_role_live_rbac_and_behavioral_sweep(browser, live_server):
     for role in ("coordinator", "admin", "approver", "staff", "auditor"):
         context, page = _sign_in_v2(browser, live_server, role)
         errors: list[str] = []
-        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("pageerror", lambda error, bucket=errors: bucket.append(str(error)))
         _install_observers(page)
         page.reload(wait_until="domcontentloaded")
         permissions = page.evaluate("fetch('/api/me').then(response => response.json())")

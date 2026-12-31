@@ -1,74 +1,134 @@
-from types import SimpleNamespace
+"""Two verified HTTPS origins, including the production-shaped non-owner PostgreSQL role."""
+from datetime import date
+from urllib.parse import parse_qs, urlparse
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
-from apps.api import models as m
-from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.services import auth_configuration, branding
-from packages.contracts.schemas import AuthSettings, BrandingSettings
+from apps.api import models as m, oidc
+from apps.api.db import bind_organisation, transaction
+from apps.api.services import auth_configuration
+from packages.contracts import schemas as s
+from .conftest import TEST_PASSWORD
+from .test_branding_configuration import names, upload
+from .test_organisation_isolation import OTHER, tenants  # noqa: F401
+from .test_postgres_roles import runtime  # noqa: F401
+from .test_signin_config import PATH, SECRET, payload, provider
 
-
-def _settings():
-    return SimpleNamespace(
-        fmuc_data_key="00" * 32,
-        public_origin="https://rota.test",
-        environment="test",
-        deployment="test",
-        oidc_issuer="",
-        oidc_client_id="",
-        oidc_client_secret="",
-    )
-
-
-def test_organisation_effective_auth_isolated_and_falls_back_to_system():
-    engine = create_engine("sqlite://")
-    m.Base.metadata.create_all(engine)
-    with Session(engine) as db:
-        first, second = m.Organisation(id=m.uid(), name="First"), m.Organisation(id=m.uid(), name="Second")
-        db.add_all([first, second, m.AuthConfiguration(id="environment", data=AuthSettings(issuer="https://system.example").model_dump())])
-        secret = encrypt_secret("first-secret", auth_configuration.SECRET_CONTEXT, _settings())
-        db.add(m.OrganisationAuthConfiguration(organisation_id=first.id, data=AuthSettings(
-            issuer="https://first.example", institutional_enabled=True, mode="institutional_only",
-            client_id="first", allowed_hosts=["first.example"]).model_dump(), secret_ciphertext=secret))
-        db.commit()
-        assert auth_configuration.current(db, _settings(), first.id).issuer == "https://first.example"
-        assert auth_configuration.current(db, _settings(), second.id).issuer == "https://system.example"
-        effective = auth_configuration.effective(db, _settings(), organisation_id=first.id, secret=True)
-        assert effective.oidc_client_secret == "first-secret"
-        assert auth_configuration.effective(db, _settings(), organisation_id=second.id).oidc_issuer == "https://system.example"
+FIRST, SECOND = "https://first.example", "https://second.example"
 
 
-def test_discovery_and_branding_never_cross_organisation():
-    engine = create_engine("sqlite://")
-    m.Base.metadata.create_all(engine)
-    with Session(engine) as db:
-        first, second = m.Organisation(id=m.uid(), name="First"), m.Organisation(id=m.uid(), name="Second")
-        db.add_all([first, second])
-        db.add_all([
-            m.OrganisationAuthDomain(organisation_id=first.id, hostname="first.example"),
-            m.OrganisationAuthDomain(organisation_id=second.id, hostname="second.example"),
-            m.ApplicationBranding(id="application", data=BrandingSettings(app_name="System").model_dump()),
-            m.OrganisationBranding(organisation_id=first.id, data=BrandingSettings(app_name="First").model_dump()),
-        ])
-        db.commit()
-        assert auth_configuration.discover_organisation(db, "first.example") == first.id
-        assert auth_configuration.discover_organisation(db, "unknown.example") is None
-        assert branding.settings(db, first.id)["app_name"] == "First"
-        assert branding.settings(db, second.id)["app_name"] == "System"
+@pytest.fixture
+def routed(tenants, monkeypatch):
+    h, owner, other, sibling = tenants
+    object.__setattr__(h.settings, "fmuc_data_key", "00" * 32)
+    with transaction(owner, write=True) as db:
+        for seed, prefix, host in [(h.seed, "", FIRST), (other, OTHER, SECOND)]:
+            db.add(m.OrganisationAuthDomain(organisation_id=seed["organisation_id"], hostname=urlparse(host).hostname))
+            db.add(m.RoleBinding(identity_id=seed["identities"][prefix + "admin"], role=s.INSTALLATION_ADMIN_ROLE,
+                                 department_id=seed["department_id"], starts_on=date(2020, 1, 1)))
+        db.add(m.ApplicationBranding(id="application", data={"app_name": "Private legacy name"}))
+        db.add(m.AuthConfiguration(id="environment", data=s.AuthSettings.model_validate({
+            key: value for key, value in provider(h).items() if key in s.AuthSettings.model_fields
+        }).model_dump(), secret_ciphertext="unreadable", previous={"data": {}}))
+    return h, owner, other, sibling
 
 
-def test_auth_config_api_selects_verified_organisation_host(h):
-    from fastapi.testclient import TestClient
-    from apps.api.db import transaction
+def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
+    h, _, other, _ = routed
+    a, b = h.client("admin"), h.client(OTHER + "admin")
+    initial = b.get(PATH).json()
+    assert initial["institutional_bindings"] == [] and not initial["client_secret_set"] and not initial["can_undo"]
+    assert initial["issuer"] == "" and initial["redirect_uri"] == SECOND + "/auth/callback"
+    assert a.put(PATH, json=provider(h, login_hosts=["second.example"])).status_code == 422
+    saved = a.put(PATH, json=provider(h, client_secret=SECRET))
+    assert saved.status_code == 200 and SECRET not in saved.text and saved.json()["client_secret_set"]
+    assert b.get(PATH).json() == initial
+    assert b.put(PATH, json=provider(h)).status_code in (403, 404)
+    assert b.post(PATH + "/undo", json=payload()).status_code == 409
+    seen = []
+    monkeypatch.setattr(oidc, "document", lambda cfg: seen.append(cfg.oidc_redirect_uri) or {"jwks_uri": "keys"})
+    monkeypatch.setattr(oidc, "signing_keys", lambda *_: {"keys": [{}]})
+    assert a.post(PATH + "/test-connection", json={"expected_revision": 1}).json()["ok"]
+    assert seen == [FIRST + "/auth/callback"]
+    assert a.request("DELETE", PATH, json=payload(expected_revision=1)).status_code == 200
+    assert a.post(PATH + "/undo", json=payload(expected_revision=2)).json()["client_secret_set"]
+    assert b.get(PATH).json() == initial
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, h.seed["organisation_id"])
+        row = auth_configuration.configuration(db)
+        assert SECRET not in row.secret_ciphertext and row.secret_ciphertext != "unreadable"
+        assert auth_configuration.effective(db, h.settings, secret=True).oidc_client_secret == SECRET
+    if h.app.state.engine.dialect.name == "postgresql":
+        with transaction(h.app.state.engine) as db:
+            bind_organisation(db, other["organisation_id"])
+            assert db.scalar(text("SELECT row_security_active('organisation_auth_configurations')"))
+            assert db.scalar(select(m.OrganisationAuthConfiguration.id)) is None
+        with pytest.raises(DBAPIError, match="row-level security"), transaction(h.app.state.engine, write=True) as db:
+            bind_organisation(db, other["organisation_id"])
+            db.add(m.OrganisationBranding(organisation_id=h.seed["organisation_id"], data={}))
+            db.flush()
 
-    second_id = m.uid()
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.Organisation(id=second_id, name="Second"))
-        db.add(m.OrganisationAuthDomain(organisation_id=second_id, hostname="second.example"))
-        db.add(m.OrganisationAuthConfiguration(organisation_id=second_id, data=AuthSettings(
-            issuer="https://second.example", institutional_enabled=True, mode="institutional_only",
-            client_id="second", allowed_hosts=["second.example"]).model_dump()))
-    response = TestClient(h.app, base_url="https://second.example").get("/auth/config")
-    assert response.status_code == 200
-    assert response.json()["institutional_login"] is True
+
+def test_branding_assets_history_and_defaults(routed):
+    h, _, _, _ = routed
+    image = upload(h)
+    change = names(app_name="First only", emblem_image_id=image["image_id"])
+    h.command("admin", "branding.update", change, revision=1)
+    h.command(OTHER + "admin", "branding.update", change, revision=1, status=404)
+    h.command(OTHER + "admin", "branding.update", names(app_name="Second only"), revision=1)
+    with TestClient(h.app, base_url=FIRST) as a, TestClient(h.app, base_url=SECOND) as b:
+        assert a.get("/api/branding").json()["app_name"] == "First only"
+        assert b.get("/api/branding").json()["app_name"] == "Second only"
+        manifest = a.get("/assets/manifest.webmanifest").json()
+        assert manifest["name"] == "First only"
+        for url in (image["url"], manifest["icons"][0]["src"]):
+            assert a.get(url).status_code == 200 and b.get(url).status_code == 404
+        assert "First only" not in h.client(OTHER + "admin").get("/api/admin/branding/history").text
+        h.command("admin", "branding.undo", {"reason": "Restore prior name"}, revision=2)
+        assert a.get("/api/branding").json()["app_name"] == s.BRANDING_DEFAULTS["app_name"]
+        assert b.get("/api/branding").json()["app_name"] == "Second only"
+        assert h.client("admin").get("/api/branding").json()["app_name"] == s.BRANDING_DEFAULTS["app_name"]
+
+
+def test_host_bound_callback_and_department_choice(routed, monkeypatch):
+    h, owner, other, sibling = routed
+    assert h.client("admin").put(PATH, json=provider(h, client_secret=SECRET)).status_code == 200
+    assert h.client(OTHER + "admin").put(PATH, json=provider(h, institutional_bindings=[])).status_code == 200
+    with transaction(owner, write=True) as db:
+        for department in (sibling["id"], other["department_id"]):
+            db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=department,
+                                 role="staff", starts_on=date(2020, 1, 1)))
+    monkeypatch.setattr(oidc, "document", lambda _: {"authorization_endpoint": "https://idp.test/authorize"})
+    exchanged = []
+    monkeypatch.setattr(oidc, "exchange", lambda cfg, *_: exchanged.append(cfg.oidc_client_secret)
+                        or ({"sub": "hospital-staff-subject"}, None))
+    with TestClient(h.app, base_url=FIRST, headers={"origin": FIRST}, follow_redirects=False) as a, \
+            TestClient(h.app, base_url=SECOND, headers={"origin": SECOND}, follow_redirects=False) as b:
+        for host in ("unknown.example", "second.example@first.example", "first.example/path"):
+            assert a.get("/auth/config", headers={"host": host}).status_code == 400
+        assert a.get("/auth/config").json()["institutional_login"]
+        assert h.client("admin").get("/auth/start?identifier=a@first.example").status_code == 404
+        assert a.post("/auth/identify", json={"identifier": "staff"}).json() == a.post(
+            "/auth/identify", json={"identifier": "unknown"}).json()
+        assert a.post("/auth/login", json={"username": OTHER + "admin", "password": TEST_PASSWORD}).status_code != 200
+        started = a.get("/auth/start?identifier=someone@second.example")
+        query = parse_qs(urlparse(started.headers["location"]).query)
+        assert query["redirect_uri"] == [FIRST + "/auth/callback"]
+        state = query["state"][0]
+        b.cookies.set("rota_oidc_browser", a.cookies["rota_oidc_browser"])
+        params = {"state": state, "code": "synthetic"}
+        assert b.get("/auth/callback", params=params).headers["location"] == "/?signin_error=expired"
+        assert not exchanged
+        assert "signin_choice=" in a.get("/auth/callback", params=params).headers["location"]
+        assert exchanged == [SECRET]
+        choice = {"continuation": state}
+        assert b.get("/auth/oidc/departments", params=choice).status_code == 401
+        choices = a.get("/auth/oidc/departments", params=choice).json()["departments"]
+        assert {item["id"] for item in choices} == {sibling["id"], h.seed["department_id"]}
+        url = "/auth/oidc/department"
+        assert a.post(url, json={**choice, "department_id": other["department_id"]}).status_code == 403
+        assert a.post(url, json={**choice, "department_id": sibling["id"]}).status_code == 200
+        assert a.get("/api/me").json()["organisation"]["id"] == h.seed["organisation_id"]

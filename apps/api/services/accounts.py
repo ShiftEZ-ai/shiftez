@@ -109,6 +109,9 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None,
     if keep:
         scope.append(m.Session.id != keep)
     if method:
+        if actor:
+            scope.append(m.Session.department_id.in_(select(m.Department.id).where(
+                m.Department.organisation_id == actor.organisation_id)))
         # Sessions from before the method was recorded: an identity the provider issued signs in only through it.
         issued = select(m.Identity.id).where(m.Identity.id == identity_id, m.Identity.issuer != LOCAL_ISSUER).exists()
         scope.append((m.Session.auth_method == method) | (m.Session.auth_method.is_(None) & issued))

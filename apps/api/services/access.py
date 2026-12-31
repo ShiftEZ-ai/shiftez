@@ -1,6 +1,6 @@
 import logging
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
 from packages.contracts import schemas as s
 from apps.api import models as m
 from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_permission, require_role, person_access
@@ -319,10 +319,35 @@ def can_edit_organisation_settings(db, actor):
             and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
 
 
+def sole_organisation(db):
+    """An RLS-filtered organisation list cannot establish a deployment-wide singleton."""
+    query = select(m.Organisation.id).limit(2)
+    if db.get_bind().dialect.name == 'postgresql':
+        query = query.where(text("NOT pg_catalog.row_security_active('organisations')"))
+    ids = db.scalars(query).all()
+    return ids[0] if len(ids) == 1 else None
+
+
+def settings_owner(db):
+    """Only a demonstrably single installation can read its legacy rows. Unrouted requests get defaults."""
+    bound = db.info.get('rota_organisation_id')
+    sole = sole_organisation(db)
+    if sole and bound in (None, sole):
+        return 'legacy'
+    return bound
+
+
+def login_host(db, organisation_id):
+    return db.scalar(select(m.OrganisationAuthDomain.hostname).where(
+        m.OrganisationAuthDomain.organisation_id == organisation_id))
+
+
 def shared_settings_role(db):
-    """Who changes what the whole deployment shares (name and logo, sign-in settings): its installation admins while it
-    holds one organisation, and only the platform operator once it holds more, so no customer changes another's."""
-    return s.SYSTEM_ROLES[0] if len(db.scalars(select(m.Organisation.id).limit(2)).all()) > 1 else s.INSTALLATION_ADMIN_ROLE
+    # Until the platform has verified a separate origin, only the operator can stage a tenant's settings.
+    owner = settings_owner(db)
+    if owner == 'legacy' or (owner and login_host(db, owner)):
+        return s.INSTALLATION_ADMIN_ROLE
+    return s.SYSTEM_ROLES[0]
 
 
 def may_change_shared_settings(db, actor):

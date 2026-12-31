@@ -51,7 +51,8 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
-                 liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
+                 bind_organisation, liveness_write, make_engine, operational_faults, organisation_engine,
+                 request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -140,7 +141,6 @@ class BodyLimitMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-
         headers = dict(scope.get("headers", []))
         maximum = self.maximum
         if scope.get("method") == "POST":
@@ -181,36 +181,6 @@ class BodyLimitMiddleware:
                 return {"type": "http.request", "body": b"".join(chunks), "more_body": False}
             return await receive()
         return await self.app(scope, replay, send)
-
-class VerifiedHostMiddleware:
-    """Accept the canonical host and names explicitly verified for an organisation."""
-    def __init__(self, app, engine, settings):
-        self.app, self.engine = app, engine
-        self.allowed = {urlparse(settings.public_origin).hostname}
-        if settings.environment != "production":
-            self.allowed.update(("localhost", "127.0.0.1"))
-
-    async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
-            return await self.app(scope, receive, send)
-        raw = dict(scope.get("headers", [])).get(b"host", b"").decode("ascii", "ignore")
-        try:
-            host = (urlparse("//" + raw).hostname or "").strip(".").casefold()
-        except ValueError:
-            host = ""
-        verified = host in self.allowed
-        if not verified and host:
-            try:
-                with transaction(self.engine) as db:
-                    verified = db.scalar(select(m.OrganisationAuthDomain.id).where(
-                        m.OrganisationAuthDomain.hostname == host)) is not None
-            except SQLAlchemyError:
-                verified = False
-        if verified:
-            return await self.app(scope, receive, send)
-        response = Response("Invalid host header", status_code=400)
-        return await response(scope, receive, send)
-
 
 
 def _chain_shutdown_signal(sig, frame, previous, loop):
@@ -344,7 +314,17 @@ def create_app(settings: Settings | None = None, engine=None):
     # Calendar validators describe the ICS bytes, so do not transform that representation.
     from .read_io import AcceptAwareGZipMiddleware
     app.add_middleware(AcceptAwareGZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
-    app.add_middleware(VerifiedHostMiddleware, engine=engine, settings=settings)
+    canonical = urlparse(settings.public_origin)
+    local_hosts = {canonical.hostname} if secure else {canonical.hostname, "localhost", "127.0.0.1"}
+
+    def verified_host(host):
+        with transaction(engine) as db:
+            return db.scalar(select(m.OrganisationAuthDomain.organisation_id).where(
+                m.OrganisationAuthDomain.hostname == host))
+
+    def public_engine(request):
+        tenant = request.state.login_organisation
+        return organisation_engine(engine, tenant) if tenant else engine
 
     session_header = "X-Session-Id"
 
@@ -366,6 +346,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .db import bind_organisation
             bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
             db.info['workspace_actor'] = actor
+        require(request.state.login_organisation in (None, actor.organisation_id),
+                "FORBIDDEN", "Sign in at your organisation’s address", 403)
         route = request.scope.get("route")
         route_template = getattr(route, "path", request.url.path)
         if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
@@ -374,21 +356,6 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
         return actor
-
-    def request_organisation(request, db, identifier=""):
-        """Resolve a pre-sign-in tenant from a verified host or email domain, with a safe singleton fallback."""
-        from .services.auth_configuration import discover_organisation
-        found = discover_organisation(db, request.headers.get("host"), identifier)
-        if found:
-            from .db import bind_organisation
-            bind_organisation(db, found)
-            return found
-        ids = list(db.scalars(select(m.Organisation.id).limit(2)))
-        if len(ids) == 1:
-            from .db import bind_organisation
-            bind_organisation(db, ids[0])
-            return ids[0]
-        return None
 
     def admit_before_writer(request, *, csrf=False, deadline=None):
         # The handler rechecks authority in its own transaction, including after a writer wait.
@@ -418,6 +385,20 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        # One exact authority. Forwarded headers, email addresses and tenant-entered settings never grant trust.
+        hosts = request.headers.getlist("host")
+        authority = hosts[0].lower() if len(hosts) == 1 else ""
+        host, sep, port = authority.partition(":")
+        request.state.login_organisation = None
+        origin_allowed = settings.public_origin
+        if not host or (sep and not re.fullmatch(r"[0-9]{1,5}", port)):
+            return Response("Invalid host header", status_code=400)
+        if host not in local_hosts:
+            if not sep and s.valid_oidc_host(host):
+                request.state.login_organisation = await run_in_threadpool(verified_host, host)
+            if not request.state.login_organisation:
+                return Response("Invalid host header", status_code=400)
+            origin_allowed = "https://" + host
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
         request_context_token = set_request_context(request_context_from_request(request, correlation))
@@ -452,9 +433,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
         if bearer_endpoint:
-            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
+            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, origin_allowed}
         else:
-            rejects_origin = not safe_method and not outside_notice and origin != settings.public_origin
+            rejects_origin = not safe_method and not outside_notice and (len(request.headers.getlist("origin")) != 1 or origin != origin_allowed)
         if bearer_endpoint and not app.state.settings.agent_access_enabled:
             response = Response(status_code=404)
         elif rejects_origin:
@@ -679,8 +660,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config(request: Request):
-        with transaction(engine) as db:
-            config = auth_configuration.current(db, settings, request_organisation(request, db))
+        with transaction(public_engine(request)) as db:
+            config = auth_configuration.current(db, settings)
         password_enabled = password_login_enabled(settings)
         return {"environment": settings.environment, "deployment": settings.deployment, "password_login": password_enabled,
                 "development_login": password_enabled, "mode": config.mode,
@@ -689,34 +670,26 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get('/api/branding', response_model=s.BrandingPublic)
     def public_branding(request: Request):
         from .services import branding
-        with transaction(engine) as db:
-            return branding.public(db, request_organisation(request, db))
+        with transaction(public_engine(request)) as db:
+            return branding.public(db)
 
     @app.get('/api/branding/images/{image_id}')
     def branding_image(image_id: s.ID, request: Request):
         from .services import branding
-        with transaction(engine) as db:
-            row = branding.published_image(db, image_id, organisation_id=request_organisation(request, db))
+        with transaction(public_engine(request)) as db:
+            row = branding.published_image(db, image_id)
             # A published image is public and its id never gets another picture; a refusal stays uncached (no-store).
             return Response(row.content, media_type='image/png', headers={
                 'ETag': '"' + row.sha256 + '"', 'X-Content-Type-Options': 'nosniff',
                 'Cache-Control': 'public, max-age=31536000, immutable'})
 
-    def current_pwa_response(respond, organisation_id=None):
+    def current_pwa_response(request, respond):
         from .services import pwa
-        with transaction(engine) as db:
-            if organisation_id:
-                from .db import bind_organisation
-                bind_organisation(db, organisation_id)
-            current = pwa.current_icons(db, organisation_id=organisation_id)
+        with transaction(public_engine(request)) as db:
+            current = pwa.current_icons(db)
             if current is not None:
                 return respond(*current)
-        def render(db):
-            if organisation_id:
-                from .db import bind_organisation
-                bind_organisation(db, organisation_id)
-            return respond(*pwa.current_icons(db, render_missing=True, organisation_id=organisation_id))
-        return retry_write(engine, render)
+        return retry_write(public_engine(request), lambda db: respond(*pwa.current_icons(db, render_missing=True)))
 
     @app.get('/assets/manifest.webmanifest')
     @app.get('/api/pwa/manifest.webmanifest')
@@ -729,9 +702,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if request.headers.get('if-none-match') == etag:
                 return Response(status_code=304, headers=headers)
             return Response(body, media_type='application/manifest+json', headers=headers)
-        with transaction(engine) as db:
-            organisation_id = request_organisation(request, db)
-        return current_pwa_response(respond, organisation_id)
+        return current_pwa_response(request, respond)
 
     def pwa_icon_response(request, row, cache_control):
         from .services.conditional_reads import conditional_response
@@ -743,9 +714,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get('/api/pwa/icons/{artifact_id}.png')
     def pwa_icon(request: Request, artifact_id: s.ID):
         from .services import pwa
-        with transaction(engine) as db:
-            row = pwa.icon(db, artifact_id, include_content='if-none-match' not in request.headers,
-                           organisation_id=request_organisation(request, db))
+        with transaction(public_engine(request)) as db:
+            row = pwa.icon(db, artifact_id, include_content='if-none-match' not in request.headers)
             return pwa_icon_response(request, row,
                                      f'public, max-age={settings.static_cache_seconds}, immutable')
 
@@ -754,9 +724,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def respond(value, artifacts):
             row = next(a for a in artifacts if a.purpose == 'apple')
             return pwa_icon_response(request, row, 'no-cache')
-        with transaction(engine) as db:
-            organisation_id = request_organisation(request, db)
-        return current_pwa_response(respond, organisation_id)
+        return current_pwa_response(request, respond)
 
     @app.get('/api/me/push', response_model=s.PwaStatus)
     def me_push(request: Request, limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
@@ -840,7 +808,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/identify", response_model=s.IdentifierResponse)
     def identify(data: s.IdentifierInput, request: Request):
-        values = identifier_method(engine, data.identifier, peer(request), settings)
+        values = identifier_method(public_engine(request), data.identifier, peer(request), settings)
         if isinstance(values, Problem):
             raise values
         return values
@@ -899,7 +867,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/auth/login")
     def login(data: s.LoginInput, request: Request):
         request.state.database.write_intent = True
-        values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
+        values = password_login(public_engine(request), data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
                                 previous_token=request.cookies.get(cookie_name),
                                 correlation_id=request.state.correlation_id)
@@ -1028,27 +996,34 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, scope, [peer_key(request)], settings.password_login_address_limit,
                 settings.password_login_window_seconds, "Too many attempts; try again later")
 
+    def provider_for(request, db, *, secret=False):
+        from .services.access import sole_organisation
+        tenant = request.state.login_organisation or sole_organisation(db)
+        require(tenant, "OIDC_UNCONFIGURED", "Use your organisation’s sign-in address", 404)
+        bind_organisation(db, tenant)
+        configured = auth_configuration.effective(db, settings, secret=secret)
+        auth_configuration.require_institutional(configured)
+        require(configured.public_origin == ("https://" + request.headers["host"].lower()
+                if request.state.login_organisation else settings.public_origin),
+                "OIDC_STATE", "Restart sign-in at your organisation’s address", 401)
+        configured.login_organisation = tenant
+        return configured
+
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
         limit_oidc_peer(request, "oidc-start")
         request.state.database.write_intent = True
         try:
             with transaction(engine) as db:
-                organisation_id = request_organisation(request, db, identifier)
-                configured = auth_configuration.effective(db, settings, organisation_id=organisation_id)
-                auth_configuration.require_institutional(configured)
+                configured = provider_for(request, db)
             # Starting a flow is not proof that any identifier exists. Authorization still requires an explicit binding.
             # Do not send the entered identifier to the provider or disclose it in logs.
             config = oidc.document(configured)
             def start(db):
-                if organisation_id:
-                    from .db import bind_organisation
-                    bind_organisation(db, organisation_id)
-                latest = auth_configuration.effective(db, settings, organisation_id=organisation_id)
-                auth_configuration.require_institutional(latest)
+                latest = provider_for(request, db)
                 require(latest.auth_configuration_revision == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
-                return oidc.start_flow(db, latest, config, organisation_id=organisation_id,
+                return oidc.start_flow(db, latest, config, organisation_id=latest.login_organisation,
                                       force_login=request.cookies.get(oidc_reauth_cookie) == "yes",
                                       browser=request.cookies.get(oidc_browser_cookie), remember_me=remember_me)
             location, browser = liveness_write(engine, start, context={"route": "auth.oidc_start"})
@@ -1075,12 +1050,10 @@ def create_app(settings: Settings | None = None, engine=None):
             require(0 < len(state) <= 500, "OIDC_STATE", "Invalid identity callback state", 401)
             phase = "configuration"
             def consume(db):
+                configured = provider_for(request, db, secret=True)
                 flow = oidc.consume_flow(db, state, request.cookies.get(oidc_browser_cookie))
-                if flow.get("organisation_id"):
-                    from .db import bind_organisation
-                    bind_organisation(db, flow["organisation_id"])
-                configured = auth_configuration.effective(db, settings, secret=True, organisation_id=flow.get("organisation_id"))
-                auth_configuration.require_institutional(configured)
+                require(flow["organisation_id"] == configured.login_organisation,
+                        "OIDC_STATE", "Restart sign-in at your organisation’s address", 401)
                 require(flow["config_revision"] == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
                 return flow, configured
@@ -1095,11 +1068,7 @@ def create_app(settings: Settings | None = None, engine=None):
             claims, id_token = oidc.exchange(configured, flow, code)
             phase = "identity"
             def finish(db):
-                if flow.get("organisation_id"):
-                    from .db import bind_organisation
-                    bind_organisation(db, flow["organisation_id"])
-                latest = auth_configuration.effective(db, settings, organisation_id=flow.get("organisation_id"))
-                auth_configuration.require_institutional(latest)
+                latest = provider_for(request, db)
                 require(flow["config_revision"] == latest.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
                 return oidc.finish_flow(db, latest, claims, user_agent=request.headers.get('user-agent'), peer=peer(request),
@@ -1148,8 +1117,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def oidc_departments(request: Request, continuation: str = Query(min_length=1, max_length=500)):
         limit_oidc_peer(request, "oidc-departments")
         with transaction(engine) as db:
-            configured = auth_configuration.effective(db, settings, organisation_id=request_organisation(request, db))
-            auth_configuration.require_institutional(configured)
+            configured = provider_for(request, db)
             return oidc.department_choices(db, configured, continuation, request.cookies.get(oidc_browser_cookie))
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
@@ -1157,8 +1125,7 @@ def create_app(settings: Settings | None = None, engine=None):
         limit_oidc_peer(request, "oidc-department")
         request.state.database.write_intent = True
         def redeem(db):
-            configured = auth_configuration.effective(db, settings, organisation_id=request_organisation(request, db))
-            auth_configuration.require_institutional(configured)
+            configured = provider_for(request, db)
             return oidc.choose_department(db, configured, data.continuation, request.cookies.get(oidc_browser_cookie),
                 data.department_id, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
                 user_agent=request.headers.get('user-agent'), peer=peer(request),

@@ -557,11 +557,13 @@ def allowed_departments(db, identity: Identity):
     # current_roles for every department, which re-read the department,
     # organisation and bindings on every successful sign-in.
     moment = now()
+    scope = db.info.get("rota_organisation_id")
     grants = db.execute(select(RoleBinding.department_id, RoleBinding.role, RoleBinding.starts_on,
                                RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone, Organisation.paused_at)
                         .join(Department, Department.id == RoleBinding.department_id)
                         .join(Organisation, Organisation.id == Department.organisation_id)
-                        .where(RoleBinding.identity_id == identity.id)).all()
+                        .where(RoleBinding.identity_id == identity.id,
+                               Department.organisation_id == scope if scope else True)).all()
     held: dict[str, set[str]] = {}
     paused = False
     for department_id, role, starts_on, ends_on, revoked, timezone, paused_at in grants:
@@ -946,6 +948,9 @@ def identifier_method(engine, identifier, peer, settings):
             settings.password_login_window_seconds, "Too many attempts; try again later")
     with transaction(engine) as db:
         config = auth_configuration.current(db, settings)
+        if db.info.get("rota_organisation_id"):
+            # On verified hosts the route is public. Never disclose whether an identifier is bound.
+            return {"method": "institutional" if config.mode == "institutional_only" else "password"}
         _, identity = resolve_identifier(db, identifier, settings,
             institutional_issuer=config.issuer if config.institutional_enabled and config.mode != "password_only" else None)
         # Unknown names do the same queries/file read; only a configured binding selects the provider.
@@ -1160,6 +1165,18 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         current = valid and all(locked_rows.get(model) is not None for model, row in
                                 ((Account, current_account), (Identity, current_identity)) if row is not None)
         current = bool(current and state == _credential_state(current_account, current_identity))
+        if current and not db.info.get("rota_organisation_id"):
+            # The canonical address must enforce the destination's policy too.
+            from .db import bind_organisation
+            query = select(Department.organisation_id).join(RoleBinding).where(
+                RoleBinding.identity_id == current_identity.id, RoleBinding.revoked.is_(False))
+            if data.department_id:
+                query = query.where(Department.id == data.department_id)
+            owners = db.scalars(query.distinct().limit(2)).all()
+            if len(owners) == 1:
+                bind_organisation(db, owners[0])
+            elif owners:
+                current = False
         current = bool(current and auth_configuration.password_eligible(
             db, current_identity, settings, password_verified=True))
         if current and users:

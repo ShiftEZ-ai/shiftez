@@ -129,7 +129,7 @@ class OrganisationSettings(Record, Base):
 
 
 class OrganisationAuthConfiguration(Record, Base):
-    """An organisation override. The deployment AuthConfiguration is the system default."""
+    """Sign-in settings and encrypted credentials for one organisation."""
     __tablename__ = "organisation_auth_configurations"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True, nullable=False)
     data: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
@@ -138,7 +138,7 @@ class OrganisationAuthConfiguration(Record, Base):
 
 
 class OrganisationBranding(Record, Base):
-    """An organisation branding override. ApplicationBranding is the system default."""
+    """Branding for one organisation."""
     __tablename__ = "organisation_branding"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True, nullable=False)
     data: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
@@ -146,12 +146,12 @@ class OrganisationBranding(Record, Base):
 
 
 class OrganisationAuthDomain(Record, Base):
-    """A verified browser/email discovery name owned by exactly one organisation."""
+    """Operator-verified HTTPS origin. Tenant configuration cannot claim routing names."""
     __tablename__ = "organisation_auth_domains"
-    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
     hostname: Mapped[str] = mapped_column(String(253), unique=True, nullable=False)
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
-    __table_args__ = (Index("ix_organisation_auth_domains_organisation", "organisation_id"),)
+    __table_args__ = (Index("ix_organisation_auth_domains_organisation", "organisation_id", unique=True),)
 
 
 class OrganisationComplianceFloor(Record, Base):

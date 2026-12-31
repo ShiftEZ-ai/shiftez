@@ -409,7 +409,8 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
                                and flow.verified_identity_id is None and flow.completed_session_id is None),
             "OIDC_STATE", "Sign-in was cancelled or expired; restart sign-in", 401)
     if flow is not None and hasattr(settings, "auth_configuration_revision"):
-        require(getattr(flow, "config_revision", None) == settings.auth_configuration_revision,
+        require(flow.organisation_id == db.info.get("rota_organisation_id")
+                and getattr(flow, "config_revision", None) == settings.auth_configuration_revision,
                 "OIDC_CONFIGURATION_CHANGED", "Sign-in settings changed; restart sign-in", 401)
     domains = getattr(settings, "oidc_allowed_domains", [])
     if domains:
@@ -451,9 +452,8 @@ def pending_choice(db, settings, continuation, browser, *, lock=False):
             and flow.completed_session_id is None and aware(flow.expires_at) > m.now()
             and browser and secrets.compare_digest(flow.browser_hash, digest(browser)),
             "OIDC_STATE", "Sign-in was cancelled, completed or expired; restart sign-in", 401)
-    if flow.organisation_id:
-        from .db import bind_organisation
-        bind_organisation(db, flow.organisation_id)
+    require(flow.organisation_id == db.info.get("rota_organisation_id"),
+            "OIDC_STATE", "Restart sign-in at your organisation’s address", 401)
     require(flow.config_revision == settings.auth_configuration_revision,
             "OIDC_CONFIGURATION_CHANGED", "Sign-in settings changed; restart sign-in", 401)
     identity = db.get(m.Identity, flow.verified_identity_id)

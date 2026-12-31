@@ -1,7 +1,7 @@
-"""Deployment-local authentication settings with write-only encrypted credentials and one-step Undo."""
+"""Organisation authentication settings with write-only encrypted credentials and one-step Undo."""
 from types import SimpleNamespace
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
@@ -10,44 +10,38 @@ from ..auth import current_roles, require_permission
 from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
 from ..identity_store import IdentityStoreUnavailable, store_for
-from .access import can_edit_organisation_settings
+from .access import login_host, require_shared_settings, settings_owner
 
 SINGLETON = "environment"
 SECRET_CONTEXT = "auth-configuration:oidc-client-secret:v1"
 
 
-def _row(db, organisation_id=None, *, lock=False):
-    if organisation_id:
-        query = select(m.OrganisationAuthConfiguration).where(
-            m.OrganisationAuthConfiguration.organisation_id == organisation_id)
-        return db.scalar(query.with_for_update() if lock else query)
-    return db.get(m.AuthConfiguration, SINGLETON, with_for_update=lock)
+def configuration(db, *, lock=False):
+    owner = settings_owner(db)
+    if not owner:
+        return None
+    if owner == 'legacy':
+        return db.get(m.AuthConfiguration, SINGLETON, with_for_update=lock, populate_existing=lock)
+    query = select(m.OrganisationAuthConfiguration).where(m.OrganisationAuthConfiguration.organisation_id == owner)
+    return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
 
 
-def _single_organisation(db):
-    return len(list(db.scalars(select(m.Organisation.id).limit(2)))) == 1
+def _origin(db, settings):
+    owner = db.info.get("rota_organisation_id")
+    host = login_host(db, owner) if owner else None
+    return "https://" + host if host else settings.public_origin
 
 
-def discover_organisation(db, host=None, identifier=None):
-    """Resolve one verified host or email domain without exposing the organisation catalogue."""
-    values = []
-    if isinstance(host, str):
-        values.append(host.split(':', 1)[0].strip('.').casefold())
-    if isinstance(identifier, str) and '@' in identifier:
-        values.append(identifier.rsplit('@', 1)[1].strip('.').casefold())
-    for value in dict.fromkeys(v for v in values if v):
-        matches = list(db.scalars(select(m.OrganisationAuthDomain.organisation_id).where(
-            m.OrganisationAuthDomain.hostname == value).limit(2)))
-        if len(matches) == 1:
-            return matches[0]
-    return None
+def _context(row):
+    return SECRET_CONTEXT + ":" + row.organisation_id if isinstance(row, m.OrganisationAuthConfiguration) else SECRET_CONTEXT
 
 
-def current(db, settings, organisation_id=None):
-    row = _row(db, organisation_id)
-    if row is None and organisation_id:
-        row = _row(db)
+def _settings(row):
     return s.AuthSettings.model_validate(row.data) if row else s.AuthSettings()
+
+
+def current(db, settings):
+    return _settings(configuration(db))
 
 
 def local_password_admin(db, identity, settings=None, *, password_verified=False, unknown_store_counts=False):
@@ -57,10 +51,12 @@ def local_password_admin(db, identity, settings=None, *, password_verified=False
     # verified password may the file read be skipped (it then reveals nothing new). An unreadable store proves no
     # credential, so it counts as unusable; only protect_break_glass for disable and role revocation counts an
     # accepted account instead.
+    scope = db.info.get("rota_organisation_id")
     grants = db.execute(select(m.RoleBinding.starts_on, m.RoleBinding.ends_on, m.Organisation.timezone)
                         .join(m.Department, m.Department.id == m.RoleBinding.department_id)
                         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-                        .where(m.RoleBinding.identity_id == identity_id, m.RoleBinding.role == "admin",
+                        .where(m.Department.organisation_id == scope if scope else True,
+                               m.RoleBinding.identity_id == identity_id, m.RoleBinding.role == "admin",
                                m.RoleBinding.revoked.is_(False))).all()
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
     usable = False
@@ -95,10 +91,12 @@ def password_eligible(db, identity, settings, *, password_verified=False):
 def has_break_glass(db, settings, *, outage_affected=None):
     """outage_affected: the sign-ins a disable or role revocation affects. Only then, an administrator whose password
     the unreadable users file cannot prove still counts with an accepted account, and never one of those sign-ins."""
+    scope = db.info.get("rota_organisation_id")
     candidates = db.execute(select(m.Identity, m.RoleBinding.starts_on, m.Organisation.timezone)
         .join(m.RoleBinding, m.RoleBinding.identity_id == m.Identity.id)
         .join(m.Department, m.Department.id == m.RoleBinding.department_id)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
+        m.Department.organisation_id == scope if scope else True,
         m.RoleBinding.role == "admin", m.RoleBinding.revoked.is_(False), m.RoleBinding.ends_on.is_(None),
         m.Identity.disabled.is_(False), m.Organisation.paused_at.is_(None)))
     def recovers(identity):
@@ -115,35 +113,34 @@ def require_break_glass(db, settings, *, outage_affected=None):
             "Keep at least one active administrator with an accepted Rota password account", 409)
 
 
-def break_glass_to_protect(db, settings, organisation_id=None):
+def break_glass_to_protect(db, settings):
     """Whether a change can take away the last administrator who signs in with a password: there is one to lose now."""
-    return _row(db, organisation_id) is not None and has_break_glass(db, settings)
+    return configuration(db) is not None and has_break_glass(db, settings)
 
 
-def protect_break_glass(db, settings, *, outage_affected=None, organisation_id=None):
+def protect_break_glass(db, settings, *, outage_affected=None):
     """Call before an irreversible users-file change, after staging the access change in this transaction.
 
     Disable and role revocation pass the sign-ins they affect: while the users file cannot be read they still go
     ahead provided another active administrator with an accepted account remains. Every other caller keeps the
     strict check."""
-    if _row(db, organisation_id) is not None:
+    if configuration(db) is not None:
         db.flush()
         require_break_glass(db, settings, outage_affected=outage_affected)
 
 
 def status(db, actor, settings):
-    require_permission(actor, 'access.installation_admin')
-    require(can_edit_organisation_settings(db, actor), 'FORBIDDEN', 'Ask your organisation administrator to change sign-in settings', 403)
-    row = _row(db, actor.organisation_id) or (_row(db) if _single_organisation(db) else None)
-    return s.AuthConfigStatus(**current(db, settings, actor.organisation_id).model_dump(), revision=row.revision if row else 0,
-                              redirect_uri=settings.public_origin + "/auth/callback",
+    require_shared_settings(db, actor)
+    row = configuration(db)
+    return s.AuthConfigStatus(**_settings(row).model_dump(), revision=row.revision if row else 0,
+                              redirect_uri=_origin(db, settings) + "/auth/callback",
                               client_secret_set=bool(row and row.secret_ciphertext),
                               key_configured=bool(settings.fmuc_data_key), can_undo=bool(row and row.previous)).model_dump(mode="json")
 
 
 def remove_identity_bindings(db, actor, identity_ids, reason):
     """Anonymisation must also remove identifying subjects from the mutable Undo snapshot."""
-    row = db.scalar(select(m.AuthConfiguration).where(m.AuthConfiguration.id == SINGLETON).with_for_update())
+    row = configuration(db, lock=True)
     if row is None:
         return
     changed = False
@@ -161,21 +158,20 @@ def remove_identity_bindings(db, actor, identity_ids, reason):
     if changed:
         row.revision += 1
         db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                           action="auth.config.anonymise", target_id=SINGLETON, reason=reason,
+                           action="auth.config.anonymise", target_id=row.id, reason=reason,
                            detail={"revision": row.revision, "changed_fields": ["institutional_bindings"],
                                    "client_secret_changed": False},
                            correlation_id=db.info.get("correlation_id") or "auth-configuration"))
 
 
-def effective(db, settings, *, secret=False, organisation_id=None):
-    row = _row(db, organisation_id)
-    if row is None and organisation_id:
-        row = db.get(m.AuthConfiguration, SINGLETON)
-    config = current(db, settings, organisation_id) if row is not None and organisation_id else current(db, settings)
+def effective(db, settings, *, secret=False):
+    row = configuration(db)
+    config = _settings(row)
+    origin = _origin(db, settings)
     client_secret = ""
     if secret and row and row.secret_ciphertext:
         try:
-            client_secret = decrypt_secret(row.secret_ciphertext, SECRET_CONTEXT, settings)
+            client_secret = decrypt_secret(row.secret_ciphertext, _context(row), settings)
         except RuntimeError:
             raise Problem(409, "AUTH_KEY_UNAVAILABLE", "Restore the authentication data key or replace the client secret") from None
     values = dict(vars(settings))
@@ -184,11 +180,10 @@ def effective(db, settings, *, secret=False, organisation_id=None):
     values.update({
         "oidc_issuer": config.issuer, "oidc_discovery_url": config.discovery_url,
         "oidc_client_id": config.client_id, "oidc_client_secret": client_secret,
-        "oidc_redirect_uri": settings.public_origin + "/auth/callback", "oidc_scopes": config.scopes,
+        "public_origin": origin, "oidc_redirect_uri": origin + "/auth/callback", "oidc_scopes": config.scopes,
         "oidc_username_claim": config.username_claim, "oidc_email_claim": config.email_claim,
         "oidc_groups_claim": config.groups_claim, "oidc_allowed_domains": config.allowed_domains,
         "oidc_allowed_hosts": ",".join(config.allowed_hosts),
-        "oidc_login_domains": config.login_domains, "oidc_login_hosts": config.login_hosts,
         "institutional_bindings": [v.model_dump() for v in config.institutional_bindings],
         "auth_configuration_revision": row.revision if row else 0,
         "auth_mode": config.mode, "institutional_enabled": config.institutional_enabled,
@@ -207,17 +202,17 @@ def _revision(row, revision):
 
 
 def change(db, actor, value, settings, *, action="update"):
-    require_permission(actor, 'access.installation_admin')
-    require(can_edit_organisation_settings(db, actor), 'FORBIDDEN', 'Ask your organisation administrator to change sign-in settings', 403)
-    organisation_id = actor.organisation_id
-    row = _row(db, organisation_id, lock=True)
-    if row is None and _single_organisation(db):
-        row = _row(db, lock=True)
+    require_shared_settings(db, actor)
+    row = configuration(db, lock=True)
     _revision(row, value.expected_revision)
-    inherited = row is None and organisation_id is not None
-    source = row or (_row(db, lock=True) if inherited else None)
-    previous = {"data": source.data if source else s.AuthSettings().model_dump(mode="json"),
-                "secret_ciphertext": source.secret_ciphertext if source else None}
+    owner = settings_owner(db)
+    require(owner in ("legacy", actor.organisation_id), "FORBIDDEN", "Organisation required", 403)
+    new = row is None
+    if new:
+        row = (m.AuthConfiguration(id=SINGLETON, revision=1) if owner == "legacy"
+               else m.OrganisationAuthConfiguration(id=owner, organisation_id=owner, revision=1))
+    previous = {"data": row.data if not new else s.AuthSettings().model_dump(mode="json"),
+                "secret_ciphertext": row.secret_ciphertext}
     if action == "undo":
         require(row is not None and row.previous is not None, "NOTHING_TO_UNDO", "There is no authentication change to undo", 409)
         data, encrypted = s.AuthSettings.model_validate(row.previous["data"]), row.previous["secret_ciphertext"]
@@ -228,14 +223,14 @@ def change(db, actor, value, settings, *, action="update"):
         encrypted = previous["secret_ciphertext"]
         if value.client_secret is not None:
             try:
-                encrypted = encrypt_secret(value.client_secret, SECRET_CONTEXT, settings) if value.client_secret else None
+                encrypted = encrypt_secret(value.client_secret, _context(row), settings) if value.client_secret else None
             except RuntimeError:
                 raise Problem(409, "AUTH_KEY_UNAVAILABLE", "Configure the deployment FMUC_DATA_KEY before storing a client secret") from None
     require_break_glass(db, settings)
     if data.institutional_enabled:
         if encrypted:
             try:
-                decrypt_secret(encrypted, SECRET_CONTEXT, settings)
+                decrypt_secret(encrypted, _context(row), settings)
             except RuntimeError:
                 raise Problem(409, "AUTH_KEY_UNAVAILABLE", "Restore the authentication data key or replace the client secret") from None
     # Explicit, existing sign-ins only; claims never create accounts or assign roles.
@@ -280,8 +275,7 @@ def change(db, actor, value, settings, *, action="update"):
                               (m.RoleBinding.ends_on.is_(None) | (m.RoleBinding.ends_on > today(db, actor.department_id)))).limit(1))
         if protected:
             require_permission(actor, "access.system_roles")
-    if row is None:
-        row = m.OrganisationAuthConfiguration(organisation_id=organisation_id, revision=1)
+    if new:
         db.add(row)
     else:
         row.revision += 1
@@ -292,16 +286,8 @@ def change(db, actor, value, settings, *, action="update"):
                              correlation_id=db.info.get("correlation_id"))
                 for identity_id, prior in sorted(prior_bindings.items()) if not offered or bindings.get(identity_id) != prior)
     row.data, row.secret_ciphertext, row.previous = data.model_dump(mode="json"), encrypted, previous
-    names = set(data.login_domains) | set(data.login_hosts)
-    db.execute(delete(m.OrganisationAuthDomain).where(m.OrganisationAuthDomain.organisation_id == organisation_id))
-    for name in sorted(names):
-        owner = db.scalar(select(m.OrganisationAuthDomain.organisation_id).where(
-            m.OrganisationAuthDomain.hostname == name).limit(1))
-        require(owner in (None, organisation_id), "AUTH_DISCOVERY_NAME_TAKEN",
-                "That sign-in address is already verified for another organisation", 409)
-        db.add(m.OrganisationAuthDomain(organisation_id=organisation_id, hostname=name))
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                       action="auth.config." + action, target_id=organisation_id, reason=value.reason,
+                       action="auth.config." + action, target_id=row.id, reason=value.reason,
                        detail={"revision": row.revision, "mode": data.mode,
                                "changed_fields": sorted(k for k in row.data if previous["data"].get(k) != row.data[k]),
                                "client_secret_changed": previous["secret_ciphertext"] != encrypted, "sessions_ended": ended},
@@ -311,11 +297,10 @@ def change(db, actor, value, settings, *, action="update"):
 
 
 def prepare_test(db, actor, value, settings):
-    require_permission(actor, 'access.installation_admin')
-    require(can_edit_organisation_settings(db, actor), 'FORBIDDEN', 'Ask your organisation administrator to test sign-in settings', 403)
-    row = _row(db, actor.organisation_id)
+    require_shared_settings(db, actor)
+    row = configuration(db)
     _revision(row, value.expected_revision)
-    configured = effective(db, settings, secret=True, organisation_id=actor.organisation_id)
+    configured = effective(db, settings, secret=True)
     require(bool(configured.oidc_issuer and configured.oidc_client_id), "OIDC_UNCONFIGURED",
             "Save an issuer and client ID before testing the connection", 409)
     return configured

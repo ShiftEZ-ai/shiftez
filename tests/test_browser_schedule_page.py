@@ -71,21 +71,23 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         expect(view.locator('.bar .draft')).to_have_text('QA planner · Draft, not published')  # the draft's own name goes with Status
         expect(view.locator('.g.grid .s').first).to_be_visible()
         # What is chosen is marked, in the row of quick views and in the View window.
-        expect(view.locator('.quick .q[aria-pressed=true]')).to_have_text('Everything')
-        view.get_by_role('button', name='View', exact=True).click()
-        expect(view.get_by_role('radiogroup', name='Names', exact=True).get_by_role('radio', checked=True)).to_have_text('Full')
+        view.get_by_role('button', name='Filter', exact=True).click()
+        expect(view.locator('.quicks .q[aria-pressed=true]')).to_have_text('Everything')
+        view.keyboard.press('Escape')
+        view.get_by_role('button', name='View settings', exact=True).click()
+        expect(view.get_by_label('Names', exact=True).locator('option:checked')).to_have_text('Full name')
         view.get_by_role('button', name='Collapse all', exact=True).click(); view.keyboard.press('Escape')
         expect(view.locator('.g.grid .s')).to_have_count(0)
         view.locator('.band button').first.click()
         expect(view.locator('.g.grid .s').first).to_be_visible()
         for name in ('Grid', 'Staff', 'Coverage'):
-            view.get_by_role('radio', name=name, exact=True).click()
+            view.get_by_label('View', exact=True).select_option(label=name)
             for width in (1440, 1000):
                 view.set_viewport_size({'width': width, 'height': 900})
                 at = view.evaluate(UNDER)
                 assert at['n'] and not at['wrong'] and at['wide'] <= 0, (name, width, at)
         view.set_viewport_size({'width': 1440, 'height': 900})
-        view.get_by_role('radio', name='Staff', exact=True).click()
+        view.get_by_label('View', exact=True).select_option(label='Staff')
         person = view.locator('button.r').first
         name = person.locator('b').inner_text(); person.click()
         window = view.get_by_role('dialog')
@@ -99,7 +101,7 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         expect(view.locator('.chip')).to_be_visible()
         view.keyboard.press('Escape'); expect(view.locator('.chip')).to_have_count(0)
         view.set_viewport_size({'width': 390, 'height': 844})
-        view.get_by_role('radio', name='Grid', exact=True).click()
+        view.get_by_label('View', exact=True).select_option(label='Grid')
         expect(view.locator('.list .s').first).to_be_visible()
         assert view.evaluate('document.documentElement.scrollWidth') <= 390
     finally:
@@ -180,9 +182,24 @@ def read_page(browser, url, script='', **options):
 
 
 def view_as(page, view, span='Week'):
-    page.get_by_role('radio', name=view, exact=True).click()
-    if page.locator('.period').count():
-        page.get_by_role('radio', name=span, exact=True).click()
+    page.get_by_label('View', exact=True).select_option(label=view)
+    dates = page.get_by_label('Dates', exact=True)
+    if dates.input_value().split()[0] != span.lower() and dates.locator('optgroup').count() > 1:
+        chosen(page, Period=span)
+
+
+def chosen(page, **choices):
+    """Choices of the View window, by their row's name."""
+    page.get_by_role('button', name='View settings', exact=True).click()
+    for name, value in choices.items():
+        page.get_by_role('dialog').get_by_label(name.replace('_', ' '), exact=True).select_option(label=value)
+    page.keyboard.press('Escape')
+
+
+def quick(page, name):
+    page.get_by_role('button', name='Filter', exact=True).click()
+    page.get_by_role('dialog').get_by_role('button', name=name).click()
+    page.keyboard.press('Escape')
 
 
 def test_every_printed_page_says_it_is_a_draft_and_names_its_days(browser, client_modules, tmp_path):
@@ -204,7 +221,7 @@ def test_every_printed_page_says_it_is_a_draft_and_names_its_days(browser, clien
                 if span == 'Week':
                     assert all(day in text for day in ('Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')), (view, n, text[:300])
             if view == 'Grid':
-                assert not [n for n in range(48) if sum(text.count(f'Dutynumber{n:02}') for text in sheets) != 1], span
+                assert not [n for n in range(48) if sum(text.count(f'Dutynumber{n:02}') for text in sheets) != (1 if span == 'Week' else 3)], span  # 1 to 14 December is in three weeks
             expect(page.locator('.sheet')).to_have_count(0)
             expect(page.locator('main + footer.foot')).to_have_count(1)
             assert page.locator('main').inner_html() == held
@@ -226,7 +243,7 @@ def test_closed_sessions_left_out_are_told_on_the_page_on_paper_and_in_its_csvs_
             with pypdfium2.PdfDocument(page.pdf(prefer_css_page_size=True, print_background=True)) as document:
                 sheets = [re.sub(r'\s', '', document[i].get_textpage().get_text_range()) for i in range(len(document))]
             assert len(sheets) > 1 and [text.count('leftout') for text in sheets] == [bool(line)] * len(sheets), sheets[0][:300]
-            page.get_by_role('button', name='View', exact=True).click()
+            page.get_by_role('button', name='View settings', exact=True).click()
             with page.expect_download() as got:
                 page.get_by_role('button', name='Save what is shown (CSV)', exact=True).click()
             assert got.value.suggested_filename.endswith(' filtered.csv') == bool(line), got.value.suggested_filename
@@ -253,6 +270,7 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         expect(page.get_by_role('dialog')).to_contain_text('with Person 018 Sample (absent)')
         page.keyboard.press('Escape')
         view_as(page, 'Grid', 'Month')
+        chosen(page, Columns='Fit screen')
         square = page.get_by_role('button', name=re.compile('^Missed duty, 8 December: Person 018 Sample .absent., Person 019 Sample$'))
         expect(square).to_have_text('1')
         expect(page.get_by_role('button', name='Hidden duty, 7 December: People not shown', exact=True)).to_have_text('+')
@@ -262,7 +280,10 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         expect(gone).to_have_count(1); expect(gone).to_have_attribute('data-tip', re.compile('Missed duty.*Absent on this duty'))
         person = page.locator('.g.staff > .r', has_text='Person 018')
         # Eight hours on each of two duties: the one they are away from is not worked.
-        expect(person.locator('xpath=following-sibling::*[contains(@class,"load")][1]')).to_have_text('16')
+        # The column is of the days shown, one duty in this week; the window is of the whole file.
+        load = person.locator('xpath=following-sibling::*[contains(@class,"load")][1]')
+        expect(load).to_have_text('8')
+        view_as(page, 'Staff', 'Month'); expect(load).to_have_text('16')
         person.click()
         window = page.get_by_role('dialog')
         expect(window.locator('.nums')).to_contain_text('2 duties'); expect(window.locator('.nums > b')).to_have_text('16')
@@ -270,7 +291,7 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         expect(window.locator('.up.gone')).to_contain_text('Absent on this duty')
         page.keyboard.press('Escape')
         view_as(page, 'Grid', 'Month')
-        page.get_by_role('button', name='View', exact=True).click()
+        page.get_by_role('button', name='View settings', exact=True).click()
         with page.expect_download() as got:
             page.get_by_role('button', name='Save what is shown (CSV)').click()
         rows = list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
@@ -340,15 +361,15 @@ def test_a_csv_with_fewer_rows_than_the_days_shown_is_named_filtered(browser, cl
     """A search or a filter inside the page, as the app's own files say it; whole, the name says nothing."""
     from .test_client_page_data import partly_there
     context, page = read_page(browser, made(client_modules, tmp_path, partly_there(), filters=[], left=None)[0])
-    save = lambda: (page.get_by_role('button', name='View', exact=True).click(), csv_of(page, 'Save what is shown (CSV)'), page.keyboard.press('Escape'))[1]
+    save = lambda: (page.get_by_role('button', name='View settings', exact=True).click(), csv_of(page, 'Save what is shown (CSV)'), page.keyboard.press('Escape'))[1]
     try:
         name, rows = save()
         assert (name, len(rows)) == ('schedule (draft, not published).csv', 5)
         assert rows[0]['People'] == 'Person 018 Sample (08:00–12:00); Person 019 Sample (08:00–10:00, 14:00–16:00); Person 021 Sample' and [r['End date'] for r in rows[1:3]] == ['2026-10-22', '2026-10-24']
-        page.get_by_role('button', name=re.compile('^Nights')).click()
+        quick(page, re.compile('^Nights'))
         name, rows = save()
         assert name == 'schedule (draft, not published) filtered.csv' and len(rows) < 5
-        page.get_by_role('button', name='Everything', exact=True).click()
+        quick(page, re.compile('^Everything'))
         page.locator('input[type=search]').fill('Person 020')
         expect(page.locator('.chip')).to_have_count(1)
         name, rows = save()
@@ -375,13 +396,14 @@ def test_a_missing_team_lead_never_reads_as_a_full_day(browser, client_modules, 
         expect(page.get_by_role('dialog').locator('.facts')).to_contain_text('Also neededA team lead')
         page.keyboard.press('Escape')
         view_as(page, 'Grid', 'Month')
+        chosen(page, Columns='Fit screen')
         expect(page.locator('.k.lacks')).to_have_attribute('data-tip', re.compile('^Led duty .*Needs a team lead$'))
         for span, said in (('Week', '1/1 !'), ('Month', '!')):
             view_as(page, 'Coverage', span)
             expect(page.locator('.cover .q.short')).to_have_text([said])
             expect(page.locator('.cover .q.short')).to_have_attribute('data-tip', '1 of 1 places filled · 1 needs a team lead')
-        page.get_by_role('button', name='Needs a team lead 1').click()
-        page.get_by_role('button', name='View', exact=True).click()
+        quick(page, 'Needs a team lead 1')
+        page.get_by_role('button', name='View settings', exact=True).click()
         with page.expect_download() as got:
             page.get_by_role('button', name='Save what is shown (CSV)').click()
         rows = list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
@@ -392,7 +414,7 @@ def test_a_missing_team_lead_never_reads_as_a_full_day(browser, client_modules, 
     context, page = read_page(browser, made(client_modules, tmp_path, {**data, 'checked': False}, draft=False, status='Published', check='Showing the check from publication')[0])
     try:
         expect(page.locator('.who')).to_contain_text('Published · Showing the check from publication')
-        expect(page.get_by_role('radio', name='Coverage', exact=True)).to_have_count(0)
+        expect(page.get_by_label('View', exact=True).locator('option', has_text='Coverage')).to_have_count(0)
     finally:
         context.close()
 
@@ -423,6 +445,7 @@ def test_what_a_browser_kept_never_leaves_the_page_empty(browser, client_modules
         try:
             expect(page.locator('.g .r').first).to_be_visible()
             view_as(page, 'Grid', 'Month')
+            chosen(page, Columns='Fit screen')
             expect(page.locator('.k')).to_have_count(7 if 'Service 1' in kept else 14)
             assert page.faults == [], kept
         finally:
@@ -483,10 +506,10 @@ def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):
         for view, text in (('Staff', 'person 04'), ('Grid', 'number 4')):
             view_as(page, view, 'Month')
             page.evaluate('made()')
-            page.get_by_role('button', name='View', exact=True).click()
-            colour = page.get_by_role('radiogroup', name='Colour', exact=True)
-            colour.get_by_role('radio', name='Duty', exact=True).click(); page.evaluate('made()')
-            colour.get_by_role('radio', name='Service', exact=True).click()
+            page.get_by_role('button', name='View settings', exact=True).click()
+            colour = page.get_by_label('Colour', exact=True)
+            colour.select_option(label='Duty'); page.evaluate('made()')
+            colour.select_option(label='Service')
             whole = page.evaluate('made()')
             page.keyboard.press('Escape'); page.evaluate('made()')
             page.locator('.find input').fill(text)
@@ -494,13 +517,100 @@ def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):
             key = page.evaluate('made()')
             assert key * 5 < whole, (view, key, whole)
             found = page.locator('main').inner_html()
-            page.get_by_role('button', name='View', exact=True).click()
+            page.get_by_role('button', name='View settings', exact=True).click()
             for name in ('Duty', 'Service'):
-                colour.get_by_role('radio', name=name, exact=True).click()
+                colour.select_option(label=name)
             page.keyboard.press('Escape')
             assert page.locator('main').inner_html() == found and 'erson' in found, view
             page.locator('.find input').fill('')
             expect(page.locator('.chip')).to_have_count(0)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def crowded():
+    """A department at its fullest: 14 services, 26 duty types with long names, 160 people, a whole month."""
+    period = days('2026-12-01', 31)
+    return schedule([session(n, period[n % 31], [f'p{(n * 7 + i * 31) % 160 + 18:03}' for i in range(n % 3 + 1)], start=f'{6 + n % 12:02}:00', hours=4, kind=n % 26, service=n % 14,
+                             type_name=f'Duty type with a long name {n % 26:02}', cover='met' if n % 5 else 'short') for n in range(980)], people(178), period)
+
+
+@pytest.mark.parametrize('size', [(1440, 900), (1180, 760), (390, 844)], ids=['desktop', 'laptop', 'phone'])
+def test_a_full_department_leaves_the_screen_to_the_schedule(browser, client_modules, tmp_path, size):
+    """One bar and nothing below: neither the key nor the choices take room from the schedule, however much there is to explain."""
+    context, page = read_page(browser, made(client_modules, tmp_path, crowded(), filters=[], left=None)[0])
+    page.set_viewport_size({'width': size[0], 'height': size[1]})
+    try:
+        phone = size[0] < 700
+        for view in ('Grid', 'Staff', 'Coverage'):
+            for span in ('Week', 'Month'):
+                view_as(page, view, span)
+                box = page.locator('main').bounding_box()
+                assert box['height'] >= size[1] * (.75 if phone else .92), (view, span, box)
+                assert page.evaluate('document.documentElement.scrollWidth') <= size[0], (view, span)
+        # The key opens when asked and names every duty its codes stand for; the schedule behind it still answers.
+        chosen(page, **({'Layout': 'Columns'} if phone else {}))
+        view_as(page, 'Staff', 'Month')
+        chosen(page, Columns='Fit screen')
+        key = page.get_by_role('complementary', name='Key')
+        expect(key).to_be_hidden()
+        page.get_by_role('button', name='Key', exact=True).click()
+        expect(key).to_contain_text('Duty type with a long name 25')
+        page.keyboard.press('Escape')
+        expect(key).to_be_hidden()
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_a_month_has_the_names_of_a_week_and_scrolls_or_fits_as_chosen(browser, client_modules, tmp_path):
+    context, page = read_page(browser, made(client_modules, tmp_path, crowded(), filters=[], left=None)[0])
+    try:
+        # More than two weeks open as a month.
+        expect(page.get_by_label('Dates', exact=True)).to_have_value('month 0')
+        first = page.locator('.g.grid .s').first
+        expect(first).to_contain_text('Sample')
+        wide = "() => [document.querySelector('main').scrollWidth, document.querySelector('main').clientWidth]"
+        whole, room = page.evaluate(wide)
+        assert whole > room * 2
+        # The duty stays in sight while the days move.
+        page.locator('main').evaluate('n => { n.scrollLeft = 2000; }')
+        assert page.locator('.g.grid .r').first.bounding_box()['x'] == 0
+        chosen(page, Columns='Balanced')
+        middle = page.evaluate(wide)[0]
+        assert room < middle < whole
+        chosen(page, Columns='Fit screen')
+        assert page.evaluate(wide)[0] <= room
+        assert page.locator('.h[data-day]').count() == 31
+        # No label runs into the first day.
+        assert page.evaluate("() => [...document.querySelectorAll('.g .r')].every(n => n.scrollWidth <= n.clientWidth + 1 || getComputedStyle(n).overflowX === 'hidden')")
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_the_sum_is_of_the_days_and_sessions_shown(browser, client_modules, tmp_path):
+    period = days('2026-12-07', 14)
+    data = schedule([session(0, period[0], ['p018'], cover='met', service=0), session(1, period[1], ['p019'], cover='short', kind=1, service=1), session(2, period[8], ['p018'], cover='met', service=2)], people(20), period)
+    context, page = read_page(browser, made(client_modules, tmp_path, data, filters=[], left=None)[0])
+    said = page.locator('.sum')
+    try:
+        view_as(page, 'Grid', 'Week')
+        expect(said).to_have_text('2 services1/2 sessions covered')
+        view_as(page, 'Grid', 'Month')
+        expect(said).to_have_text('3 services2/3 sessions covered')
+        page.locator('.find input').fill('Person 019')
+        expect(said).to_have_text('1 service0/1 sessions covered')
+        page.locator('.find input').fill('')
+        # What was switched off stays off when the page is opened again.
+        page.get_by_role('button', name='View settings', exact=True).click()
+        page.locator('summary', has_text='Show').click()
+        page.get_by_role('dialog').get_by_role('checkbox', name='Summary').uncheck()
+        page.keyboard.press('Escape'); expect(said).to_be_hidden()
+        page.get_by_role('button', name='View settings', exact=True).click()
+        page.get_by_role('button', name='Reset view', exact=True).click()
+        page.keyboard.press('Escape'); expect(said).to_be_visible()
     finally:
         context.close()
     assert page.faults == []

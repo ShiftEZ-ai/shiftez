@@ -1683,9 +1683,18 @@ and a desktop window narrowed below it gets the same rule at once.
   colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
   On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
   counts scroll beside their names.
-- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, a
-  window for each person and session, search, filters, quick and saved views, CSV, light and dark, a phone's day list, A4
-  landscape on paper, always light. One file with no address in it: its data, one program allowed by its hash, one stylesheet
+- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, light, dark, on a phone, and
+  landscape on paper, always light. The schedule has the screen: one bar above it and nothing below. The bar has whose schedule it is,
+  the *View* and *Dates* lists (its weeks and months in one), the services and sessions covered of the days shown, and four icons: search, filter, view settings, key.
+  - A month is drawn as a week is, with its names, and scrolls sideways beside a fixed first column; *Columns* also has *Balanced*
+    and *Fit screen* (every day at once, in numbers and codes). A file of more than two weeks opens as a month. On paper a scrolling month is its weeks, one after another.
+  - *View settings* and *Filter* are lists that say their value when closed, several of a list with a search. Each choice is one
+    row of `SETTINGS` in `schedule_page.ts`: the window, *Reset view* and the check of what a browser kept all read it.
+  - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
+  - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
+    written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.
+  - With a place open, *Coverage* counts filled places only: one more than needed on another session never hides it. Hours are of the days shown, or of the rota beside a target.
+  - One file with no address in it: its data, one program allowed by its hash, one stylesheet
   on the app's tokens (`schedule_page.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
   functions the sheets use, wherever the page says something of a person; its CSV has the date each stretch ends on.
   - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off

@@ -103,11 +103,11 @@ def test_every_session_stands_under_its_own_day(client_modules):
 
 FILE = """const page = pageData({...input.src, name: id => input.src.schedule.people[id].display_name}, PAGE_PARTS, true);
     const read = f => readFileSync(new URL(f, input.modules), 'utf8');
-    return pageFile(page, input.title, {css: '.x{}', tokens: '', font: '', program: read('csv_text.js') + read('schedule_page.js')}).then(file => ({file, holds: pageHolds(page)}));"""
+    return pageFile(page, input.title, {css: '.x{}', tokens: '', font: '', program: read('csv_text.js') + read('wb_icons.js') + read('schedule_page.js')}).then(file => ({file, holds: pageHolds(page)}));"""
 
 
 def test_the_file_is_closed_and_runs_only_its_own_program(client_modules):
-    """One script by its hash and no address at all; the program imports its CSV guard alone and writes no markup from data."""
+    """One script by its hash and no address at all; the program imports its CSV guard and the app's icons alone and writes no markup from data."""
     hostile = '</title><script>alert(1)</script>'
     who = people(1); who['p000']['display_name'] = hostile
     data = schedule([session(0, '2026-12-07', ['p000'])], who, ['2026-12-07'])
@@ -119,7 +119,7 @@ def test_the_file_is_closed_and_runs_only_its_own_program(client_modules):
     digest = base64.b64encode(hashlib.sha256(program.encode()).digest()).decode()
     policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', file)[1]
     assert policy == f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'"
-    assert re.findall(r'(?m)^\s*import\b.*| import\(', program) == ["import { csvText } from './csv_text.js';"]  # the build takes it in
+    assert re.findall(r'(?m)^\s*import\b.*| import\(', program) == ["import { csvText } from './csv_text.js';", "import { wbIcon } from './wb_icons.js';"]  # the build takes them in
     assert not re.search(r'innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|new Function|\bfetch\b|XMLHttpRequest|WebSocket|sendBeacon|\.src\s*=|importScripts', program)
     assert [u for u in re.findall(r'https?://[^\s"\'`<>)]+', file) if u != 'http://www.w3.org/2000/svg'] == []
     assert out['holds']['counts'] == ['1 person', '1 session', '1 day'] and 'names' in out['holds']['holds']
@@ -326,3 +326,13 @@ def test_who_is_there_for_a_part_has_their_own_times_and_hours_as_on_the_apps_ow
     # Switched off, neither is in the file by another way.
     bare = run(client_modules, code.split('const own')[0] + 'return page;', {'src': src, 'parts': ['people', 'duty']}, **uses)
     assert not re.search(r'"[vhiabefz]":', json.dumps(bare['sessions']))
+
+
+def test_the_departments_own_marks_go_with_the_file(client_modules):
+    """A renamed or hidden mark reads on the page as it does in the app: one registry, and only the marks somebody has."""
+    code = """configureLegendMarks([{key: 'lead', short: 'IC', label: 'In charge'}, {key: 'ot', on: false}]);
+        return pageData({...input.src, name: String}, PAGE_PARTS, true);"""
+    who = [{'person_id': 'p000', 'team_lead': True, 'overtime': True}, {'person_id': 'p001', 'participation': 'trainee'}, {'person_id': 'p002', 'external': True}]
+    page = run(client_modules, code, source(schedule=schedule([session(0, '2026-12-07', who)], people(3), ['2026-12-07'])), pageData='page_data', PAGE_PARTS='page_data', configureLegendMarks='dom')
+    assert page['marks'] == {'L': ['IC', 'In charge'], 'T': ['TR', 'Trainee'], 'E': ['E', 'External']}
+    assert [w.get('m') for w in page['sessions'][0]['w']] == ['L', 'T', 'E']

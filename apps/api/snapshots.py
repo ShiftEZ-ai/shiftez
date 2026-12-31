@@ -547,14 +547,18 @@ def capacity_slot_closures(db, ids):
 
 def saved_shift_records(shifts, links) -> list[dict]:
     """The records `shift_records` would read back for sessions `planning.flush_shift_batch` just saved."""
-    services, people = defaultdict(list), defaultdict(list)
+    services, people, closures = defaultdict(list), defaultdict(list), defaultdict(list)
     for link in links:
         if isinstance(link, m.ShiftService):
             services[link.shift_id].append(link.service_id)
+        elif isinstance(link, m.CapacitySlotAbsenceClosure):
+            closures[link.shift_id].append(record(link))
         else:
             people[link.shift_id].append(record(link))
     return [{**record(row), 'service_ids': sorted(services[row.id]),
-             'participants': sorted(people[row.id], key=itemgetter('person_id'))} for row in shifts]
+             'participants': sorted(people[row.id], key=itemgetter('person_id')),
+             **({'capacity_slot_closures': sorted(closures[row.id], key=itemgetter('effective_start', 'id'))}
+                if row.id in closures else {})} for row in shifts]
 
 
 def project_draft_type_labels(db, workspace, rows, *, live_types=None):

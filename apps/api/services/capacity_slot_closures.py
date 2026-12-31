@@ -3,12 +3,15 @@
 from sqlalchemy import select
 
 from apps.api import models as m
+from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .audit_log import record_event
 from .common import expected, scoped
+from .planning import require_open_draft
+from .planning_groups import guard_change_authority
 from .workspace_access import access_record
 
 AUDITED = ('shift_id', 'service_id', 'person_id', 'capacity_slot_key', 'closure_scope', 'source_leave_id',
@@ -23,6 +26,15 @@ def _shift(db, actor, shift_id):
                            m.Department.organisation_id == actor.organisation_id))
     require(row is not None, 'NOT_FOUND', 'Record not found', 404)
     return row
+
+
+def _require_editable(db, actor, workspace_id):
+    """The guard of every other draft edit (`planning.draft`): a visible, open draft that this person may edit. A closure
+    changes what a session offers, so in the integrated rota it needs the authority over session definitions."""
+    require_role(actor, 'coordinator')
+    workspace = scoped(db, m.Workspace, workspace_id, actor)
+    guard_change_authority(db, actor, workspace, None, session_definitions=True)
+    require_open_draft(workspace)
 
 
 def _references(db, actor, value, shift):
@@ -54,6 +66,7 @@ def _audit(db, actor, action, row, reason, before=None):
 def create(db, actor, payload):
     value = s.CapacitySlotAbsenceClosureInput.model_validate(payload)
     shift = _shift(db, actor, value.shift_id)
+    _require_editable(db, actor, shift.workspace_id)
     _references(db, actor, value, shift)
     require(aware(value.effective_start) < aware(shift.end) and aware(value.effective_end) > aware(shift.start),
             'INVALID_INTERVAL', 'The closure must overlap the session', 422)
@@ -70,8 +83,11 @@ def update(db, actor, closure_id, payload, expected_revision=None):
     value = s.CapacitySlotAbsenceClosureInput.model_validate(payload)
     row = scoped(db, m.CapacitySlotAbsenceClosure, closure_id, actor)
     require(row.organisation_id == actor.organisation_id, 'NOT_FOUND', 'Record not found', 404)
+    _require_editable(db, actor, row.workspace_id)
     expected(row, expected_revision)
     shift = _shift(db, actor, value.shift_id)
+    if shift.workspace_id != row.workspace_id:
+        _require_editable(db, actor, shift.workspace_id)
     _references(db, actor, value, shift)
     require(aware(value.effective_start) < aware(shift.end) and aware(value.effective_end) > aware(shift.start),
             'INVALID_INTERVAL', 'The closure must overlap the session', 422)
@@ -88,6 +104,7 @@ def update(db, actor, closure_id, payload, expected_revision=None):
 def remove(db, actor, closure_id, expected_revision=None):
     row = scoped(db, m.CapacitySlotAbsenceClosure, closure_id, actor)
     require(row.organisation_id == actor.organisation_id, 'NOT_FOUND', 'Record not found', 404)
+    _require_editable(db, actor, row.workspace_id)
     expected(row, expected_revision)
     previous = record(row)
     # Closure evidence is append-only. A DELETE request retires the row so

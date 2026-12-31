@@ -2678,7 +2678,7 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db, write=True)
-            require_role(actor, 'admin', 'coordinator')
+            require_role(actor, 'coordinator')
             return capacity_slot_closures.create(db, actor, value.model_dump(mode='json'))
 
     @app.patch('/api/capacity-slot-absence-closures/{closure_id}')
@@ -2688,7 +2688,7 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db, write=True)
-            require_role(actor, 'admin', 'coordinator')
+            require_role(actor, 'coordinator')
             return capacity_slot_closures.update(db, actor, closure_id, value.model_dump(mode='json'), expected_revision)
 
     @app.delete('/api/capacity-slot-absence-closures/{closure_id}')
@@ -2698,7 +2698,7 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db, write=True)
-            require_role(actor, 'admin', 'coordinator')
+            require_role(actor, 'coordinator')
             return capacity_slot_closures.remove(db, actor, closure_id, expected_revision)
 
     @app.get('/api/workspaces/{workspace_id}/publication-audience', response_model=s.PublicationAudiencePreview)

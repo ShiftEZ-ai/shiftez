@@ -210,25 +210,189 @@ def test_undo_keeps_a_closure_and_a_deleted_draft_takes_it_along(backend):
 
 def test_a_published_session_shows_the_state_and_never_the_written_reason(backend):
     h = backend
-    workspace, shift = staffed(h)
-    h.publish(workspace)
     own, colleague = h.seed['people'][:2]
+    # One published rota: a day without closures, one with the colleague's place closed and one with both.
+    workspace, shifts = h.workspace(), {}
+    for day in ('04', '05', '06'):
+        created = h.shift(workspace, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[own, colleague])
+        workspace, shifts[day] = created['workspace'], created['shifts'][0]
+    close(h, shifts['05'], colleague)
+    close(h, shifts['06'], colleague)
+    close(h, shifts['06'], own)
+    h.publish(h.detail(workspace)['workspace'])
 
-    def session(role):
-        body = h.get(role, '/api/schedule/sessions?start=2026-10-04&end=2026-10-05')
+    def session(role, day):
+        body = h.get(role, '/api/schedule/sessions?start=2026-10-04&end=2026-10-07')
         assert REASON not in json.dumps(body) and 'capacity_slot_closures' not in json.dumps(body), role
-        return next((row for row in body['shifts'] if row['id'] == shift['id']), None)
+        return next((row for row in body['shifts'] if row['id'] == shifts[day]['id']), None)
 
-    assert 'capacity_absence' not in session('staff') and 'capacity_absence' not in session('coordinator')
-    close(h, shift, colleague)
-    planner = session('coordinator')
+    assert 'capacity_absence' not in session('staff', '04') and 'capacity_absence' not in session('coordinator', '04')
+    planner = session('coordinator', '05')
     assert not planner['closed'] and [row['closed'] for row in planner['capacity_absence']['slots']].count(True) == 1
-    assert 'capacity_absence' not in session('staff'), "a colleague's closed place is not shown to staff"
-    close(h, shift, own)
-    planner = session('coordinator')
+    assert 'capacity_absence' not in session('staff', '05'), "a colleague's closed place is not shown to staff"
+    planner = session('coordinator', '06')
     assert planner['closed'] and planner['capacity_absence']['closed_session']
-    seen = session('staff')
+    seen = session('staff', '06')
     assert seen is None or seen['closed'] and {row['person_id'] for row in seen['capacity_absence']['slots']} <= {own}
+
+
+def write(h, role, method, shift, row=None):
+    """The answer to one closure write by `role`: a new one on `shift`, or a change or removal of `row`."""
+    person = h.seed['people'][0]
+    body = {'shift_id': shift['id'], 'person_id': person, 'capacity_slot_key': person, 'closure_scope': 'person_capacity',
+            'reason': 'Synthetic later reason', 'effective_start': shift['start'], 'effective_end': shift['end']}
+    path = URL if method == 'POST' else f"{URL}/{row['id']}?expected_revision={row['revision']}"
+    return h.client(role).request(method, path, json=None if method == 'DELETE' else body)
+
+
+def stored_closures(h):
+    with transaction(h.app.state.engine) as db:
+        closure = m.CapacitySlotAbsenceClosure
+        return {row.id: (row.shift_id, row.workspace_id, row.revision, row.status, row.reason)
+                for row in db.scalars(select(closure))}
+
+
+def refused(h, answers, status, code):
+    for response in answers:
+        assert response.status_code == status, response.text
+        assert response.json()['error']['code'] == code
+
+
+WRITES = ('POST', 'PATCH', 'DELETE')
+
+
+def test_closures_change_only_while_the_rota_is_an_open_draft(backend):
+    h = backend
+    workspace, shift = staffed(h)
+    row = close(h, shift, h.seed['people'][0])
+    before = stored_closures(h)
+    current = h.detail(workspace)['workspace']
+    for action, role in (('submit', 'coordinator'), ('approve', 'approver'), ('publish', 'coordinator')):
+        result = h.lifecycle(current, action, role)
+        current = result['workspace']
+        refused(h, [write(h, 'coordinator', method, shift, row) for method in WRITES], 409, 'WORKFLOW_STATE')
+        assert stored_closures(h) == before, action
+    # Nor does a closure of an open draft move onto the published session.
+    amendment = h.workspace(base=result['publication_id'])
+    copied, = h.detail(amendment)['shifts']
+    own = close(h, copied, h.seed['people'][1])
+    before = stored_closures(h)
+    refused(h, [write(h, 'coordinator', 'PATCH', shift, own)], 409, 'WORKFLOW_STATE')
+    assert stored_closures(h) == before
+
+
+def test_only_its_creator_changes_the_closures_of_a_sandbox(backend):
+    h = backend
+    assert write(h, 'admin', 'POST', staffed(h)[1]).status_code == 200, 'an ordinary draft: the other planner has the role'
+    sandbox = h.command('coordinator', 'workspace.create', {
+        'name': 'Synthetic sandbox', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+        'visibility': 'private', 'purpose': 'sandbox'})['workspace']
+    sandbox, shift = staffed(h, 2, sandbox)
+    row = close(h, shift, h.seed['people'][0])
+    before = stored_closures(h)
+    refused(h, [write(h, 'admin', method, shift, row) for method in WRITES], 404, 'NOT_FOUND')
+    current = h.detail(sandbox)['workspace']
+    h.lifecycle(current, 'share')
+    refused(h, [write(h, 'admin', method, shift, row) for method in WRITES], 403, 'DRAFT_OWNER_ONLY')
+    assert stored_closures(h) == before
+    changed = write(h, 'coordinator', 'PATCH', shift, row)
+    assert changed.status_code == 200, changed.text
+    assert write(h, 'coordinator', 'DELETE', shift, changed.json()['record']).status_code == 200
+    assert write(h, 'coordinator', 'POST', shift).status_code == 200
+
+
+def test_an_integrated_rotas_closures_need_its_rota_coordinator(h):
+    from .test_planning_groups_drafts import integrated
+
+    workspace, shift, _ = integrated(h)
+    refused(h, [write(h, 'coordinator', 'POST', shift)], 403, 'SESSION_DEFINITION_AUTHORITY')
+    assert not stored_closures(h)
+    assert write(h, 'admin', 'POST', shift).status_code == 200
+
+
+COPIED = ('organisation_id', 'department_id', 'service_id', 'person_id', 'capacity_slot_key', 'closure_scope', 'reason',
+          'source_leave_id', 'effective_start', 'effective_end', 'status')
+
+
+def copied_correctly(h, source, target):
+    """Every closure in force on `source` is on the matching session of `target`, under its own id, and is projected."""
+    was, now = h.snapshot(source), h.snapshot(target)
+    assert len(was['shifts']) == len(now['shifts'])
+    seen = 0
+    for old, new in zip(was['shifts'], now['shifts']):
+        left, right = old.get('capacity_slot_closures', []), new.get('capacity_slot_closures', [])
+        assert old['id'] != new['id'] and old['start'] == new['start']
+        key = lambda row: row['person_id']
+        assert [[row[k] for k in COPIED] for row in sorted(left, key=key)] == [
+            [row[k] for k in COPIED] for row in sorted(right, key=key)]
+        assert all((row['shift_id'], row['workspace_id']) == (new['id'], target['id']) for row in right)
+        assert not {row['id'] for row in left} & {row['id'] for row in right}
+        if left:
+            assert new['capacity_absence']['state'] == old['capacity_absence']['state']
+        seen += len(left)
+    return seen
+
+
+@pytest.mark.parametrize('purpose,visibility', [('sandbox', 'private'), ('alternative', 'shared')])
+def test_a_copied_draft_keeps_the_closed_places_and_leaves_the_original_alone(backend, purpose, visibility):
+    h = backend
+    workspace, shift = staffed(h)
+    created = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=h.seed['people'][:2])
+    workspace = created['workspace']
+    close(h, shift, h.seed['people'][0], service_id=shift['service_ids'][0])
+    retired = close(h, shift, h.seed['people'][1])
+    assert h.client('coordinator').delete(f"{URL}/{retired['id']}?expected_revision=1").status_code == 200
+    before = stored_closures(h)
+    copy = {'name': 'Synthetic copy', 'visibility': visibility, 'purpose': purpose, 'source_workspace_id': workspace['id'],
+            'source_revision': h.detail(workspace)['workspace']['revision'], 'copy_people': True}
+    target = h.command('coordinator', 'workspace.create', {
+        **copy, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
+    assert copied_correctly(h, workspace, target) == 1, 'the retired closure stays history of the original'
+    after = stored_closures(h)
+    assert {ident: after[ident] for ident in before} == before and len(after) == len(before) + 1
+    # The copy is its own: reopening its place leaves the original's closed.
+    row, = (row for shift in h.snapshot(target)['shifts'] for row in shift.get('capacity_slot_closures', ()))
+    assert h.client('coordinator').delete(f"{URL}/{row['id']}?expected_revision={row['revision']}").status_code == 200
+    assert {ident: stored_closures(h)[ident] for ident in before} == before
+    # Another week is another day: the absence was for the original's dates.
+    later = h.command('coordinator', 'workspace.create', {
+        **copy, 'starts_on': '2026-10-11', 'ends_on': '2026-10-18'})['workspace']
+    assert not any('capacity_slot_closures' in row for row in h.snapshot(later)['shifts'])
+
+
+def test_a_new_copy_is_checked_with_the_closures_it_saved(h, monkeypatch):
+    from apps.api.services import planning
+
+    workspace, shift = staffed(h)
+    for person in h.seed['people'][:2]:
+        close(h, shift, person)
+    kept, flush = [], planning.flush_shift_batch
+
+    def watched(db, batch):
+        saved = flush(db, batch)
+        for row in saved[0]:
+            kept.append((snapshots.saved_shift_records([row], [link for link in saved[1] if link.shift_id == row.id])[0],
+                         snapshots.shift_record(db, row)))
+        return saved
+
+    monkeypatch.setattr(planning, 'flush_shift_batch', watched)
+    h.command('coordinator', 'workspace.create', {
+        'name': 'Synthetic copy', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'visibility': 'private',
+        'purpose': 'sandbox', 'source_workspace_id': workspace['id'],
+        'source_revision': h.detail(workspace)['workspace']['revision'], 'copy_people': True})
+    assert kept and all(len(held['capacity_slot_closures']) == 2 and held == read for held, read in kept)
+
+
+def test_an_amendment_starts_with_the_published_closures(backend):
+    h = backend
+    workspace, shift = staffed(h)
+    close(h, shift, h.seed['people'][0])
+    published = h.publish(h.detail(workspace)['workspace'])
+    before = stored_closures(h)
+    amendment = h.workspace(base=published['publication_id'])
+    assert copied_correctly(h, workspace, amendment) == 1
+    after = stored_closures(h)
+    assert {ident: after[ident] for ident in before} == before
 
 
 def test_every_change_is_audited_by_id_and_a_private_draft_only_as_private(h):

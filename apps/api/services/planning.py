@@ -2459,7 +2459,7 @@ def flush_shift_batch(db, batch):
     db.flush()
     shifts, links = batch.pop('shifts', []), batch.pop('links', [])
     for cls, rows in ((m.Shift, shifts), *((cls, [row for row in links if isinstance(row, cls)])
-                                           for cls in (m.ShiftService, m.Assignment))):
+                                           for cls in (m.ShiftService, m.Assignment, m.CapacitySlotAbsenceClosure))):
         if rows:
             db.execute(insert(cls), [insert_values(row) for row in rows])
     db.flush()
@@ -2645,6 +2645,19 @@ def selected_series(db, actor, ids):
     return [scoped(db, m.RecurringSeries, sid, actor) for sid in ids]
 
 
+def copied_closures(db, workspace, old, shift_id):
+    """The closures in force on session `old`, for its copy on the same day in another draft. A place closed there is
+    closed here too; the original keeps its own rows and their history."""
+    organisation_id = db.get(m.Department, workspace.department_id).organisation_id if old.get('capacity_slot_closures') else None
+    return [m.CapacitySlotAbsenceClosure(
+        id=command_id(db), created_at=command_time(db), updated_at=command_time(db), organisation_id=organisation_id, department_id=workspace.department_id,
+        workspace_id=workspace.id, shift_id=shift_id,
+        effective_start=aware(row['effective_start']), effective_end=aware(row['effective_end']),
+        **{key: row[key] for key in ('service_id', 'person_id', 'capacity_slot_key', 'closure_scope', 'reason',
+                                     'source_leave_id', 'status')})
+        for row in old.get('capacity_slot_closures') or ()]
+
+
 def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_series=False, session_map=None, leave_out=None,
                        saved_rows=None):
     """`leave_out`: told of each session that does not belong to this rota, which then stays out; else it refuses the copy.
@@ -2704,6 +2717,9 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, detach_
                                   fixed=p.get('fixed', bool(old.get('series_id'))),
                                   supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
                                   segments=shifted_segments(p, timedelta(0))))
+        # Undo puts back its own rows (`put_back`), and a copy to another day leaves that day's absence behind.
+        if not preserve_ids and not detach_series:
+            batch['links'] += copied_closures(db, workspace, old, row.id)
     saved = flush_shift_batch(db, batch)
     if saved_rows is not None:
         saved_rows += snapshots.saved_shift_records(*saved)
@@ -2848,6 +2864,8 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             except (Problem, ValueError) as refusal:
                 left_out.append(copy_left_out(old, refusal, zone))
                 continue
+            if not days:
+                batch.setdefault('links', []).extend(copied_closures(db, workspace, old, made.id))
             setup['created'] += 1
             repeated += session_repeats(made.id, workspace.id, row, zone)
     saved_rows += snapshots.saved_shift_records(*flush_shift_batch(db, batch))

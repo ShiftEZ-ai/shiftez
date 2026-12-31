@@ -24,7 +24,7 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
+from .conditions import (LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
                          beside_facts, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          duty_date_possible, personal_count_bucket, personal_scope_visible, numbers_beside, read_for, read_once,
@@ -1532,7 +1532,8 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
                     not nominal and v._effective_type_definition_view(data, shift).get('extra_cover', False)),
                 'team_lead': rule['metric'] == 'lead_turns'}
 
-    if offers is not None and not (original and original.get('segments')) and '_counted_scope' not in policy:
+    if (offers is not None and not (original and original.get('segments'))
+            and '_counted_scope' not in policy and not _splits_by_day(policy, shift)):
         key = id(policy), id(shift), a, b
         if key not in offers:  # Holds the rule and the duty, so their ids cannot be reused meanwhile.
             offers[key] = policy, shift, v.shared_participation(role_data, shift), {}
@@ -1556,6 +1557,8 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
     counted = _counted_window(data, policy, shift, new, a, b, role=role)
     if counted is not None and '_counted_scope' in policy:
         credit = _number_credit(data, policy, pid, shift, new, (a, b), *counted)
+    elif counted is not None and pid is not None and _splits_by_day(policy, shift):
+        credit = _day_parts_credit(data, policy, pid, shift, new, *counted)
     else:
         credit = (_quota_credit(data, policy, shift, new, *counted)
                   if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]) else None)
@@ -1587,6 +1590,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     counted = _counted_window(data, policy, shift, participant, a, b)
     if counted is not None and '_counted_scope' in policy:
         return _number_credit(data, policy, pid, shift, participant, (a, b), *counted)
+    if counted is not None and pid is not None and _splits_by_day(policy, shift):
+        return _day_parts_credit(data, policy, pid, shift, participant, *counted)
     if counted is None or not _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]):
         return None
     return _quota_credit(data, policy, shift, participant, *counted)
@@ -1685,15 +1690,18 @@ def _presence_for_credit(participant, start, end):
         raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
 
 
-def _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b):
+def _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b, spans=None):
     metric = rule['metric']
+    bounds = [(a, b)] if spans is None else spans
     if presence is None:
-        windows = [(a if a >= start else start, b if b <= end else end)] if a < end and start < b else []
+        windows = [(lo if lo >= start else start, hi if hi <= end else end)
+                   for lo, hi in bounds if lo < end and start < hi]
     else:
-        windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
+        windows = [(max(lo, x), min(hi, y)) for lo, hi in bounds for x, y in presence if overlaps(lo, hi, x, y)]
     units = (participant_session_units(shift, participant, start=a, end=b)
              if metric == 'session_units' else 0)
-    intervals = (([(a if a >= start else start, b if b <= end else end)] if a < end and start < b else [])
+    intervals = ([(lo if lo >= start else start, hi if hi <= end else end)
+                  for lo, hi in bounds if lo < end and start < hi]
                  if metric == 'reserved_hours' else windows)
     credits = (union_hours(windows) * definition.get(
         metric + '_per_hour', TypeDefinition.model_fields[metric + '_per_hour'].default)
@@ -1702,6 +1710,47 @@ def _credit_amounts(data, rule, definition, shift, participant, presence, start,
                 if metric == 'weekends' else ())
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}
+
+
+_SPLIT_SCOPE_FIELDS = frozenset({OUTRANKED, OVERRIDDEN, OWN_LINE})
+
+
+def _splits_by_day(policy, shift):
+    """Whether a timed maximum without adjacent copies can still be taken over after midnight (e.g. by "No limit")."""
+    rule = policy['definition']['rule']
+    return (rule.get('comparison') == 'maximum'
+            and not policy.get('_throughout')
+            and not policy.get('_outrank_whole_window')
+            and _splits_at_period_boundary(rule, shift)
+            and has_session_lines(scope_tree(policy['definition']['scope']), _SPLIT_SCOPE_FIELDS))
+
+
+def _clipped_parts(intervals, a, b):
+    """Sort, clip to [a, b), and coalesce touching or overlapping duty segments."""
+    clipped = sorted((max(a, lo), min(b, hi)) for lo, hi in intervals if lo < b and a < hi)
+    merged = []
+    for lo, hi in clipped:
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _day_parts_credit(data, policy, pid, shift, participant, a, b, start, end):
+    """Attribute a timed overnight duty's hours to the local days on which this line holds."""
+    parts = _parts(data, start, end)
+    if len(parts) == 1:
+        if not _scope_counts(data, policy, pid, shift, start, end, a, b):
+            return None
+        return _quota_credit(data, policy, shift, participant, a, b, start, end)
+    own = _own_parts(data, policy, pid, shift, start, end, parts, None)
+    clipped = _clipped_parts(own, a, b)
+    if not clipped:
+        return None
+    return _credit_amounts(
+        data, policy['definition']['rule'], shift['type_snapshot']['definition'], shift, participant,
+        _presence_for_credit(participant, start, end), start, end, a <= start < b, a, b, clipped)
 
 
 def _quota_credit(data, policy, shift, participant, a, b, start, end):
@@ -1718,8 +1767,8 @@ def _amounts(data, policy, shift, participant, first, last, start, end):
     definition = shift['type_snapshot']['definition']
     duty = first <= start < last
 
-    def amounts(a, b):
-        return _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b)
+    def amounts(a, b, spans=None):
+        return _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b, spans)
     return amounts
 
 
@@ -1757,17 +1806,17 @@ def _number_credit(data, policy, pid, shift, participant, period, a, b, start, e
         mine = its_own = of(policy)
         if not mine and '_own_scope' in policy and holds(policy['_own_scope']):
             its_own = (of(policy, policy['_own_scope']) if isinstance(policy['_lines_together'], dict)
-                       else (start, end, None))
+                       else ([(start, end)], None))
         spans = [span for other in numbers_beside(data, policy, pid) if (span := of(other))]
-        theirs = max((last for _, _, last in spans if last), default=None)
+        theirs = max((last for _, last in spans if last), default=None)
         if not holds(scope) or (not its_own and not spans):
             return None
         spans += [its_own] if its_own else []
-        whole = min(lo for lo, _, _ in spans), max(hi for _, hi, _ in spans)
+        whole = _clipped_parts((part for own, _ in spans for part in own), a, b)
     elif not holds(policy['definition']['scope'] if turns else scope) and (policy.get('_throughout') or not begins()):
         return None
     amounts = _amounts(data, policy, shift, participant, a, b, start, end)
-    counted = amounts(*((max(a, whole[0]), min(b, whole[1])) if whole else (a, b)))
+    counted = amounts(a, b, whole) if whole is not None else amounts(a, b)
 
     def decides():
         begun = {'duties': counted['duty'], 'lead_turns': counted['duty'],
@@ -1777,16 +1826,16 @@ def _number_credit(data, policy, pid, shift, participant, period, a, b, start, e
                 and _val().within_dates(policy, *period, data['organisation']['timezone'])
                 and begins())
 
-    if not whole:
+    if whole is None:
         return {**counted, 'decides': decides, 'alone': counted}
     return {**counted, 'decides': lambda: bool(mine),
-            'last': (its_own and its_own[2], theirs),
-            'alone': its_own and amounts(max(a, its_own[0]), min(b, its_own[1]))}
+            'last': (its_own and its_own[1], theirs),
+            'alone': its_own and amounts(a, b, _clipped_parts(its_own[0], a, b))}
 
 
 def _parts(data, start, end):
     zone, parts = data['organisation']['timezone'], [start]
-    day = start.astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
+    day = start.astimezone(zone_info(zone)).date() + timedelta(days=1)
     while (midnight := local_midnight(day, zone)) < end:
         parts.append(midnight)
         day += timedelta(days=1)
@@ -1797,11 +1846,9 @@ def _span_of(data, policy, pid, shift, start, end, parts, a, b, scope=None):
     own = _own_parts(data, policy, pid, shift, start, end, parts, scope)
     here = [hi if len(parts) > 1 else lo for lo, hi in own
             if lo < b and a < hi and (len(parts) > 1 or a <= lo)]
-    if not own or (own[0][0] != start and not here):
+    if not here:
         return None
-    until = (local_midnight(date.fromisoformat(policy['ends_on']), data['organisation']['timezone'])
-             if policy.get('ends_on') and len(parts) > 1 else end)
-    return own[0][0], min(end, until), max(here, default=None)
+    return own, max(here)
 
 
 def _own_parts(data, policy, pid, shift, start, end, parts, scope):
@@ -1827,21 +1874,24 @@ def _own_parts(data, policy, pid, shift, start, end, parts, scope):
         key = who, duty, start, end, len(parts)
         answer = answers.get(key)
     if answer is None:
+        split = len(parts) > 1
         answer = shift, [(lo, hi) for lo, hi in parts
-                        if _of_number(data, policy, pid, shift, start, end, lo, hi, scope)]
+                        if _of_number(data, policy, pid, shift, start, end, lo, hi, scope, split=split)]
         if cache is not None:
             answers[key] = answer
     return answer[1]
 
 
-def _of_number(data, policy, pid, shift, start, end, lo, hi, scope=None):
+def _of_number(data, policy, pid, shift, start, end, lo, hi, scope=None, *, split=False):
     v = _val()
+    readings = (NOTHING,) if split else (PERSON, NOTHING)
     return (v.within_dates(policy, lo, lo + timedelta(microseconds=1), data['organisation']['timezone'])
             and _applies_flat(data, policy, shift)
             and (any(scope_matches_throughout(data, scope or policy['definition']['scope'], pid, shift,
-                                              lo, hi, rotation_at=start, at_start=reading)
-                     for reading in (PERSON, NOTHING))
-                 or not scope and any(x <= lo < y for x, y in v._hours_of(
+                                              lo, hi, rotation_at=start, at_start=reading,
+                                              duty_bounds=(start, end))
+                     for reading in readings)
+                 or not scope and '_counted_scope' in policy and any(x <= lo < y for x, y in v._hours_of(
                      data, policy, pid, shift, start, end, True, rotation_at=start))))
 
 

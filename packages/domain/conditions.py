@@ -1143,7 +1143,8 @@ def counting_views(data, policies):
         return beside[id(other), bucket['values'][0]]
     for policy in policies:
         data.get('_check_budget', lambda: None)()
-        scope = policy['definition']['scope']
+        base, _ = read_for(policy)
+        scope = base['definition']['scope']
         if 'count_bucket' in policy or not has_each(scope_tree(scope)):
             out.append(policy)
             continue
@@ -1160,9 +1161,15 @@ def counting_views(data, policies):
                 counted['_counted_scope'] = bind(policy['_counted_scope'], _work_tree(tree))
                 [bucket] = counted['_counted_scope']['conditions']['conditions']
                 counted['_others'] = [chosen(other, bucket, where[key] if where else None) for other in policy['_others']]
-            out.append({**{field: value for field, value in policy.items() if field not in ('_read_as', '_hours_by')}, 'count_bucket': key, '_count_scope': scope,
-                        **counted,
-                        'definition': {**policy['definition'], 'scope': bound}})
+            item = {**{field: value for field, value in policy.items() if field not in ('_by_rank', '_read_as', '_hours_by')},
+                    'count_bucket': key, '_count_scope': scope, **counted,
+                    'definition': {**policy['definition'], 'scope': bound}}
+            if '_read_as' in policy:
+                people = policy['_read_as'][1]
+                item = {**item, '_by_rank': policy['_by_rank'], '_read_as': (item, people),
+                        'definition': {**item['definition'], 'scope': and_scope_conditions(
+                            bound, [{'field': 'person_ids', 'op': policy['_by_rank'], 'values': people}])}}
+            out.append(item)
     return out
 
 
@@ -2217,7 +2224,38 @@ def read_alone(copy):
 
 def read_beside(copies, context):
     """The copies that are left of some rules, as they read without the lines that are gone."""
-    return _lines_count_together([read_alone(copy) for copy in copies], _changes_on_a_date(context))
+    changes = _changes_on_a_date(context)
+    if not any('_by_rank' in copy for copy in copies):
+        return _lines_count_together([read_alone(copy) for copy in copies], changes)
+
+    def unwrap(copy):
+        base, _ = read_for(copy)
+        plain = {key: value for key, value in copy.items() if key not in ('_by_rank', '_read_as')}
+        return read_alone({**plain, 'definition': {**plain['definition'], 'scope': base['definition']['scope']}})
+
+    def only(copy, op, people):
+        scope = and_scope_conditions(copy['definition']['scope'], [{'field': 'person_ids', 'op': op, 'values': people}])
+        return {**copy, '_by_rank': op, '_read_as': (copy, people), 'definition': {**copy['definition'], 'scope': scope}}
+
+    plain, by_rank = [], {}
+    for copy in copies:
+        if '_by_rank' not in copy:
+            plain.append(read_alone(copy))
+        else:
+            key = copy['id'], copy.get('_current_safety_scope')
+            entry = by_rank.setdefault(key, {'none': [], 'any': [], 'people': copy['_read_as'][1]})
+            entry[copy['_by_rank']].append(unwrap(copy))
+    out = _lines_count_together(plain, changes)
+    for entry in by_rank.values():
+        none_linked = _lines_count_together(entry['none'], changes, ranked=False)
+        any_linked = _lines_count_together(entry['any'], changes, ranked=True)
+        if none_linked == any_linked:
+            out.extend(none_linked)
+        else:
+            people = entry['people']
+            out.extend(only(copy, 'none', people) for copy in none_linked)
+            out.extend(only(copy, 'any', people) for copy in any_linked)
+    return out
 
 
 def _span(copies):

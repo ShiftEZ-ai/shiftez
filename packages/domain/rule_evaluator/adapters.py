@@ -2,7 +2,8 @@
 from __future__ import annotations
 from copy import deepcopy
 from datetime import date, datetime, timedelta
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 from .models import (ProposalImpactResult, RuleEvaluationSnapshot, RuleReachResult,
                      ScheduleRulesResult, StaffingFunnelResult, thaw)
 from .resolver import (effective_day_for_ui, resolve_population, resolve_priority_tiers,

@@ -1,7 +1,8 @@
 """Canonical population, tags, tiers, and effective-date resolution."""
 from __future__ import annotations
 from datetime import date, datetime, timedelta
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 from .models import RuleEvaluationSnapshot, StaffingFunnelResult, thaw
 def _as_date(value: Any) -> date | None:

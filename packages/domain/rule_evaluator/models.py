@@ -4,14 +4,15 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from hashlib import sha256
 import json
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 EVALUATOR_CONTRACT_VERSION = "wave-c1-a.v1"
 class FrozenDict(dict):
     """A recursively frozen, dict-compatible value for domain snapshot inputs."""
     def _immutable(self, *args: Any, **kwargs: Any) -> None:
         raise TypeError("rule evaluator snapshots are immutable")
     __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = _immutable
-    def __deepcopy__(self, memo: dict[int, Any]) -> "FrozenDict":
+    def __deepcopy__(self, memo: dict[int, Any]) -> FrozenDict:
         return self
 def freeze(value: Any) -> Any:
     if isinstance(value, FrozenDict):
@@ -76,7 +77,7 @@ class RuleEvaluationSnapshot:
         object.__setattr__(self, "input_fingerprint", computed)
     @classmethod
     def from_inputs(cls, people_period: Any, calendar_snapshot: Any, rule_set: Any,
-                    target_window: Any, *, evaluator_contract_version: str = EVALUATOR_CONTRACT_VERSION) -> "RuleEvaluationSnapshot":
+                    target_window: Any, *, evaluator_contract_version: str = EVALUATOR_CONTRACT_VERSION) -> RuleEvaluationSnapshot:
         return cls(people_period, calendar_snapshot, rule_set, target_window,
                    evaluator_contract_version=evaluator_contract_version)
     @property

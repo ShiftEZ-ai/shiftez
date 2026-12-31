@@ -1445,6 +1445,8 @@ class FindingCauses:
                     and not any(unresolved_quota_finding(row) for row in baseline_observations)
                     and not any(
                         pol['definition']['rule'].get('workload_mode') == 'exact'
+                        # One duty more can lower this number itself, so its room before that duty proves nothing.
+                        or pol['definition']['rule'].get('adjust_mode')
                         or has_session_lines(
                             pol.get('_count_scope', pol['definition']['scope']).get('conditions'),
                             {'person_ids'},

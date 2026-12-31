@@ -347,7 +347,7 @@ function staff(ds=shownDays()):HTMLElement{
   for(const {k,sub:under,ps,n,led} of list){const at=under?k+'\n'+under:k;
     if(U.people!=='none'){if(last!==k){last=k;if(!led||under)g.append(band(k,k,String(n),colour(U.people,k),{kind:U.people}));}if(folded.has(U.view+k))continue;if(under){if(!led)g.append(band(at,under,String(ps.length),colour(U.then,under),{sub:true,kind:U.then,within:k}));if(folded.has(U.view+at))continue;}}
     const make=(who:Who)=>{const {p,t:team}=who,mine=dutiesOf(who),out:HTMLElement[]=[],x9=sides.get(who)!,rots=shows('rot')?(rotOf.get(p)||[]).filter(r=>r[1]<=end&&r[2]>=first):[],said=about(p);
-      out.push(el('button',{type:'button',class:'r'+(!led?'':D.people[p].n===team?' lead':' under'),...movable('people',D.people[p].n,at),on:{click:()=>personWindow(p)}},grip(),el('b',{},name(p)),said?el('small',{},said):null));
+      out.push(el('button',{type:'button',class:'r'+(!led?'':D.people[p].n===team?' lead':who===ps.at(-1)?' under':' under goes-on'),...movable('people',D.people[p].n,at),on:{click:()=>personWindow(p)}},grip(),el('b',{},name(p)),said?el('small',{},said):null));
       const on=(d:number)=>mine.filter(x=>x.s.d===d),halved=U.two==='half'&&ds.some(d=>{const hs=on(d).map(halfOf);return hs.length>1&&hs.includes(1)&&hs.includes(2)&&!hs.includes(3)&&!hs.includes(0);});
       const chip_=({s,w}:Duty)=>{const off=gone(w),role=shows('team')?roleOf(s,w):'',withs=mates(s,w),notes=[withs.length?(role==='tr'?'With ':'Supervising ')+withs.map(x=>label(x)).join(', '):'',off?MARKS.A[1]:offOn(s.d)?'Away on this day':'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];
         return el('button',{type:'button',class:`k ${tone(s,w)}${role?' '+role:''}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${few&&!(fits(s)&&fitsOn(s,w))?' dim':''}${!mo&&(off||w.n)?' tall':''}${!mo&&!led&&withs.length?' duo':''}${offOn(s.d)&&!off?' clash':''}`,'data-of':s.d,'data-with':(s.w||[]).length>1?numberOf.get(s):undefined,'data-tip':[duty(s),service(s),time(s,w),...notes].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(s.d,{day:'numeric',month:'long'}),...notes].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},
@@ -368,7 +368,7 @@ function staff(ds=shownDays()):HTMLElement{
       for(const d of ds)out.push(el('div',{class:'c'+(weekend(d)?' we':'')+(halved?' halves':'')+room+heads,role:'cell'},runs(d),leave(d),cell(on(d))));
       if(last_){const l=U.side==='hours'?loadOf(who,inside):null,much=!!l&&over(l);out.push(el('div',{class:'load'+(x9.says.length>1?' pair':'')+heads,role:'cell','data-tip':x9.tip},l?.goal?mix(l):barOf(x9,most),x9.says.map((n,i)=>el('b',{class:much?'over':x9.says.length>1?i?'two':'one':undefined},much?icon('warn'):null,n))));}
       return out;};
-    for(const x of ps)g.append(...(few?make(x):row(`${x.p}|${x.t??''}|${led}`,()=>make(x))));}
+    for(const x of ps)g.append(...(few?make(x):row(`${x.p}|${x.t??''}|${led}|${x===ps.at(-1)}`,()=>make(x))));}
   return g;}
 
 function cover(ds=shownDays()):HTMLElement{

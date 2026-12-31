@@ -238,6 +238,7 @@ def build_agent_actor(db, identity, department, moment, grant_id):
     from .db import bind_organisation
     bind_organisation(db, actor.organisation_id)
     db.info['workspace_actor'] = actor
+    db.info['authenticated_actor'] = actor
     return actor
 
 
@@ -495,6 +496,7 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     from .db import bind_organisation
     bind_organisation(db, actor.organisation_id)
     db.info['workspace_actor'] = actor
+    db.info['authenticated_actor'] = actor
     return actor
 
 

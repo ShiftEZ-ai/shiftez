@@ -901,5 +901,10 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "c57ac37eab69801589ffa1f813efb5dbb876f213b0029038e001ec0529b4a49a",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   }
 }

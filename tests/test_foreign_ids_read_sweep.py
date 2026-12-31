@@ -32,7 +32,7 @@ NO_ID = set("""action active_only archived archived_only as_of at background boo
     level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
     sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
-    upcoming version view whole_day within before_at choice collection history code error evidence_hash cause_id identity""".split())
+    upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity""".split())
 
 
 def tree(field):

@@ -877,9 +877,14 @@
     "sha256": "ab119ea87fb947956b45743b5a932c4e7f953e5b5696e77139da5638347381a4",
     "review": "Adds defaulted composite-service scope and duty-mode columns plus a check constraint to eligibilities. SQLite uses Alembic batch recreation to preserve the existing interval check. Existing grants retain empty scope and any duty mode, preserving their behavior."
   },
-  "0193_bulk_jobs": {
+  "0193_rotation_service_grants": {
     "class": "destructive",
-    "sha256": "f7693c3133da8116a241dc1a4703a07a0dba58ed4953c63e76ecf99c59a3361a",
+    "sha256": "4f09cef711a69b57ebbbdca14ca4b51ad0d9d7d2ac4f4ac18c6e13916e61a460",
+    "review": "Creates an empty tenant-bound rotation service grant table, adds lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation."
+  },
+  "0194_bulk_jobs": {
+    "class": "destructive",
+    "sha256": "eed8ed1ac925cfc3ee30b175fe5432277d2de369acd3f2648a28fe26600b0692",
     "review": "Creates one empty organisation/department-owned durable bulk job table with a composite department FK, its indexes, insertion-order trigger and RLS policy. No existing table, column, row or retained evidence changes."
   }
 }

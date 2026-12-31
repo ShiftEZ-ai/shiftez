@@ -7649,6 +7649,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-effect .badge .icon{width:12px;height:12px}
 .rc-effect .wk-loading{padding:0;gap:var(--space-2);flex:none}
 .rc-effect .wk-loading .spinner{width:14px;height:14px}
+.rc-effect-summary .rc-effect-name{color:var(--muted);font-weight:550}
 .rc-lp-title .icon-button{width:24px;height:24px}
 .rc-lp-title>span{display:inline-flex;align-items:center;gap:var(--space-1)}
 /* B5: the proposer's reason, quoted; a proposed line's clock badge beside its who. */

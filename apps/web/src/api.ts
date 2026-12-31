@@ -276,7 +276,7 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean;retryAttempt?:number};
+type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
@@ -404,12 +404,56 @@ export function endFirstReads(me:Me,address:string){
     localStorage.setItem(FIRST_READS,JSON.stringify({account,day,reads:Object.fromEntries([...others.slice(1-FIRST_READ_ADDRESSES),[address,[...reads]]])}));
   }catch{/* not kept: the app asks */}
 }
+const COMPACT_SHIFT_WIRE_PATH=/^\/api\/workspaces\/[^/?]+(?:\?(?:[^#]*&)?view=schedule(?:&|$)|\/parts\?(?:[^#]*&)?part=(?:shifts|edit)(?:&|$))/;
+type ShiftWireEnvelope={v:number;field:string;types?:Row[];series?:Row[];defaults?:Row;p_defaults?:Row};
+function cloneWireValue<V>(value:V):V{
+  if(Array.isArray(value))return value.map(cloneWireValue) as unknown as V;
+  if(value&&typeof value==='object'){
+    const out:Record<string,unknown>={};
+    for(const [k,v] of Object.entries(value as Record<string,unknown>))out[k]=cloneWireValue(v);
+    return out as V;
+  }
+  return value;
+}
+/** Hydrate opt-in compact shift wire payloads (`_shift_wire`) at the single API read boundary into canonical Shift objects. */
+export function hydrateShiftWire<T>(payload:T):T{
+  if(!payload||typeof payload!=='object'||!('_shift_wire' in (payload as Record<string,unknown>)))return payload;
+  const body=payload as Record<string,unknown>;
+  const wire=body._shift_wire as ShiftWireEnvelope|undefined;
+  delete body._shift_wire;
+  if(!wire||wire.v!==1||typeof wire.field!=='string')return payload;
+  const rows=body[wire.field];
+  if(!Array.isArray(rows)||!rows.length)return payload;
+  const types=wire.types||[],series=wire.series||[];
+  const defaults=wire.defaults?Object.entries(wire.defaults):[];
+  const pDefaults=wire.p_defaults?Object.entries(wire.p_defaults):[];
+  body[wire.field]=rows.map(item=>{
+    if(!item||typeof item!=='object')return item;
+    const raw=item as Record<string,unknown>,out:Record<string,unknown>={};
+    for(const [k,dv] of defaults)out[k]=Array.isArray(dv)?[]:dv&&typeof dv==='object'?{}:dv;
+    Object.assign(out,raw);
+    if(types.length&&typeof out._t==='number'){out.type_snapshot=cloneWireValue(types[out._t]);delete out._t;}
+    if(series.length&&typeof out._s==='number'){out.series_snapshot=cloneWireValue(series[out._s]);delete out._s;}
+    if(pDefaults.length&&Array.isArray(out.participants)&&out.participants.length){
+      out.participants=(out.participants as unknown[]).map(p=>{
+        if(!p||typeof p!=='object')return p;
+        const pOut:Record<string,unknown>={};
+        for(const [pk,pdv] of pDefaults)pOut[pk]=Array.isArray(pdv)?[]:pdv&&typeof pdv==='object'?{}:pdv;
+        Object.assign(pOut,p);
+        return pOut;
+      });
+    }
+    return out;
+  });
+  return payload;
+}
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,retryAttempt=0,...http}=options;
+  const {question,page,quiet,retryAttempt=0,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
+  if((!http.method||http.method==='GET')&&!headers.has('X-Shift-Wire')&&COMPACT_SHIFT_WIRE_PATH.test(path)&&!/[?&]wire=/.test(path))headers.set('X-Shift-Wire','compact');
   if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
@@ -430,7 +474,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const endpoint=path.split('?')[0];
     // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
     recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
-    apiStatus({status:0,code:'READ_UNAVAILABLE',ux:'network'});
+    if(!quiet)apiStatus({status:0,code:'READ_UNAVAILABLE',ux:'network'});
     const lost=(code:string,message:string)=>new ApiError(code,message,0);
     if(SIGNIN_PATHS.has(endpoint))throw lost('SIGNIN_UNAVAILABLE',SIGNIN_UNAVAILABLE_MESSAGE);
     if(endpoint==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
@@ -461,7 +505,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
   if(response.status===304&&cached){came();cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
-  try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
+  try{payload=hydrateShiftWire(JSON.parse(text));}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
   // Busy reads show the server's explanation and Retry without changing the overall connection status.
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
@@ -524,7 +568,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const ux=apiErrorUX(response.status,error.code);
-    apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
+    if(!quiet)apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
     throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details,ux);
   }
   if(path==='/api/me'&&parsed){
@@ -1716,7 +1760,7 @@ function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise
     // N_UPDATING: an app read started while a page opens (its saved views, the rota list) is part of that wait, which
     // its skeleton says ("Still loading · m:ss", DL-045): never "Updating…" beside it.
     let slow=false;const timer=waits||opening||/^\/api\/(pulse|events)\b|^\/api\/jobs\/[^/?]+\/status/.test(path)?undefined:setTimeout(()=>{slow=true;slowBackground++;sayUpdating();},SLOW_READ_MS);
-    const q:Promise<unknown>=request<T>(path,scope==='page'?{signal:pageReads.signal}:{}).finally(()=>{if(inflight.get(key)===q)inflight.delete(key);if(waits&&--openReads===0)opening=false;
+    const q:Promise<unknown>=request<T>(path,{...(scope==='page'?{signal:pageReads.signal}:{}),...(quiet?{quiet:true}:{})}).finally(()=>{if(inflight.get(key)===q)inflight.delete(key);if(waits&&--openReads===0)opening=false;
       clearTimeout(timer);if(slow){slowBackground--;sayUpdating();}});
     inflight.set(key,p=waits?track(q):q);}
   return p as Promise<T>;

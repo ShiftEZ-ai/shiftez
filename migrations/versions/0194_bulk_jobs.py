@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0193_bulk_jobs'
-down_revision = '0192_eligibility_composite_scope'
+revision = '0194_bulk_jobs'
+down_revision = '0193_rotation_service_grants'
 branch_labels = depends_on = None
 # The source scanner cannot prove expression indexes and PostgreSQL RLS statements from SQLAlchemy's
 # portable helpers. This migration only creates a new empty table and its indexes and policies.

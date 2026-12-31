@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections import OrderedDict
 from collections.abc import Iterable
 from threading import Lock
 
@@ -22,8 +21,8 @@ class MetricsRegistry:
     def __init__(self, *, max_series: int = _MAX_SERIES):
         if max_series < 1:
             raise ValueError("max_series must be positive")
-        self._definitions: OrderedDict[str, tuple[str, tuple[str, ...], tuple[float, ...]]] = OrderedDict()
-        self._values: dict[tuple[str, tuple[tuple[str, str], ...]], float | list[float]] = {}
+        self._definitions: dict[str, tuple[str, tuple[str, ...], tuple[float, ...]]] = {}
+        self._values: dict[str, dict[tuple[tuple[str, str], ...], float | list[float]]] = {}
         self._lock = Lock()
         self._max_series = max_series
 
@@ -36,12 +35,15 @@ class MetricsRegistry:
         if name in self._definitions and self._definitions[name][:2] != (kind, label_names):
             raise ValueError(f"metric already registered with another shape: {name}")
         self._definitions.setdefault(name, (kind, label_names, tuple(sorted({float(v) for v in buckets}))))
+        self._values.setdefault(name, {})
         return name
 
-    def _labels(self, name: str, labels: dict[str, object] | None):
+    def _labels(self, name: str, labels: dict[str, object] | None, kind: str):
         definition = self._definitions.get(name)
         if definition is None:
             raise KeyError(name)
+        if definition[0] != kind:
+            raise TypeError(f"{name} is not a {kind}")
         _, names, _ = definition
         supplied = labels or {}
         if set(supplied) - set(names):
@@ -56,13 +58,12 @@ class MetricsRegistry:
             if not safe:
                 value = "other"
             values.append((label, value))
-        key = (name, tuple(values))
-        metric_series = sum(1 for metric, _ in self._values if metric == name)
-        if key not in self._values and metric_series >= self._max_series:
+        key = tuple(values)
+        if key not in self._values[name] and len(self._values[name]) >= self._max_series:
             values = [(label, "other" if label == "organisation_id" else value)
                       for label, value in values]
-            key = (name, tuple(values))
-            if key not in self._values:
+            key = tuple(values)
+            if key not in self._values[name]:
                 # The cap is strict. If no bounded overflow series already exists,
                 # dropping the sample is safer than attributing it to another UUID.
                 return definition, None
@@ -72,62 +73,61 @@ class MetricsRegistry:
         if value < 0:
             raise ValueError("counter values cannot be negative")
         with self._lock:
-            definition, key = self._labels(name, labels)
-            if definition[0] != "counter":
-                raise TypeError(f"{name} is not a counter")
+            _, key = self._labels(name, labels, "counter")
             if key is None:
                 return
-            self._values[key] = float(self._values.get(key, 0)) + value
+            self._values[name][key] = float(self._values[name].get(key, 0)) + value
 
     def set(self, name: str, value: float, labels: dict[str, object] | None = None):
         with self._lock:
-            definition, key = self._labels(name, labels)
-            if definition[0] != "gauge":
-                raise TypeError(f"{name} is not a gauge")
+            _, key = self._labels(name, labels, "gauge")
             if key is None:
                 return
-            self._values[key] = float(value)
+            self._values[name][key] = float(value)
 
     def observe(self, name: str, value: float, labels: dict[str, object] | None = None):
         if value < 0:
             raise ValueError("histogram values cannot be negative")
         with self._lock:
-            definition, key = self._labels(name, labels)
-            if definition[0] != "histogram":
-                raise TypeError(f"{name} is not a histogram")
+            definition, key = self._labels(name, labels, "histogram")
             if key is None:
                 return
-            state = self._values.setdefault(key, [0.0] * (len(definition[2]) + 2))
+            state = self._values[name].setdefault(key, [0.0] * (len(definition[2]) + 2))
             for index, bucket in enumerate(definition[2]):
                 if value <= bucket:
                     state[index] += 1
             state[-2] += float(value)
             state[-1] += 1
 
-    def render(self) -> str:
+    def render(self, *, openmetrics=False) -> str:
         with self._lock:
             definitions = list(self._definitions.items())
-            values = dict(self._values)
+            # Copy buckets under the lock so a concurrent observation cannot split count and +Inf.
+            values = {name: [(labels, value.copy() if isinstance(value, list) else value)
+                             for labels, value in rows.items()] for name, rows in self._values.items()}
         lines: list[str] = []
         for name, (kind, _labels, buckets) in definitions:
-            exposed = name if kind == "gauge" else name + "_total" if kind == "counter" else name
-            lines.append(f"# TYPE {exposed} {kind}")
-            rows = [(key[1], value) for key, value in values.items() if key[0] == name]
-            for row_labels, value in rows:
+            exposed = name + "_total" if kind == "counter" else name
+            lines.append(f"# TYPE {name if openmetrics else exposed} {kind}")
+            for row_labels, value in values[name]:
                 base = _format_labels(row_labels)
                 if kind == "histogram":
                     state = value
                     for index, bucket in enumerate(buckets):
-                        lines.append(f'{name}_bucket{_format_labels((*row_labels, ("le", _number(bucket))))} {state[index]:g}')
-                    lines.append(f'{name}_bucket{_format_labels((*row_labels, ("le", "+Inf")))} {state[-1]:g}')
-                    lines.append(f"{name}_sum{base} {state[-2]:g}")
-                    lines.append(f"{name}_count{base} {state[-1]:g}")
+                        lines.append(f'{name}_bucket{_format_labels((*row_labels, ("le", _number(bucket))))} {int(state[index])}')
+                    lines.append(f'{name}_bucket{_format_labels((*row_labels, ("le", "+Inf")))} {int(state[-1])}')
+                    lines.append(f"{name}_sum{base} {_number(state[-2])}")
+                    lines.append(f"{name}_count{base} {int(state[-1])}")
                 else:
-                    lines.append(f"{exposed}{base} {float(value):g}")
+                    lines.append(f"{exposed}{base} {_number(float(value))}")
+        if openmetrics:
+            lines.append("# EOF")
         return "\n".join(lines) + "\n"
 
 
 def _number(value: float) -> str:
+    if value == float("inf"):
+        return "+Inf"
     return str(int(value)) if value.is_integer() else str(value)
 
 
@@ -168,6 +168,7 @@ for _name, _kind, _labels in (
     ("db_pool_utilization", "gauge", ("pool",)),
     ("db_pool_overflow", "gauge", ("pool",)),
     ("db_pool_checkout_wait_seconds", "histogram", ("pool",)),
+    ("worker_heartbeat_age_seconds", "gauge", ()),
     ("worker_queue_depth", "gauge", ("queue",)),
     ("worker_queue_age_seconds", "gauge", ("queue",)),
     ("worker_job_duration_seconds", "histogram", ("kind",)),
@@ -187,6 +188,24 @@ def observe_request(*, method: str, route: str, status: int, duration: float, or
     REGISTRY.observe("http_request_duration_seconds", duration, labels=labels)
 
 
+def scrape(request, token, engine, *, refresh=None):
+    from starlette.responses import Response
+
+    if not token:
+        return Response(status_code=404)
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1 or not metrics_token_matches(headers[0], token):
+        return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    if refresh:
+        refresh(engine)
+    observe_pool(engine)
+    openmetrics = any(part.split(";", 1)[0].strip() == "application/openmetrics-text"
+                      for part in request.headers.get("accept", "").lower().split(","))
+    media_type = "application/openmetrics-text; version=1.0.0" if openmetrics else "text/plain; version=0.0.4"
+    return Response(REGISTRY.render(openmetrics=openmetrics), media_type=media_type + "; charset=utf-8",
+                    headers={"Cache-Control": "no-store", "Vary": "Accept"})
+
+
 def observe_pool(engine):
     pool = getattr(engine, "pool", None)
     if pool is None or not all(hasattr(pool, attr) for attr in ("checkedout", "size", "overflow")):
@@ -195,18 +214,17 @@ def observe_pool(engine):
     REGISTRY.set("db_pool_size", pool.size(), {"pool": "default"})
     size = pool.size()
     REGISTRY.set("db_pool_utilization", pool.checkedout() / size if size else 0, {"pool": "default"})
-    REGISTRY.set("db_pool_overflow", pool.overflow(), {"pool": "default"})
+    REGISTRY.set("db_pool_overflow", max(0, pool.overflow()), {"pool": "default"})
 
 
 def record_worker_queue(depth: int, age_seconds: float | None, *, queue="jobs"):
     REGISTRY.set("worker_queue_depth", max(0, depth), {"queue": queue})
-    if age_seconds is not None:
-        REGISTRY.set("worker_queue_age_seconds", max(0, age_seconds), {"queue": queue})
+    REGISTRY.set("worker_queue_age_seconds", max(0, age_seconds or 0) if depth > 0 else 0, {"queue": queue})
 
 
 def record_worker_job(kind: str, duration: float, outcome: str, organisation_id=None, *, attempts=1):
     labels = {"kind": kind, "outcome": outcome, "organisation_id": organisation_id or "none"}
     REGISTRY.observe("worker_job_duration_seconds", max(0, duration), {"kind": kind})
-    REGISTRY.inc("worker_job_attempts", attempts, labels)
+    REGISTRY.inc("worker_job_attempts", labels=labels)
     if attempts > 1:
-        REGISTRY.inc("worker_retry_events", attempts - 1, labels)
+        REGISTRY.inc("worker_retry_events", labels=labels)

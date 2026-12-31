@@ -32,6 +32,7 @@ from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.expression import RollbackToSavepointClause
 from sqlalchemy.util.queue import Empty, Queue
 from packages.contracts import schemas as s
+from . import metrics
 from .errors import Problem
 from .settings import Settings
 
@@ -1385,6 +1386,14 @@ _checkout_deadline: ContextVar[float | None] = ContextVar("checkout_deadline", d
 
 class _DeadlineQueue(Queue):
     def get(self, block=True, timeout=None):
+        # Only the pool queue can measure waiting separately from connect and pre-ping.
+        started = time.monotonic()
+        try:
+            return self._get_with_deadline(block, timeout)
+        finally:
+            metrics.REGISTRY.observe("db_pool_checkout_wait_seconds", time.monotonic() - started, {"pool": "default"})
+
+    def _get_with_deadline(self, block, timeout):
         deadline = _checkout_deadline.get()
         if not block or deadline is None:
             return super().get(block, timeout)
@@ -1455,7 +1464,6 @@ class _DeadlineQueuePool(QueuePool):
             getattr(self.dispatch, name).for_modify(self.dispatch)._exec_once_mutex = _DeadlineMutex()
 
     def connect(self):
-        started = time.monotonic()
         if (deadline := _checkout_deadline.get()) is not None:
             _remaining(deadline)  # no checkout starts after the deadline, so no pooled connection is discarded
         scope = _checkout_in_progress.set(deadline)
@@ -1463,12 +1471,6 @@ class _DeadlineQueuePool(QueuePool):
             return super().connect()
         finally:
             _checkout_in_progress.reset(scope)
-            # Metrics are optional and imported lazily to keep this low-level module cycle-free.
-            try:
-                from .metrics import REGISTRY
-                REGISTRY.observe("db_pool_checkout_wait_seconds", time.monotonic() - started, {"pool": "default"})
-            except (ImportError, KeyError, TypeError, ValueError):
-                pass
 
 
 def _postgres_command(dbapi_connection, command: bytes):

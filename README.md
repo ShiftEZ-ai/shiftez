@@ -73,6 +73,18 @@ After modifying shared contracts in `packages/contracts/schemas.py`, regenerate 
 npm run contracts
 ```
 
+## Internal metrics
+
+Set a random `METRICS_TOKEN` of at least 32 characters or mount it with `METRICS_TOKEN_FILE`.
+Without a token, the API returns 404 for `GET /metrics`. Scrape with bearer authentication over a protected
+connection. The default format is Prometheus text 0.0.4. Request `application/openmetrics-text` for OpenMetrics 1.0.
+
+Scrape each long-running job worker separately. Set its token and `ROTA_WORKER_METRICS_PORT` (default 0, disabled)
+and collect `/metrics` on loopback from the same network namespace. The API and workers keep separate counters
+that reset on restart. Queue depth and oldest queued age cover the same shared backlog on every worker, so use
+the maximum across workers. Heartbeat age is per worker and reports `+Inf` until its first recorded heartbeat.
+Only trusted operators should have scrape access because metrics can include organisation IDs.
+
 ## Synthetic Departments
 
 Seed a fictional department of any size and shape into a fresh local instance (steps 3 and 4 above), for manual checks:

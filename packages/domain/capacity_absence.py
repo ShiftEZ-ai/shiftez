@@ -95,7 +95,30 @@ def project_capacity_slot_absence(shift: Mapping, *, absent_person_ids: Iterable
     return {"state": state, "session_state": CLOSED_SESSION if session_closed else "open",
             "closed_session": session_closed, "required_capacity": required,
             "available_capacity": usable, "closed_capacity": closed_slots,
-            "unfilled_capacity": max(0, required - usable), "slots": tuple(projected)}
+            "unfilled_capacity": max(0, required - usable), "slots": projected}
+
+
+def has_capacity_evidence(shift: Mapping) -> bool:
+    """Whether this session uses capacity slots at all; every other session keeps its existing states."""
+    definition = (shift.get("series_snapshot") or {}).get("definition") or {}
+    return bool(shift.get("capacity_slots") or shift.get("capacity_slot_closures")
+                or definition.get("capacity_slot_absence_closure"))
+
+
+def project_recorded_closures(shift: Mapping, absent_person_ids: Iterable[str]) -> dict:
+    """Project a session's active closure records together with the people known to be away."""
+    absent = frozenset(absent_person_ids)
+    covers = {row.get("person_id") for row in shift.get("participants") or ()
+              if row.get("person_id") and row.get("person_id") not in absent}
+    active = tuple(row for row in shift.get("capacity_slot_closures") or () if row.get("status", "active") == "active")
+    # A durable person-capacity row may identify the person without repeating the configured slot key. Match both
+    # forms so the same evidence closes the slot in snapshots that use either representation.
+    closed = {value for row in active
+              for value in (row.get("capacity_slot_key"), row.get("slot_key"), row.get("person_id")) if value}
+    if any(row.get("closure_scope") == "whole_session" for row in active):
+        shift = {**shift, "closed": True}
+    return project_capacity_slot_absence(shift, absent_person_ids=absent, closed_capacity_slots=closed,
+                                         valid_cover_person_ids=covers)
 
 
 def projection_for_shift(shift: Mapping) -> dict | None:
@@ -109,29 +132,12 @@ def projection_for_shift(shift: Mapping) -> dict | None:
         projection = shift["capacity_absence"]
         if isinstance(projection.get("slots"), (list, tuple)) and isinstance(projection.get("state"), str):
             return projection
-    definition = (shift.get("series_snapshot") or {}).get("definition") or {}
-    if not (shift.get("capacity_slots") or shift.get("capacity_slot_closures")
-            or definition.get("capacity_slot_absence_closure")):
+    if not has_capacity_evidence(shift):
         return None
     absent = {row.get("person_id") for row in shift.get("absence_reports") or () if row.get("person_id")}
     absent.update(row.get("person_id") for row in shift.get("double_booking_conflicts") or ()
                   if row.get("person_id") and row.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"})
-    covers = {row.get("person_id") for row in shift.get("participants") or ()
-              if row.get("person_id") not in absent}
-    active_closures = tuple(row for row in shift.get("capacity_slot_closures") or ()
-                            if row.get("status", "active") == "active")
-    # A durable person-capacity row may identify the person without repeating the
-    # configured slot key. Match both forms so the same evidence closes the slot
-    # in snapshots that use either representation.
-    closed = {value for row in active_closures
-              for value in (row.get("capacity_slot_key"), row.get("slot_key"), row.get("person_id"))
-              if value}
-    if any(row.get("closure_scope") == "whole_session" for row in active_closures):
-        return project_capacity_slot_absence({**shift, "closed": True}, absent_person_ids=absent,
-                                             closed_capacity_slots=closed, valid_cover_person_ids=covers)
-    return project_capacity_slot_absence(shift, absent_person_ids=absent,
-                                         closed_capacity_slots=closed,
-                                         valid_cover_person_ids=covers)
+    return project_recorded_closures(shift, absent)
 
 
 # Short aliases keep integrations readable while retaining one implementation.

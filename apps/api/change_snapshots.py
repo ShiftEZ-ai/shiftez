@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from packages.domain.recurrence import SERIES_STATE_FIELDS
+from packages.domain.recurrence import CAPACITY_STATE_FIELD, SERIES_STATE_FIELDS
 from packages.domain.time import aware
 
 from .errors import Problem, require
@@ -36,7 +36,8 @@ SERIES_SNAPSHOTS_KEY = "_series_snapshots"
 TYPE_SNAPSHOT_REF_KEY = "_type_snapshot_key"
 SERIES_SNAPSHOT_REF_KEY = "_series_snapshot_key"
 
-DERIVED_SHIFT_FIELDS = frozenset((*SERIES_STATE_FIELDS, "series_state_frozen", "double_booking_conflicts"))
+DERIVED_SHIFT_FIELDS = frozenset((*SERIES_STATE_FIELDS, CAPACITY_STATE_FIELD, "capacity_slot_closures",
+                                  "series_state_frozen", "double_booking_conflicts"))
 INTERNAL_SNAPSHOT_KEYS = frozenset({
     SNAPSHOT_FORMAT_KEY,
     ADDED_SHIFT_IDS_KEY,

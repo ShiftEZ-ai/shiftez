@@ -28419,6 +28419,19 @@
         "title": "Usual Assignee Unavailability",
         "type": "array"
       },
+      "capacity_absence": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Capacity Absence"
+      },
       "double_booking_conflicts": {
         "items": {
           "$ref": "#/$defs/SeriesOverlapConflict"

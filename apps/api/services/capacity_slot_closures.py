@@ -7,7 +7,12 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+from .audit_log import record_event
 from .common import expected, scoped
+from .workspace_access import access_record
+
+AUDITED = ('shift_id', 'service_id', 'person_id', 'capacity_slot_key', 'closure_scope', 'source_leave_id',
+           'effective_start', 'effective_end', 'status')
 
 
 def _shift(db, actor, shift_id):
@@ -34,10 +39,16 @@ def _references(db, actor, value, shift):
                 'The source leave does not belong to the closed person', 422)
 
 
-def _bump_revision(db, actor):
-    organisation = db.get(m.Organisation, actor.organisation_id)
-    require(organisation is not None, 'NOT_FOUND', 'Record not found', 404)
-    organisation.input_revision = (organisation.input_revision or 0) + 1
+def _audit(db, actor, action, row, reason, before=None):
+    """Who changed which place, by id. The written reason stays in the record: it can describe someone's absence."""
+    after = record(row)
+    workspace = db.get(m.Workspace, row.workspace_id)
+    if access_record(db, workspace)['visibility'] == 'private':
+        record_event(db, actor, action, reason='Private draft operation', detail={'private': True})
+        return
+    record_event(db, actor, action, reason=reason, target_id=row.id,
+                 changes={key: ((before or {}).get(key), after[key]) for key in AUDITED},
+                 detail={'workspace_id': row.workspace_id, 'shift_id': row.shift_id})
 
 
 def create(db, actor, payload):
@@ -50,8 +61,8 @@ def create(db, actor, payload):
         organisation_id=actor.organisation_id, department_id=actor.department_id,
         workspace_id=shift.workspace_id, **value.model_dump(mode='python'))
     db.add(row)
-    db.flush()
-    _bump_revision(db, actor)
+    db.flush()  # the snapshot-input registry moves the organisation's input revision
+    _audit(db, actor, 'capacity_closure.create', row, 'Capacity slot closure recorded')
     return {'record': record(row)}
 
 
@@ -70,7 +81,7 @@ def update(db, actor, closure_id, payload, expected_revision=None):
     row.workspace_id, row.department_id, row.organisation_id = shift.workspace_id, actor.department_id, actor.organisation_id
     row.revision += 1
     db.flush()
-    _bump_revision(db, actor)
+    _audit(db, actor, 'capacity_closure.update', row, 'Capacity slot closure changed', previous)
     return {'record': record(row), 'previous_value': previous}
 
 
@@ -84,5 +95,5 @@ def remove(db, actor, closure_id, expected_revision=None):
     row.status = 'superseded'
     row.revision += 1
     db.flush()
-    _bump_revision(db, actor)
+    _audit(db, actor, 'capacity_closure.remove', row, 'Capacity slot closure retired', previous)
     return {'removed': closure_id, 'previous_value': previous}

@@ -9638,6 +9638,8 @@ class ScheduleSession(InstantInterval):
     closed: bool = False
     series_state_frozen: bool = False
     usual_assignee_unavailability: list[dict[str, Any]] = Field(default_factory=list)
+    # Only on a session with closed capacity slots: its state and places, never the written reason.
+    capacity_absence: dict[str, Any] | None = None
     double_booking_conflicts: list[SeriesOverlapConflict] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport] = Field(default_factory=list)
     own_approved_leave_ids: list[ID] = Field(default_factory=list)

@@ -560,11 +560,6 @@ class Neighbour:
                 continue
             if not any(column.name in ('department_id', 'organisation_id') for column in columns):  # unique on the deployment
                 for column in columns:
-                    # The generated primary key is already unique.  Rewriting it here
-                    # would leave ``self.copies`` pointing at an id that was never
-                    # inserted when a tenant-scoped composite index includes ``id``.
-                    if column is table.c.id:
-                        continue
                     if isinstance(column.type, String) and not column.foreign_keys and row[column.key]:
                         row[column.key] = row[column.key][:-8] + uuid.uuid4().hex[:8]
             elif own := db.scalar(select(table.c.id).where(*(column == row[column.key] for column in columns))):

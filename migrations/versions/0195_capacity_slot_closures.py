@@ -12,9 +12,11 @@ DESTRUCTIVE_REVIEWED = ("Creates an empty organisation-owned capacity-slot absen
 
 def upgrade():
     # Composite tenant keys make cross-organisation references impossible even
-    # when a caller supplies a valid UUID from another tenant.
+    # when a caller supplies a valid UUID from another tenant. 0193 already made
+    # (department_id, id) unique on services. A session is named by its id alone:
+    # a unique (workspace_id, id) would displace ix_shifts_workspace_id in the
+    # hot read plans, and only the scoped service writes this link.
     op.create_index("uq_workspaces_department_id_id", "workspaces", ["department_id", "id"], unique=True)
-    op.create_index("uq_shifts_workspace_id_id", "shifts", ["workspace_id", "id"], unique=True)
     op.create_table(
         "capacity_slot_absence_closures",
         sa.Column("id", sa.String(36), primary_key=True),
@@ -44,11 +46,8 @@ def upgrade():
         sa.ForeignKeyConstraint(["organisation_id", "department_id"],
                                 ["departments.organisation_id", "departments.id"],
                                 name="fk_capacity_slot_closures_department"),
-        sa.ForeignKeyConstraint(["shift_id"], ["shifts.id"],
+        sa.ForeignKeyConstraint(["shift_id"], ["shifts.id"], ondelete="CASCADE",
                                 name="fk_capacity_slot_closures_shift"),
-        sa.ForeignKeyConstraint(["workspace_id", "shift_id"],
-                                ["shifts.workspace_id", "shifts.id"],
-                                name="fk_capacity_slot_closures_shift_workspace"),
         sa.ForeignKeyConstraint(["service_id"], ["services.id"],
                                 name="fk_capacity_slot_closures_service"),
         sa.ForeignKeyConstraint(["department_id", "service_id"],
@@ -66,8 +65,10 @@ def upgrade():
         sa.CheckConstraint("person_id IS NOT NULL OR capacity_slot_key IS NOT NULL",
                            name="ck_capacity_slot_closures_target"),
     )
-    op.create_index("ix_capacity_slot_closures_org_shift", "capacity_slot_absence_closures",
-                    ["organisation_id", "shift_id", "effective_start"])
+    op.create_index("ix_capacity_slot_closures_shift", "capacity_slot_absence_closures",
+                    ["shift_id", "effective_start"])
+    op.create_index("ix_capacity_slot_closures_workspace", "capacity_slot_absence_closures",
+                    ["workspace_id", "effective_start"])
     op.create_index("ix_capacity_slot_closures_org_person", "capacity_slot_absence_closures",
                     ["organisation_id", "person_id", "status"])
     if op.get_bind().dialect.name == "postgresql":

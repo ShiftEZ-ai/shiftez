@@ -657,7 +657,8 @@ def _shift_unchanged_raw(proposed_row, saved_row):
 
 def _project_cached_shift(base_source, base_fast, workspace_status, saved_row, proposed_row):
     """Apply live draft type labels and dynamic series state to one modified/new shift without rescanning the rota."""
-    from packages.domain.recurrence import SERIES_STATE_FIELDS, series_definition, series_state
+    from packages.domain.capacity_absence import has_capacity_evidence
+    from packages.domain.recurrence import SERIES_STATE_FIELDS, series_definition, series_state, with_state
     from packages.domain.validation import TYPE_LABEL_FIELDS
     from .schedule import LIVE
 
@@ -672,10 +673,11 @@ def _project_cached_shift(base_source, base_fast, workspace_status, saved_row, p
     is_dynamic = (not row.get('series_state_frozen') and (
         definition.get('usual_assignees_fixed')
         or definition.get('close_when_all_usual_unavailable')
+        or has_capacity_evidence(row)
         or row.get('usual_assignee_unavailability')
         or row.get('closure_reason') == 'usual_assignees_unavailable'))
     if is_dynamic:
-        if (saved_row is not None
+        if (saved_row is not None and not has_capacity_evidence(row)
                 and row['start'] == saved_row['start']
                 and row['end'] == saved_row['end']
                 and row.get('cancelled', False) == saved_row.get('cancelled', False)
@@ -683,8 +685,7 @@ def _project_cached_shift(base_source, base_fast, workspace_status, saved_row, p
             state_fields = {field: saved_row[field] for field in SERIES_STATE_FIELDS if field in saved_row}
         else:
             state_fields = series_state(base_fast, row)
-        if any(row.get(field) != value for field, value in state_fields.items()):
-            row = {**row, **state_fields}
+        row = with_state(row, state_fields)
     return row
 
 

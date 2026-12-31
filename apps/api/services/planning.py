@@ -4460,6 +4460,11 @@ def put_back(db, actor, workspace, snapshot, current):
     before_shifts = {r['id']: r for r in snapshot['shifts']}
     same = {r['id'] for r in current['shifts'] if before_shifts.get(r['id']) == r}
     changed_ids = [r['id'] for r in current['shifts'] if r['id'] not in same]
+    # Closure evidence is no part of an edit: a session written again under its own id keeps it.
+    closure, closures = m.CapacitySlotAbsenceClosure, []
+    for chunk in chunks([ident for ident in changed_ids if ident in before_shifts]):
+        closures += [dict(row) for row in db.execute(
+            select(*closure.__table__.c).where(closure.shift_id.in_(chunk))).mappings()]
     for chunk in chunks(changed_ids):
         input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
         db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(chunk)))
@@ -4489,6 +4494,9 @@ def put_back(db, actor, workspace, snapshot, current):
     workspace.context_draft_id = context_id
     restored = record(workspace)
     copy_snapshot_into(db, actor, workspace, {'shifts': [r for i, r in before_shifts.items() if i not in same]}, preserve_ids=True)
+    if closures:
+        db.flush()
+        db.execute(insert(closure), closures)
     entries_after = [row for row in workspace.input_entries or () if row['action'] in VALUE_ACTIONS]
     return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
         current['workspace'][key] != restored[key]

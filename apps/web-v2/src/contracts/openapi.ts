@@ -64,6 +64,7 @@ export type CalendarResponse = { "availability_revision": number; "date_set_mark
 export type CalendarRotation = { "end": string; "id": string; "kind": "rotation"; "label": string; "person_id": string; "start": string; "state": string; };
 export type CalendarService = { "id": string; "mode": string; "name": string; };
 export type CalendarSession = { "assigned_people": number; "cancellation_reason": string | null; "cancelled": boolean; "closed": boolean | null; "closure_reason": string | null; "double_booking_conflicts"?: Array<ScheduleReadOverlap>; "end": string; "label": string; "location_id": string; "location_name": string; "pairing_credit"?: number; "services": Array<CalendarService>; "shift_id": string; "source_id": string; "start": string; "state": string; "supervisor_count"?: number; "trainee_count"?: number; };
+export type CapacitySlotAbsenceClosureInput = { "capacity_slot_key"?: string | null; "closure_scope": "whole_session" | "person_capacity"; "effective_end": string; "effective_start": string; "person_id"?: string | null; "reason": string; "service_id"?: string | null; "shift_id": string; "source_leave_id"?: string | null; "status"?: "active" | "ended" | "superseded"; };
 export type ChangedInputFact = { "actor"?: InputChangeActor | null; "after"?: { [key: string]: unknown; } | null; "attribution_complete"?: boolean; "before"?: { [key: string]: unknown; } | null; "change": "added" | "changed" | "removed"; "end"?: string | null; "ends_on"?: string | null; "facts"?: { [key: string]: unknown; }; "first_day"?: string | null; "id": string; "kind": string; "last_day"?: string | null; "person_id"?: string | null; "person_name"?: string | null; "source_id"?: string | null; "source_kind"?: string | null; "start"?: string | null; "starts_on"?: string | null; "wish_kind"?: string | null; };
 export type ChangedRule = { "change": "changed" | "added" | "removed"; "id": string | null; "name": string | null; "revision": number | null; };
 export type CheckSuggested = { "id": string; "label": string; };
@@ -104,7 +105,7 @@ export type DirectoryContact = { "can_edit": boolean; "contact_type_id": string;
 export type DirectoryPerson = { "contacts"?: Array<DirectoryContact> | null; "directory_order": number; "directory_section": string; "display_name": string; "family_name": string; "given_name": string; "id": string; "pager"?: string | null; "title": string; "work_email"?: string | null; "work_extension"?: string | null; "work_phone"?: string | null; };
 export type DirectoryResponse = { "people": Array<DirectoryPerson>; };
 export type DutyRelativeDateNotice = { "catalogue_id"?: string | null; "correction": string; "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out" | "damaged" | "unreadable" | "advice_only"; "ends_on"?: string | null; "line"?: number | null; "line_id"?: string | null; "mandatory": boolean; "message": string; "name"?: string | null; "opens"?: boolean | null; "person_id"?: string | null; "rule_id": string; "source_kind": "policy" | "fact"; "starts_on"?: string | null; "status"?: string | null; "workspace_id"?: string | null; };
-export type DutySeriesDefinition = { "anchor": string; "attributes"?: { [key: string]: unknown; }; "close_when_all_usual_unavailable"?: boolean; "days": Array<SeriesDay>; "default_person_ids"?: Array<string>; "excluded_dates"?: Array<string>; "interval_weeks"?: number; "month_occurrence"?: -1 | 1 | 2 | 3 | 4 | 5 | null; "schema_version"?: 1; "service_ids"?: Array<string>; "time_overrides"?: { [key: string]: unknown; }; "timezone"?: string; "usual_assignees_fixed"?: boolean; };
+export type DutySeriesDefinition = { "anchor": string; "attributes"?: { [key: string]: unknown; }; "capacity_slot_absence_closure"?: boolean; "close_when_all_usual_unavailable"?: boolean; "days": Array<SeriesDay>; "default_person_ids"?: Array<string>; "excluded_dates"?: Array<string>; "interval_weeks"?: number; "month_occurrence"?: -1 | 1 | 2 | 3 | 4 | 5 | null; "schema_version"?: 1; "service_ids"?: Array<string>; "time_overrides"?: { [key: string]: unknown; }; "timezone"?: string; "usual_assignees_fixed"?: boolean; };
 export type DutyTurnaround = { "consecutive_duty_days": number; "rest_after_hours"?: number | null; "rest_before_hours"?: number | null; "tight_turnaround"?: boolean; };
 export type EffectiveRecordInterval = { "ends_at"?: string | null; "starts_at"?: string | null; };
 export type EmailContact = { "address"?: string | null; "display_name": string; "identity_id": string | null; "person_id": string | null; };
@@ -673,6 +674,13 @@ export interface ApiPaths {
   };
   "/api/calendar-feed": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+  };
+  "/api/capacity-slot-absence-closures": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: CapacitySlotAbsenceClosureInput; response: HTTPValidationError; };
+  };
+  "/api/capacity-slot-absence-closures/{closure_id}": {
+    DELETE: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+    PATCH: { parameters: Array<{ [key: string]: unknown; }>; request: CapacitySlotAbsenceClosureInput; response: HTTPValidationError; };
   };
   "/api/catalogue/preview": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Command; response: HTTPValidationError; };
@@ -1337,6 +1345,9 @@ export interface ApiPaths {
   };
   "/api/workspaces/{workspace_id}/baseline/refresh-preview": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BaselineRefreshPreview | HTTPValidationError; };
+  };
+  "/api/workspaces/{workspace_id}/capacity-slot-absence-closures": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/workspaces/{workspace_id}/closure-proposal": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

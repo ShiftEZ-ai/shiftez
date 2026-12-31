@@ -890,6 +890,6 @@
   "0195_capacity_slot_closures": {
     "class": "destructive",
     "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
-    "sha256": "81c372f9afaff871b5fc4b797ca6b8b01739e78b5975e9bba090fa55c6e16626"
+    "sha256": "3cd2b3ac58c4bba19d214c24464cac22f5c45e473a0bb11a35920f935076986c"
   }
 }

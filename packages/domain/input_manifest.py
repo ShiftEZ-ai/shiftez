@@ -65,7 +65,8 @@ FIELDS = {
 }
 SHIFT_FIELDS = ('id', 'lineage_id', 'revision', 'workspace_id', 'assignment_type_id', 'type_revision', 'location_id', 'start', 'end', 'cancelled',
                 'locked', 'attributes', 'service_ids', 'series_id', 'series_revision', 'series_snapshot', 'occurrence_on',
-                'series_modified', 'template_skipped', 'closed', 'usual_assignee_unavailability', 'series_state_frozen')
+                'series_modified', 'template_skipped', 'closed', 'usual_assignee_unavailability', 'series_state_frozen',
+                'capacity_slots', 'capacity_slot_closures', 'capacity_absence')
 PARTICIPANT_FIELDS = ('id', 'person_id', 'start', 'end', 'participation', 'overtime', 'fixed', 'supervisor_person_id',
                       'team_lead', 'segments')
 

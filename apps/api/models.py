@@ -840,7 +840,8 @@ class Service(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
     calendar_id: Mapped[str | None] = mapped_column(ForeignKey("operating_calendars.id"))
     colour: Mapped[str] = mapped_column(String(16), default="", server_default="")
     short_code: Mapped[str] = mapped_column(String(6), default="", server_default="")
-    __table_args__ = (CheckConstraint("mode IN ('unspecified','physical','virtual')"),)
+    __table_args__ = (CheckConstraint("mode IN ('unspecified','physical','virtual')"),
+                      Index("uq_services_department_id_id", "department_id", "id", unique=True))
 
 
 class ContactType(Record, Effective, DepartmentRecord, Base):
@@ -1720,18 +1721,18 @@ class Shift(Record, Base):
     template_skipped: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     __table_args__ = (CheckConstraint('"end" > start'),
                      Index("uq_series_occurrence", "workspace_id", "series_id", "occurrence_on", unique=True),
-                     Index("uq_shifts_workspace_id_id", "workspace_id", "id", unique=True),
                      Index("ix_shifts_series_occurrence", "series_id", "occurrence_on"),
                      Index("ix_shifts_occurrence_series", "occurrence_on", "series_id"))
 
 
 class CapacitySlotAbsenceClosure(Record, Base):
-    """Append-only evidence that one session capacity slot was closed by absence."""
+    """Evidence that one session capacity slot was closed by absence. A row is retired, never deleted, while its session
+    exists; it goes with a deleted draft session, as assignments do, and its audit events stay."""
     __tablename__ = "capacity_slot_absence_closures"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
     department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), nullable=False)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
-    shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id"), nullable=False)
+    shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id", ondelete="CASCADE"), nullable=False)
     service_id: Mapped[str | None] = mapped_column(ForeignKey("services.id"))
     person_id: Mapped[str | None] = mapped_column(String(36))
     capacity_slot_key: Mapped[str | None] = mapped_column(String(160))
@@ -1748,9 +1749,6 @@ class CapacitySlotAbsenceClosure(Record, Base):
         ForeignKeyConstraint(["department_id", "workspace_id"],
                              ["workspaces.department_id", "workspaces.id"],
                              name="fk_capacity_slot_closures_workspace_department"),
-        ForeignKeyConstraint(["workspace_id", "shift_id"],
-                             ["shifts.workspace_id", "shifts.id"],
-                             name="fk_capacity_slot_closures_shift_workspace"),
         ForeignKeyConstraint(["department_id", "service_id"],
                              ["services.department_id", "services.id"],
                              name="fk_capacity_slot_closures_service_department"),
@@ -1760,7 +1758,8 @@ class CapacitySlotAbsenceClosure(Record, Base):
         CheckConstraint("status IN ('active','ended','superseded')"),
         CheckConstraint("effective_end > effective_start"),
         CheckConstraint("person_id IS NOT NULL OR capacity_slot_key IS NOT NULL"),
-        Index("ix_capacity_slot_closures_org_shift", "organisation_id", "shift_id", "effective_start"),
+        Index("ix_capacity_slot_closures_shift", "shift_id", "effective_start"),
+        Index("ix_capacity_slot_closures_workspace", "workspace_id", "effective_start"),
         Index("ix_capacity_slot_closures_org_person", "organisation_id", "person_id", "status"),
     )
 

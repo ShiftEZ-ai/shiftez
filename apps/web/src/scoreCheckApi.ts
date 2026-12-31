@@ -6,7 +6,7 @@ import {get,request,command,ApiError,sessionChanged,sessionKey,onSessionReset} f
 import {jobErrorWords} from './findings.js';
 import {SCORE_CHECK_LIMITS} from './generated.js';
 import type {ScoreImport,ImportSource,ImportCheck,CheckItem,ImportDecisionInput,ScoreImportTime,ScoreImportSaved,ScoreImportUpdateSource,
-  RotaExtractionAssignment,Benchmark,BenchmarkSide,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,AiCallRecord,ScoreProviderChoice,ScoreProviderChoices,ImportMatch,ImportMatches} from './generated.js';
+  RotaExtractionAssignment,Benchmark,BenchmarkSide,BenchmarkRule,ScoreReviewLine,ScoreCheckBenchmarkResult,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,AiCallRecord,ScoreProviderChoice,ScoreProviderChoices,ImportMatch,ImportMatches} from './generated.js';
 
 export type {ScoreImport,ImportSource,ImportCheck,CheckItem,ImportDecisionInput,ScoreImportTime,RotaExtractionAssignment,Benchmark,BenchmarkSide,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,ScoreProviderChoice,ImportMatch,ImportMatches};
 export type ProviderKind=AiProviderProfileRecord['kind'];
@@ -73,6 +73,12 @@ async function upload<T>(path:string,files:File[],fields:Record<string,string|nu
 }
 
 // ---- Upload
+export function templateDownloadUrl(startsOn:string,endsOn:string,opts:{workspace_id?:string;publication_id?:string}={}):string{
+  const params=new URLSearchParams({starts_on:startsOn,ends_on:endsOn});
+  if(opts.workspace_id)params.set('workspace_id',opts.workspace_id);
+  if(opts.publication_id)params.set('publication_id',opts.publication_id);
+  return '/api/score-imports/template.xlsx?'+params;
+}
 export const startImport=(files:File[],profile:ScoreProviderChoice|null)=>upload<ScoreImport>('/api/score-imports',files,profile?consent(profile):{});
 export const readImport=(id:string)=>get<ScoreImport>(`/api/score-imports/${encodeURIComponent(id)}`);
 export const addFiles=(i:ScoreImport,files:File[],profile:ScoreProviderChoice|null)=>upload<ScoreImport>(`/api/score-imports/${encodeURIComponent(i.id)}/sources`,
@@ -93,7 +99,38 @@ export const decide=(c:ImportCheck,itemId:string,decision:ImportDecisionInput|nu
 /** Save as draft: the imported draft of the period; refused while an alarm is not acknowledged. */
 export const saveDraft=(c:ImportCheck)=>command<ScoreImportSaved>('score_import.save',{import_id:c.import_id},c.import_id,c.revision);
 // ---- Compare
-export const readBenchmark=(workspaceId:string)=>get<Benchmark>(`/api/benchmark?workspace=${encodeURIComponent(workspaceId)}`);
+// Evidence is optional on assessments saved before detailed audits were available.
+export type CoverageBasis='assignments_only'|'complete_sessions';
+export interface BenchmarkSolverEvidence{
+  source:'manual'|'auto'|'planner';status?:string|null;weighted_status?:string|null;is_optimal?:boolean|null;
+  stop_reason?:string|null;algorithm_version?:string|null;toolchain_fingerprint?:string|null;job_id?:string|null;
+}
+export interface BenchmarkFindingDetail{
+  rule_id?:string|null;rule_name:string;rule_number?:string|null;mandatory:boolean;severity:string;code:string;message:string;
+  date?:string|null;session_id?:string|null;session_label?:string|null;person_ids?:string[];person_names?:string[];
+}
+export interface BenchmarkSession{
+  session_id:string;date:string;start:string;end:string;label:string;duty_type:string;location?:string|null;services?:string[];
+  cancelled?:boolean;people?:string[];person_ids?:string[];open_places:number;mandatory_count:number;advisory_count:number;finding_indices?:number[];
+}
+export interface BenchmarkProvenance{
+  evaluated_at?:string|null;baseline_publication_id?:string|null;common_inputs_fingerprint?:string|null;
+  workspace_fingerprints?:string[];input_manifest_tokens?:string[];coverage_basis?:CoverageBasis;assessment_basis?:string;
+}
+export interface BenchmarkRuleReport extends BenchmarkRule{lost_points?:(number|null)[]}
+export interface BenchmarkSideReport extends BenchmarkSide{
+  solver_evidence?:BenchmarkSolverEvidence|null;score_review_lines?:ScoreReviewLine[];
+  finding_details?:BenchmarkFindingDetail[];findings_total?:number;findings_truncated?:boolean;
+  schedule_sessions?:BenchmarkSession[];sessions_truncated?:boolean;
+}
+export interface BenchmarkReport extends Omit<Benchmark,'provenance'>{
+  sides:BenchmarkSideReport[];rules:BenchmarkRuleReport[];coverage_basis?:CoverageBasis;provenance?:BenchmarkProvenance|null;
+}
+export interface SavedBenchmarkRecord extends Omit<ScoreCheckBenchmarkResult,'frontend'>{frontend?:BenchmarkReport|null}
+export const saveBenchmark=(workspaceIds:string[])=>command<{benchmark:SavedBenchmarkRecord}>('score_check.benchmark',{workspace_ids:workspaceIds});
+export const readBenchmarks=(limit?:number)=>get<{benchmarks:SavedBenchmarkRecord[]}>('/api/benchmarks'+(limit===undefined?'':'?limit='+limit));
+export const readBenchmarkDetail=(resultId:string)=>get<{benchmark:SavedBenchmarkRecord}>(`/api/benchmarks/${encodeURIComponent(resultId)}`);
+export const readBenchmark=(workspaceId:string)=>get<BenchmarkReport>(`/api/benchmark?workspace=${encodeURIComponent(workspaceId)}`);
 /** Rota's draft of the same sessions; the existing generation job then fills it (Planner's auto-schedule). */
 export const autoSameSessions=(workspaceId:string,revision:number)=>command<{workspace:{id:string}}>('score_check.auto',{workspace_id:workspaceId},undefined,revision);
 // ---- Configuration › AI provider

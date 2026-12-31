@@ -146,7 +146,9 @@ export const buildPrintData=plannerCode.on('buildPrintData');
 export const nameOnce=plannerCode.on('nameOnce');
 export const ofTeam=plannerCode.on('ofTeam');
 export const timelineItems=plannerCode.on('timelineItems');
-export const scoreCheckPage=plannerCode.here('scoreCheckPage');
+/** Score Check is a Schedule sub-route, but it is not part of the Planner's first-load graph. */
+export const scoreCheckCode=lazy(()=>import('./score_check.js'));
+export const scoreCheckPage=scoreCheckCode.here('scoreCheckPage');
 export const issuesPage=plannerCode.here('issuesPage');
 export const reviewPanel=plannerCode.on('reviewPanel');
 export const approvalDialog=plannerCode.here('approvalDialog');

@@ -10305,11 +10305,18 @@ class RotaExtractionLocation(Schema):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+def validate_duty_end_date(day, end_day, start, end):
+    if end_day is not None and (end_day < day or end_day == date.max or
+                                (end_day == day and start and end and end <= start)):
+        raise ValueError('Choose an end date and time after the duty starts')
+
+
 class RotaExtractionSession(Schema):
     file_ref: FileReference
     cell_ref: FileReference
     session_id: Name
     date: date
+    end_date: date | None = None
     start: Clock | None = None
     end: Clock | None = None
     duty_code: Name
@@ -10321,12 +10328,14 @@ class RotaExtractionSession(Schema):
     def paired_times(self):
         if (self.start is None) != (self.end is None):
             raise ValueError('Supply both session times or neither')
+        validate_duty_end_date(self.date, self.end_date, self.start, self.end)
         return self
 
 
 class RotaExtractionAssignment(Schema):
     person: Name
     date: date
+    end_date: date | None = None
     file_ref: FileReference
     cell_ref: FileReference
     duty_code: Name
@@ -10344,6 +10353,7 @@ class RotaExtractionAssignment(Schema):
     def paired_times(self):
         if (self.start is None) != (self.end is None):
             raise ValueError('Supply both assignment times or neither')
+        validate_duty_end_date(self.date, self.end_date, self.start, self.end)
         return self
 
 
@@ -10487,7 +10497,13 @@ class ScoreCheckGapAddService(Schema):
     starts_on: date
 
 
-ScoreCheckGapReplacement = ScoreCheckGapAddPerson | ScoreCheckGapAddService | RotaExtractionAssignment
+class ScoreCheckCellReading(RotaExtractionAssignment):
+    # Only complete session corrections may have an open seat. Extraction assignments always name a person.
+    person: Name | Literal[''] = ''
+    state: Literal['scheduled', 'cancelled'] = 'scheduled'
+
+
+ScoreCheckGapReplacement = ScoreCheckGapAddPerson | ScoreCheckGapAddService | ScoreCheckCellReading
 
 
 class ScoreCheckGapDecisionInfo(Schema):
@@ -10729,6 +10745,7 @@ class CheckItemDecision(Schema):
 
 
 class ReadingContext(Schema):
+    coverage_basis: CoverageBasis = Field(default='assignments_only', exclude_if=lambda v: v == 'assignments_only')
     file_ref: FileReference
     cell_ref: FileReference
 
@@ -10871,7 +10888,7 @@ class ImportDecisionInput(Schema):
     target_id: ID | None = None
     location_id: ID | None = None
     value: dict[str, Any] | None = None
-    reading: RotaExtractionAssignment | None = None
+    reading: ScoreCheckCellReading | None = None
 
     @model_validator(mode='after')
     def required_decision_value(self):

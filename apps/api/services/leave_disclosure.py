@@ -108,6 +108,12 @@ def _neutral(node):
     result = _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
                                and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
     if result.get('code') in LEAVE_CODES and isinstance(result.get('message'), str):
+        if result['code'] == 'TIME_OVERLAP':
+            detail = result.get('detail') or {}
+            # Ordinary duty pairs carry a null availability_id. They have no leave reason.
+            if not any(part.get('availability_id') or part.get('leave') or part.get('leave_shift_ids')
+                       for part in (node, detail, detail.get('overlap') or {}) if isinstance(part, dict)):
+                return result
         result['message'] = 'On leave or away'
     return result
 

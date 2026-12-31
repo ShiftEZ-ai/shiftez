@@ -18,7 +18,7 @@ import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
 import * as api from './scoreCheckApi.js';
 import {saidWithRestore} from './rota_lifecycle.js';
-import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {popup,check,multiPick} from './dom.js';  // what a button opens (UX › controls S4)
 
 export type Step='upload'|'check'|'compare';
 import {dockPanel} from './side_panel.js';  // lists are docked panels (UX › controls C26)
@@ -277,21 +277,30 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
     onPick:v=>withLocation(item,anchor,{kind:item.section==='unknown'?'match':'confirm',target_id:v})});
   /** A cell not read clearly: what it says, the names chosen from Rota's own lists (the server checks the reading). */
   const fixCell=(item:api.CheckItem,anchor:HTMLElement)=>popover(anchor,(panel,close)=>{
-    const value:Record<string,string>={person:'',duty_code:'',clinic:''};
+    const {file_ref,cell_ref,coverage_basis}=item.reading_context!,complete=coverage_basis==='complete_sessions';
+    const value:Record<string,string>={person:'',duty_code:'',clinic:'',location:''};
     const choose=(key:string,label:string,kind:api.CheckItem['kind'])=>{const wrap=el('div',{class:'field'},el('span',{class:'label'},label));
       const put=()=>{const b=pickerButton('select-btn',label,value[key]||'Choose',label,()=>h.choices(kind).map(x=>({...x,value:x.label})),value[key],v=>{value[key]=v;put();});
         wrap.querySelector('button')?.remove();wrap.append(b);};put();return wrap;};
     const date=field('Date','date','',{required:true}),start=field('Start','time',''),end=field('End','time','');
+    const session=complete?field('Session ID','text','',{required:true,maxLength:160}):null;
+    const endDate=complete?field('End date','date'):null,cancelled=complete?check('Cancelled'):null;
+    const services=complete?multiPick('Services',h.choices('clinic')):null;
     const err=el('p',{class:'bm-error',role:'alert'});
-    const form=el('form',{class:'bm-cell-form'},choose('person','Person','person'),date.wrap,choose('duty_code','Duty code','duty_code'),choose('clinic','Clinic','clinic'),start.wrap,end.wrap,err,
+    const form=el('form',{class:'bm-cell-form'},session?.wrap,choose('person',complete?'Person (optional)':'Person','person'),
+      date.wrap,endDate?.wrap,choose('duty_code','Duty code','duty_code'),
+      complete?choose('location','Location','location'):choose('clinic','Clinic','clinic'),start.wrap,end.wrap,
+      services?el('div',{class:'field'},el('span',{class:'label'},'Services'),services.wrap):null,cancelled?.wrap,err,
       el('div',{class:'actions'},el('button',{type:'submit',class:'button primary small'},'Confirm')));
     form.addEventListener('submit',e=>{e.preventDefault();
-      if(!value.person||!value.duty_code){err.textContent='Choose the person and the duty code.';return;}
+      if(!value.duty_code||(!complete&&!value.person)){err.textContent=complete?'Choose the duty code.':'Choose the person and the duty code.';return;}
       if(!form.reportValidity())return;
-      void decide(item,{kind:'confirm',reading:{...item.reading_context!,person:value.person,date:dateValue(date.input),duty_code:value.duty_code,
-        ...(value.clinic?{clinic:value.clinic}:{}),start:start.input.value||null,end:end.input.value||null}})
+      void decide(item,{kind:'confirm',reading:{file_ref,cell_ref,person:value.person,date:dateValue(date.input),duty_code:value.duty_code,
+        ...(session&&endDate&&services&&cancelled?{session_id:session.input.value.trim(),location:value.location||null,
+          services:services.labels(),state:cancelled.input.checked?'cancelled':'scheduled',end_date:dateValue(endDate.input)||null}
+          :{clinic:value.clinic}),start:start.input.value||null,end:end.input.value||null}})
         .then(close,er=>{err.textContent=(er as Error).message;});});  // stays open on a refusal, saying why
-    panel.append(form);(form.querySelector('button') as HTMLButtonElement).focus();},{label:'What cell '+(item.reading_context?.cell_ref||'')+' says'});
+    panel.append(form);(session?.input??form.querySelector('button'))?.focus();},{label:'What cell '+(item.reading_context?.cell_ref||'')+' says'});
   /** Add a person or a clinic from what was written: its name (editable) and, for a clinic, where it is. */
   const addRecord=(item:api.CheckItem,anchor:HTMLElement)=>popover(anchor,(panel,close)=>{
     const name=field(item.kind==='person'?'Display name':'Name','text',item.as_written,{required:true,maxLength:160});

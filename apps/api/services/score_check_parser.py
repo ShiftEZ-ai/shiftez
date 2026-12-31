@@ -25,13 +25,19 @@ from difflib import SequenceMatcher
 from pathlib import PurePath
 from xml.etree import ElementTree as ET
 
-from packages.contracts.schemas import MAX_SHIFT_SERVICES, MAX_WORKSPACE_DAYS, SCORE_CHECK_LIMITS
+from packages.contracts.schemas import MAX_SHIFT_SERVICES, MAX_WORKSPACE_DAYS, SCORE_CHECK_LIMITS, validate_duty_end_date
 from packages.domain.validation import person_active_on
 from .staff_import import match_key
 
 
 REFERENCE_SHEET = 'Reference'
 TEMPLATE_VERSION = '1'
+REFERENCE_SECTIONS = {
+    'People': ('name', 'short code'),
+    'Duty Types': ('name', 'default start', 'default end'),
+    'Locations': ('name',),
+    'Services / Clinics': ('name',),
+}
 MAX_FILE_BYTES = SCORE_CHECK_LIMITS['file_bytes']
 MAX_EXPANDED_BYTES = 40 * 1024 * 1024
 MAX_PART_BYTES = 10 * 1024 * 1024
@@ -516,6 +522,26 @@ def _reference(prepared):
     if metadata['seed_basis'] not in {'workspace', 'publication', 'recurring_series', 'blank'} or not re.fullmatch(
             '[a-f0-9]{64}', metadata['seed_fingerprint']):
         raise ScoreCheckParseError('Invalid Reference seed metadata')
+    rows = {}
+    for (row, col), value in cells.items():
+        rows.setdefault(row, {})[col] = value
+    if any(item['cell_ref'].rsplit('!', 1)[0].casefold() == REFERENCE_SHEET.casefold() for item in prepared.unparsed
+           ) or any(max(rows[i]) > 2 for i in range(1, len(keys) + 1)):
+        raise ScoreCheckParseError('Unexpected Reference metadata or unreadable cells')
+    index = len(keys) + 1
+    for title, columns in REFERENCE_SECTIONS.items():
+        if (index in rows or rows.get(index + 1) != {1: title}
+                or rows.get(index + 2) != dict(enumerate(columns, 1))):
+            raise ScoreCheckParseError('Unexpected Reference section layout')
+        index += 3
+        while index in rows:
+            values = rows[index]
+            if (1 not in values or max(values) > len(columns)
+                    or title == 'Duty Types' and any(not _clock(v) for c, v in values.items() if c > 1)):
+                raise ScoreCheckParseError('Unexpected Reference data row')
+            index += 1
+    if max(rows) >= index:
+        raise ScoreCheckParseError('Unexpected rows after the Reference sections')
     return {'starts_on': start.isoformat(), 'ends_on': end.isoformat(),
             'seed_basis': metadata['seed_basis'], 'seed_fingerprint': metadata['seed_fingerprint']}
 
@@ -523,10 +549,10 @@ def _reference(prepared):
 def _session_headers(values):
     names = {col: match_key(value).replace(' ', '_') for col, value in values.items()}
     keys = set(names.values())
-    if 'date' not in keys or not (('session_id' in keys and any(_header(v) == 'duty_code' for v in values.values()))
-                                 or ('duty_type' in keys and keys & {'location', 'services', 'state'})):
+    markers = {'session_id', 'services', 'state', 'end_date'}
+    if 'date' not in keys or not keys & markers or not any(_header(v) == 'duty_code' for v in values.values()):
         return {}
-    return {col: key for col, key in names.items() if key in {'session_id', 'location', 'services', 'state'}}
+    return {col: key for col, key in names.items() if key in markers or key == 'location'}
 
 
 def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), duty_types=(), clinics=(), locations=(),
@@ -539,7 +565,7 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
         raise ScoreCheckParseError('The exclusive extraction end must be after its start')
     result = {key: [] for key in ('files', 'people', 'duty_codes', 'clinics', 'locations', 'sessions', 'assignments', 'unparsed', 'warnings')}
     metadata = _reference(prepared)
-    result['unparsed'] = [r for r in prepared.unparsed if r['cell_ref'].split('!')[0].casefold() != REFERENCE_SHEET.casefold()]
+    result['unparsed'] = list(prepared.unparsed)
     blocked = {item['cell_ref'] for item in result['unparsed']}
     declared = {key: {} for key in ('people', 'duty_codes', 'clinics', 'locations')}
     sessions, seats, references = {}, set(), set()
@@ -606,8 +632,18 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
         if get('clinic'):
             unparsed(cell('clinic'), get('clinic'), 'Use the services column for complete sessions')
             return
+        end_day = _date(get('end_date')) if get('end_date') else None
+        try:
+            if get('end_date') and end_day is None:
+                raise ValueError('Use YYYY-MM-DD for the end date')
+            validate_duty_end_date(day, end_day, start, end)
+        except ValueError as error:
+            unparsed(cell('end_date'), get('end_date'), str(error))
+            return
         attrs = dict(date=day.isoformat(), start=start or None, end=end or None, duty_code=code,
                      location=location or None, services=labels, state=state)
+        if end_day:
+            attrs['end_date'] = end_day.isoformat()
         sid = get('session_id') or 'auto-' + hashlib.sha256(json.dumps(attrs, sort_keys=True).encode()).hexdigest()
         if sid in sessions and sessions[sid] != attrs:
             unparsed(cell('session_id') if get('session_id') else ref, sid,
@@ -627,11 +663,11 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
         for label in labels:
             declare('clinics', label, cell('services'))
         seats.add(seat)
-        return dict(session_id=sid, location=location or None, services=labels)
+        return dict(session_id=sid, location=location or None, services=labels, end_date=attrs.get('end_date'))
 
     file_dates, file_layouts, file_rows, file_groups = [], [], 0, set()
     for sheet, source_cells in prepared.sheets.items():
-        if sheet.casefold() == REFERENCE_SHEET.casefold():
+        if metadata and sheet.casefold() == REFERENCE_SHEET.casefold():
             continue
         complete = False
         cells = {coord: value for coord, value in source_cells.items()

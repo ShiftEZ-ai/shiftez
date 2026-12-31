@@ -3576,7 +3576,7 @@ export type ImportDecisionInput = {
   "target_id"?: string | null;
   "location_id"?: string | null;
   "value"?: Record<string, unknown> | null;
-  "reading"?: RotaExtractionAssignment | null;
+  "reading"?: ScoreCheckCellReading | null;
 };
 
 export type ImportMatch = {
@@ -6164,6 +6164,7 @@ export type ReadinessShortfall = {
 };
 
 export type ReadingContext = {
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
   "file_ref": string;
   "cell_ref": string;
 };
@@ -6605,6 +6606,7 @@ export type RotaExtraction = {
 export type RotaExtractionAssignment = {
   "person": string;
   "date": string;
+  "end_date"?: string | null;
   "file_ref": string;
   "cell_ref": string;
   "duty_code": string;
@@ -6677,6 +6679,7 @@ export type RotaExtractionSession = {
   "cell_ref": string;
   "session_id": string;
   "date": string;
+  "end_date"?: string | null;
   "start"?: string | null;
   "end"?: string | null;
   "duty_code": string;
@@ -7770,6 +7773,25 @@ export type ScoreCheckBenchmarkRota = {
   "sessions_truncated"?: boolean;
 };
 
+export type ScoreCheckCellReading = {
+  "person"?: string | "";
+  "date": string;
+  "end_date"?: string | null;
+  "file_ref": string;
+  "cell_ref": string;
+  "duty_code": string;
+  "clinic"?: string;
+  "start"?: string | null;
+  "end"?: string | null;
+  "session"?: string | null;
+  "team_lead"?: boolean;
+  "overtime"?: boolean;
+  "session_id"?: string | null;
+  "location"?: string | null;
+  "services"?: Array<string>;
+  "state"?: "scheduled" | "cancelled";
+};
+
 export type ScoreCheckFileResult = {
   "rows_read": number;
   "assignment_count": number;
@@ -7834,7 +7856,7 @@ export type ScoreCheckGapDecisionInput = {
   "action": "acknowledge" | "add" | "match" | "exclude" | "confirm" | "resolve";
   "target_id"?: string | null;
   "location_id"?: string | null;
-  "replacement"?: ScoreCheckGapAddPerson | ScoreCheckGapAddService | RotaExtractionAssignment | null;
+  "replacement"?: ScoreCheckGapAddPerson | ScoreCheckGapAddService | ScoreCheckCellReading | null;
   "reason"?: string;
 };
 

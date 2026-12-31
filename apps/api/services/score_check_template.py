@@ -13,12 +13,12 @@ from packages.domain.time import aware
 from . import planning, schedule, series_conflicts
 from .common import scoped
 from .people import active_people_on
-from .score_check_parser import MAX_ROWS, REFERENCE_SHEET, TEMPLATE_VERSION
+from .score_check_parser import MAX_ROWS, REFERENCE_SECTIONS, REFERENCE_SHEET, TEMPLATE_VERSION
 from .workspace_access import require_read
 
 
 COLUMNS = ('session_id', 'date', 'start', 'end', 'duty_type', 'location', 'services', 'state',
-           'person', 'overtime', 'team_lead')
+           'person', 'overtime', 'team_lead', 'end_date')
 
 
 def _seed(db, actor, start, end, workspace_id, publication_id, data):
@@ -77,9 +77,10 @@ def build_template(db, actor, starts_on, ends_on, *, workspace_id=None, publicat
                 'A service name contains the service separator')
         rows.append((start.date().isoformat(), start.strftime('%H:%M'), end.strftime('%H:%M'),
             data['types'][shift['assignment_type_id']]['name'], data['locations'][shift['location_id']]['name'],
-            '; '.join(names), 'cancelled' if inactive(shift) else 'scheduled'))
+            '; '.join(names), 'cancelled' if inactive(shift) else 'scheduled',
+            end.date().isoformat() if end.date() != start.date() else ''))
     rows.sort()
-    schedule_rows = [COLUMNS, *((f'S{i:03d}', *row, '', '', '') for i, row in enumerate(rows, 1))]
+    schedule_rows = [COLUMNS, *((f'S{i:03d}', *row[:-1], '', '', '', row[-1]) for i, row in enumerate(rows, 1))]
     first, last = starts_on.isoformat(), ends_on.isoformat()
     fingerprint = snapshots.snapshot_hash([TEMPLATE_VERSION, first, last, basis, rows])
 
@@ -88,14 +89,16 @@ def build_template(db, actor, starts_on, ends_on, *, workspace_id=None, publicat
                        and (not r['ends_on'] or r['ends_on'] > first)), key=lambda r: (r['name'], r['id']))
 
     reference = [('shiftez_template_version', TEMPLATE_VERSION, ''), ('period_start', first),
-                 ('period_end', last), ('seed_basis', basis), ('seed_fingerprint', fingerprint),
-                 (), ('People',), ('name', 'short code'), *_people(db, actor, starts_on, ends_on),
-                 (), ('Duty Types',), ('name', 'default start', 'default end')]
+                 ('period_end', last), ('seed_basis', basis), ('seed_fingerprint', fingerprint)]
+    duties = []
     for item in active('types'):
         timing = item['definition'].get('default_timing') or {}
-        reference.append((item['name'], timing.get('start_time', ''), timing.get('end_time', '')))
-    reference.extend([(), ('Locations',), ('name',), *((r['name'],) for r in active('locations')),
-                      (), ('Services / Clinics',), ('name',), *((r['name'],) for r in active('services'))])
+        duties.append((item['name'], timing.get('start_time', ''), timing.get('end_time', '')))
+    for (title, headers), entries in zip(REFERENCE_SECTIONS.items(), (
+            _people(db, actor, starts_on, ends_on), duties, ((r['name'],) for r in active('locations')),
+            ((r['name'],) for r in active('services'))), strict=True):
+        reference.extend([(), (title,), headers])
+        reference.extend(entries)
     require(max(len(schedule_rows), len(reference)) <= MAX_ROWS,
             'TEMPLATE_SIZE', 'The template exceeds the supported number of rows')
     return tabular_xlsx([(SHEET, schedule_rows), (REFERENCE_SHEET, reference)])

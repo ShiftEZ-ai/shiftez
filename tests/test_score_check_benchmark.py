@@ -535,20 +535,39 @@ def test_schedule_sessions_former_staff_names_are_redacted_in_live_and_saved_rep
     shared_name = 'Synthetic Namesake'
     for pid in (gone, stays):
         person(h, pid, display_name=shared_name)
+        h.policy({"kind": "max_hours", "hours": 1, "window": "week"}, {"person_id": pid}, severity="advisory")
     source = imported(h)
     source = h.shift(source, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                      people=[gone, stays])['workspace']
     report = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [source['id']]})['benchmark']
     recorded = report['rotas'][0]['schedule_sessions']
     assert [row['people'] for row in recorded] == [[shared_name], [shared_name, shared_name]]
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.BenchmarkResult, report['id'])
+        snapshot = copy.deepcopy(row.report)
+        for side in [snapshot['frontend']['sides'][0], snapshot['rotas'][0]]:
+            for finding in side['finding_details']:
+                if finding['person_names']:
+                    finding['message'] = f'{shared_name} exceeds hours'
+        row.report = snapshot
     label = leave(h, gone)
     assert label != shared_name
     live = h.get('auditor', '/api/benchmark?workspace=' + source['id'])
     saved = h.get('auditor', '/api/benchmarks/' + report['id'])['benchmark']
+    listed, = h.get('auditor', '/api/benchmarks')['benchmarks']
+    assert listed == saved
     for side in (live['sides'][0], saved['frontend']['sides'][0], saved['rotas'][0]):
         first, second = side['schedule_sessions']
         assert first['people'] == [label]
-        assert dict(zip(second['person_ids'], second['people'], strict=True)) == {gone: label, stays: shared_name}
+        assert first['person_ids'] == ['']
+        assert dict(zip(second['person_ids'], second['people'], strict=True)) == {'': label, stays: shared_name}
+        by_person = {f['person_ids'][0]: f for f in side['finding_details'] if f['person_ids']}
+        assert gone not in by_person
+        assert by_person['']['person_names'] == [label]
+        assert by_person[stays]['person_names'] == [shared_name]
+        if side is not live['sides'][0]:
+            assert by_person['']['message'] == f'{label} exceeds hours'
+            assert by_person[stays]['message'] == f'{shared_name} exceeds hours'
     with transaction(h.app.state.engine) as db:
         assert db.get(m.BenchmarkResult, report['id']).report['rotas'][0]['schedule_sessions'] == recorded
 
@@ -648,9 +667,18 @@ def test_score_check_cp_sat_worker_completes_and_apply_accepts(h, cp_sat_engine)
     assert process_one(h.app.state.engine, solver_workers=1, settings=h.settings)
     completed = h.get('coordinator', '/api/jobs/' + job_id)['job']
     assert completed['status'] == 'succeeded' and completed['result']['validation']['valid']
+    def evidence():
+        report = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [auto['id']]})['benchmark']
+        return {key: val for key, val in report['rotas'][0]['solver_evidence'].items() if val is not None}
+
+    assert completed['result']['solver_status'] == 'OPTIMAL'
+    assert evidence() == {'source': 'auto'}
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': auto['id'], 'job_id': job_id,
         'reason': 'Reviewed score-check solver candidate'}, revision=auto['revision'])
     assert applied['workspace']['status'] == 'draft' and applied['validation']['valid']
+    assert evidence()['status'] == 'OPTIMAL'
+    h.shift(applied['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
+    assert evidence() == {'source': 'auto'}
 
 
 @pytest.mark.parametrize('check', ['waiting', 'not started in time', 'not needed'])
@@ -771,3 +799,58 @@ def test_single_import_benchmark_keeps_enriched_audit_snapshot(h):
         assert frontend['sides'][0]['score_review_lines'] == report['rotas'][0]['score_review_lines']
         assert frontend['sides'][0]['findings_total'] == len(frontend['sides'][0]['finding_details'])
         assert benchmark.frontend_view(db, replace(actor(h), roles=frozenset({'auditor'})), source['id']) == frontend
+
+
+def test_saved_routes_require_every_draft_to_be_visible(h):
+    from .governance_support import identity
+
+    shared = imported(h)
+    visible = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [shared['id']]})['benchmark']
+    private = h.command('coordinator', 'workspace.create', {'name': 'Private comparison',
+        'starts_on': shared['starts_on'], 'ends_on': shared['ends_on'],
+        'visibility': 'private', 'purpose': 'sandbox'})['workspace']
+    private = h.shift(private)['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, private['id']).origin = 'auto'
+    payload = {'workspace_ids': [shared['id'], private['id']]}
+    hidden = h.command('coordinator', 'score_check.benchmark', payload)['benchmark']
+    detail = '/api/benchmarks/' + hidden['id']
+    assert h.get('coordinator', detail)['benchmark'] == hidden
+    assert h.get('coordinator', '/api/benchmarks')['benchmarks'] == [hidden, visible]
+    identity(h, 'other_coordinator', ['coordinator'])
+    h.command('other_coordinator', 'score_check.benchmark', payload, status=404)
+    for role in ('auditor', 'other_coordinator'):
+        h.get(role, '/api/workspaces/' + private['id'], status=404)
+        assert h.get(role, detail, status=404)['error']['code'] == 'NOT_FOUND'
+        assert h.get(role, '/api/benchmarks?limit=1')['benchmarks'] == [visible]
+        assert h.get(role, '/api/benchmark?workspace=' + shared['id']) == visible['frontend']
+
+
+def test_double_booking_links_both_duties_and_preserves_message_for_restricted_readers(h):
+    source = imported(h)
+    h.shift(source, start='2026-10-04T09:00:00+02:00', end='2026-10-04T13:00:00+02:00', service=1)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).leave_reason_display = 'none'
+    path = '/api/benchmark?workspace=' + source['id']
+    side, = h.get('auditor', path)['sides']
+    findings = side['finding_details']
+    index = next(i for i, row in enumerate(findings) if row['code'] == 'TIME_OVERLAP')
+    first, second = side['schedule_sessions']
+    for session in (first, second):
+        assert session['mandatory_count'] >= 1 and index in session['finding_indices']
+    original = h.get('coordinator', path)['sides'][0]['finding_details'][index]['message']
+    assert 'overlap' in original and findings[index]['message'] == original
+
+
+def test_restricted_wording_distinguishes_duties_from_leave(h):
+    from apps.api.services.leave_disclosure import with_leave_wording
+
+    conflict = {'code': 'TIME_OVERLAP', 'message': 'First and second overlap',
+                'detail': {'overlap': {'other_shift_id': 'other', 'availability_id': None}}}
+    leave = {'code': 'UNAVAILABLE', 'message': 'Approved leave'}
+    away = {'code': 'TIME_OVERLAP', 'message': 'Approved leave', 'detail': {'overlap': {'availability_id': 'a'}}}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).leave_reason_display = 'none'
+        db.flush()
+        shown = with_leave_wording(db, actor(h, 'auditor'), [conflict, leave, away])
+    assert [row['message'] for row in shown] == [conflict['message'], 'On leave or away', 'On leave or away']

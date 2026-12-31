@@ -61,7 +61,7 @@ def view_check(db, actor, batch, settings=None):
         score_check.check_current(db, actor, batch, settings)
     value = score_check.view(db, actor, batch)['batch']
     labels = _target_labels(db, value['gaps'])
-    source_names = {row.id: row.file_name for row in score_check._sources(db, batch)}
+    sources = {row.id: row for row in score_check._sources(db, batch)}
     items = []
     for gap in value['gaps']:
         decision = gap.get('decision')
@@ -78,8 +78,8 @@ def view_check(db, actor, batch, settings=None):
                      'leave_out': 'Left out', 'confirm': 'Confirmed', 'skip': 'Skipped'}[kind]
             decided = {'kind': kind, 'label': label}
         detail = gap['reason']
-        if gap.get('source_id') in source_names:
-            context = [source_names[gap['source_id']], *(gap['cell_refs'][:1])]
+        if gap.get('source_id') in sources:
+            context = [sources[gap['source_id']].file_name, *(gap['cell_refs'][:1])]
             detail = ' · '.join([*context, detail])
         items.append({'id': gap['id'],
             'section': {'missing': 'missing', 'unknown': 'unknown', 'uncertain': 'unsure', 'unreadable': 'cell'}[gap['kind']],
@@ -87,7 +87,9 @@ def view_check(db, actor, batch, settings=None):
             'location_required': gap.get('location_required', True),
             'as_written': gap['as_written'], 'detail': detail, 'suggested': suggested,
             'confidence': gap.get('confidence'), 'decision': decided,
-            'reading_context': ({'file_ref': gap['file_ref'], 'cell_ref': gap['cell_refs'][0]}
+            'reading_context': ({'file_ref': gap['file_ref'], 'cell_ref': gap['cell_refs'][0],
+                                 'coverage_basis': (sources[gap['source_id']].extraction or {}).get(
+                                     'coverage_basis', 'assignments_only')}
                                 if gap['entity_kind'] == 'cell' else None)})
     return s.ImportCheck(import_id=batch.id, revision=batch.revision, items=items,
         matched=value['confident_matches'], threshold=batch.confidence_threshold).model_dump(mode='json')

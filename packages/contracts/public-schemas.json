@@ -114778,6 +114778,19 @@
             "title": "Date",
             "type": "string"
           },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
+          },
           "file_ref": {
             "maxLength": 300,
             "minLength": 1,
@@ -115327,6 +115340,19 @@
             "title": "Date",
             "type": "string"
           },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
+          },
           "start": {
             "anyOf": [
               {
@@ -115793,19 +115819,41 @@
   },
   "ScoreCheckGapDecisionInput": {
     "$defs": {
-      "RotaExtractionAssignment": {
+      "ScoreCheckCellReading": {
         "additionalProperties": false,
         "properties": {
           "person": {
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Person",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Person"
           },
           "date": {
             "format": "date",
             "title": "Date",
             "type": "string"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
           },
           "file_ref": {
             "maxLength": 300,
@@ -115918,16 +115966,24 @@
             "maxItems": 12,
             "title": "Services",
             "type": "array"
+          },
+          "state": {
+            "default": "scheduled",
+            "enum": [
+              "scheduled",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
           }
         },
         "required": [
-          "person",
           "date",
           "file_ref",
           "cell_ref",
           "duty_code"
         ],
-        "title": "RotaExtractionAssignment",
+        "title": "ScoreCheckCellReading",
         "type": "object"
       },
       "ScoreCheckGapAddPerson": {
@@ -116029,7 +116085,7 @@
             "$ref": "#/$defs/ScoreCheckGapAddService"
           },
           {
-            "$ref": "#/$defs/RotaExtractionAssignment"
+            "$ref": "#/$defs/ScoreCheckCellReading"
           },
           {
             "type": "null"
@@ -119296,6 +119352,15 @@
       "ReadingContext": {
         "additionalProperties": false,
         "properties": {
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
           "file_ref": {
             "maxLength": 300,
             "minLength": 1,
@@ -121114,7 +121179,7 @@
           "reading": {
             "anyOf": [
               {
-                "$ref": "#/$defs/RotaExtractionAssignment"
+                "$ref": "#/$defs/ScoreCheckCellReading"
               },
               {
                 "type": "null"
@@ -121129,19 +121194,41 @@
         "title": "ImportDecisionInput",
         "type": "object"
       },
-      "RotaExtractionAssignment": {
+      "ScoreCheckCellReading": {
         "additionalProperties": false,
         "properties": {
           "person": {
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Person",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Person"
           },
           "date": {
             "format": "date",
             "title": "Date",
             "type": "string"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
           },
           "file_ref": {
             "maxLength": 300,
@@ -121254,16 +121341,24 @@
             "maxItems": 12,
             "title": "Services",
             "type": "array"
+          },
+          "state": {
+            "default": "scheduled",
+            "enum": [
+              "scheduled",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
           }
         },
         "required": [
-          "person",
           "date",
           "file_ref",
           "cell_ref",
           "duty_code"
         ],
-        "title": "RotaExtractionAssignment",
+        "title": "ScoreCheckCellReading",
         "type": "object"
       }
     },

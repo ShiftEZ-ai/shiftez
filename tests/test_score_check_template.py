@@ -85,7 +85,7 @@ def test_seed_precedence_and_local_clocks(h):
 def test_recurring_and_blank(h):
     blank = download(h)
     assert blank.sheets['Reference'][4, 2] == 'blank'
-    assert len(blank.sheets['Schedule']) == 11
+    assert len(blank.sheets['Schedule']) == 12
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RecurringSeries(department_id=h.seed['department_id'], name='Synthetic series',
             starts_on=date(2026, 10, 5), ends_on=date(2026, 10, 6), assignment_type_id=h.seed['type'],
@@ -109,7 +109,7 @@ def test_template_round_trip_preserves_demand(h):
     prepared = download(h, '&workspace_id=' + w['id'])
     assert list(prepared.sheets) == ['Schedule', 'Reference']
     data, ref = prepared.sheets.values()
-    assert [data[1, c] for c in range(1, 12)] == HEADER.split(',')
+    assert [data[1, c] for c in range(1, 13)] == [*HEADER.split(','), 'end_date']
     assert [ref[i, 2] for i in range(1, 5)] == ['1', '2026-10-04', '2026-10-11', 'workspace']
     assert len(ref[5, 2]) == 64
     assert {'People', 'Duty Types', 'Locations', 'Services / Clinics', typ['name'], data[2, 6], data[2, 7],
@@ -256,3 +256,83 @@ def test_legacy_location_and_explicit_service_namespaces_do_not_overlap():
     assert result['sessions'][0]['state'] == 'scheduled'
     assert not result['locations'][0]['suggested_location_id'] and not result['clinics'][0]['suggested_service_id']
     assert result['locations'][0]['confidence'] == result['clinics'][0]['confidence'] == 0
+
+
+def test_reference_sheet_with_duties_cannot_be_ignored():
+    schedule = {'A1': 'session_id', 'B1': 'date', 'C1': 'duty_type',
+                'A2': 'S1', 'B2': '2026-10-04', 'C2': 'Day'}
+    second = {**schedule, 'A2': 'S2'}
+    result = parser.parse_score_check_file(workbook({'Schedule': schedule, 'Reference': second}), 'test.xlsx')
+    assert [row['session_id'] for row in result['sessions']] == ['S1', 'S2']
+    marked = {'A1': 'shiftez_template_version', 'B1': '1', 'A2': 'period_start', 'B2': '2026-10-04',
+              'A3': 'period_end', 'B3': '2026-10-11', 'A4': 'seed_basis', 'B4': 'blank',
+              'A5': 'seed_fingerprint', 'B5': 'f' * 64, 'A7': 'S2', 'B7': '2026-10-05', 'C7': 'Night'}
+    with pytest.raises(parser.ScoreCheckParseError, match='Reference'):
+        parser.parse_score_check_file(workbook({'Schedule': schedule, 'Reference': marked}), 'test.xlsx')
+
+
+def test_legacy_duty_type_location_still_matches_a_service():
+    reading = extract('Person,Date,Duty Type,Location\nAlex,2026-10-04,Day,Clinic',
+                      clinics=[{'id': 'service', 'kind': 'service', 'name': 'Clinic'}])
+    assert reading['coverage_basis'] == 'assignments_only'
+    assert reading['files'][0]['layout'] == 'sessions_list'
+    assert reading['assignments'][0]['clinic'] == 'Clinic'
+    assert reading['clinics'][0]['suggested_service_id'] == 'service'
+
+
+@pytest.mark.usefixtures('score_check_enabled')
+def test_template_preserves_extended_duty_when_saved(h):
+    from packages.domain.time import aware
+    from datetime import timedelta
+
+    typ = h.configure('assignment_types', {'name': 'Extended review', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 2160, 'requirements': [{'minimum': 1}]}})['record']
+    w = fast_shift(h, fast_workspace(h), typ=typ['id'], start='2026-10-05T08:00:00+02:00',
+                   end='2026-10-06T14:00:00+02:00')['workspace']
+    response = h.client('coordinator').get(PATH + '&workspace_id=' + w['id'])
+    assert response.status_code == 200
+    value = upload(h, ('extended.xlsx', response.content, XLSX_MEDIA))
+    for item in check(h, value)['items']:
+        assert item['section'] == 'missing'
+        decide(h, value, item, {'kind': 'acknowledge'})
+        value = current(h, value)
+    saved = change(h, value, 'save')['workspace_id']
+    with transaction(h.app.state.engine) as db:
+        shift, = snapshots.workspace_shifts(db, saved)
+        assert aware(shift['end']) - aware(shift['start']) == timedelta(hours=30)
+        assert db.get(m.ImportSource, value['sources'][0]['id']).extraction['sessions'][0]['end_date'] == '2026-10-06'
+
+
+@pytest.mark.parametrize('end_date', ['2026-10-03', '2026-10-04', 'invalid'])
+def test_explicit_end_date_must_be_after_start(end_date):
+    result = extract(HEADER + ',end_date\n' + ROW.replace('12:00', '07:00') + ',' + end_date)
+    assert not result['sessions'] and not result['assignments']
+    assert result['unparsed'][0]['cell_ref'] == 'CSV!L2'
+
+
+@pytest.mark.usefixtures('score_check_enabled')
+def test_fix_complete_session_cell_and_save_open_duty(h):
+    value = upload(h, ('open.csv', (HEADER + '\nS1,bad,08:00,12:00,Day,,,,,,').encode(), 'text/csv'))
+    cell = next(item for item in check(h, value)['items'] if item['kind'] == 'cell')
+    context = cell['reading_context']
+    assert context['coverage_basis'] == 'complete_sessions'
+    reading = {'file_ref': context['file_ref'], 'cell_ref': context['cell_ref'], 'duty_code': 'Day',
+               'person': '', 'date': '2026-10-05', 'start': '08:00', 'end': '12:00', 'location': 'Room', 'services': ['Clinic']}
+    decide(h, value, cell, {'kind': 'confirm', 'reading': reading}, status=422)
+    decide(h, value, cell, {'kind': 'confirm', 'reading': {**reading, 'session_id': 'S1'}})
+    value = current(h, value)
+    assert value['sources'][0]['unclear_cells'] == 0
+    for kind, target in [('duty_code', h.seed['type']), ('location', h.seed['locations'][0]),
+                         ('clinic', h.seed['services'][0])]:
+        item = next(i for i in check(h, value)['items'] if i['kind'] == kind)
+        decide(h, value, item, {'kind': 'match', 'target_id': target})
+        value = current(h, value)
+    for item in check(h, value)['items']:
+        if not item['decision']:
+            assert item['section'] == 'missing'
+            decide(h, value, item, {'kind': 'acknowledge'})
+            value = current(h, value)
+    saved = change(h, value, 'save')['workspace_id']
+    with transaction(h.app.state.engine) as db:
+        shift, = snapshots.workspace_shifts(db, saved)
+        assert shift['participants'] == [] and shift['location_id'] == h.seed['locations'][0]

@@ -31,7 +31,7 @@ from .score_check_parser import (
 )
 
 
-_SESSION_FIELDS = ('date', 'start', 'end', 'duty_code', 'location', 'services')
+_SESSION_FIELDS = ('date', 'start', 'end', 'end_date', 'duty_code', 'location', 'services')
 _ROW_REFUSAL_CODES = {'OUTSIDE_WORKSPACE', 'CONFIGURED_DURATION_REQUIRED', 'DURATION_LIMIT'}
 
 
@@ -162,16 +162,32 @@ def validate_extraction(db, actor, source, value, inventory=None):
 
 def _corrected(extraction, assignment, *, replace_cell=True):
     candidate = copy.deepcopy(extraction)
-    candidate['assignments'] = [a for a in candidate['assignments'] if not replace_cell or a['cell_ref'] != assignment['cell_ref']] + [assignment]
-    labels = [('people', 'as_written', assignment['person']), ('duty_codes', 'code', assignment['duty_code']),
+    complete = candidate.get('coverage_basis') == 'complete_sessions'
+    state = assignment.get('state', 'scheduled')
+    person = assignment['person']
+    labels = [('people', 'as_written', person), ('duty_codes', 'code', assignment['duty_code']),
               ('clinics', 'as_written', assignment['clinic'])]
-    if candidate.get('coverage_basis') == 'complete_sessions':
+    if complete:
         sid = assignment.get('session_id')
-        require(sid, 'EXTRACTION_SESSION', 'Include the session ID when correcting a complete session')
-        if not any(row['session_id'] == sid for row in candidate['sessions']):
-            candidate['sessions'].append({k: assignment[k] for k in (*_SESSION_FIELDS, 'file_ref', 'cell_ref', 'session_id')})
+        require(sid and not assignment['clinic'], 'EXTRACTION_SESSION', 'Use a session ID and separate services')
+        require(person or not (assignment.get('team_lead') or assignment.get('overtime')),
+                'EXTRACTION_SESSION', 'Overtime and team lead need a person')
+        session = next((row for row in candidate['sessions'] if row['session_id'] == sid), None)
+        if session:
+            require(person and session.get('state', 'scheduled') == state
+                    and all(session.get(k) == assignment.get(k) for k in _SESSION_FIELDS),
+                    'EXTRACTION_SESSION', 'Use a new session ID or match the existing session and name a person')
+        else:
+            candidate['sessions'].append({**{k: assignment.get(k) for k in (*_SESSION_FIELDS, 'file_ref', 'cell_ref')},
+                                          'session_id': sid, 'state': state})
         labels.append(('locations', 'as_written', assignment.get('location')))
         labels.extend(('clinics', 'as_written', name) for name in assignment.get('services', []))
+    else:
+        require(person and state == 'scheduled', 'EXTRACTION_SESSION', 'An assignment must name a person')
+    if replace_cell:
+        candidate['assignments'] = [a for a in candidate['assignments'] if a['cell_ref'] != assignment['cell_ref']]
+    if person:
+        candidate['assignments'].append({k: v for k, v in assignment.items() if k != 'state'})
     for collection, label, text in labels:
         if text and not any(r[label] == text for r in candidate[collection]):
             common = {'file_ref': assignment['file_ref'], 'cell_refs': [assignment['cell_ref']], 'confidence': 0,
@@ -284,7 +300,7 @@ def refresh(db, batch):
             end = assignment.get('end') or code.get('end') or timing.get('end_time')
             day = date.fromisoformat(assignment['date'])
             require(day < date.max - timedelta(days=1), 'EXTRACTION_PERIOD', 'The duty needs a representable exclusive end')
-            source_ends.append(day + timedelta(days=2 if start and end and end <= start else 1))
+            source_ends.append(_end_day(assignment, day, start, end) + timedelta(days=1))
         if source.period_inferred and complete and file.get('seed_basis') and file.get('starts_on') and file.get('ends_on'):
             source.starts_on, source.ends_on = date.fromisoformat(file['starts_on']), date.fromisoformat(file['ends_on'])
         elif source.period_inferred and days:
@@ -629,7 +645,7 @@ def decide(db, actor, command, settings):
         target = result['record']['id']
     if value.action == 'resolve':
         source = db.get(m.ImportSource, gap['source_id'])
-        assignment = s.RotaExtractionAssignment.model_validate(value.replacement).model_dump(mode='json')
+        assignment = s.ScoreCheckCellReading.model_validate(value.replacement).model_dump(mode='json')
         require(assignment['file_ref'] == source.file_ref and assignment['cell_ref'] in gap['cell_refs'],
                 'EXTRACTION_CELL', 'Resolve the original unreadable cell')
         candidate = _corrected(_effective_extraction(source, decisions), assignment,
@@ -688,6 +704,12 @@ def _apply_import_chunk(db, planner, workspace, batch, fieldnames, chunk_rows, s
             'reason': reason}))
 
 
+def _end_day(item, day, start, end):
+    if item.get('end_date'):
+        return date.fromisoformat(item['end_date'])
+    return day + timedelta(days=1 if start and end and end <= start else 0)
+
+
 def _duty_times(batch, item, code, type_row, zone):
     timing = type_row.definition.get('default_timing') or {}
     start_time = item.get('start') or code.get('start') or timing.get('start_time')
@@ -697,7 +719,8 @@ def _duty_times(batch, item, code, type_row, zone):
     require(batch.starts_on <= day < batch.ends_on, 'IMPORT_PERIOD', 'An imported duty is outside the selected period')
     try:
         start = local_stamp(day, start_time, zone)
-        end = local_stamp(day + timedelta(days=end_time <= start_time), end_time, zone)
+        end = local_stamp(_end_day(item, day, start_time, end_time), end_time, zone)
+        require(end > start, 'IMPORT_TIMING', 'The duty must end after it starts')
     except ValueError:
         require(False, 'IMPORT_TIMING', 'Correct an ambiguous or invalid local duty time before saving')
     return start, end

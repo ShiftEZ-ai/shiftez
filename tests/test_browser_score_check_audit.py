@@ -293,10 +293,13 @@ def test_template_month_single_audit_and_save_snapshot(browser, live_server, h):
 def test_reviewer_can_inspect_and_filter_saved_evidence_in_app_and_offline(browser, live_server, h, tmp_path):
     score_check_ready(h)
     source = imported(h)
-    saved = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [source['id']]})['benchmark']
+    auto = h.command('coordinator', 'score_check.auto', {'workspace_id': source['id']},
+                     revision=source['revision'])['workspace']
+    saved = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [source['id'], auto['id']]})['benchmark']
     # Pin a saved projection with known evidence, independent of current validation and solver choices.
     report = assessment()
-    report['sides'].append({**report['sides'][0], 'origin': 'auto', 'workspace_id': 'second',
+    report['sides'][0]['workspace_id'] = source['id']
+    report['sides'].append({**report['sides'][0], 'origin': 'auto', 'workspace_id': auto['id'],
                             'solver_evidence': dict(source='auto', status='FEASIBLE', stop_reason='Time limit')})
     for rule in report['rules']:
         rule.update(counts=[1, 1], lost_points=[1.25, 2.5])
@@ -343,5 +346,50 @@ def test_reviewer_can_inspect_and_filter_saved_evidence_in_app_and_offline(brows
         offline.emulate_media(media='print')
         expect(offline.locator('.bma-session:visible')).to_have_count(4)
         expect(offline.locator('.bma-filter:visible')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_fix_an_unreadable_open_session_through_check_and_save(browser, live_server, h):
+    score_check_ready(h)
+    with transaction(h.app.state.engine) as db:
+        location = db.get(m.Location, h.seed['locations'][0]).name
+        service = db.get(m.Service, h.seed['services'][0]).name
+        duty = db.get(m.AssignmentType, h.seed['type']).name
+    contents = (f'session_id,date,start,end,duty_type,location,services,person\n'
+                f'S1,2026-10-05,08:00,12:00,{duty},{location},{service},Staff 01(test)\n'
+                f'S2,unclear,13:00,17:00,{duty},{location},{service},\n')
+    context, page = open_page(browser, live_server, 'coordinator', route='schedule/benchmark/upload')
+    try:
+        main = page.locator('#main')
+        main.locator('input[type=file]').set_input_files(
+            {'name': 'sessions.csv', 'mimeType': 'text/csv', 'buffer': contents.encode()})
+        page.get_by_role('button', name='Continue').click()
+        main.get_by_role('button', name='Fix…').click()
+        form = page.locator('.bm-cell-form')
+        form.get_by_label('Session ID').fill('S2')
+        form.get_by_label('Date', exact=True).fill('5 Oct 2026')
+        form.get_by_label('Start', exact=True).fill('13:00')
+        form.get_by_label('End', exact=True).fill('17:00')
+        for label, choice in [('Duty code', duty), ('Location', location), ('Services', service)]:
+            form.get_by_role('button', name=re.compile('^' + label + ':')).click()
+            page.get_by_role('option', name=choice, exact=True).click()
+        page.keyboard.press('Escape')
+        with page.expect_response(command_response('score_import.decide')) as confirmed:
+            form.get_by_role('button', name='Confirm').click()
+        assert confirmed.value.ok, confirmed.value.text()
+        reading = confirmed.value.request.post_data_json['payload']['decision']['reading']
+        assert reading['session_id'] == 'S2' and not reading['person'] and reading['services'] == [service]
+        expect(form).to_be_hidden()
+        alarms = main.get_by_role('button', name='Acknowledge', exact=True)
+        expect(alarms.first).to_be_visible()
+        for remaining in reversed(range(alarms.count())):
+            alarms.first.click()
+            expect(alarms).to_have_count(remaining)
+        with page.expect_response('**/api/benchmark?workspace=*') as audit:
+            page.get_by_role('button', name='Save as draft').click()
+        original, fixed = audit.value.json()['sides'][0]['schedule_sessions']
+        assert original['people'] == ['Staff 01(test)']
+        assert fixed['people'] == [] and fixed['open_places'] == 1 and fixed['location'] == location
     finally:
         context.close()

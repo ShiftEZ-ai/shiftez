@@ -153,16 +153,23 @@ def with_current_labels(db, value, people, *, gone=None):
                       else person(name, child) if name in gone and names[name] and _name(child) == names[name]
                       else shown(child, words, _field(key, name, item), (name,) if name in names else owner)
                       for name, child in item.items() if name != 'lean_patch'}  # as without_patches
-            if key == 'schedule_sessions' and 'session_id' in item and 'people' in item and 'person_ids' in item:
-                # A colleague with the same name can be on this very duty. Resolve each seat by id.
-                result['people'] = [gone.get(pid, name) for pid, name in
-                                    zip(item['person_ids'], item['people'], strict=True)]
+            if key in ('schedule_sessions', 'finding_details') and 'person_ids' in item:
+                # Two colleagues can have the same name even on this duty. Older findings may
+                # have omitted unknown names, so never guess the alignment of a short list.
+                field = 'people' if key == 'schedule_sessions' else 'person_names'
+                ids, labels = item['person_ids'], item.get(field, [])
+                if len(ids) != len(labels):
+                    labels = [''] * len(ids)
+                result[field] = [gone.get(pid, label) for pid, label in zip(ids, labels, strict=True)]
             pid = next((item[name] for name in ('person_id', 'id') if isinstance(item.get(name), str) and item[name] in gone), None)
             for name in ('display_name', 'person_name', *(('name',) if pid and item.get('id') == pid else ())):
                 if pid and result.get(name):
                     result[name] = gone[pid]
             return emptied(result, gone[pid]) if pid and item.get('id') == pid else result
         if isinstance(item, list):
+            # A rota is itself a list entry. Scope nested finding text to its own people.
+            if key in ('findings', 'finding_details'):
+                return [entry(child, key) for child in item]
             return [entry(child, key, owner) if words is None else shown(child, words, key) for child in item]
         if words and isinstance(item, str) and key.rpartition('_')[2] not in NOT_WORDS and not _of_something_else(key):
             for pattern, text in words:
@@ -274,7 +281,21 @@ def of_reply(db, actor, reply):
 
 def of_reports(db, actor, reports):
     """Saved comparisons of rotas for a reader, all in one read."""
-    return [*of_run(db, actor, None, {str(index): report for index, report in enumerate(reports)}).values()]
+    erased = set(db.scalars(erased_people(actor.organisation_id)))
+    if not erased:
+        return reports
+    gone = left(db, _mentioned(reports, erased))
+    if not gone:
+        return reports
+    shown = _without_earlier_names(db, actor.organisation_id, without_patches(reports), gone)
+    # Keep the positions paired with labels, removing identifiers only after all historical names were checked.
+    for report in shown:
+        for side in [*report.get('rotas', []), *report.get('frontend', report).get('sides', [])]:
+            for collection in ('schedule_sessions', 'finding_details'):
+                for row in side.get(collection, []):
+                    if 'person_ids' in row:
+                        row['person_ids'] = ['' if pid in gone else pid for pid in row['person_ids']]
+    return shown
 
 
 def of_publications(db, publication_ids, *, department_id=None):

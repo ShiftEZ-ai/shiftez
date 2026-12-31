@@ -9,10 +9,11 @@ from sqlalchemy.orm import defer
 from apps.api import models as m, snapshots
 from apps.api.auth import require_role
 from apps.api.errors import require
-from apps.api.serialization import json_value, record
+from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, json_value, record
 from apps.api.snapshots import session_key, mapped_score_baseline as _mapped_baseline
 from packages.contracts import schemas as s
 from packages.domain.input_manifest import generation_input
+from packages.domain.overlap import overlap_pair_keys
 from packages.domain.patterns import wish_outcomes
 from packages.domain.rota_summary import rota_summary
 from packages.domain.rule_map import rule_number
@@ -23,6 +24,7 @@ from . import former_staff, jobs, planning
 from .common import expected, scoped
 from .leave_disclosure import with_leave_wording
 from .schedule import current_publications
+from .workspace_access import visible_ids
 
 READ_ROLES = ('coordinator', 'approver', 'programme_lead', 'auditor')
 MAX_FINDING_DETAILS = 500
@@ -36,12 +38,12 @@ def _solver_evidence(db, workspace):
     source = 'auto' if workspace.origin == 'auto' else 'planner'
     if source != 'auto':
         return {'source': source}
-    jobs = list(db.scalars(select(m.Job).where(
+    _, _, applied_revision = job_reconciliation_columns()
+    job = db.scalar(select(m.Job).where(
         m.Job.workspace_id == workspace.id, m.Job.department_id == workspace.department_id,
-        m.Job.kind == 'generation', m.Job.status.in_(('applied', 'succeeded'))
-    ).order_by(m.Job.created_at.desc(), m.Job.id.desc()).limit(10)))
-    for job in jobs:
-        from apps.api.serialization import job_result_with_reconciliation
+        m.Job.kind == 'generation', m.Job.status == 'applied', applied_revision == workspace.content_revision
+    ).order_by(m.Job.created_at.desc(), m.Job.id.desc()).limit(1))
+    if job is not None:
         result = job_result_with_reconciliation(job, job.result) or {}
         manifest = result.get('generation_manifest') or job.input_snapshot.get('generation_manifest') or {}
         generation = manifest.get('generation') if isinstance(manifest, dict) else {}
@@ -72,6 +74,8 @@ def _finding_sessions(finding, primary=None):
         detail = observation.get('detail') or {}
         if sid := observation.get('shift_id'):
             ids.append(sid)
+        if observation.get('code') == 'TIME_OVERLAP':
+            ids.extend(sorted(sid for sid, _ in overlap_pair_keys(observation)))
         ids.extend(detail.get('affected_shift_ids') or ())
         for assignment in detail.get('contributing_assignments') or ():
             if isinstance(assignment, dict) and assignment.get('shift_id'):
@@ -105,7 +109,7 @@ def _finding_details(data, check):
         policy = policies.get(finding.get('rule_id'))
         start = finding.get('start') or (first or {}).get('start')
         date_value = aware(start).astimezone(zone).date().isoformat() if start else None
-        names = [people[ident].get('display_name', '') for ident in person_ids if ident in people]
+        names = [people.get(ident, {}).get('display_name', '') for ident in person_ids]
         details.append({'rule_id': finding.get('rule_id'), 'rule_name': policy.get('name', 'Rule') if policy else 'Rule',
                         'rule_number': _rule_number_text(policy),
                         'mandatory': _mandatory(finding, policy),
@@ -208,6 +212,7 @@ def _import_gaps(db, actor, workspace):
 def matching_auto_draft(db, actor, source, source_demand):
     """The same matching draft is reused for admission and for the Compare entry point."""
     candidates = db.scalars(select(m.Workspace).where(m.Workspace.department_id == actor.department_id,
+        m.Workspace.id.in_(visible_ids(actor.identity_id, actor.permits('coordinator'))),
         m.Workspace.origin == 'auto', m.Workspace.starts_on == source.starts_on, m.Workspace.ends_on == source.ends_on,
         m.Workspace.base_publication_id == source.base_publication_id, m.Workspace.archived_at.is_(None),
         m.Workspace.status.in_(('draft', 'submitted', 'approved'))).order_by(m.Workspace.created_at.desc(), m.Workspace.id.desc()))
@@ -285,7 +290,6 @@ def _time(db, workspace):
         m.Job.department_id == workspace.department_id, m.Job.kind == 'generation').order_by(m.Job.created_at, m.Job.id)))
     measured = [row for row in runs if row.started_at is not None and row.completed_at is not None]
     seconds = sum(max(0, (aware(row.completed_at) - aware(row.started_at)).total_seconds()) for row in measured)
-    from apps.api.serialization import job_result_with_reconciliation
     revisions = {(job_result_with_reconciliation(row, row.result) or {}).get('applied_content_revision')
                  for row in runs if row.status == 'applied'} - {None}
     changes = list(db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == workspace.id)
@@ -533,7 +537,10 @@ def compare_report(db, actor, workspaces):
 def compare(db, actor, command, settings):
     require_role(actor, 'coordinator')
     value = s.ScoreCheckBenchmarkInput.model_validate(command.payload)
-    workspaces = [scoped(db, m.Workspace, object_id, actor) for object_id in value.workspace_ids]
+    visible = planning.proved_workspaces(db, actor, value.workspace_ids)
+    require(visible, 'NOT_FOUND', 'Record not found', 404)
+    by_id = {row.id: row for row in visible}
+    workspaces = [by_id[ident] for ident in value.workspace_ids]
     checked = compare_report(db, actor, workspaces)
     first = workspaces[0]
     result = m.BenchmarkResult(department_id=actor.department_id, starts_on=first.starts_on, ends_on=first.ends_on,
@@ -547,21 +554,46 @@ def compare(db, actor, command, settings):
     return {'benchmark': report}
 
 
-def list_results(db, actor, starts_on=None, ends_on=None, limit=50):
-    require_role(actor, *READ_ROLES)
-    require(1 <= limit <= 100, 'INVALID_LIMIT', 'Choose between 1 and 100 benchmark results')
+def _visible_results(db, actor, starts_on=None, ends_on=None, *, result_id=None, limit=1):
+    """Apply the history limit after checking every side, including historical report projections."""
     query = select(m.BenchmarkResult).where(m.BenchmarkResult.department_id == actor.department_id)
+    if result_id is not None:
+        query = query.where(m.BenchmarkResult.id == result_id)
     if starts_on is not None:
         query = query.where(m.BenchmarkResult.starts_on == starts_on)
     if ends_on is not None:
         query = query.where(m.BenchmarkResult.ends_on == ends_on)
-    rows = db.scalars(query.order_by(m.BenchmarkResult.created_at.desc(), m.BenchmarkResult.id.desc()).limit(limit))
+    query = query.order_by(m.BenchmarkResult.created_at.desc(), m.BenchmarkResult.id.desc())
+    found = []
+    for rows in db.scalars(query.execution_options(yield_per=limit)).partitions():
+        references = []
+        for row in rows:
+            sides = [*row.report.get('rotas', []), *(row.report.get('frontend') or {}).get('sides', [])]
+            references.append(set(row.workspace_ids or ()) | {side.get('workspace_id') for side in sides})
+        ids = set().union(*references)
+        visible = set(db.scalars(select(m.Workspace.id).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(ids),
+            m.Workspace.id.in_(visible_ids(actor.identity_id, actor.permits('coordinator'))))))
+        for row, required in zip(rows, references, strict=True):
+            if required and required <= visible:
+                found.append(row)
+                if len(found) == limit:
+                    return found
+    return found
+
+
+def list_results(db, actor, starts_on=None, ends_on=None, limit=50):
+    require_role(actor, *READ_ROLES)
+    require(1 <= limit <= 100, 'INVALID_LIMIT', 'Choose between 1 and 100 benchmark results')
+    rows = _visible_results(db, actor, starts_on, ends_on, limit=limit)
     return {'benchmarks': with_leave_wording(db, actor, former_staff.of_reports(db, actor, [row.report for row in rows]))}
 
 
 def detail(db, actor, result_id):
     require_role(actor, *READ_ROLES)
-    [report] = former_staff.of_reports(db, actor, [scoped(db, m.BenchmarkResult, result_id, actor).report])
+    rows = _visible_results(db, actor, result_id=result_id)
+    require(rows, 'NOT_FOUND', 'Record not found', 404)
+    [report] = former_staff.of_reports(db, actor, [rows[0].report])
     return {'benchmark': with_leave_wording(db, actor, report)}
 
 
@@ -574,9 +606,8 @@ def frontend_view(db, actor, imported_workspace_id):
     selected = [source]
     if workspace := matching_auto_draft(db, actor, source, source_demand):
         selected.append(workspace)
-    latest = db.scalar(select(m.BenchmarkResult).where(m.BenchmarkResult.department_id == actor.department_id,
-        m.BenchmarkResult.starts_on == source.starts_on, m.BenchmarkResult.ends_on == source.ends_on)
-        .order_by(m.BenchmarkResult.created_at.desc(), m.BenchmarkResult.id.desc()).limit(1))
+    history = _visible_results(db, actor, source.starts_on, source.ends_on)
+    latest = history[0] if history else None
     if latest and source.id in latest.workspace_ids and len(selected) > 1:
         for object_id in latest.workspace_ids:
             workspace = scoped(db, m.Workspace, object_id, actor)

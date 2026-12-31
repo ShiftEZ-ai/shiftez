@@ -61,6 +61,21 @@ def test_shared_crypto_reads_existing_github_and_mailbox_envelopes():
             data_crypto.decrypt(replacement, context, replace(settings, fmuc_data_key=bytes(reversed(KEY)).hex()))
 
 
+def test_versioned_envelopes_dual_read_rotation_and_retirement_guard():
+    old = bytes(range(32))
+    new = bytes(reversed(range(32)))
+    settings = Settings(fmuc_data_key=new.hex(), fmuc_data_key_kid='2026-12', fmuc_data_keys=f'previous={old.hex()}')
+    value = data_crypto.encrypt_versioned('synthetic-secret', 'organisation:one:email-settings', settings, kid='previous')
+    assert value.startswith('v1.previous.')
+    assert data_crypto.decrypt_versioned(value, 'organisation:one:email-settings', settings) == 'synthetic-secret'
+    rotated = data_crypto.reencrypt_versioned(value, 'organisation:one:email-settings', settings)
+    assert rotated.startswith('v1.2026-12.')
+    assert data_crypto.decrypt_versioned(rotated, 'organisation:one:email-settings', settings) == 'synthetic-secret'
+    with pytest.raises(RuntimeError, match='still references'):
+        data_crypto.assert_key_retirable([value, rotated], 'previous')
+    data_crypto.assert_key_retirable([rotated], 'previous')
+    values, count = data_crypto.reencrypt_bounded([value, value, value], 'organisation:one:email-settings', settings, limit=2)
+    assert count == 2 and len(values) == 2 and all(item.startswith('v1.2026-12.') for item in values)
 @pytest.mark.parametrize("encoded", ["bad-private-key", "ab" * 31, base64.b64encode(b"short").decode()])
 def test_settings_check_refuses_invalid_data_keys_without_echoing_them(encoded):
     with pytest.raises(RuntimeError, match="32-byte key") as problem:

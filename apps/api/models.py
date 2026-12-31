@@ -129,6 +129,21 @@ class OrganisationSettings(Record, Base):
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
 
+class OrganisationEmailSettings(Record, Base):
+    """One encrypted sender configuration shared by every department in an organisation.
+
+    The ciphertext includes the complete validated email settings, including any SMTP
+    credential supplied by the organisation.  ``domain_verification`` is safe metadata
+    and never contains a token or secret.
+    """
+    __tablename__ = "organisation_email_settings"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True, index=True)
+    encrypted_value: Mapped[str] = mapped_column(Text, nullable=False)
+    envelope_kid: Mapped[str] = mapped_column(String(32), nullable=False, default="default", server_default="default")
+    domain_verification: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class OrganisationComplianceFloor(Record, Base):
     """An organisation-owned mandatory rule that is projected into every department snapshot."""
     __tablename__ = "organisation_compliance_floors"
@@ -2041,6 +2056,13 @@ def delivery_switches(db, department_id, department=None):
     from .services import pwa
     department = department or db.get(Department, department_id)
     email = (department.email_settings or {}) if department else {}
+    # Organisation-owned encrypted settings cannot be decrypted in this generic
+    # flush hook, but their presence is an explicit opt-in. The worker resolves
+    # the exact enabled modes with the deployment key before sending.
+    if department is not None and db.scalar(select(OrganisationEmailSettings.id).where(
+            OrganisationEmailSettings.organisation_id == department.organisation_id)):
+        return {'smtp': True, 'microsoft': True,
+                'push': pwa.system(db)[0].enabled and pwa.policy(db, department_id)[0]['push_enabled']}
     return {
         'smtp': email.get('smtp_enabled', False),
         'microsoft': email.get('m365_enabled', False),

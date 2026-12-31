@@ -22,6 +22,7 @@ from packages.contracts import schemas as s
 from packages.contracts import duty_reminder_settings as reminder_store
 from packages.contracts.notification_audiences import COVER_ALERT_EVENT_ID, TIMED_DUTY_UNCONFIRMED, duty_reminders_active
 from packages.domain.time import aware
+from .email_settings import effective as effective_email_settings
 from . import branding, notifications, pwa_transport as transport
 from .common import expected, history
 
@@ -806,7 +807,7 @@ def reach_channels(db, department, identity_ids, settings):
 
     policy_value, _ = policy(db, department.id)
     push_ready = readiness(db, department.id, settings, policy_value=policy_value) == 'ready'
-    email = s.EmailSettings.model_validate(department.email_settings or {})
+    email = effective_email_settings(db, department.id, settings)
     email_ready = email.sender_enabled(email.default_sender)
     moment = m.now()
     install, sub, enrollment = m.PushInstallation, m.PushSubscriptionVersion, m.PushEnrollment

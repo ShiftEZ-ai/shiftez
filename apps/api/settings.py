@@ -393,6 +393,9 @@ class Settings:
     feedback_github_token: str = field(default="", repr=False)
     feedback_github_repo: str = ""
     fmuc_data_key: str = field(default="", repr=False)
+    # Versioned persisted-secret envelopes.  The legacy key is current unless a kid is supplied.
+    fmuc_data_key_kid: str = "default"
+    fmuc_data_keys: str = field(default="", repr=False)
     vapid_private_key: str = field(default="", repr=False)
     vapid_draining_keys: str = field(default="", repr=False)
     vapid_key_id: str = ""
@@ -454,6 +457,8 @@ class Settings:
             feedback_github_token=secret_from_env("FEEDBACK_GITHUB_TOKEN", optional=True),
             feedback_github_repo=os.getenv("FEEDBACK_GITHUB_REPO", "").strip(),
             fmuc_data_key=secret_from_env_alias("DATA_KEY", optional=True),
+            fmuc_data_key_kid=env_alias("DATA_KEY_KID", "default", strip=True),
+            fmuc_data_keys=secret_from_env_alias("DATA_KEYS", optional=True),
             vapid_private_key=secret_from_env_alias("VAPID_PRIVATE_KEY", optional=True),
             vapid_draining_keys=secret_from_env_alias("VAPID_DRAINING_KEYS", optional=True),
             vapid_key_id=env_alias("VAPID_KEY_ID", "", strip=True),

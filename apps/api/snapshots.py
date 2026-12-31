@@ -17,7 +17,7 @@ from sqlalchemy import JSON, Date, DateTime, Text, and_, case, cast, column, fal
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, _record_fields, json_array_rows, json_strings, json_value,
+from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, TYPED_LEAVE_TEXT, _record_fields, json_array_rows, json_strings, json_value,
                             record, records_many, rows_many, shift_link_rows)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
@@ -780,7 +780,7 @@ def overlap_projection_inputs(db, workspace, rows, *, window=None):
             'patterns': availability_patterns.snapshot_source(departments, people_list),
             'rotations': (m.Rotation, m.Rotation.department_id.in_(departments) & m.Rotation.person_id.in_(people_list)),
         })
-        data['availability'] = [record(row, exclude=('private_reason',)) for row in batched['availability']]
+        data['availability'] = [record(row, exclude=TYPED_LEAVE_TEXT) for row in batched['availability']]
         data['availability'] += availability_patterns.expand(db, departments, people_list, lo, hi, org.timezone,
                                                              acquired=batched['patterns'])
         data['rotations'] = [record(row) for row in batched['rotations']]
@@ -839,7 +839,7 @@ def inactive_series_shift_ids(db, selected_ids):
         people = {pid for row in shifts for pid in
             (row.get('series_snapshot') or {}).get('definition', {}).get('default_person_ids', [])}
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
-        absence = [record(row, exclude=('private_reason',)) for row in db.scalars(select(m.Availability).where(
+        absence = [record(row, exclude=TYPED_LEAVE_TEXT) for row in db.scalars(select(m.Availability).where(
             m.Availability.person_id.in_(people), m.Availability.start < hi, m.Availability.end > lo,
             m.Availability.retracted.is_(False), m.Availability.status != 'retired',
             (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo)),
@@ -3005,7 +3005,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                                                 **({'availability_hi': absence_hi} if absence_hi != hi else {}))
         # Draft baselines freeze governed rules/configuration, but approved leave and
         # recorded absence remain current person facts and must be read at run time.
-        result['rotation_leave_availability'] = [record(r, exclude=("private_reason",))
+        result['rotation_leave_availability'] = [record(r, exclude=TYPED_LEAVE_TEXT)
                                                  for r in window_inputs['availability']]
         result['availability'] = [row for row in result['rotation_leave_availability']
                                   if row['counts_as_unavailable'] or row.get('unresolved')

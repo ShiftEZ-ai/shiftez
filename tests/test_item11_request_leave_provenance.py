@@ -1,10 +1,14 @@
 """Regression coverage for durable request/leave provenance lifecycle semantics."""
 from datetime import datetime, timedelta, UTC
+from itertools import combinations
+import json
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain.request_leave_provenance import effective_status, provenance_values, row_is_operational
 from packages.domain.time import now
 from packages.domain.validation import attendance_blockers
@@ -69,8 +73,6 @@ def test_unresolved_period_is_explicit_in_preflight_blocker_message():
 
 def test_unresolved_availability_with_false_count_is_kept_and_blocks_generation(h):
     """Snapshot projection must keep unresolved leave even when its count flag is false."""
-    from apps.api import models as m
-    from apps.api.db import transaction
     from packages.domain.cp_sat import generate
     from packages.domain.validation import evaluate
     from packages.domain.time import aware
@@ -82,14 +84,13 @@ def test_unresolved_availability_with_false_count_is_kept_and_blocks_generation(
         db.add_all(m.Availability(
             department_id=h.seed['department_id'], person_id=person, start=start, end=end,
             kind='recorded_leave', counts_as_unavailable=False, private_reason='Synthetic unresolved leave',
-            source_ref='test:unresolved-false-count',
             recorded_by=h.seed['identities']['coordinator'], status='unresolved', unresolved=True,
         ) for person in h.seed['people'])
         organisation = db.get(m.Organisation, h.seed['organisation_id'])
         organisation.availability_revision += 1
 
     snapshot = h.snapshot(workspace)
-    rows = [row for row in snapshot['availability'] if row.get('source_ref') == 'test:unresolved-false-count']
+    rows = [row for row in snapshot['availability'] if row['unresolved']]
     assert {row['person_id'] for row in rows} == set(h.seed['people'])
     assert all(not row['counts_as_unavailable'] for row in rows)
     evaluation = evaluate(snapshot, explain_findings=False)
@@ -118,7 +119,6 @@ def test_an_unresolved_request_is_stored_and_listed_on_the_migrated_schema(harne
 
 
 def test_bulk_reads_the_dates_of_an_absence_and_not_its_provenance(h):
-    from apps.api.db import transaction
     from apps.api.services import bulk_selection as bulk
     from packages.domain.time import aware
     from .test_bulk_selection import actor
@@ -144,3 +144,102 @@ def test_bulk_reads_the_dates_of_an_absence_and_not_its_provenance(h):
 def test_import_row_number_is_rejected(bad):
     with pytest.raises(ValueError):
         provenance_values(source_kind="import", import_row_no=bad)
+
+
+HARNESSES = ["h", pytest.param("pg", marks=pytest.mark.postgres)]
+
+
+@pytest.mark.parametrize("harness", HARNESSES, ids=["sqlite", "postgres"])
+def test_every_mix_of_stages_lists_and_counts_a_recorded_absence_once(harness, request):
+    """A mixed choice asked for one retracted value and one status together, so it hid rows that matched either."""
+    h = request.getfixturevalue(harness)
+    stage_of = {}
+    for day, (unresolved, retracted, stage) in enumerate([
+            (False, False, "approved"), (True, False, "unresolved"), (False, True, "withdrawn"), (True, True, "withdrawn")], 1):
+        row = h.command("coordinator", "availability.record", {
+            "person_id": h.seed["people"][0], "kind": "recorded_leave", "start": f"2026-10-{day:02}T00:00:00+02:00",
+            "end": f"2026-10-{day:02}T12:00:00+02:00", "private_reason": "Synthetic leave", "unresolved": unresolved})["record"]
+        if retracted:
+            h.command("coordinator", "availability.retract", {"reason": "Synthetic retraction"}, row["id"], row["revision"])
+        stage_of[row["id"]] = stage
+    totals = {"approved": 1, "unresolved": 1, "withdrawn": 2}
+    choices = ("waiting", "approved", "declined", "withdrawn", "unresolved", "expired")
+    for size in range(len(choices) + 1):
+        for chosen in combinations(choices, size):
+            page = h.get("coordinator", "/api/requests/all" + ("?status=" + ",".join(chosen) if chosen else ""))
+            expected = {ident: stage for ident, stage in stage_of.items() if not chosen or stage in chosen}
+            assert {row["id"]: row["stage"] for row in page["items"]} == expected, chosen
+            assert page["total"] == len(expected), chosen
+            assert {stage: n for stage, n in page["counts"]["stages"].items() if n} == totals, chosen
+
+
+SOURCE = "Synthetic typed source"
+
+
+def stored_texts(h):
+    """Every table that holds the typed source, read as text."""
+    with transaction(h.app.state.engine) as db:
+        return {table.name for table in m.Base.metadata.sorted_tables
+                if SOURCE in json.dumps([list(row) for row in db.execute(select(table))], default=str)}
+
+
+@pytest.mark.parametrize("harness", HARNESSES, ids=["sqlite", "postgres"])
+@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+def test_a_typed_source_lives_only_on_its_record_and_goes_with_the_leaver(harness, bulk, request):
+    h = request.getfixturevalue(harness)
+    pid, reason = h.seed["people"][0], {"reason": "Synthetic change"}
+
+    def run(role, kind, payload, row=None):
+        if not bulk:
+            return h.command(role, kind, payload, *((row["id"], row["revision"]) if row else ()))["record"]
+        item = {"payload": payload, **({"target_id": row["id"], "expected_revision": row["revision"]} if row else {})}
+        return h.command(role, "bulk.apply", {"item_kind": kind, "items": [item], **reason})["items"][0]["results"][0]["record"]
+
+    period = lambda day: {"person_id": pid, "start": f"2026-10-{day}T08:00:00+02:00", "end": f"2026-10-{day}T12:00:00+02:00",  # noqa: E731
+                          "private_reason": "Synthetic private reason", "source_ref": SOURCE}
+    leave = run("coordinator", "availability.record", {**period("04"), "kind": "recorded_leave"})
+    leave = run("coordinator", "availability.update", {"end": "2026-10-04T13:00:00+02:00", **reason}, leave)
+    leave = run("coordinator", "availability.retract", reason, leave)
+    leave = run("coordinator", "availability.restore", reason, leave)
+
+    asked = h.command("staff", "request.create", period("08"))["record"]
+    changed = {key: value for key, value in period("09").items() if key != "source_ref"}
+    edited = h.command("staff", "request.edit", changed, asked["id"], asked["revision"])
+    undo = edited["undo"]
+    asked = h.command("staff", undo["kind"], undo["payload"], undo["target_id"], undo["expected_revision"])["record"]
+    decided = run("approver", "request.decide", {"decision": "approve", "reason": "Synthetic approval"}, asked)
+    assert decided["status"] == "approved"
+
+    # A check keeps the inputs it read, this person's leave among them.
+    workspace = h.shift(h.workspace(), people=[h.seed["people"][1]])["workspace"]
+    h.command("coordinator", "job.create", {"workspace_id": workspace["id"], "kind": "feasibility"},
+              workspace["id"], workspace["revision"])
+    with transaction(h.app.state.engine) as db:
+        assert [db.get(m.Availability, leave["id"]).source_ref, db.get(m.RequestRecord, asked["id"]).source_ref] == [SOURCE] * 2
+        assert db.scalar(select(m.DefinitionHistory.id).where(m.DefinitionHistory.object_id == leave["id"]).limit(1))
+        assert leave["id"] in json.dumps(list(db.scalars(select(m.CommandReceipt.result))))
+        assert leave["id"] in json.dumps(list(db.scalars(select(m.Job.input_snapshot))))
+    assert stored_texts(h) == {"availability", "requests"}
+
+    person = next(row for row in h.get("admin", "/api/catalogues?include=people&people_scope=department")["people"] if row["id"] == pid)
+    person = h.configure("people", {"display_name": person["display_name"], "active": False}, pid, person["revision"])["record"]
+    if bulk:
+        h.command("admin", "bulk.apply", {"item_kind": "person.anonymise", "items": [
+            {"target_id": pid, "expected_revision": person["revision"], "payload": reason}], **reason})
+    else:
+        h.command("admin", "person.anonymise", reason, pid, person["revision"])
+    assert stored_texts(h) == set()
+
+
+def test_changing_a_request_keeps_where_it_came_from(h):
+    period = {"person_id": h.seed["people"][0], "start": "2026-10-08T08:00:00+02:00", "end": "2026-10-08T12:00:00+02:00",
+              "private_reason": "Synthetic private reason"}
+    row = h.command("staff", "request.create", {**period, "source_ref": SOURCE})["record"]
+    refused = h.command("staff", "request.edit", {**period, "source_ref": "Another source"}, row["id"], row["revision"], status=422)
+    assert refused["error"]["code"] == "REQUEST_SOURCE_CHANGED"
+    refused = h.command("staff", "request.edit", period, row["id"], row["revision"], status=422)
+    assert refused["error"]["code"] == "NOTHING_TO_CHANGE"
+    h.command("staff", "request.edit", {**period, "end": "2026-10-08T13:00:00+02:00", "source_ref": SOURCE},
+              row["id"], row["revision"])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, row["id"]).source_ref == SOURCE

@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.auth import require_role, person_access
 from apps.api.db import current_request_parent
 from apps.api.errors import Problem, require
-from apps.api.serialization import bulk_result_rows, json_value, record
+from apps.api.serialization import TYPED_LEAVE_TEXT, bulk_result_rows, json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
@@ -208,16 +208,21 @@ def _route_rotation_leave(db, actor, value, values, findings):
         row.source_ref = f"request:{row.id}"
     outbox(db, actor, 'request:' + row.id, 'request', {'request_id': row.id, 'person_id': row.person_id,
            'request_status': row.status, 'request_kind': row.kind})
-    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=TYPED_LEAVE_TEXT)])[0],
         'approval_required': True, 'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
         'undo': {'kind': 'request.decide', 'target_id': row.id, 'expected_revision': row.revision,
                  'payload': {'decision': 'withdraw', 'reason': 'Withdraw the unapproved time-away request'}},
         'message': 'Submitted for approval because leave or time away during this rotation requires approval. No availability has changed.'}
 
 
-def availability_record(row, at=None):
-    """A recorded absence as every reply shows it: its own fields without the private reason, and its state at `at`."""
-    return {**record(row, exclude=('private_reason',)), 'effective_status': effective_status(row, at)}
+def availability_record(row, at=None, *, exclude=('private_reason',)):
+    """A recorded absence as every list shows it: its own fields without the private reason, and its state at `at`."""
+    return {**record(row, exclude=exclude), 'effective_status': effective_status(row, at)}
+
+
+def availability_reply(row):
+    """The same in a command's reply, which its receipt keeps for good."""
+    return availability_record(row, exclude=TYPED_LEAVE_TEXT)
 
 
 def _update_snapshot(row):
@@ -227,7 +232,7 @@ def _update_snapshot(row):
 
 def _update_reply(db, actor, row, previous, reason, findings):
     operation_id = m.uid()
-    return {'record': leave_types.names(db, actor.department_id, [availability_record(row)])[0],
+    return {'record': leave_types.names(db, actor.department_id, [availability_reply(row)])[0],
             'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
             'previous_value': json_value({key: previous[key] for key in UPDATE_FIELDS}),
             'previous_snapshot': json_value(previous), 'operation_id': operation_id,
@@ -287,7 +292,7 @@ def record_availability(db, actor, command):
         finding['detail']['availability_id'] = row.id
     bump_inputs(db, actor, availability=True)
     outbox(db, actor, "availability:" + row.id, "availability", {"person_id": row.person_id, "availability_id": row.id}, undoable=True)
-    recorded = availability_record(row)
+    recorded = availability_reply(row)
     if permission is not None:
         recorded["self_approved"] = True
     return {"record": leave_types.names(db, actor.department_id, [recorded])[0],
@@ -403,7 +408,7 @@ def retract(db, actor, command):
     if not cancelled or last_sent and not last_sent.startswith('availability-retracted:'):
         outbox(db, actor, f"availability-retracted:{row.id}:{row.revision}", "availability",
                {"person_id": row.person_id, "availability_id": row.id}, undoable=True)
-    return {"record": leave_types.names(db, actor.department_id, [availability_record(row)])[0],
+    return {"record": leave_types.names(db, actor.department_id, [availability_reply(row)])[0],
             'undo': {'kind': 'availability.restore', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': command.payload['reason']}}}
 
@@ -558,7 +563,7 @@ def restore_availability(db, actor, command):
     outbox(db, actor, f'availability-restored:{row.id}:{row.revision}', 'availability',
            {'person_id': row.person_id, 'availability_id': row.id}, undoable=True,
            undo_of=f'availability-retracted:{row.id}:{command.expected_revision}')
-    return {'record': leave_types.names(db, actor.department_id, [availability_record(row)])[0],
+    return {'record': leave_types.names(db, actor.department_id, [availability_reply(row)])[0],
             'conflicts': findings, 'warnings': [finding['message'] for finding in findings],
             'undo': {'kind': 'availability.retract', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': value.reason}}}
@@ -648,7 +653,7 @@ def create_request(db, actor, command):
         row.source_ref = f"request:{row.id}"
     outbox(db, actor, "request:" + row.id, "request", {"request_id": row.id, "person_id": row.person_id,
            "request_status": row.status, "request_kind": row.kind})
-    return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0],
+    return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=TYPED_LEAVE_TEXT)])[0],
             "warnings": warnings, 'conflicts': findings, "message": "Request submitted. No availability or published rota has changed."
             + (" Warning: " + " ".join(warnings) if warnings else "")}
 
@@ -678,7 +683,10 @@ def edit_request(db, actor, command):
         payload = command.payload
     value = s.LeaveInput.model_validate(payload)
     require(value.person_id == row.person_id, 'REQUEST_PERSON_CHANGED', 'Keep the same person on this request', 422)
+    # Where a request came from does not change with its dates, and the receipt's Undo must hold no copy of it.
+    require(value.source_ref in (None, row.source_ref), 'REQUEST_SOURCE_CHANGED', 'Keep the same source on this request', 422)
     values, findings, warnings = _ordinary_request_values(db, actor, value, original=row, undo_snapshot=undo_snapshot)
+    values['source_ref'] = row.source_ref
     previous = {name: old for name, old in before.items() if values[name] != old}
     require(bool(previous), 'NOTHING_TO_CHANGE', 'Change the dates, type or reason before saving')
     row.private_undo_note = None
@@ -688,7 +696,7 @@ def edit_request(db, actor, command):
     for name, changed in values.items():
         setattr(row, name, changed)
     row.revision += 1
-    result = {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
+    result = {'record': leave_types.names(db, actor.department_id, [record(row, exclude=TYPED_LEAVE_TEXT)])[0],
               'conflicts': findings, 'warnings': warnings}
     if undo_snapshot is None:
         result['undo'] = {'kind': 'request.undo_edit', 'target_id': row.id, 'expected_revision': row.revision,
@@ -1237,12 +1245,19 @@ def _recorded_details(db, actor):
         db, m.Department, actor.department_id).leave_reason_display == "details"
 
 
+def _absence_stage():
+    """The stage of an absence recorded directly, in SQL: the list's filter, order and counts all read this one."""
+    A = m.Availability
+    return case((A.retracted.is_(True), "withdrawn"),
+                (or_(A.unresolved.is_(True), A.status == "unresolved"), "unresolved"), else_="approved")
+
+
 def _stage_order(source):
     """The same stage order in SQL (before paging) and the merged list, across every request source."""
     if source == "scheduling_fact":
         stage = case(scheduling_facts.FACT_STAGES, value=m.SchedulingFact.status)
     elif source == "availability":
-        stage = case((m.Availability.retracted.is_(True), "withdrawn"), else_="approved")
+        stage = _absence_stage()
     elif source == "wish":
         stage = case((m.StaffWish.status == "withdrawn", "withdrawn"),
                      else_=case(WISH_STAGE, value=m.StaffWish.outcome, else_="open"))
@@ -1342,9 +1357,7 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
     if want("leave", "weekly") and (not stages or stages & {"approved", "withdrawn", "unresolved"}):
         A = m.Availability
         kind = true() if not types or {"leave", "weekly"} <= types else A.kind.in_(LEAVE_KINDS) if "leave" in types else A.kind.not_in(LEAVE_KINDS)
-        state = true() if not stages or {"approved", "withdrawn", "unresolved"} <= stages else and_(
-            A.retracted.is_("withdrawn" in stages),
-            A.status == ('unresolved' if 'unresolved' in stages else 'approved'))
+        state = _absence_stage().in_(stages) if stages else true()
         # Approved leave requests are listed as the request (which carries its record); these were recorded directly.
         out["availability"] = (select(A, A.start.label("at")).where(A.department_id == actor.department_id, A.request_id.is_(None),
                                 visible_record_clause(A), kind, state, A.status != 'retired',
@@ -1470,7 +1483,8 @@ def _decidable(db, actor, rows, pending=()):
 
 
 def absence_report_record(row, actor=None, db=None, *, include_private_reason=False, erased=None, shared=None):
-    item = record(row, exclude=() if include_private_reason and row.kind != 'absence_report' else ('private_reason',))
+    item = record(row, exclude=TYPED_LEAVE_TEXT if not include_private_reason else
+                  ('private_reason',) if row.kind == 'absence_report' else ())
     item['effective_status'] = effective_status(row)
     if shared is None and db is not None and row.status in SHARED_DECISION_STATES:
         shared = shared_decision_narratives(db, {row.id})
@@ -1833,7 +1847,7 @@ def _stage_expr(source, now):
     if source == "request":
         return case(REQUEST_STAGE, value=m.RequestRecord.status, else_="expired")
     if source == "availability":
-        return case((m.Availability.retracted.is_(True), "withdrawn"), else_="approved")
+        return _absence_stage()
     if source == "pattern":
         return case(PATTERN_STAGE, value=m.AvailabilityPattern.status, else_="withdrawn")
     if source == "wish":
@@ -1878,7 +1892,6 @@ def _stage_counts(db, actor, team, person_id, types, q=None, person_ids=(), open
                   decided=False, personal=False, pending=()):
     """How many requests are in each stage (the Requests views picker): one grouped count per kind, under the same
     scope, search and type filter as the list, whatever stage is shown."""
-    from . import swaps
     out, now = dict.fromkeys(STAGES, 0), m.now()
     sources = _sources(db, actor, team, person_id, set(types), set(), q, person_ids, open_swap_ids, collection_filter,
                        decided, personal)
@@ -1886,21 +1899,7 @@ def _stage_counts(db, actor, team, person_id, types, q=None, person_ids=(), open
         sources = _for_me_sources(sources, pending)
     projected = []
     for source, (query, *_) in (_decided_sources(sources) if decided else sources).items():
-        if source == "request":
-            stage = case(REQUEST_STAGE, value=m.RequestRecord.status, else_="expired")
-        elif source == "availability":
-            stage = case((m.Availability.retracted.is_(True), "withdrawn"), else_="approved")
-        elif source == "pattern":
-            stage = case(PATTERN_STAGE, value=m.AvailabilityPattern.status, else_="withdrawn")
-        elif source == "wish":
-            stage = case((m.StaffWish.status == "withdrawn", "withdrawn"),
-                         else_=case(WISH_STAGE, value=m.StaffWish.outcome, else_="open"))
-        elif source == "scheduling_fact":
-            stage = case(scheduling_facts.FACT_STAGES, value=m.SchedulingFact.status, else_="withdrawn")
-        else:
-            stage = case((and_(m.SwapRequest.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() <= now), "expired"),
-                         else_=case(SWAP_STAGE, value=m.SwapRequest.status, else_="expired"))
-        projected.append(query.with_only_columns(stage.label("stage"), maintain_column_froms=True))
+        projected.append(query.with_only_columns(_stage_expr(source, now).label("stage"), maintain_column_froms=True))
     if projected:
         grouped = projected[0].union_all(*projected[1:]).subquery("request_stage_counts")
         for stage, n in db.execute(select(grouped.c.stage, func.count()).group_by(grouped.c.stage)):

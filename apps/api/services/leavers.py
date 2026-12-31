@@ -12,7 +12,8 @@ Kept on purpose: the dates and kinds of their leave and absences, the person rec
 still point at it, now as "Former staff member <id>"), the emptied contact rows (change history and saved Undo steps
 name them by id and revision), and immutable evidence by design: publications, captured draft baselines, the audit log,
 command receipts and definition history, including earlier contact values, keep what they recorded, except accidentally
-retained private leave reasons are removed from availability history. An import row without a recorded person stays as
+retained private leave reasons are removed from availability history. The private reason and the source reference of a leave
+are never written to them (serialization.TYPED_LEAVE_TEXT). An import row without a recorded person stays as
 uploaded. Unapplied staged payloads involving the person are cleared. The change is audited; old values are not copied
 anywhere. Later writes cannot fill the contact values again (contacts.refuse_refill).
 """

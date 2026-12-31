@@ -92,7 +92,12 @@ def test_rotation_creates_updates_clears_and_undoes_one_attachment(h, service):
     changed_value = {**value, 'mentor_id': h.seed['people'][1], 'starts_on': '2026-10-02',
                      'ends_on': '2026-10-29', 'service_id': h.seed['services'][1]}
     changed = h.configure('rotations', changed_value, rotation['id'], rotation['revision'], role='coordinator')
-    assert changed['previous_value'] == {**value, 'department_available': True}
+    assert changed['previous_value'] == {
+        **value,
+        'department_available': True,
+        'include_service_ids': [value['service_id']] if value['service_id'] else [],
+        'exclude_service_ids': [],
+    }
     [updated] = attachments(h)
     assert updated['id'] == attachment['id']
     assert_attachment(updated, changed_value)

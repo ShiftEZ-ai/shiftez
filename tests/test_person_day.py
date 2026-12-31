@@ -109,6 +109,8 @@ def test_every_family_gives_the_answer_of_the_rota_check(h, facts):
            'rest_after_series': (None, {'shift_succession': {'from_type_ids': [kind], 'series_length': 2, 'rest_days': 2}}),
            'travel_between_places': (None, {'travel_buffer': {'from_location_id': place, 'to_location_id': h.seed['locations'][1]}}),
            'together_apart': (None, {'together_apart': {'mode': 'apart', 'person_ids': people[:2]}}),
+           'day_pairing_limit': (None, {'day_pairing_limit': {'first_where': tree(among('assignment_type_ids', kind)),
+                                                              'second_start_time': '12:00', 'second_end_time': '24:00'}}),
            'companion_cover': (None, {'minimum_cover': {'when_person_ids': [people[0]]}}),
            'fair_share': (None, {'balance_goal': {'metric': 'duties'}})}
     left_out = {'handover_overlap', 'shift_order', 'weekend_shape'}  # they need settings that are not about who, where or when

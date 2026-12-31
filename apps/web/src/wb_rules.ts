@@ -123,7 +123,14 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   }
   const parts:RuleBench={list:bench,lines:(rule,table)=>lines=ruleLines(desk,rule,table),head:h=>{head=h;return heading(h);},
     changed:()=>{if(!entry)return;stamp=stampOf(entry);list.paint();drawNav();counts();oneDiscard();record();},opened:line=>lines?.reveal(line)};
-  const stampOf=(e:Entry)=>list.canEdit?JSON.stringify(draftOf(e)):'';
+  const stampOf=(e:Entry)=>JSON.stringify([
+    list.canEdit?draftOf(e):null,
+    e.rule?.id??null,
+    e.rule?.revision??null,
+    e.rule?.pending_approval??null,
+    e.proposed?.id??null,
+    e.proposed?.revision??null,
+  ]);
 
   /** The line named by the address may be gone with a change taken back: the address names its rule again. */
   function dropLine(){if(!o.parts[1])return;o.parts.length=1;writeAddress(`#rules/${encodeURIComponent(o.parts[0])}`);}
@@ -144,7 +151,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   let looking=false;
   function lookAgain(){
     if(looking||list.captured||!list.totalChanges())return;looking=true;
-    const version=(data:RuleList['data'])=>canonical(data.entries.map(e=>[e.id,e.rule?.id,e.rule?.revision,e.proposed?.id,e.proposed?.revision])),was=version(list.data);
+    const version=(data:RuleList['data'])=>canonical(data.entries.map(e=>[e.id,e.rule?.id,e.rule?.revision,e.rule?.pending_approval??null,e.proposed?.id,e.proposed?.revision])),was=version(list.data);
     readRuleCatalogue(ctx,{fresh:true}).then(async data=>{if(root.isConnected&&version(data)!==was)await ctx.refresh();}).catch(()=>undefined).finally(()=>{looking=false;});  // the next step, or Propose, says what is wrong
   }
   /** The pressed control went with what it opened: the keyboard goes on from the rule opened, or from the open view. */
@@ -169,7 +176,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     // To settle opens on the first rule that has something; All findings lists them all.
     if(v.mode==='attention'&&v.layout==='ladder'&&!kept.rule&&!kept.every&&!list.captured)kept.rule=list.groups(shown)[0]?.rows[0]?.e.id||'';
     root.dataset.layout=v.layout;root.dataset.density=v.size.density;
-    root.style.setProperty('--wr-nav',`${v.nav.width}px`);root.style.setProperty('--wr-side',`${v.side.width}px`);
+    root.style.setProperty('--wr-nav',`${v.nav.width}px`);root.style.setProperty('--wr-side',`${v.side.width}px`);root.querySelector<HTMLElement>('.wr-split.is-nav')?.setAttribute('aria-valuenow',String(v.nav.width));root.querySelector<HTMLElement>('.wr-split.is-side')?.setAttribute('aria-valuenow',String(v.side.width));
     if(v.size.text)root.style.setProperty('--wr-text',`${v.size.text}px`);else root.style.removeProperty('--wr-text');
     nav.classList.toggle('is-narrow',v.nav.width<110);
     // A letter typed in the search changes which rules and lines match and nothing beside them: the right side, with a choice of
@@ -191,12 +198,14 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const ticks=list.canEdit&&!settle&&!narrow;nav.classList.toggle('has-ticks',ticks);
     const item=({e}:ShownRule)=>{
       const issues=toSettle(e),clash=!list.safe(e)&&!!ownClashes(list,e).length,settled=[issues?`${issues} to settle`:'',clash?'lines apply together':''].filter(Boolean).join(', '),changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
+      const pending=e.rule?.pending_approval as {action?:string;approvals_received:number;approvals_required:number}|null|undefined;
+      const pendingText=pending?.action==='retire'?`Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals`:'';
       // The name begins with what is shown, in its order (WCAG 2.5.3): the rule, then its number or numbers here.
-      const first=settle&&issues>0,said=[first?settled:'',on?'':'off',plural(count,'line'),e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,first?'':settled].filter(Boolean).join(', ');
+      const first=settle&&issues>0,said=[first?settled:'',on?'':'off',plural(count,'line'),e.proposed?'waiting for approval':'',pendingText,changes?`${plural(changes,'change')} not proposed`:'',fault,first?'':settled].filter(Boolean).join(', ');
       const name=changes&&!narrow?shownName([e.name,changes,first?issues:on?count:'Off'],said):`${e.name}, ${said}`;
       const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':name,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':name}:{})},
-        v.nav.icon||narrow?ruleIcon(e.id):'',...(narrow?[]:[el('span',{class:'wr-item-name'},e.name),' ']),
-        e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',changes&&!narrow?' ':'',
+        v.nav.icon||narrow?ruleIcon(e.id):'',...(narrow?[]:[el('span',{class:'wr-item-name'},el('bdi',{},e.name)),' ']),
+        e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',pendingText?el('span',{class:'wr-mark wr-pending-approval','data-tip':narrow?undefined:pendingText},wbIcon('clock',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',changes&&!narrow?' ':'',
         fault?el('span',{class:'wr-warn','data-tip':narrow?undefined:fault},wbIcon('circle-alert',14)):'',
         v.nav.warn&&settled?el('span',{class:'wr-warn wr-item-count','data-tip':narrow?undefined:settled},settle&&!narrow&&issues?String(issues):'',wbIcon('triangle-alert',12)):'',v.nav.count&&!narrow&&!(settle&&issues)?el('span',{class:'wr-item-count'},on?String(count):'Off'):'');
       b.addEventListener('click',()=>pick(e.id));return ticks?el('div',{class:'wr-tick'},list.box(`Select ${e.name}`,[e]),b):b;};
@@ -204,7 +213,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
       const fold=store.meta.id+'|'+id,shut=(kept.folds.get(fold)??v.shut.includes(id))&&!v.search,b=name&&!narrow?el('button',{type:'button',class:'wr-group','aria-expanded':String(!shut),'data-key':'group:'+id,'data-focus-key':'wr-group:'+id},wbIcon(shut?'chevron-right':'chevron-down',12),el('span',{},name),...(shut?[' ',el('span',{class:'wr-item-count'},String(items.length))]:[])):null;
       b?.addEventListener('click',()=>{kept.folds.set(fold,!shut);drawNav();});
       return el('section',{'aria-label':name||undefined},b?ticks&&rules.length?el('div',{class:'wr-tick'},list.box(`Select ${name}`,rules,true),b):b:'',...(shut&&!narrow?[]:items));};
-    const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},String(p.name||p.definition?.name||'Older rule')));b.addEventListener('click',run);return b;};
+    const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},el('bdi',{},String(p.name||p.definition?.name||'Older rule'))));b.addEventListener('click',run);return b;};
     const groups=list.groups(rows),waiting=v.mode==='rules'?list.older():[],old=v.mode==='rules'?list.kept():[];
     const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),' ',el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
     const top=was||kept.top.nav||0;
@@ -261,7 +270,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const [low,high]=which==='nav'?[56,340]:[270,520],value=()=>store.view[which].width,label=which==='nav'?'Width of the side list':'Width of the right side';
     const s=el('div',{class:`wr-split is-${which}`,role:'separator',tabindex:0,'aria-orientation':'vertical','aria-label':label,'aria-valuemin':low,'aria-valuemax':high});
     const show=(w:number)=>{root.style.setProperty(which==='nav'?'--wr-nav':'--wr-side',`${w}px`);s.setAttribute('aria-valuenow',String(w));},clamp=(w:number)=>Math.min(high,Math.max(low,Math.round(w)));
-    const keep=(w:number)=>{if(!store.change(v=>{v[which].width=w;}))show(value());};
+    const keep=(w:number)=>{show(w);if(!store.change(v=>{v[which].width=w;}))show(value());};
     s.addEventListener('pointerdown',ev=>{if(ev.button)return;ev.preventDefault();s.setPointerCapture(ev.pointerId);const from=ev.clientX,start=value(),dir=(which==='nav'?1:-1)*(getComputedStyle(root).direction==='rtl'?-1:1);let w=start;
       const move=(m:PointerEvent)=>{w=clamp(start+(m.clientX-from)*dir);show(w);},done=()=>{s.removeEventListener('pointermove',move);s.removeEventListener('pointerup',done);s.removeEventListener('pointercancel',done);if(w!==start)keep(w);};
       s.addEventListener('pointermove',move);s.addEventListener('pointerup',done);s.addEventListener('pointercancel',done);});

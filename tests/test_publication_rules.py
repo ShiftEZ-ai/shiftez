@@ -445,10 +445,14 @@ def more_kinds(types, ranks, services):
     return {'handover_overlap': {'service_id': services[0], 'from_type_id': types[0], 'from_start': '08:00',
                                  'to_type_id': types[-1], 'to_start': '12:00', 'minutes': 30},
             'spread_evenly': {'holder': 'supervisors', 'within': 'session', 'mode': 'levelled', 'maximum_gap': 1},
-            'supervision_continuity': {'minimum_pairings': 2, 'period_days': 14, 'supervisor_conditions': rank},
+            'supervision_continuity': {'minimum_pairings': 2, 'period_days': 14, 'supervisor_conditions': rank,
+                                       'fallback_period_days': 28, 'fallback_minimum_pairings': 1, 'primary_miss_percent': 30},
             'absence_closure': {'auto_close': True, 'exclude_from_workload_targets': False},
             'duty_alternation': {'alternation_unit': 'session', 'sequence_starts_on': '2026-10-01', 'tolerance_units': 1,
-                                 'priority_groups': [rank]}}
+                                 'priority_groups': [rank]},
+            'weekday_rotation': {}, 'slot_fairness': {'avoid_consecutive_weeks': False, 'tolerance_units': 2},
+            'day_pairing_limit': {'maximum': 2, 'window_weeks': 3, 'first_start_time': '08:00', 'first_end_time': '12:00',
+                                  'second_where': {'conditions': [{'field': 'assignment_type_ids', 'values': [types[0]]}]}}}
 
 
 def test_every_kind_of_rule_means_the_same_after_the_row():

@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from sqlalchemy import event, select
 
-from apps.api import models as m
+from apps.api import models as m, serialization
 from apps.api.auth import PASSWORDS
 from apps.api.db import transaction
 from tests.clock_support import freeze_clock
@@ -138,7 +138,8 @@ def test_draft_open_five_reads_statement_bounds_and_blob_avoidance(h, monkeypatc
         etag = first.headers.get("etag")
         assert etag, f"Missing ETag on {name}"
 
-        # Measure steady-state 200 and conditional 304.
+        # Measure steady-state full 200 (cache-miss DB read so blob avoidance is actually checked) and conditional 304.
+        serialization.clear_workspace_json_cache()
         r200, sql_200 = _capture_sql(engine, lambda p=path: client.get(p))
         assert r200.status_code == 200
         assert r200.headers.get("etag") == etag

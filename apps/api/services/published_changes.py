@@ -1756,7 +1756,19 @@ def taken_back(db, row, draft=None, approved_before=None):
     else:
         listed = list_history(db, row)
         ids = {c['id'] for c in listed if c['workspace_id'] == draft.id}
-    undone, own = {}, row
+
+    def previous(current):
+        return change_list(db, select(m.Publication.supersedes_id).where(
+            m.Publication.id == current.publication_id).scalar_subquery())
+
+    undone = _historical_undo(row, ids, listed, previous, lambda current: list_history(db, current), approved_before)
+    here = {ident for ident, where in undone.items() if where == row.id}
+    return undone | dict.fromkeys(back_in_draft(db, row, here)) if here else undone
+
+
+def _historical_undo(row, ids, listed, previous, history_of, approved_before=None):
+    """Follow only changes that were sent, stopping at the first Undo for each change."""
+    undone = {}
     while ids:
         for change in listed:
             if change['id'] not in ids:
@@ -1765,12 +1777,52 @@ def taken_back(db, row, draft=None, approved_before=None):
                 approved_before.add(change['id'])
             if change['status'] == 'withdrawn':
                 undone[change['id']] = row.id
-        row = change_list(db, select(m.Publication.supersedes_id).where(m.Publication.id == row.publication_id).scalar_subquery())
+        remaining = ids - undone.keys()
+        if not remaining:
+            break
+        row = previous(row)
         # Not only the ones it shows as moved: an older draft of that list, once restored, gave them its own state again.
-        ids = {c['id'] for c in row.changes if c['id'] in ids - undone.keys() and c.get('submitted_session_ids')} if row else set()
-        listed = list_history(db, row) if ids else []
-    here = {ident for ident, where in undone.items() if where == own.id}
-    return undone | dict.fromkeys(back_in_draft(db, own, here)) if here else undone
+        ids = {c['id'] for c in row.changes if c['id'] in remaining and c.get('submitted_session_ids')} if row else set()
+        listed = history_of(row) if ids else []
+    return undone
+
+
+def taken_back_for_display(db, department_id, lists):
+    """Read Undo for many lists at once. Only commands need to check what the draft still holds after Undo."""
+    if not lists:
+        return set()
+    pub, changes = m.Publication, m.PublicationChangeList
+    rows = {row.id: row for row, _, _ in lists}
+    prior = {row.id: parent for row, parent, _ in lists if parent}
+    ancestors = {}
+    if prior:
+        # A carried change keeps its id across publications. Stop at a break in the chain of change lists.
+        parents = select(pub.id, pub.supersedes_id).join(changes, changes.publication_id == pub.id).where(
+            pub.department_id == department_id, changes.department_id == department_id)
+        chain = parents.where(pub.id.in_(set(prior.values()))).cte(recursive=True)
+        chain = chain.union_all(parents.join(chain, pub.id == chain.c.supersedes_id))
+        wanted = set().union(*(ids for _, _, ids in lists))
+        for row, parent in db.execute(select(changes, chain.c.supersedes_id).join(
+                chain, changes.publication_id == chain.c.id).where(changes.department_id == department_id)):
+            if any(c['id'] in wanted and c.get('submitted_session_ids') for c in row.changes):
+                rows[row.id] = ancestors[row.publication_id] = row
+                prior[row.id] = parent
+
+    histories = {row.id: list(row.changes) for row in rows.values()}
+    version = m.DefinitionHistory
+    for ident, snapshot in db.execute(select(version.object_id, version.snapshot)
+            .join(changes, changes.id == version.object_id).where(changes.department_id == department_id,
+                changes.id.in_(rows), *_since_first_send(changes))):
+        histories[ident].extend(snapshot['changes'])
+
+    def previous(row):
+        return ancestors.get(prior.get(row.id))
+
+    def history_of(row):
+        return histories[row.id]
+
+    return {(row.id, ident) for row, _, ids in lists
+            for ident in _historical_undo(row, ids, history_of(row), previous, history_of)}
 
 
 def back_in_draft(db, row, undone):
@@ -1799,18 +1851,24 @@ def list_history(db, row):
     """The changes as this list held them, now and in each version since the first of its drafts was sent.
 
     Every version holds the whole list, so older ones are not read."""
+    versions = db.scalars(select(m.DefinitionHistory.snapshot).where(*_since_first_send(row)))
+    return [*row.changes, *(c for snapshot in versions for c in snapshot['changes'])]
+
+
+def _since_first_send(row):
+    """The same revision boundary for one list or a join against all lists on Home."""
     version = m.DefinitionHistory
     own = (version.department_id == row.department_id, version.kind == 'publication_change_lists', version.object_id == row.id)
     sent = select(func.min(m.Workspace.created_at)).where(
         m.Workspace.department_id == row.department_id, m.Workspace.base_publication_id == row.publication_id,
         m.Workspace.id != row.workspace_id,
-        ~select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == m.Workspace.id).exists()).scalar_subquery()
+        ~select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == m.Workspace.id).exists()
+    ).correlate(m.PublicationChangeList).scalar_subquery()
     # The time only finds the version that was written together with the draft. From there the list's own order counts,
     # so another server's clock cannot hide an Undo.
-    first = select(func.min(version.object_revision)).where(*own, version.created_at >= sent).scalar_subquery()
-    versions = [row.changes, *(snapshot['changes'] for snapshot in db.scalars(
-        select(version.snapshot).where(*own, version.object_revision >= first)))]
-    return [c for listed in versions for c in listed]
+    first = select(func.min(version.object_revision)).where(
+        *own, version.created_at >= sent).correlate(m.PublicationChangeList).scalar_subquery()
+    return *own, version.object_revision >= first
 
 
 def leave_out(row, undone):

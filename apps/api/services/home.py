@@ -258,6 +258,7 @@ def _pending_absences(db, actor, live, today, near_until, zone, now):
     """Read staged duties alongside the in-force publications Home already needs for cover warnings."""
     from packages.domain.overlap import overlap_dates
     from .carried_changes import WAITING
+    from .published_changes import taken_back_for_display
 
     coordinator = actor.permits('coordinator')
     candidates = {w.id: w for w in live if w.base_publication_id}
@@ -269,27 +270,41 @@ def _pending_absences(db, actor, live, today, near_until, zone, now):
     if not coordinator:
         query = query.where(pub.id.in_({w.base_publication_id for w in candidates.values()}))
     query = query.outerjoin(changes, and_(changes.department_id == actor.department_id,
-        changes.publication_id == pub.id, pub.starts_on < near_until)).add_columns(changes.workspace_id, changes.changes)
-    pubs, duties = [], {}
+        changes.publication_id == pub.id, pub.starts_on < near_until)).add_columns(changes)
+    pubs, staged, sent = [], [], []
     tz = ZoneInfo(zone)
-    for publication, hidden, entries in db.execute(query):
+    for publication, row in db.execute(query):
         pubs.append(publication)
+        if row is None:
+            continue
+        ids = set()
         until = min(near_until, schedule.until(publication))
-        for change in entries or ():
+        for change in row.changes:
             if change['status'] not in WAITING:
                 continue
             ident = change['workspace_id']
             candidate = candidates.get(ident)
-            if ident == hidden:
+            if candidate is None:
+                # Archive withdraws review but leaves the candidate id on the list's resubmittable draft.
                 if not coordinator or change['status'] != 'draft':
                     continue
-            elif not candidate or candidate.base_publication_id != publication.id:
+                ident = row.workspace_id
+            elif candidate.base_publication_id != publication.id:
                 continue
             # A replacement without a staged absence is a handover. Never infer one from a reason.
             for absence in change.get('absences', ()):
                 day = aware(absence['start']).astimezone(tz).date()
                 if today <= day < until:
-                    duties.setdefault(ident, set()).add((day.isoformat(), change['shift_id']))
+                    staged.append((row.id, change['id'], ident, day.isoformat(), change['shift_id']))
+                    if change.get('submitted_session_ids'):
+                        ids.add(change['id'])
+        if ids:
+            sent.append((row, publication.supersedes_id, ids))
+    undone = taken_back_for_display(db, actor.department_id, sent)
+    duties = {}
+    for list_id, change_id, ident, day, shift in staged:
+        if (list_id, change_id) not in undone:
+            duties.setdefault(ident, set()).add((day, shift))
     return pubs, duties
 
 

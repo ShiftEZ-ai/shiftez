@@ -91,3 +91,29 @@ def test_mark_absent_excludes_handover_undo_and_non_actionable_reviews(h):
     assert stale['key'] == 'resubmit' and stale['rota_id'] == sent['id']
     assert stale['absence_days'] == ['2026-10-05']
     assert not attention(h, 'approver')
+
+
+def test_archived_candidate_leaves_an_unsent_absence_until_restored_resent_or_undone(h):
+    pub, shifts = issued(h)
+    result = change(h, pub, shifts[0], absence_reason='sick')
+    draft, = attention(h)
+    sent = send(h, pub, result)['workspace']
+    assert attention(h, 'approver')[0]['rota_id'] == sent['id']
+    archived = h.lifecycle(sent, 'archive')['workspace']
+    assert attention(h) == [draft]
+    assert attention(h, 'approver') == []
+
+    restored = h.lifecycle(archived, 'restore')['workspace']
+    assert attention(h, 'approver')[0]['rota_id'] == sent['id']
+    assert attention(h)[0]['sample'][0]['status'] == 'submitted'
+    h.lifecycle(restored, 'archive')
+    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    resent = send(h, pub, pending)['workspace']
+    assert resent['id'] != sent['id']
+    assert attention(h, 'approver')[0]['rota_id'] == resent['id']
+    h.lifecycle(resent, 'archive')
+    assert attention(h) == [draft]
+    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    h.command('coordinator', 'publication.change.undo', {'reason': 'Restored duty', 'change_id': result['change']['id']},
+              target=pub, revision=pending['workspace']['revision'])
+    assert attention(h) == attention(h, 'approver') == []

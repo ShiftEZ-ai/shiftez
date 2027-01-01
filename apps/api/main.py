@@ -3292,15 +3292,25 @@ def create_app(settings: Settings | None = None, engine=None):
             start, end = local_midnight(starts_on, zone), local_midnight(ends_on, zone)
             # The last duty can finish after the period's local start-day cutoff.
             shift = m.Shift
-            finish = db.scalar(select(func.max(shift.end)).where(shift.workspace_id == workspace.id,
-                shift.start >= start, shift.start < end, shift.series_id.is_not(None),
-                shift.cancelled.is_(False), shift.locked.is_(False)))
+            finish, automatic = db.execute(select(
+                func.max(case((and_(shift.series_id.is_not(None), shift.cancelled.is_(False),
+                                    shift.locked.is_(False)), shift.end))),
+                func.max(case((and_(shift.cancelled.is_(True), shift.auto_closed.is_(True)), 1), else_=0)),
+            ).where(shift.workspace_id == workspace.id, shift.start >= start, shift.start < end)).one()
             sessions = []
-            if finish is not None:
+            reopen, review = {}, []
+            if automatic:
+                from .services.planning import automatic_closure_snapshot
+                from .snapshots import workspace_shifts
+                data, reopen, review = automatic_closure_snapshot(
+                    db, workspace, workspace_shifts(db, workspace.id), start, end)
+            elif finish is not None:
                 data = domain_snapshot(db, workspace, coverage_window=(start, aware(finish)),
                                        include_objectives=False, include_fairness=False, include_manifest=False)
+            if finish is not None:
                 sessions = recurrence.closure_proposal(data, start, end)
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
+                                              "reopen_shift_ids": list(reopen), "closure_review_shift_ids": review,
                                               "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
     @app.post("/api/workspaces/{workspace_id}/reconcile-closures")

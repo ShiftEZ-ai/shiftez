@@ -1553,10 +1553,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if result.get('rule_evidence') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
-                                                       **({'closed_shift_ids': result['closed_shift_ids'],
-                                                           'closure_policy_ids': result.get('closure_policy_ids', []),
-                                                           'auto_closed': True}
-                                                          if result.get('closed_shift_ids') else {})},
+                                                       **({key: result[key] for key in
+                                                           ('closed_shift_ids', 'reopened_shift_ids', 'closure_review_shift_ids',
+                                                            'closure_policy_ids') if result.get(key)}),
+                                                       **({'auto_closed': True} if result.get('closed_shift_ids') else {})},
                                 correlation_id=correlation_id)
             db.add(audit_envelope(db, command, result, event))
         db.flush()

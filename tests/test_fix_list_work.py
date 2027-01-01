@@ -1,6 +1,10 @@
 """One pass over a check's findings builds its Fix list, with the keys and hashes saved decisions hold."""
+from copy import deepcopy
 import hashlib
 import json
+from unittest.mock import Mock
+
+import pytest
 
 from packages.domain import fix_list_facts, rota_summary as domain
 from packages.domain.finding_causes import COVERAGE_CODES
@@ -62,3 +66,98 @@ def test_compact_summary_has_the_same_fix_list_and_counts():
     assert compact['fix_list'] == full['fix_list']  # with the sessions' current locks, which the saved check does not know
     assert compact['fix_list'] != domain.rota_summary(check, compact=True)['fix_list']
     assert compact['repair_counts'] == full['repair_counts'] == domain.repair_counts(check['findings'])
+
+
+@pytest.mark.parametrize('code, detail, suffix', [
+    ('CATALOGUE_VALIDITY_CHANGED', None, '||'),
+    ('CATALOGUE_VALIDITY_CHANGED', {'catalogue': 'é', 'record_id': 7, 'transfer_id': 't'}, '|é|7|t'),
+    ('PLACE_CAPACITY_INCREASED', {}, '|'),
+    ('PLACE_CAPACITY_INCREASED', {'resource_id': 'room', 'transfer_id': 't'}, '|room|t'),
+    ('REST', [], ''),
+    ('REST', {'transfer_id': 't'}, '|t'),
+])
+def test_issue_keys_keep_empty_fields_and_ordered_suffixes(code, detail, suffix):
+    finding = {'code': code, 'shift_id': 's', 'rule_id': 0, 'person_id': 'p', 'detail': detail}
+    assert domain.issue_key(finding) == f'{code}||s|p|{suffix}'
+
+
+def test_quota_keys_ignore_the_cited_shift_and_invalid_transfers_are_not_stringified():
+    for code in domain.QUOTA_DEVIATION_CODES.values():
+        finding = {'code': code, 'rule_id': 'r', 'shift_id': 's', 'person_id': 'p', 'start': 'day'}
+        assert domain.issue_key(finding) == f'{code}|r||p|day'
+    with pytest.raises(TypeError):
+        domain.issue_key({'code': 'REST', 'detail': {'transfer_id': 12}})
+    with pytest.raises(AttributeError):
+        domain.issue_key({'code': 'REST', 'detail': ['bad']})
+
+
+def test_compact_repairs_match_full_task_keys_without_serializing_each_observation(monkeypatch):
+    gap = gap_check(1, 0)['findings'][0]
+    pooled = {**gap, 'severity': 'warning', 'detail': {'affected_shift_ids': ['z', 'a', 'z']}}
+    child = {'code': 'LEAD_GAP', 'severity': 'error', 'detail': {'affected_shift_ids': ['a', 'z']}}
+    findings = [pooled, {**gap, 'detail': {'derived_findings': [child]}},
+                {**gap, 'end': None, 'severity': 'warning'}, {'code': 'INFORMATION', 'severity': 'info'}]
+    before = deepcopy(findings)
+    _, observations, tasks = domain.requirement_references(findings, ())
+    identities = [
+        ['coverage', ['a', 'z'], gap['start'], gap['end']],
+        ['coverage', ['shift-0'], gap['start'], gap['end']],
+        ['issue', f"COVERAGE_GAP||shift-0||{gap['start']}"],
+    ]
+    assert [task['key'] for task in tasks] == [hashlib.sha256(json.dumps(i).encode()).hexdigest() for i in identities]
+    assert [task['severity'] for task in tasks] == ['error', 'error', 'warning']
+    assert len(observations) == 5
+    codec = Mock(wraps=json)
+    monkeypatch.setattr(domain, 'json', codec)
+    assert domain.repair_counts(findings) == {
+        'total_tasks': 3, 'blocking_tasks': 2, 'advisory_tasks': 1, 'observations': 5}
+    codec.dumps.assert_not_called()
+    assert findings == before
+
+
+def test_compact_repairs_keep_json_distinctions_in_malformed_stored_pools():
+    gap = gap_check(1, 0)['findings'][0]
+    findings = [{**gap, 'detail': {'affected_shift_ids': [sid]}} for sid in (True, 1, 1.0)]
+    assert domain.repair_counts(findings) == {
+        'total_tasks': 3, 'blocking_tasks': 3, 'advisory_tasks': 0, 'observations': 3}
+
+
+def test_ordinary_gaps_use_exact_source_keys_without_parsing_unrelated_lines(monkeypatch):
+    check = gap_check(1, 1)
+    sources = check['fix_list_context']['sources']
+    sources['["rule-0",0,"minimum"]'] = {'name': 'Wrong source'}
+    sources['["rule-0", false, "minimum"]'] = {'name': 'Wrong line'}
+    before = deepcopy(check)
+    codec = Mock(wraps=json)
+    monkeypatch.setattr(domain, 'json', codec)
+    compact = domain.rota_summary(check, compact=True)
+    codec.loads.assert_not_called()
+    rows = [row for cause in compact['fix_list']['causes'] for row in cause['evidence'] if row['rule_id']]
+    assert [row['rule_name'] for row in rows] == ['Rule 0']
+    assert compact['issues'] == {'blocking': 2, 'blocking_without_open_places': 0, 'advisory': 0}
+    assert compact['places_open'] == compact['sessions_with_gaps'] == 1
+    assert check == before
+
+
+def test_open_place_limits_use_first_policy_name_and_never_label_a_personal_fact():
+    check = gap_check(1, 0)
+    check['fix_list_context']['sources'] = {
+        'invalid': {'name': 'Broken'}, '[["r"]]': {'name': 'Malformed'},
+        '["r", 0, null]': {'name': 'Private', 'source_kind': 'fact'},
+        '["r", 1, null]': {'name': 'Current'}, '["r", 2, null]': {'name': 'Second'},
+        '["f", 0, null]': {'name': 'Private', 'source_kind': 'fact'}}
+    check['findings'][0]['cause'] = {'code': 'unfilled', 'eligible_people': 4, 'limit_blocks': {'limits': [
+        {'count': 1, 'rule_id': 'r', 'name': 'Old'}, {'count': 1, 'rule_id': 'f'},
+        {'count': 1, 'personal': True, 'rule_id': 'r'}, {'count': 1, 'rule_id': 'missing', 'name': 'Fallback'}]}}
+    before = deepcopy(check)
+    full = domain.rota_summary(check)
+    assert full['fix_list'] == domain.rota_summary(check, compact=True)['fix_list']
+    [cause] = full['fix_list']['causes']
+    assert cause['safety'] and cause['level'] == 'must' and not cause['acknowledgeable']
+    assert full['fix_list']['summary']['submit_blocked']
+    [evidence] = cause['evidence']
+    assert evidence['reason'] == (
+        '4 eligible, all at a limit: 1 at "Current", 1 at "Mandatory limit", 1 at a personal limit, 1 at "Fallback". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.')
+    assert 'Private' not in json.dumps(full)
+    assert check == before

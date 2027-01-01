@@ -8,6 +8,7 @@ import {CONTINUITY_DOWNLOAD_PATH,CONTINUITY_PREVIEW_PATH,type ContinuityIssue,ty
 import {excelReturnPicker} from './excel_return.js';
 import {focusShown} from './issue_marker.js';
 import {readTimeout,settle,skeleton,timedOutWords} from './loading.js';
+import {replacementWords} from './replacement_words.js';
 import type {ServerExportRota} from './schedule_export.js';
 import {chooseCover,EXCEL_PAGE_SIZE} from './schedule_excel_selection.js';
 import {dockPanel} from './side_panel.js';
@@ -25,15 +26,16 @@ const scope=(name:string,start:string,source:ScheduleExportPublished,end=source.
 
 function change(row:ContinuityRow,zone:string){
   const linked=row.related_rows.filter(n=>n!==row.row);
+  const worked=row.correction_kind==='worked_duty',words=replacementWords();
   const when=formatDutySpan(row.start,row.end,zone,{viewerZone:null,sameDaySep:' · '});
   const where=[row.duty,row.location,row.services].filter(Boolean).join(' · ');
   return el('li',{},
     el('div',{class:'pc-state-line'},el('strong',{},`Row ${row.row} · ${ACTION[row.action]}`),
-      row.timing==='ended'?badge('Ended','neutral'):row.timing==='in_progress'?badge('In progress','info'):null),
+      row.timing?badge(words.timing[row.timing],row.timing==='future'?'neutral':'info'):null),
     row.message?el('strong',{},bidi(row.message)):null,
     el('span',{},bidi(when)),el('span',{class:'muted'},bidi(where)),
-    el('dl',{},el('dt',{},'Before'),el('dd',{},bidi(row.before??(row.action==='extra'?'Existing team':'Unknown'))),
-      el('dt',{},'After'),el('dd',{},bidi(row.after??(row.action==='absent'?'Absent':'Unknown')))),
+    el('dl',{},el('dt',{},worked?words.scheduled:'Before'),el('dd',{},bidi(row.before??(row.action==='extra'?'Existing team':'Unknown'))),
+      el('dt',{},worked?words.worker:'After'),el('dd',{},bidi(row.after??(row.action==='absent'?'Absent':'Unknown')))),
     row.changed.length?el('span',{},'Changed since download · ',bidi(row.changed.map(field=>field.replaceAll('_',' ')).join(', '))):null,
     linked.length?el('span',{},'Linked rows · ',bidi(linked.join(', '))):null);
 }
@@ -82,12 +84,19 @@ function staged(data:ContinuityPreview,saved:ContinuityStaged,open:OpenChanges){
     const included=new Set(numbers);
     return group(`${title} · ${numbers.length}`,all.filter(r=>included.has(r.row)),data.timezone,false);
   };
-  const day=data.changed.find(r=>r.row===staged_rows[0])?.date??data.starts_on;
+  const {timing}=replacementWords(),selected=new Set(staged_rows);
+  const confirmed=data.changed.filter(r=>selected.has(r.row));
+  const day=confirmed.find(r=>r.row===staged_rows[0])?.date??data.starts_on;
+  const past=confirmed.filter(r=>r.timing==='ended').length;
+  const future=confirmed.filter(r=>r.timing==='future').length;
   return el('div',{class:'excel-review'},scope(data.source_name,data.starts_on,data.target??data.source),
     el('strong',{role:'status'},bidi(`${staged_rows.length} staged · Nothing sent for approval`)),
+    el('div',{class:'pc-state-line'},
+      past?badge(`${timing.ended} · ${past}`,'info','',{dir:'auto'}):null,
+      future?badge(`${timing.future} · ${future}`,'neutral','',{dir:'auto'}):null),
     el('div',{},button('Review changes or undo',()=>open(publication_id,day),'primary')),
     rows('Needs attention',issue_rows,data.issues),rows('Held',held_rows,data.held),
-    rows('Not selected',unselected_rows,data.changed),rows('Staged',staged_rows,data.changed),
+    rows('Not selected',unselected_rows,data.changed),group(`Staged · ${staged_rows.length}`,confirmed,data.timezone,false),
     group(`Already recorded · ${data.recorded.length}`,data.recorded,data.timezone,false));
 }
 

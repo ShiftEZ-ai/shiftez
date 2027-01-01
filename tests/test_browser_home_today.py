@@ -37,6 +37,70 @@ SESSIONS = '**/api/schedule/sessions?**'
 UNAVAILABLE = json.dumps({'error': {'code': 'SERVER_ERROR', 'message': 'Unavailable'}})
 
 
+@pytest.mark.parametrize('size,rtl', [
+    (DESKTOP, False), (PHONE, False), (DESKTOP, True), (PHONE, True),
+], ids=['desktop-en', 'phone-en', 'desktop-ar-rtl', 'phone-ar-rtl'])
+def test_published_full_duty_recorded_away_after_publication_marks_home_today(browser, live_server, h, size, rtl):
+    """Home reuses the published-session #5014 away projection after leave is recorded, without disclosing its reason."""
+    person = h.seed['people'][0]
+    day = local_today()
+    start = f'{day}T08:00:00+02:00'
+    end = f'{day}T12:00:00+02:00'
+    workspace = h.workspace('Away after publication', day.isoformat(), (day + timedelta(days=2)).isoformat())
+    workspace = h.shift(workspace, start=start, end=end, people=[{'person_id': person, 'start': start, 'end': end}])['workspace']
+    h.publish(workspace)
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': f'{day}T00:00:00+02:00', 'end': f'{day + timedelta(days=1)}T00:00:00+02:00',
+        'private_reason': 'Synthetic private reason that must stay hidden',
+    })
+    with home(browser, live_server, 'coordinator', size) as page:
+        if rtl:
+            page.evaluate("document.documentElement.lang='ar'; document.documentElement.dir='rtl'")
+        today = page.locator('#main .home-today')
+        expect(today.locator('.home-today-now')).to_contain_text('1 away')
+        expect(today).not_to_contain_text('No open places')
+        expect(today).not_to_contain_text('Synthetic private reason')
+        if size is DESKTOP:
+            expect(today.locator('.home-strip-row.away')).to_have_count(1)
+            expect(today.locator('.home-strip-row.away .home-strip-now .rp.open')).to_have_text('1 away · 08:00')
+            expect(today.locator('.home-strip-row.away .home-strip-now .rp.person')).to_have_count(0)
+            expect(today.locator('.home-strip-row.away .home-filled')).to_have_text('0')
+        else:
+            expect(today.locator('.home-today-now')).to_contain_text('Nobody is on duty now')
+            expect(today.locator('.home-today-list li')).to_have_count(1)
+            row = today.locator('.home-today-row.away')
+            expect(row).to_have_count(1)
+            expect(row.locator('.rp.open')).to_be_visible()
+            expect(row.locator('.rp.open')).to_have_text('1 away')
+        clinic = today.locator('.home-strip-row.away .home-strip-clinic, .home-today-row.away .home-clinic')
+        expect(clinic).to_be_visible()
+        expect(clinic).to_have_css('direction', 'rtl' if rtl else 'ltr')
+        warn = clinic.evaluate("el => getComputedStyle(el).getPropertyValue('--warn-text').trim()")
+        expect(clinic).to_have_css('color', f'rgb{tuple(bytes.fromhex(warn.removeprefix("#")))}')
+        assert page.evaluate(CUT) == []
+
+
+@pytest.mark.parametrize('size,rtl', [
+    (DESKTOP, False), (PHONE, False), (DESKTOP, True), (PHONE, True),
+], ids=['desktop-en', 'phone-en', 'desktop-ar-rtl', 'phone-ar-rtl'])
+def test_published_full_duty_without_away_keeps_no_open_places(browser, live_server, h, size, rtl):
+    person = h.seed['people'][0]
+    day = local_today()
+    start = f'{day}T08:00:00+02:00'
+    end = f'{day}T12:00:00+02:00'
+    workspace = h.workspace('Filled today', day.isoformat(), (day + timedelta(days=2)).isoformat())
+    workspace = h.shift(workspace, start=start, end=end, people=[{'person_id': person, 'start': start, 'end': end}])['workspace']
+    h.publish(workspace)
+    with home(browser, live_server, 'coordinator', size) as page:
+        if rtl:
+            page.evaluate("document.documentElement.lang='ar'; document.documentElement.dir='rtl'")
+        today = page.locator('#main .home-today')
+        expect(today.locator('.home-today-now')).to_contain_text('No open places')
+        expect(today).not_to_contain_text('1 away')
+        expect(today.locator('.home-strip-row.away, .home-today-row.away')).to_have_count(0)
+
+
 @contextmanager
 def home(browser, live_server, role, size=DESKTOP, *routes):
     """Home opened once, with its reads already routed: the sign-in lands on the Inbox, so no read is kept from before."""
@@ -94,7 +158,7 @@ def test_today_fits_every_width_and_opens_the_gap(browser, live_server, h):
         expect(today.locator('.home-today-list')).to_be_visible()
         expect(today.locator('.home-today-now')).to_contain_text('1 open place')
         assert page.evaluate(CUT) == []
-        today.get_by_role('button', name=re.compile(r', 1 open: 17:00–21:00\. Open in Schedule$')).click()
+        today.locator('.home-today-list li[data-row$="17:00–21:00"] .home-today-row').click()
         expect(page).to_have_url(re.compile(rf"#schedule/day/{local_today().isoformat()}\?.*shift={gap['id']}"))
 
 
@@ -129,7 +193,7 @@ def test_the_strip_follows_the_clock(browser, live_server, h):
         page.clock.pause_at(page.evaluate('new Date(Date.now() + 4.5 * 36e5).toISOString()'))  # about 13:30
         page.clock.run_for(31_000)
         expect(now).to_have_count(1)
-        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
+        expect(today.locator('.home-strip-now')).to_contain_text(['1 away · 17:00'])
         assert line.bounding_box()['x'] > before + 50
 
 
@@ -158,7 +222,7 @@ def test_a_duty_that_ends_never_moves_the_strip_under_a_held_button(browser, liv
         page.mouse.up()
         page.clock.run_for(1_000)
         expect(now).to_have_count(0)
-        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
+        expect(today.locator('.home-strip-now')).to_contain_text(['1 away · 17:00'])
 
 
 def test_an_empty_day_is_said_in_one_line(browser, live_server, h):
@@ -296,7 +360,7 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
         shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': places[0]}
     with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 300}, changed(change)) as (page, update):
         today = page.locator('#main .home-today')
-        expect(today.locator('.rp.open')).to_have_text('1 open · 17:00')
+        expect(today.locator('.rp.open[data-tip="1 open · 17:00"]')).to_have_text('1 open · 17:00')
         block = today.get_by_role('button', name=re.compile('^1, 13:00–17:00: Review clinic'))
         block.focus()
         label = block.get_attribute('aria-label')
@@ -308,7 +372,8 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
         page.evaluate(WATCH, row)
         places[0] = 0
         update()
-        expect(today.locator('.rp.open, .home-block.short')).to_have_count(0)
+        expect(today.locator('.rp.open[data-tip="1 open · 17:00"], .home-block.short:not(.away)')).to_have_count(0)
+        expect(today.locator('.rp.open[data-tip="1 away · 17:00"]')).to_have_count(1)
         expect(page.locator('#main .home-notice-list')).to_contain_text('First synthetic notice')
         update()
         expect(page.locator('#main .home-notice-list')).to_contain_text('Second synthetic notice')
@@ -320,7 +385,7 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
         was = page.evaluate(now)
         page.clock.run_for(31_000)
         page.wait_for_function(f'was => {now} !== was', arg=was, timeout=15000)  # the card on screen still keeps time
-        expect(today.locator('.rp.open')).to_have_count(0)
+        expect(today.locator('.rp.open[data-tip="1 open · 17:00"]')).to_have_count(0)
         navigate(page, 'inbox')
         assert page.evaluate('window.todayClocks.size') == 0
 

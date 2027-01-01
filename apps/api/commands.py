@@ -366,7 +366,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == "session.revoke":
         from .services import person_accounts
         return person_accounts.revoke(db, actor, command, settings)
-    if COMMAND_PERMISSIONS.get(kind) == "custom_role.manage":
+    if kind.startswith("custom_role."):
         return custom_roles.change(db, actor, command)
     if kind == 'organisation.settings':
         from .services import organisation_settings

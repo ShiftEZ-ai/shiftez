@@ -83,6 +83,13 @@ def test_reminder_grant_never_unlocks_manager_receipts_or_sibling_commands(monke
     assert STAFF.roles == {"staff"}
 
 
+def test_management_permission_and_unknown_actions_are_not_commands():
+    admin = replace(STAFF, roles=frozenset({"admin"}))
+    for kind in ("custom_role.manage", "custom_role.unknown"):
+        with pytest.raises(Problem, match="current role"):
+            require_command(None, admin, s.Command(kind=kind))
+
+
 def test_custom_role_changes_invalidate_access_without_disclosing_target_ids():
     for action in ("create", "grant", "revoke"):
         assert command_changes(f"custom_role.{action}", target_id="private") == [{"scope": "access", "id": None}]

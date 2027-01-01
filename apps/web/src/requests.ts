@@ -402,6 +402,8 @@ function newRequest(base:Context,kinds:KindChoice[],preset:string|undefined,duty
   // A swap needs a published duty of your own: asked once when the dialog opens, so the kind says so before it is chosen.
   const swaps=kinds.some(k=>k[0]==='swap')?swapOptions():null;
   const d=formDialog(TERMS.newRequest,'',form=>{
+    const session=sessionKey(),signal=pageReadSignal();
+    const live=()=>session===sessionKey()&&!signal.aborted&&alive(form);
     // Once a kind is chosen, a phone keeps only it (and Change) above the fields, so they start at the top. The other
     // kinds are hidden then, so arrow keys reach them only after Change (acceptable on a phone).
     const change=button('Change',()=>{group.classList.add('choosing');group.querySelector<HTMLInputElement>('input:checked')?.focus();},'link-button request-kind-change',{'aria-label':'Change kind'});
@@ -432,7 +434,7 @@ function newRequest(base:Context,kinds:KindChoice[],preset:string|undefined,duty
         }
       }).catch(reportError);
     };
-    void swaps?.then(o=>{if(o.assignments.length)return;
+    void swaps?.then(o=>{if(o.assignments.length||!live())return;
       const input=group.querySelector<HTMLInputElement>('input[value=swap]'),why=el('small',{class:'muted',id:'request-kind-swap-why'},'No upcoming published duty to offer');
       if(!input||input.checked)return;input.disabled=true;input.setAttribute('aria-describedby',why.id);input.closest('.request-kind')!.classList.add('disabled');input.closest('.request-kind')!.querySelector('.request-kind-text')!.append(why);},()=>{});
     const details=el('div',{class:'form-grid request-details'});
@@ -447,26 +449,35 @@ function newRequest(base:Context,kinds:KindChoice[],preset:string|undefined,duty
       const held=details.querySelector<HTMLSelectElement>('select[name="Person"]')?.value||details.querySelector<HTMLSelectElement>('.pick select[multiple]')?.selectedOptions[0]?.value
         ||details.querySelector<HTMLInputElement>('fieldset[name="People"] input:checked')?.value||'';
       const mine=++serial;label=requestSubmitLabel(k,coordinator);save=null;why='Waits until the request fields are ready.';form.querySelector('button[type=submit]')?.removeAttribute('data-held');
+      const current=()=>mine===serial&&(k!=='swap'||live());
       relabel();queueMicrotask(relabel);  // the dialog adds its submit button after this first call
       details.replaceChildren(skeleton('panel','Loading the request…'));
       const box=el('div',{class:'form-grid'});
       try{
         const today=departmentToday();
         const who=held?{person_id:held}:{};
-        const build=k==='leave'?(await leaveForms.load()).availabilityFields(ctx,box,true,{kinds:['leave'],...who}):k==='other'?(await leaveForms.load()).availabilityFields(ctx,box,true,{kinds:['clinic_change','meeting','administrative'],...who})
+        let build:()=>Promise<void>;
+        if(k==='swap'){
+          // Join the opening read while it's in flight. A later choice or retry asks afresh.
+          const [{offerFields},options]=await Promise.all([governanceCode.load(),swapOptions()]);
+          if(!current())return;  // Building the fields can start a colleague check for the preset duty.
+          build=offerFields(ctx,box,options,duty,kinds.some(x=>x[0]==='other')?()=>{
+            const other=group.querySelector<HTMLInputElement>('input[value=other]');
+            if(other){other.checked=true;void pick('other');}
+          }:undefined);
+        }else build=k==='leave'?(await leaveForms.load()).availabilityFields(ctx,box,true,{kinds:['leave'],...who}):k==='other'?(await leaveForms.load()).availabilityFields(ctx,box,true,{kinds:['clinic_change','meeting','administrative'],...who})
           :k==='record'?(await leaveForms.load()).availabilityFields(ctx,box,false,who):k==='weekly'?weeklyFields(ctx,box,held):k==='overtime'?overtimeFields(ctx,box,held,allowed)
-          :k==='wish'?await (async()=>{const {wishData,wishFields}=await wishesCode.load(),data=await wishData(today,ctx.me.person_id||'');
+          :await (async()=>{const {wishData,wishFields}=await wishesCode.load(),data=await wishData(today,ctx.me.person_id||'');
             if(!data.budget_points){box.append(note('Wishes are switched off for this department.'));return async()=>{throw new Error('Wishes are switched off.');};}
-            return wishFields(ctx,box,data,ctx.me.person_id||'',coordinator,today,undefined,ctx.refresh);})()
-          :(await governanceCode.load()).offerFields(ctx,box,await swapOptions(),duty,kinds.some(x=>x[0]==='other')?()=>{const other=group.querySelector<HTMLInputElement>('input[value=other]');if(other){other.checked=true;void pick('other');}}:undefined);
-        if(mine!==serial)return;
+            return wishFields(ctx,box,data,ctx.me.person_id||'',coordinator,today,undefined,ctx.refresh);})();
+        if(!current())return;
         // Required fields are marked as the dialog marks its own.
         markFields(box);
         details.replaceChildren(box);
         // A kind with nothing to fill in (no duty or colleague to swap with, wishes switched off) cannot be sent.
         save=box.querySelector('input:not([type=hidden]),select,textarea')?build:null;
         why=save?'':'Nothing to send for this request.';relabel();
-      }catch(e){if(mine===serial&&!sessionChanged(e)){  // SW3-C-20: tried again in place; the sheet and its kind stay
+      }catch(e){if(current()&&!sessionChanged(e)){  // SW3-C-20: tried again in place; the sheet and its kind stay
         why='Retry above to open this request.';
         details.replaceChildren(readFailed(k==='swap'?'the swap options':'the request form',e,()=>void pick(k)));relabel();}}
     };

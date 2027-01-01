@@ -101,8 +101,8 @@ def version_assets(dist: Path) -> None:
         compressed = gzip.compress(data, mtime=0)
         if len(compressed) < len(data):
             source.with_name(source.name + '.gz').write_bytes(compressed)
-    index = dist / 'index.html'
-    index.write_text(index.read_text(encoding='utf-8').replace('/assets/', f'/assets/{version}/'), encoding='utf-8')
+    for page in dist.glob('*.html'):
+        page.write_text(page.read_text(encoding='utf-8').replace('/assets/', f'/assets/{version}/'), encoding='utf-8')
     if worker_source is not None:
         # The files tests import modules by (bundle_web.mjs --module-files) are no part of the app, and the licence
         # texts are there to be read, not kept on every phone.

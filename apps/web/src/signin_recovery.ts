@@ -1,6 +1,6 @@
 /** The sign-in tab carries only an attempt ID through the provider redirect. The editor stays in the original tab. */
 const PARAM='signin_recovery',KEY='rota.signin-recovery',RETURN='#signin-recovery/';
-const validId=(value:string|null):value is string=>!!value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+export const validId=(value:string|null):value is string=>!!value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 
 export function providerRecoveryLink(id:string,remember:boolean){
   const params=new URLSearchParams({[PARAM]:id});

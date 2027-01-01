@@ -1,0 +1,20 @@
+.public-status{max-width:44rem;margin:auto;padding:var(--space-8) var(--space-5);overflow-wrap:anywhere}
+.public-status :is(header,.check-heading,li){display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-2)}
+.public-status :is(h1,h2,p){margin:0}
+.public-status h2{font-size:var(--text-xl);line-height:1.35}
+.public-status a{display:inline-flex;align-items:center;min-height:44px}
+.public-status section{margin-block-start:var(--space-5)}
+.public-status .muted{margin-block:var(--space-2);font-size:var(--text-sm)}
+.public-status ul{list-style:none;margin:var(--space-3) 0 0;padding:0}
+.public-status li{padding-block:var(--space-3);border-block-end:1px solid var(--line)}
+.public-status li small{flex-basis:100%;color:var(--muted)}
+.public-status #support{margin-block-start:var(--space-8);padding:var(--space-5);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
+.public-status form{display:grid;gap:var(--space-4);margin-block-start:var(--space-4)}
+.public-status :is(.button,.field select){min-height:44px}
+.public-status select{font-size:1rem}
+.public-status .field small{color:var(--err-text)}
+.public-status #result:not(:empty){margin-block-start:var(--space-4)}
+.public-status #result:focus{outline-offset:var(--space-1)}
+@media(min-width:40rem){
+  .public-status form{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+}

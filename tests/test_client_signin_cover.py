@@ -102,7 +102,7 @@ def sign_in_page(client_modules, body):
     parts = [cut(app, pattern) for pattern in (r'\n(function showResumeDialog\(.*?\n\})\n', r'\n(?:export )?(async function showLogin\(.*?\n\})\n')]
     script = SET_PASSWORD_DOM + f"const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});" \
         f"const {{busy,working}}=await import({json.dumps((client_modules / 'loading.js').as_uri())});" + r"""
-const {el,field,check,select,button,iconButton,note,avatar,announce,readFailed,signedOutCard}=dom,root=document.createElement('div');
+const {el,field,check,select,button,iconButton,note,avatar,announce,readFailed,signedOutCard,statusLink}=dom,root=document.createElement('div');
 const host={deployment:()=>'test'};let signinChoice='',recoveryVisit=null,session=0,covers=0,asked=0,known=null,answer;
 const get=()=>{asked++;return new Promise((ok,fail)=>{answer={ok,fail};});},sessionKey=()=>session,documentTitle=()=>{},setTableAccount=()=>{},forgetSession=()=>shade()?.remove();
 const SIGNED_OUT={ORGANISATION_PAUSED:'paused'},takeSigninError=()=>'',takePasswordSet=()=>false,rememberedAccount=()=>known,resumeAs=async()=>{},stopSigninRecovery=()=>{},stillLoading=()=>{};

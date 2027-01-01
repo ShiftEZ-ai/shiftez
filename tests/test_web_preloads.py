@@ -52,6 +52,18 @@ def test_recursive_preloads_and_cli_produce_the_same_artifact(tmp_path, monkeypa
     assert '/later-ABCD1234.js"' in shell and 'unrelated.js' not in shell and 'all-modules.js' not in shell
 
 
+def test_public_status_uses_the_same_version_without_app_startup(tmp_path):
+    dist = artifact(tmp_path / 'status')
+    html = (ROOT / 'apps/web/public/status.html').read_text(encoding='utf-8')
+    (dist / 'status.html').write_text(html, encoding='utf-8')
+    add_preloads(dist)
+    page = (dist / 'status.html').read_text(encoding='utf-8')
+    base = f'/assets/{version(dist)}/'
+    assert re.findall(r'<script[^>]* src="([^"]+)"', page) == [base + 'status_page.js']
+    assert base + 'status.css' in page and base + 'app.css' in page
+    assert 'modulepreload' not in page and '/api/' not in page
+
+
 def test_missing_recursive_dependency_fails_without_rewriting_index(tmp_path):
     dist = artifact(tmp_path / 'broken')
     (dist / 'assets/deep.js').unlink()

@@ -17,7 +17,10 @@ from apps.api.services import read_projections as reads
 @pytest.mark.parametrize('change', ['committed', 'during', 'unchanged', 'replaced', 'deleted'])
 def test_deferred_write_plan(observed, change):
     """Compile the actual store against synthetic observations. Real transaction tests cover the locks below."""
-    _deferred_plan(observed, change)
+    db, _ = _deferred_plan(observed, change)
+    assert refresh(db, ['w']) == {'w': {'label': 'computed'}}
+    skipped = change in ('committed', 'during', 'replaced') or (observed and change == 'deleted')
+    assert db.info.get('read_projection_store_skipped', False) == skipped
 
 
 def _reader(observed, dialect):
@@ -29,7 +32,7 @@ def _reader(observed, dialect):
     connection.info = {}
     connection.dialect.name = dialect
     db.connection.return_value.info = {}
-    previous = [('w', 'old', {})] if observed else []
+    previous = [('w', 'old', {'name': 'old'})] if observed else []
     db.execute.side_effect = lambda statement: (
         [('w', 'org', 7, *(previous[0] if previous else (None, None, None)))]
         if 'input_revision' in str(statement) else previous)
@@ -42,36 +45,29 @@ def _deferred_plan(observed, change):
         result = reads.cached(db, ['w'], 'home', {'w': 'computed'}, lambda _: {'label': 'synthetic'})
     result['w']['label'] = 'decorated'
     [store] = queue
-    # Between computing and publishing the projection, another transaction may have taken the writer's
-    # lock, advanced the revision and deleted the row, or simply refreshed its stamp.
     current = change == 'replaced' or (change == 'unchanged' and observed)
     connection.scalar.return_value = change != 'during'
     connection.scalars.return_value = ['w'] if current else []
     observed_source = [('w', 'org', 8 if change == 'committed' else 7)]
     connection.execute.side_effect = lambda statement, *args: (
-        MagicMock() if 'set_config' in str(statement) else observed_source)
+        observed_source if 'input_revision' in str(statement) else MagicMock(rowcount=int(change != 'replaced')))
     store()
-    writes = []
-    for call in connection.execute.call_args_list:
-        stmt = call.args[0]
-        if stmt.is_dml:
-            compiled = stmt.compile(dialect=postgresql.dialect())
-            writes.append(compiled)
-            assert {'label': 'synthetic'} in compiled.params.values()
+    writes = [call.args[0].compile(dialect=postgresql.dialect()) for call in connection.execute.call_args_list if call.args[0].is_dml]
     if change in ('committed', 'during') or (observed and change == 'deleted'):
         assert not writes, [write.string for write in writes]
     else:
         [write] = writes
+        assert {'label': 'synthetic'} in write.params.values()
         if observed:
             assert 'UPDATE workspace_read_projections' in write.string
             assert 'IS NOT DISTINCT FROM' in write.string and 'old' in write.params.values()
         else:
             assert 'INSERT INTO workspace_read_projections' in write.string and 'DO NOTHING' in write.string
-    return connection
+    return db, connection
 
 
 def test_deferred_connection_rebinds_before_checking_the_source():
-    connection = _deferred_plan(False, 'unchanged')
+    _, connection = _deferred_plan(False, 'unchanged')
     lock = connection.scalar.call_args.args[0].compile(dialect=postgresql.dialect())
     assert 'pg_try_advisory_xact_lock_shared' in lock.string
     assert reads._projection_key('org') in lock.params.values()
@@ -94,9 +90,8 @@ def test_only_complete_stamps_can_be_reused():
 def test_lookup_precedes_build_and_cannot_upgrade_a_prepared_value(dialect):
     from apps.api.services.workspace_access import _workspace_graph_criteria
 
-    db = MagicMock(info={'rota_organisation_id': 'org'}, new=(), dirty=(), deleted=())
-    db.connection.return_value.info = {}
-    db.execute.return_value = [('w', 'org', 9, 'w', 'legacy', {'name': 'old'})]
+    db, _ = _reader(True, dialect.name)
+    db.info['rota_organisation_id'] = 'org'
 
     def build(wid, stale):
         assert stale is None
@@ -107,8 +102,8 @@ def test_lookup_precedes_build_and_cannot_upgrade_a_prepared_value(dialect):
         assert 'workspace_access_versions.visibility' in compiled.string and 'org' in compiled.params.values()
         return {'workspace': wid}
 
-    assert reads.cached(db, ['w'], 'publication_coverage', {'w': 'legacy'}, build, reuse=True,
-                        source_revision=8) == {'w': {'workspace': 'w'}}
+    assert reads.cached(db, ['w'], 'publication_coverage', {'w': 'old'}, build, reuse=True,
+                        source_revision=6) == {'w': {'workspace': 'w'}}
     db.get_bind.assert_not_called()
     db.connection.return_value.execute.assert_not_called()
 
@@ -332,8 +327,8 @@ def test_guard_is_held_through_store_but_not_during_build_or_for_other_organisat
 @pytest.mark.parametrize('dialect', [sqlite.dialect(), postgresql.dialect()])
 def test_batch_writes_only_current_keys_and_distinguishes_null_from_absence(dialect):
     connection = MagicMock(dialect=dialect)
-    connection.execute.return_value = [('old', 'org', 5), ('foreign', 'other', 6), ('missing', 'org', 6),
-                                       ('replacement', 'org', 6), ('null', 'org', 6)]
+    rows = [('old', 'org', 5), ('foreign', 'other', 6), ('missing', 'org', 6), ('replacement', 'org', 6), ('null', 'org', 6)]
+    connection.execute.side_effect = [rows, MagicMock(rowcount=2), MagicMock(rowcount=1)]
     connection.scalars.return_value = ['null', 'replacement']
     keys = ['old', 'foreign', 'missing', 'replacement', 'null']
     reads._write_batch(connection, 'audience', 'home', {wid: {'wid': wid} for wid in keys},
@@ -372,8 +367,9 @@ def test_sqlite_write_plan(observed, committed):
     connection = db.connection.return_value
     connection.dialect.name = 'sqlite'
     connection.connection.driver_connection.in_transaction = False
-    connection.execute.return_value = [('w', 'org', 8 if committed else 7)]
+    connection.execute.side_effect = [[('w', 'org', 8 if committed else 7)], [(1,)] if observed else MagicMock(rowcount=1)]
     refresh(db, ['w'])
+    assert db.info.get('read_projection_store_skipped', False) == committed
     statements = [call.args[0] for call in connection.execute.call_args_list]
     writes = [stmt.compile(dialect=sqlite.dialect()) for stmt in statements if stmt.is_dml]
     if committed:
@@ -415,3 +411,82 @@ def test_department_refresh_preserves_the_original_validator_revision(h, monkeyp
     assert client.get(path).status_code == 200
     [stamp] = stamps()
     assert reads._ordered(stamp)
+
+
+@pytest.mark.parametrize('prepared', ['fresh', 'invalidated', 'mismatch', 'direct'])
+def test_published_projections_use_the_acquisition_revision(monkeypatch, prepared):
+    from apps.api import snapshots
+    from apps.api.services import rota_summary as summary
+
+    db, _ = _reader(False, 'postgresql')
+    org = m.Organisation(id='org', input_revision=6 if prepared in ('invalidated', 'mismatch') else 7)
+    dept = m.Department(id='d', organisation_id='org')
+    db.get.side_effect = lambda cls, _: org if cls is m.Organisation else dept
+    workspace = m.Workspace(id='w', department_id='d', status='published',
+                            validation={'scope': 'command_changes', 'evaluated_at': 'then'})
+    frozen = dict(organisation={'input_revision': 3}, fingerprint='fp', department={}, shifts=[], focus_ids=[])
+    monkeypatch.setattr(reads, 'fingerprint_stamp', lambda *a, **kw: 'stamp')
+    def acquire(*_):
+        org.input_revision = 7
+    monkeypatch.setattr(snapshots, '_fingerprint_shared_inputs', acquire)
+    monkeypatch.setattr(snapshots, 'domain_snapshot', lambda *a, **kw: frozen)
+    if prepared != 'direct':
+        with deferred():
+            snapshots.fingerprints(db, [workspace], checks={'w': {}}, reload=False)
+    current = 'other' if prepared == 'mismatch' else 'fp'
+    direct = MagicMock(return_value=dict(frozen, fingerprint=current))
+    monkeypatch.setattr(summary, 'domain_snapshot', direct)
+    monkeypatch.setattr(summary, 'workspace_generation_context', lambda *_: (dept, org, {}))
+    monkeypatch.setattr(summary, 'shown_names_stamp', lambda *_: 'names')
+    monkeypatch.setattr(summary, 'checking_workspaces', lambda *_: {})
+    monkeypatch.setattr(summary, 'evaluate', lambda *a, **kw: {})
+    monkeypatch.setattr(summary, 'schedule_score', lambda data, *_: {'token': data['fingerprint']})
+    monkeypatch.setattr(summary, 'fix_list_context', lambda *_: {'people': {}})
+    monkeypatch.setattr(summary, 'remember_fix_list', lambda *a, **kw: None)
+    monkeypatch.setattr(summary, '_score_fingerprint', lambda data: data['fingerprint'])
+    with deferred() as queue:
+        assert summary.summary_check(db, workspace, current_fingerprint=current)[1]['score']['token'] == current
+        assert summary.workspace_validation(db, workspace, current)['score']['token'] == current
+    assert direct.call_count == (2 if prepared in ('direct', 'mismatch') else 0)
+    assert [call.args[2] for call in queue] == ([] if prepared == 'invalidated' else ['summary_check_v2', 'workspace_score'])
+    assert frozen['organisation']['input_revision'] == 3
+
+
+@pytest.mark.postgres
+def test_warmer_retries_after_invalidation_rolls_back(pg, monkeypatch):
+    from tests.test_worker_published_rules import Clock, forget_projections, home, issued, projection, warming
+
+    _, wid = issued(pg, Clock(monkeypatch), home(pg))
+    engine = pg.app.state.engine
+    forget_projections(pg)
+    with pytest.raises(RuntimeError, match='could not store'), transaction(engine, write=True) as writer:
+        reads.forget_names(writer, pg.seed['organisation_id'])
+        assert not warming.warm_one(engine)
+        warming.warm_all(engine)
+    assert not projection(pg, wid, 'warm') and not projection(pg, wid, 'summary_check_v2')
+    assert warming.warm_one(engine) and projection(pg, wid, 'summary_check_v2')
+    assert projection(pg, wid, 'warm') and not warming.warm_one(engine)
+
+
+@pytest.mark.parametrize('h', BACKENDS, indirect=True)
+@pytest.mark.parametrize('observed', [False, True])
+def test_rule_map_refresh_respects_null_observation(h, monkeypatch, observed):
+    engine, wid, store = h.app.state.engine, h.workspace()['id'], reads._store
+    key = wid, reads.CANONICAL_AUDIENCE, 'rule_map'
+
+    def insert_null():
+        with transaction(engine, write=True) as db:
+            db.add(C(workspace_id=wid, audience=key[1], kind='rule_map', stamp=None, value={'old': True}))
+
+    def race(db, audience, kind, *args, **kwargs):
+        if kind == 'rule_map' and not observed:
+            insert_null()
+        return store(db, audience, kind, *args, **kwargs)
+
+    if observed:
+        insert_null()
+    monkeypatch.setattr(reads, '_store', race)
+    h.get('coordinator', f'/api/workspaces/{wid}/rule-map')
+    with transaction(engine) as db:
+        row = db.get(C, key)
+        assert (reads._ordered(row.stamp) and 'rules' in row.value) if observed else (row.stamp, row.value) == (None, {'old': True})

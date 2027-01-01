@@ -67,10 +67,6 @@ def fingerprint_stamp(db, workspace, *, context_hint=None):
                    projection_expiry(db, department.organisation_id), *advice_cache_hint(workspace.status).values()])
 
 
-# Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
-NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check',
-            'direct_checks')
-
 # Legacy digests and quoted ETags cannot establish whether the producer observed invalidation.
 # Keep the new stamp a valid ETag too: the goals response uses the stored validator directly.
 _ORDERED = '"rp1-'
@@ -111,17 +107,6 @@ def _projection_key(organisation_id):
     return int(digest(['read-projection-invalidation', organisation_id])[:15], 16)
 
 
-def forget_names(db, organisation_id):
-    """Order deletion before any later backfill, including inside a bulk command with autoflush disabled."""
-    if db.info.get('rota_organisation_id') != organisation_id:
-        bind_organisation(db, organisation_id)
-    if db.get_bind().dialect.name == 'postgresql':
-        db.execute(select(func.pg_advisory_xact_lock(_projection_key(organisation_id)))).close()
-    # Same once-per-transaction authority as the Person flush. Never force an intermediate bulk flush.
-    bump_snapshot_input_revisions(db, {organisation_id})
-    db.execute(delete(m.WorkspaceReadProjection.__table__).where(_personal_rows(organisation_id)))
-
-
 def _sources(ids, organisation_id=None):
     W, D, Org = m.Workspace, m.Department, m.Organisation
     query = (select(W.id, Org.id, Org.input_revision).select_from(W).join(D, D.id == W.department_id)
@@ -147,17 +132,21 @@ def _write_batch(connection, audience, kind, values, stamps, seen, source):
                                              .with_for_update(skip_locked=True)))
     else:
         from sqlalchemy.dialects.sqlite import insert
+    written = 0
     if refresh:
         updates = sql_values(column('wid', C.workspace_id.type), column('observed', C.stamp.type),
                              column('stamp', C.stamp.type), column('value', C.value.type)).data([
             (wid, seen[wid], stamps[wid], values[wid]) for wid in sorted(refresh)]).cte('refresh')
-        connection.execute(table.update().where(*key, C.workspace_id == updates.c.wid,
-                           C.stamp.is_not_distinct_from(updates.c.observed))
-                           .values(value=updates.c.value, stamp=updates.c.stamp))
+        update = table.update().where(*key, C.workspace_id == updates.c.wid,
+            C.stamp.is_not_distinct_from(updates.c.observed)).values(value=updates.c.value, stamp=updates.c.stamp)
+        # sqlite3 reports rowcount -1 for a statement starting with WITH.
+        written = (len(list(connection.execute(update.returning(1)))) if connection.dialect.name == 'sqlite'
+                   else connection.execute(update).rowcount)
     if new := sorted(ids.difference(seen)):
-        connection.execute(insert(table).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
+        written += connection.execute(insert(table).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
             'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
-            index_elements=['workspace_id', 'audience', 'kind']))
+            index_elements=['workspace_id', 'audience', 'kind'])).rowcount
+    return written == len(values)
 
 
 def _store(db, audience, kind, values, stamps, seen, *, source=None):
@@ -166,9 +155,9 @@ def _store(db, audience, kind, values, stamps, seen, *, source=None):
     For personal rows, source is the organisation and input revision *before* building the payload.
     """
     from apps.api.errors import incompatible_supervision, ranked_turn_format
-    if kind not in NAMELESS and (source is None or db.info.get('rota_organisation_id', source[0]) != source[0]):
-        return
-    if incompatible_supervision(values) or ranked_turn_format(values):
+    if ((kind not in NAMELESS and (source is None or db.info.get('rota_organisation_id', source[0]) != source[0]))
+            or incompatible_supervision(values) or ranked_turn_format(values)):
+        db.info['read_projection_store_skipped'] = True
         return
     bind = db.get_bind()
     engine = getattr(bind, 'engine', bind)
@@ -184,7 +173,8 @@ def _store(db, audience, kind, values, stamps, seen, *, source=None):
             with read_side_write(connection), sqlite_no_busy_wait(connection), connection.begin_nested():
                 # Validate in the write snapshot. A concurrent commit after this SELECT makes the
                 # upgrade to writer fail with BUSY_SNAPSHOT, handled like any other lost cache race.
-                _write_batch(connection, audience, kind, values, stamps, seen, source)
+                if not _write_batch(connection, audience, kind, values, stamps, seen, source):
+                    db.info['read_projection_store_skipped'] = True
         except OperationalError as exc:
             # The low byte is the primary result code, including for SQLITE_BUSY_SNAPSHOT.
             if (getattr(exc.orig, 'sqlite_errorcode', 0) & 0xff) not in {SQLITE_BUSY, SQLITE_LOCKED}:
@@ -197,8 +187,8 @@ def _store(db, audience, kind, values, stamps, seen, *, source=None):
         # The response path can still decorate the values returned by cached().
         request_db.after_response(_store_postgres, engine, audience, kind, deepcopy(values),
                                   {wid: stamps[wid] for wid in values}, seen, source=source, deferred=True)
-    else:
-        _store_postgres(engine, audience, kind, values, stamps, seen, source=source)
+    elif not _store_postgres(engine, audience, kind, values, stamps, seen, source=source):
+        db.info['read_projection_store_skipped'] = True
 
 
 def _store_postgres(engine, audience, kind, values, stamps, seen, *, source, deferred=False):
@@ -217,12 +207,28 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, source, def
                     _set_organisation(connection, source[0])
                     if not connection.scalar(select(func.pg_try_advisory_xact_lock_shared(_projection_key(source[0])))):
                         return
-                _write_batch(connection, audience, kind, values, stamps, seen, source)
+                return _write_batch(connection, audience, kind, values, stamps, seen, source)
     except SQLAlchemyError as exc:
         # Disposable: the next read recomputes.
         if not deferred and not isinstance(exc, (OperationalError, PoolTimeout)):
             raise
         log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
+
+
+# Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
+NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check',
+            'direct_checks')
+
+
+def forget_names(db, organisation_id):
+    """Order deletion before any later backfill, including inside a bulk command with autoflush disabled."""
+    if db.info.get('rota_organisation_id') != organisation_id:
+        bind_organisation(db, organisation_id)
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(select(func.pg_advisory_xact_lock(_projection_key(organisation_id)))).close()
+    # Same once-per-transaction authority as the Person flush. Never force an intermediate bulk flush.
+    bump_snapshot_input_revisions(db, {organisation_id})
+    db.execute(delete(m.WorkspaceReadProjection.__table__).where(_personal_rows(organisation_id)))
 
 
 def department_anchor(db, department_id):
@@ -349,6 +355,8 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
         for wid, value in values.items():
             if kind in NAMELESS or wid in sources:
                 batches.setdefault(sources.get(wid), {})[wid] = value
+            else:
+                db.info['read_projection_store_skipped'] = True
         for source, batch in batches.items():
             _store(db, audience, kind, batch, stamps, {wid: rows[wid][0] for wid in batch if wid in rows},
                    source=source)

@@ -623,8 +623,8 @@ def _rule_map_etag_query(dialect_name):
         bindparam('workspace_id'), bindparam('department_id'), bindparam('organisation_id'), bindparam('identity_id'))
     W, D, Org, A, P, B, C, Pol = (m.Workspace, m.Department, m.Organisation, m.WorkspaceAccessVersion,
                                   m.Publication, m.WorkspaceBaseline, m.WorkspaceReadProjection, m.Policy)
-    rm_stamp = select(C.stamp).where(
-        C.workspace_id == W.id, C.audience == CANONICAL_AUDIENCE, C.kind == 'rule_map').correlate_except(C).scalar_subquery()
+    rm = select(C.workspace_id, C.stamp).where(
+        C.workspace_id == workspace_id, C.audience == CANONICAL_AUDIENCE, C.kind == 'rule_map').subquery()
     latest_baseline = select(B.id.label('baseline_id'), B.payload_hash.label('baseline_hash')).where(
         B.workspace_id == workspace_id).order_by(*_latest_ordering()).limit(1).subquery()
     has_blockers = exists(recurring_blockers(organisation_id).with_only_columns(literal(1)))
@@ -638,7 +638,7 @@ def _rule_map_etag_query(dialect_name):
     rb_stamp, id_stamp, sa_stamp = _dept_actor_stamps_static(dialect_name, department_id, identity_id)
     return (
         select(
-            W, D, Org, A, stored_check_stamp(W.id), C.stamp, C.value, rm_stamp, P.id, P.effective_until,
+            W, D, Org, A, stored_check_stamp(W.id), C.stamp, C.value, rm.c.stamp, P.id, P.effective_until,
             latest_baseline.c.baseline_id, latest_baseline.c.baseline_hash, has_blockers,
             policies_agg.c.pp_count, policies_agg.c.pp_rev_sum, policies_agg.c.pp_rev_max, policies_agg.c.pp_id_max,
             policies_agg.c.ap_count, policies_agg.c.ap_rev_sum, policies_agg.c.ap_rev_max, policies_agg.c.ap_id_max,
@@ -647,11 +647,13 @@ def _rule_map_etag_query(dialect_name):
             select(func.count(D.id)).where(D.organisation_id == organisation_id).scalar_subquery(),
             select(func.count(m.PlanningGroupVersion.id)).where(m.PlanningGroupVersion.department_id == department_id).scalar_subquery(),
             select(func.count(W.access_version_id)).where(W.department_id == department_id).scalar_subquery(),
+            rm.c.workspace_id.label('rule_map_id'),
         )
         .select_from(W).join(D, D.id == W.department_id).join(Org, Org.id == D.organisation_id)
         .outerjoin(A, A.id == W.access_version_id)
         .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
         .outerjoin(C, (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'fingerprint'))
+        .outerjoin(rm, rm.c.workspace_id == W.id)
         .outerjoin(latest_baseline, true()).join(policies_agg, true())
         .options(defer(W.validation), defer(W.review_snapshot))
         .where(W.id == workspace_id, W.department_id == department_id)
@@ -733,6 +735,7 @@ def load_workspace_and_rule_map_etag(db, actor, workspace_id):
     meta = {
         'content_stamp': content_stamp,
         'rule_map_proj_stamp': rm_stamp,
+        'rule_map_found': row.rule_map_id is not None,
         'proposed_count': int(proposed_stamp[0] or 0),
         'dept_pub_count': dept_pubs,
         'has_context_draft': bool(ctx_hint),

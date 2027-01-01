@@ -212,7 +212,7 @@ def _warm_organisation(engine, organisation_id, *, timezone=None, cursor_key='wo
                 'projection_kind': stage, 'error_location': location, 'retry_seconds': retry_seconds,
                 'retry_at': m.now().timestamp() + retry_seconds}
         if db.info.get('read_projection_store_skipped'):
-            # A reader that lost the SQLite write race cannot publish a successful warm receipt.
+            # A reader that lost a write race cannot publish a successful warm receipt.
             if blocking:
                 raise RuntimeError('Read projection warming could not store a projection')
             return False

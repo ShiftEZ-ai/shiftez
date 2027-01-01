@@ -3380,7 +3380,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     and not db.info.get('_planner_preview')
                     and not db.info.get('_planning_preparation')):
                 shared = build_map(workspace.id)
-                seen = {workspace.id: meta['rule_map_proj_stamp']} if meta['rule_map_proj_stamp'] is not None else None
+                seen = {workspace.id: meta['rule_map_proj_stamp']} if meta['rule_map_found'] else None
                 store_projection(db, CANONICAL_AUDIENCE, 'rule_map', {workspace.id: shared},
                                  {workspace.id: content_stamp}, seen=seen, source=source)
             else:

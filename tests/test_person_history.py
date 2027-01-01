@@ -5,10 +5,12 @@ import json
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import JSON, cast, insert, literal
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_NAMES
+from . import once_a_minute
 from .governance_support import identity
 
 
@@ -160,3 +162,77 @@ def test_bulk_people_updates_and_both_sides_of_an_attachment_are_subject_history
     for person in (own, other):
         assert attachment['id'] in {e['target_id'] for e in history(h, person)['events']}
     assert history(h, third)['events'] == []
+
+
+def _receipt_event(db, seed, result, *, private=False):
+    actor = seed['identities']['coordinator']
+    department = seed['department_id']
+    receipt, event = str(uuid4()), str(uuid4())
+    # Insert raw JSON for the duplicate-key cases. A Python dictionary would discard the first key.
+    value = cast(literal(result), JSON) if isinstance(result, str) else result
+    db.execute(insert(m.CommandReceipt).values(
+        id=receipt, department_id=department, actor_id=actor, key=receipt, payload_hash='x' * 64,
+        command_kind='catalogue.update', required_roles=['coordinator'], result=value,
+        private_owner_id=actor if private else None))
+    db.add(m.AuditEvent(id=event, department_id=department, actor_id=actor, action='catalogue.update',
+                        reason='Synthetic', detail={'receipt_id': receipt}, correlation_id=event))
+    return event
+
+
+@pytest.mark.postgres
+def test_postgres_history_only_matches_the_effective_subject_keys(pg):
+    own, other, unrelated = pg.seed['people']
+    with transaction(pg.app.state.engine, write=True) as db:
+        matches = [_receipt_event(db, pg.seed, {key: {'id': own}}) for key in ('record', 'pattern', 'wish', 'swap')]
+        matches += [_receipt_event(db, pg.seed, {key: [None, {'id': own}]})
+                    for key in ('records', 'created', 'ended', 'added', 'removed')]
+        matches += [_receipt_event(db, pg.seed, {key: [own]}) for key in ('created_ids', 'removed_ids')]
+        mixed = _receipt_event(db, pg.seed, {
+            'record': {'id': other}, 'created': [{'id': own}], 'removed_ids': [own], 'note': 'PRIVATE'})
+        matches.append(mixed)
+        # PostgreSQL JSON accepts this unrelated number, but converting the full result to JSONB would fail.
+        matches.append(_receipt_event(db, pg.seed, f'{{"count":1e200000,"removed_ids":["{own}"]}}'))
+        shadowed = [
+            _receipt_event(db, pg.seed, f'{{"record":{{"id":"{own}"}},"record":{{"id":"{other}"}}}}'),
+            _receipt_event(db, pg.seed, f'{{"created_ids":["{own}"],"created_ids":["{other}"]}}'),
+        ]
+        _receipt_event(db, pg.seed, {'created_ids': [own]}, private=True)
+        for malformed in (None, 1, [own], {'created': 2, 'ended': False, 'removed': {'id': own}},
+                          {'created': [own], 'created_ids': [{'id': own}], 'nested': {'record': {'id': own}}}):
+            _receipt_event(db, pg.seed, malformed)
+    seen = history(pg, own)
+    assert len(seen['events']) == len(matches)
+    assert {row['id'] for row in seen['events']} == set(matches)
+    assert 'PRIVATE' not in json.dumps(seen)
+    assert {row['id'] for row in history(pg, other)['events']} == {*shadowed, mixed}
+    assert history(pg, unrelated)['events'] == []
+
+
+@pytest.mark.postgres
+def test_postgres_history_expands_only_present_subject_arrays(pg):
+    own, other = pg.seed['people'][:2]
+    engine = pg.app.state.engine
+    with transaction(engine, write=True) as db:
+        for _ in range(12):
+            _receipt_event(db, pg.seed, {'record': {'id': other}, 'results': [{'id': own}] * 32})
+        match = _receipt_event(db, pg.seed, {'created_ids': [other, own]})
+    captured = []
+
+    def capture(conn, cursor, statement, parameters, context, many):
+        if 'person_record_ids' in statement:
+            captured.append((statement, parameters))
+
+    once_a_minute.listen(engine, capture)
+    try:
+        assert [row['id'] for row in history(pg, own)['events']] == [match]
+    finally:
+        once_a_minute.remove(engine, capture)
+    [(statement, parameters)] = captured
+    with engine.connect() as conn:
+        plan = conn.exec_driver_sql('EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ' + statement, parameters).scalar()
+
+    def array_scans(node):
+        scans = node['Actual Loops'] if node.get('Function Name') in {'json_array_elements', 'jsonb_array_elements'} else 0
+        return scans + sum(array_scans(child) for child in node.get('Plans', []))
+
+    assert array_scans(plan[0]['Plan']) == 1

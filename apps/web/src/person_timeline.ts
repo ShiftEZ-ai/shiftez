@@ -44,7 +44,7 @@ onSessionReset(()=>{available=null;catalogue=[];shown=null;});
  *  with Retry, instead of silently swapping a saved Timeline layout for the table. That answer is asked again next time. */
 export function timelineAvailable():Promise<boolean>{
   const today=departmentToday();
-  available??=background<TimelineResponse>(`/api/timeline?start=${today}&end=${plusDays(today,1)}&layers=&limit=1`).then(data=>{catalogue=data.layers;return true;},e=>{const missing=e instanceof ApiError&&(e.status===404||e.status===403);if(!missing)available=null;return !missing;});
+  available??=background<TimelineResponse>(`/api/timeline?start=${today}&end=${plusDays(today,1)}&layers=&limit=1&include_choices=false`).then(data=>{catalogue=data.layers;return true;},e=>{const missing=e instanceof ApiError&&(e.status===404||e.status===403);if(!missing)available=null;return !missing;});
   return available;
 }
 
@@ -156,7 +156,7 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
   const fetchAll=async(start:string,end:string,hidden:string[],line:string,quiet:boolean)=>{const ask=quiet?background:get;
     if(!line&&!catalogue.length)await timelineAvailable();
     const known=layers.length?layers:catalogue,selected=known.filter(l=>!hidden.includes(l.kind)).map(l=>l.kind).join(',');
-    const query=`start=${start}&end=${end}`+(line?lineQuery(line,hidden):known.length?`&layers=${encodeURIComponent(selected)}`:'');
+    const query=`start=${start}&end=${end}&include_choices=false`+(line?lineQuery(line,hidden):known.length?`&layers=${encodeURIComponent(selected)}`:'');
     const first=await ask<TimelineResponse>(o.person?`/api/people/${encodeURIComponent(o.person)}/timeline?${query}`:`/api/timeline?${query}&limit=200`);
     const people=[...first.people];let next=first;
     while(next.has_more){next=await ask<TimelineResponse>(`/api/timeline?${query}&limit=200&offset=${next.offset+next.people.length}`);people.push(...next.people);}

@@ -405,7 +405,7 @@ def _rota_eligibility(db, workspace, person_ids):
 def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", sort_by="name",
               sort_direction="asc", offset=0, limit=150, collection_filter=None, trainees_only=False, layers=None,
               bucket=None, source=None, hide=None, hide_leave_types=None, workspace_id=None,
-              eligible_workspace_id=None):
+              eligible_workspace_id=None, include_choices: bool = True):
     require_role(actor, "staff", *s.TEAM_READER_ROLES)
     eligible_workspace = None
     if eligible_workspace_id is not None:
@@ -705,7 +705,8 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         "names": {kind: dict(sorted(entries.items())) for kind, entries in names.items()},
         "people": list(people.values()),
         "rota_eligibility": rota_eligibility,
-        "choices": training.rotation_choices(db, actor), "can_note": actor.permits("programme_lead"),
+        **({"choices": training.rotation_choices(db, actor)} if include_choices else {}),
+        "can_note": actor.permits("programme_lead"),
         "note_person_ids": sorted(note_person_ids),
         "layers": [{"kind": kind, "label": label, "style_key": style, "source": source,
                     "count": counts[kind] if kind in layers else 0, "requested": kind in layers}

@@ -4,7 +4,7 @@ import json
 import time
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -101,6 +101,42 @@ def test_timeline_form_choices_match_board_and_keep_historical_names(board_h):
         assert {inactive, foreign}.isdisjoint(result["choices"][kind])
     assert ids["type"] in result["names"]["rotation_types"]
     assert ids["type"] not in result["choices"]["rotation_types"]
+    assert read(h, trainees_only=True, include_choices=False) == without_choices(result)
+
+
+def without_choices(result):
+    return {key: value for key, value in result.items() if key != "choices"}
+
+
+def test_display_timelines_skip_both_catalogue_queries(board_h):
+    h = board_h
+    person = h.seed["people"][0]
+    engine = h.app.state.engine
+    catalogues = []
+
+    def capture(_conn, _cursor, statement, *_args):
+        sql = " ".join(statement.lower().split())
+        for table in ("rotation_types", "services"):
+            if f"from {table} " in sql:
+                catalogues.append(table)
+
+    # With no layers, neither table is needed for historical names.
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        for route in ("/api/timeline", f"/api/people/{person}/timeline"):
+            path = f"{route}?start={START}&end={END}&layers="
+            default = h.get("coordinator", path)
+            assert "choices" in default
+            catalogues.clear()
+            assert h.get("coordinator", path + "&include_choices=true") == default
+            assert sorted(catalogues) == ["rotation_types", "services"]
+            catalogues.clear()
+            assert h.get("coordinator", path + "&include_choices=false") == without_choices(default)
+            assert not catalogues
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    other = h.seed["people"][1]
+    h.get("staff", f"/api/people/{other}/timeline?start={START}&end={END}&include_choices=false", status=403)
 
 
 def test_timeline_notes_match_board_authority_without_disclosing_notes_or_self_counts(board_h):
@@ -123,6 +159,7 @@ def test_timeline_notes_match_board_authority_without_disclosing_notes_or_self_c
                                  author_id=lead_id, retracted=retracted))
     for role in ("timeline_note_lead", "timeline_note_reader"):
         result = read(h, role)
+        assert read(h, role, include_choices=False) == without_choices(result)
         board = h.get(role, "/api/rotation-board?start=2026-10-01&end=2026-11-01")
         assert result["can_note"] and result["note_person_ids"] == board["note_person_ids"] == [own]
         counts = {person["id"]: person["notes"] for person in result["people"]}
@@ -137,6 +174,7 @@ def test_timeline_notes_match_board_authority_without_disclosing_notes_or_self_c
         username = "timeline_without_notes_" + role
         identity(h, username, [role], person=own)
         result = read(h, username)
+        assert read(h, username, include_choices=False) == without_choices(result)
         assert not result["can_note"] and result["note_person_ids"] == []
         assert all(person["notes"] == 0 for person in result["people"])
 

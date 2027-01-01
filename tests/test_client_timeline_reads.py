@@ -5,9 +5,55 @@ rebuild; `worksIn` asks the line's window through the same read as a drawing."""
 import json
 import subprocess
 
-from .test_client_autoschedule_live import GLOBALS
+from .test_client_autoschedule_live import FAKE_DOM, GLOBALS
 
 LINE = {'people': [{'id': 'p1', 'areas': [{'label': 'FM'}]}], 'layers': [], 'timezone': 'UTC', 'offset': 0, 'has_more': False}
+
+
+def test_display_reads_skip_choices_on_every_page_and_accept_older_replies(client_modules):
+    timeline, planner, rota = ((client_modules / name).as_uri() for name in
+                               ('person_timeline.js', 'planner_people.js', 'rota_availability.js'))
+    script = GLOBALS + FAKE_DOM + f"""
+        globalThis.localStorage={{getItem:()=>null,setItem(){{}},removeItem(){{}}}};
+        const pt=await import({json.dumps(timeline)}), planner=await import({json.dumps(planner)}), ra=await import({json.dumps(rota)});
+    """ + """
+        N.prototype.prepend=function(...ns){this.kids.unshift(...ns)};
+        const sent=[];
+        let lastPage;
+        const paged=new Promise(done=>{lastPage=done});
+        globalThis.fetch=async path=>{
+            const {pathname,searchParams:q}=new URL(path,'https://example.test');
+            const offset=Number(q.get('offset')), rota=q.get('eligible_workspace_id');
+            sent.push([pathname,q.get('limit'),q.get('layers'),rota,offset,q.get('include_choices')]);
+            if(rota && offset)lastPage();
+            const id=offset?'p2':'p1', person={id,display_name:id,areas:[{label:id}],items:[]};
+            const body={people:[person],layers:[],offset,has_more:q.get('limit')==='200' && !offset};
+            // A server predating the option still returns the catalogue.
+            if(!offset)body.choices={rotation_types:{r:'Sample'},services:{}};
+            return Response.json(body);
+        };
+        const areas=(person,id)=>new Promise(done=>{
+            const tl=pt.peopleTimeline({person,areasChanged:()=>done(tl.worksIn(id))});
+            tl.worksIn(id);
+        });
+        const available=await pt.timelineAvailable(), team=await areas(undefined,'p2'), own=await areas('p1','p1');
+        const start='2026-10-01', end='2026-10-08', items=await planner.timelineItems(start,end);
+        ra.availabilityPanel({id:'w1',starts_on:start,ends_on:end},1);
+        await paged;
+        console.log(JSON.stringify({available,team,own,ids:[...items.keys()],sent}));
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    result = json.loads(out.stdout)
+    route = '/api/timeline'
+    assert result.pop('sent') == [
+        [route, '1', '', None, 0, 'false'],
+        *[[route, '200', '', None, offset, 'false'] for offset in (0, 1)],
+        ['/api/people/p1/timeline', None, '', None, 0, 'false'],
+        *[[route, '200', 'rotation,protected_time', None, offset, 'false'] for offset in (0, 1)],
+        *[[route, '200', 'rank', 'w1', offset, 'false'] for offset in (0, 1)],
+    ]
+    assert result == {'available': True, 'team': ['p2'], 'own': ['p1'], 'ids': ['p1', 'p2']}
 
 
 def test_rebuilt_timelines_share_one_request_per_window_until_a_change(client_modules):

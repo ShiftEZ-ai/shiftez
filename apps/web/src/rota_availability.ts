@@ -75,7 +75,7 @@ type Read={people:TimelinePerson[];eligibility:boolean};
 const reads=new Map<string,Promise<Read>>();
 onSessionReset(()=>reads.clear());
 async function readAll(start:string,end:string,rota:string):Promise<Read>{
-  const q=`/api/timeline?start=${start}&end=${end}&bucket=day&hide=work&layers=rank&group_by=rank&limit=200&eligible_workspace_id=${encodeURIComponent(rota)}`;
+  const q=`/api/timeline?start=${start}&end=${end}&bucket=day&hide=work&layers=rank&group_by=rank&limit=200&eligible_workspace_id=${encodeURIComponent(rota)}&include_choices=false`;
   let page=await get<TimelineResponse>(q);const people=[...page.people],first=page;
   while(page.has_more){page=await get<TimelineResponse>(`${q}&offset=${page.offset+page.people.length}`);people.push(...page.people);}
   return {people,eligibility:!!first.rota_eligibility&&first.rota_eligibility.sessions>0};

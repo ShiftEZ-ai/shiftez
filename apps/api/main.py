@@ -4556,6 +4556,7 @@ def create_app(settings: Settings | None = None, engine=None):
                  hide_leave_types: str | None = Query(None, max_length=7500), workspace_id: s.ID | None = None,
                  eligible_workspace_id: s.ID | None = None,
                  layers: str | None = Query(None, max_length=400),
+                 include_choices: bool = True,
                  q: str | None = Query(None, max_length=160),
                  trainees_only: bool = False,
                  group_by: Literal['none', 'programme', 'rank', 'cohort'] = 'none',
@@ -4568,7 +4569,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 group_by=group_by, sort_by=sort_by, sort_direction=sort_direction,
                 offset=offset, limit=limit, collection_filter=collection_filter, trainees_only=trainees_only, layers=layers,
                 bucket=bucket, source=source, hide=hide, hide_leave_types=hide_leave_types, workspace_id=workspace_id,
-                eligible_workspace_id=eligible_workspace_id)
+                eligible_workspace_id=eligible_workspace_id, include_choices=include_choices)
 
     @app.get('/api/people/{person_id}/timeline', response_model=s.TimelineResponse, response_model_exclude_unset=True)
     def person_timeline(person_id: s.ID, request: Request, start: s.date, end: s.date,
@@ -4576,11 +4577,12 @@ def create_app(settings: Settings | None = None, engine=None):
                         source: str | None = Query(None, max_length=100), hide: str | None = Query(None, max_length=100),
                         hide_leave_types: str | None = Query(None, max_length=7500), workspace_id: s.ID | None = None,
                         layers: str | None = Query(None, max_length=400),
+                        include_choices: bool = True,
                         collection_filter: s.CollectionFilter = Depends(parse_collection_filter('people'))):
         from .services.timeline import list_data
         with transaction(engine) as db:
             return list_data(db, actor_for(request, db), start, end, person_ids=[person_id],
-                             limit=1, collection_filter=collection_filter, layers=layers,
+                             limit=1, collection_filter=collection_filter, layers=layers, include_choices=include_choices,
                              bucket=bucket, source=source, hide=hide, hide_leave_types=hide_leave_types, workspace_id=workspace_id)
 
     @app.post('/api/timeline/preview', response_model=s.TimelinePreview)

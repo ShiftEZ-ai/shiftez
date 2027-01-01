@@ -12,7 +12,7 @@ import threading
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
 
-from .conditions import with_older_limits
+from .conditions import COVER_DUTY_AUTHORITY_KEYS, with_older_limits
 from .solver_rules import COMPILER_VERSION, compatibility_issues
 from .input_manifest import duty_authority_changes, live_safety_scope_inputs, quota_advice_inputs
 
@@ -27,7 +27,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
     '_scoped_cover_key', '_series_write_types', '_todays_lists',
     '_count_scope', '_counted_scope', '_lines_together', '_own_scope', '_others', '_by_rank', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_duty_programmes', '_duty_places', '_fact_person_id', '_fact_source',
+    '_draft_exclusions', *COVER_DUTY_AUTHORITY_KEYS, '_duty_places', '_fact_person_id', '_fact_source',
     '_lead_count_sources', '_lead_source', '_live_capacity_increases', '_live_validity_changes', '_live_zero',
     '_live_zero_line_ids',
     '_live_mandatory_recheck',

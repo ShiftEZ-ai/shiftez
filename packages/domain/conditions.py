@@ -35,12 +35,14 @@ _KNOWN_SCOPE_KEYS = frozenset({
     'service_id', 'service_ids', 'location_id', 'programme_id', 'assignment_type_id',
     'tags', 'capability_ids', 'weekdays', 'start_time', 'end_time', 'conditions',
 })
+COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
+COVER_DUTY_AUTHORITY_KEYS = tuple('_duty_' + kind for kind in COVER_CATALOGUE_KEYS)
 _SNAPSHOT_FACT_KEYS = (
     'organisation', 'workspace', 'people', 'memberships', 'grants', 'rotations',
     'programme_memberships', 'eligibilities', 'rotation_type_service_grants', 'availability', 'categories', 'capabilities',
     'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
-    '_duty_categories', '_duty_capabilities', '_duty_programmes', '_duty_places', '_current_safety_scope_inputs',
+    *COVER_DUTY_AUTHORITY_KEYS, '_duty_places', '_current_safety_scope_inputs',
     'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
 )
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
@@ -179,7 +181,6 @@ def freeze_key(value):
     return ('other', str(value))
 
 
-COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities', '_duty_programmes')
 COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
 DRAFT_PROOF_AUTHORITY_KEYS = (*COVER_AUTHORITY_KEYS, '_draft_type_safety')
 
@@ -3765,6 +3766,11 @@ def _change_points(data, person_id):
         rows.extend(mine)
         definitions.extend(data.get(kind, {}).get(r.get(field), {}) for r in mine for field, kind in fields)
         if name == 'rotations':
+            if mine and data.get('rotation_type_service_grants'):
+                definitions.extend(data[key].get(r.get(field), {}) for field, kind in fields
+                                   if (key := '_duty_' + kind) in data for r in mine)
+                definitions.extend(data.get('_duty_programmes', {}).get(r.get('programme_id'), {})
+                                   for r in person_rows(data, 'programme_memberships', person_id))
             definitions.extend(data.get('programmes', {}).get(data.get('cohorts', {}).get(r.get('cohort_id'), {}).get('programme_id'), {})
                                for r in mine)
     return tuple(sorted(dates(rows) | dates(definitions)))

@@ -91,9 +91,10 @@ def test_person_level_eligibility_remains_backward_compatible_and_snapshot_is_im
 def _placement():
     snapshot, duties = _scenario()
     snapshot["people"]["person"]["tag_ids"] = ["group"]
-    snapshot["rotation_types"] = {"rotation-a": {"active": True}}
-    snapshot["cohorts"] = {"intake": {"programme_id": "one", "starts_on": "2026-01-01", "ends_on": "2027-01-01"}}
-    snapshot["programmes"] = {"one": {"active": True}, "two": {"active": True}}
+    snapshot["rotation_types"] = {"rotation-a": {"department_id": "d", "active": True}}
+    snapshot["cohorts"] = {"intake": {"programme_id": "one", "department_id": "d",
+                                    "starts_on": "2026-01-01", "ends_on": "2027-01-01"}}
+    snapshot["programmes"] = {pid: {"department_id": "d", "active": True} for pid in ("one", "two")}
     snapshot["programme_memberships"] = [
         {"id": pid, "programme_id": pid, "department_id": "d", "person_id": "person", "starts_on": "2026-01-01"}
         for pid in ("one", "two")]
@@ -144,11 +145,19 @@ def test_dated_rotation_grants_match_person_conditions_without_creating_credenti
 
 
 @pytest.mark.parametrize("table,ident", [("cohorts", "intake"), ("rotation_types", "rotation-a")])
-def test_completeness_keeps_grant_definition_boundaries_in_either_order(table, ident):
+@pytest.mark.parametrize("live", [False, True])
+def test_completeness_keeps_grant_definition_boundaries_in_either_order(table, ident, live):
     snapshot, duty = _placement()
+    if live:
+        snapshot["_duty_" + table] = deepcopy(snapshot[table])
+        table = "_duty_" + table
     snapshot[table][ident]["starts_on"] = "2026-10-02"
     second = {**shift("second", 2, []), "service_ids": duty["service_ids"]}
     for pair in ([duty, second], [second, duty]):
+        people = QualifiedPeople(snapshot)
+        for row in pair:
+            expected = {"person"} if row is second else set()
+            assert people(row, row["type_snapshot"]["definition"], *_window(row)) == expected
         [issue] = record_completeness_issues(snapshot, pair)
         assert (issue["code"], issue["service_id"], issue["sample_person_ids"]) == (
             "ELIGIBILITY_MISSING", "service-a", ["person"])
@@ -225,3 +234,87 @@ def test_scheduler_and_saved_checks_observe_the_placement_programme():
         duty["type_snapshot"]["definition"]["requirements"][0].update(minimum=0, target=1)
     for result in (cp_sat.generate(deepcopy(view), 5, 1, deterministic=True), generation.generate(deepcopy(view), 5)):
         assert {row["shift_id"] for row in result["additions"]} == {uid("d0")}
+
+
+@pytest.mark.parametrize("change", [
+    "empty_live_programmes", "missing_programmes", "wrong_programme_department", "wrong_type_department",
+    "empty_types", "unlinked_cohort", "ambiguous_legacy", "missing_grant_department",
+    "missing_type_department", "missing_programme_department", "missing_placement_department",
+])
+def test_missing_or_ambiguous_rotation_authority_never_substitutes_another_programme(change):
+    snapshot, duty = _placement()
+    if change == "empty_live_programmes":
+        snapshot["_duty_programmes"] = {}
+    elif change == "missing_programmes":
+        del snapshot["programmes"]
+    elif change == "wrong_programme_department":
+        snapshot["programmes"]["one"]["department_id"] = "other"
+    elif change == "wrong_type_department":
+        snapshot["rotation_types"]["rotation-a"]["department_id"] = "other"
+    elif change == "empty_types":
+        snapshot["rotation_types"].clear()
+    elif change == "missing_type_department":
+        del snapshot["rotation_types"]["rotation-a"]["department_id"]
+    elif change == "missing_programme_department":
+        del snapshot["programmes"]["one"]["department_id"]
+    elif change == "missing_placement_department":
+        del snapshot["rotations"][0]["department_id"]
+    elif change == "missing_grant_department":
+        del snapshot["rotation_type_service_grants"][0]["department_id"]
+    else:
+        snapshot["rotations"][0].pop("cohort_id")
+        snapshot["cohorts"].clear()
+        snapshot["rotation_type_service_grants"][0]["programme_id"] = "two"
+        if change == "ambiguous_legacy":
+            for key in ("programmes", "cohorts", "rotation_types"):
+                del snapshot[key]
+    assert not has_eligibility_for_shift(snapshot, "person", duty, duty["type_snapshot"]["definition"], *_window(duty))
+    tree = {"conditions": [{"field": "eligible_service_ids", "values": ["service-a"]}]}
+    assert not conditions_match(snapshot, tree, "person", duty, *_window(duty))
+
+
+def _captured_view(frozen, current):
+    from types import SimpleNamespace
+
+    from apps.api import models, workspace_baselines
+
+    organisation = SimpleNamespace(**current["organisation"], input_revision=None, availability_revision=None)
+    records = {models.Department: SimpleNamespace(organisation_id=organisation.id), models.Organisation: organisation}
+    db = SimpleNamespace(get=lambda model, ident: records[model])
+    workspace = SimpleNamespace(**current["workspace"])
+    return workspace_baselines.live_safety_inputs(db, workspace, frozen, current=current, policies_captured=False)
+
+
+@pytest.mark.parametrize("change", ["reassigned", "disabled", "removed_cohort", "removed_type"])
+def test_captured_grant_tracks_live_placement_and_invalidates_saved_authority(change):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import input_manifest, solver_resume
+    from tests.rota_strategies import uid
+
+    frozen = _dual_enrolment()
+    kind, intake = uid("placement"), uid("intake-one")
+    frozen["rotation_types"][kind]["leave_policy"] = "not_allowed"
+    current = deepcopy(frozen)
+    original = _captured_view(frozen, current)
+    current = deepcopy(frozen)
+    if change == "reassigned":
+        current["cohorts"][intake]["programme_id"] = uid("two")
+    elif change == "disabled":
+        current["rotation_types"][kind]["active"] = False
+    elif change == "removed_cohort":
+        del current["cohorts"][intake]
+    else:
+        del current["rotation_types"][kind]
+    changed = _captured_view(frozen, current)
+    duty = frozen["shifts"][0]
+    assert candidate_evidence(original, uid("p0"), duty)["eligible_and_available"]
+    assert not candidate_evidence(changed, uid("p0"), duty)["eligible_and_available"]
+    for key in ("cohorts", "rotation_types"):
+        assert changed[key] == frozen[key]
+    before, after = (input_manifest.manifest(view, include_review=True) for view in (original, changed))
+    assert before["review_token"] != after["review_token"]
+    assert before["token"] != after["token"]
+    assert input_manifest.duty_authority_changes(original) != input_manifest.duty_authority_changes(changed)
+    options = GenerationOptions()
+    assert solver_resume.resume_key(original, options, False, False) != solver_resume.resume_key(
+        changed, options, False, False)

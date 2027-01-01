@@ -157,7 +157,7 @@ def bind_checked_lists(result, kept, *, operational, clinics=(), live=None):
 
     The rota then answers like one whose draft was made just before it was published. Such a rota reads the rows of its
     booked `clinics` and the clinics' calendars from `live`, so these are not taken from what was kept."""
-    from .workspace_baselines import _ISSUED_QUALIFICATION_DEFINITIONS, bind_todays_lists
+    from .workspace_baselines import _ISSUED_QUALIFICATION_DEFINITIONS, bind_duty_catalogues, bind_todays_lists
     if not kept:
         return
     lists, moved = kept['lists'], kept['moved']
@@ -185,8 +185,7 @@ def bind_checked_lists(result, kept, *, operational, clinics=(), live=None):
     bind_todays_lists(result, (lists, moved, (result.get('tags') or {}, lists.get('tags') or {})))
     if lists and any(row.get('_current_safety_scope') for row in result['policies']):
         result.setdefault('_current_safety_scope_inputs', lists)
-    result.update({duty: lists[kind] for duty, kind in (
-        ('_duty_categories', 'categories'), ('_duty_capabilities', 'capabilities'), ('_duty_programmes', 'programmes')) if kind in lists})
+    bind_duty_catalogues(result, lists)
 
 
 def _clean(value, places, unknown):

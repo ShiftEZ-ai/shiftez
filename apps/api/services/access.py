@@ -206,17 +206,25 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
     return False
 
 
-def keep_developer(db, identity_ids, department_id=None):
-    """Disabling sign-ins must leave Developer cover in every affected department."""
+def _require_role_cover(db, binding, identity_ids):
     from .independence import today as local_today
+    if not live_role_holder(db, binding, local_today(db, binding.department_id)):
+        return
+    # System-role protection takes precedence even if the protected role is Auditor.
+    system = binding.role in s.SYSTEM_ROLES
+    label = "Developer" if system else "Auditor"
+    require(other_role_holders(db, binding.department_id, identity_ids, binding.role),
+            "LAST_DEVELOPER" if system else "LAST_AUDITOR",
+            f"Keep at least one {label}: give someone else the {label} role first", 409)
+
+
+def keep_role_cover(db, identity_ids):
+    """Disabling sign-ins must leave Developer and Auditor cover in every affected department."""
     query = select(m.RoleBinding).where(
-        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role.in_(s.SYSTEM_ROLES))
-    if department_id is not None:
-        query = query.where(m.RoleBinding.department_id == department_id)
+        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role.in_((*s.SYSTEM_ROLES, "auditor"))
+    ).order_by(m.RoleBinding.role.in_(s.SYSTEM_ROLES).desc())
     for binding in db.scalars(query):
-        if live_role_holder(db, binding, local_today(db, binding.department_id)):
-            require(other_role_holders(db, binding.department_id, identity_ids, binding.role), "LAST_DEVELOPER",
-                    "Keep at least one Developer: give someone else the Developer role first", 409)
+        _require_role_cover(db, binding, identity_ids)
 
 
 def keep_admin(db, department_id, identity_ids):
@@ -651,10 +659,8 @@ def access_command(db, actor, command, settings):
                     "Keep at least one admin: give someone else the Admin role first", 409)
         if row.role == s.INSTALLATION_ADMIN_ROLE:
             keep_installation_admin(db, actor, binding_id=row.id)
-        if row.role in s.SYSTEM_ROLES:
-            from .independence import today as local_today
-            if live_role_holder(db, row, local_today(db, actor.department_id)):
-                keep_developer(db, {row.identity_id}, actor.department_id)
+        if row.role in s.SYSTEM_ROLES or row.role == "auditor":
+            _require_role_cover(db, row, {row.identity_id})
         row.revoked = True
         row.revision += 1
         from .auth_configuration import protect_break_glass
@@ -680,7 +686,7 @@ def access_command(db, actor, command, settings):
         require(row.disabled == enable, "IDENTITY_STATE", "Sign-in is already " + ("enabled" if enable else "disabled"), 409)
         account = lock_link_account(db, row.id)
         if not enable:
-            keep_developer(db, {row.id})
+            keep_role_cover(db, {row.id})
             keep_installation_admin(db, actor, identity_ids={row.id})
         row.disabled = not enable
         row.revision += 1

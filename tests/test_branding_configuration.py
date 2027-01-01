@@ -1,4 +1,5 @@
 """Application presentation remains independent of identity and clinical generation inputs."""
+import hashlib
 import io
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -471,6 +472,33 @@ def test_concurrent_revoke_and_disable_preserve_installation_admin(pg):
         assert auth.has_installation_admin(db)
 
 
+@pytest.mark.usefixtures('branding_editor')
+def test_upload_audits_the_first_writer_and_only_the_sanitised_digest(h):
+    content = raster(metadata=True)
+    response = h.client('admin').post('/api/admin/branding/images', content=content,
+        headers={'content-type': 'image/png', 'x-trace-id': 'branding-upload', 'user-agent': 'synthetic-editor'})
+    assert response.status_code == 200, response.text
+    image = response.json()
+    assert upload(h, role='operator') == image  # Same pixels without the private metadata.
+    assert h.client('staff').get(image['url']).status_code == 404
+    with transaction(h.app.state.engine) as db:
+        stored = db.scalars(select(m.BrandingImage)).one()
+        assert stored.id == image['image_id'] and stored.content != content
+        assert hashlib.sha256(stored.content).hexdigest() == image['sha256']
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'branding.image_upload')).one()
+        assert event.organisation_id == h.seed['organisation_id']
+        assert event.department_id == h.seed['department_id']
+        assert event.actor_id == h.seed['identities']['admin']
+        assert event.impersonator_id is None and event.support_grant_id is None
+        assert event.target_type == 'branding' and event.target_id == stored.id
+        assert event.outcome == 'success' and event.schema_version == 1
+        assert event.request_id == event.correlation_id == response.headers['x-correlation-id']
+        assert event.trace_id == 'branding-upload' and event.user_agent == 'synthetic-editor'
+        assert event.reason == 'Upload a branding image'
+        assert event.detail == {'sha256': image['sha256']}
+        assert event.before_summary is None and event.after_summary is None
+
+
 @pytest.mark.parametrize('fmt,media_type', [('PNG', 'image/png'), ('JPEG', 'image/jpeg'), ('WEBP', 'image/webp')])
 @pytest.mark.usefixtures('branding_editor')
 def test_raster_uploads_strip_metadata_keep_local_refs_and_preserve_history_assets(h, fmt, media_type):
@@ -505,6 +533,7 @@ def test_raster_uploads_strip_metadata_keep_local_refs_and_preserve_history_asse
 
 @pytest.mark.usefixtures('branding_editor')
 def test_upload_and_update_boundaries_reject_unsafe_or_missing_assets(h, monkeypatch):
+    upload(h, role='staff', status=403)
     upload(h, b'<svg onload="alert(1)"/>', 'image/svg+xml', status=415)
     upload(h, b'<svg onload="alert(1)"/>', status=422)
     upload(h, b'not an image', status=422)
@@ -527,6 +556,9 @@ def test_upload_and_update_boundaries_reject_unsafe_or_missing_assets(h, monkeyp
     monkeypatch.setattr(branding, 'MAX_IMAGE_PIXELS', 16_000_000)
     monkeypatch.setattr(branding, 'MAX_FILE_BYTES', 2)
     upload(h, status=413)
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.BrandingImage.id)) is None
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == 'branding.image_upload')) is None
 
 
 def public_defaults():

@@ -639,3 +639,51 @@ def test_supervised_auto_closure_preview_reconcile_and_generation_agree(h):
     assert job['auto_closed_shift_ids'] == [ready['shift_id']]
     [closed] = h.detail(w)['shifts']
     assert closed['auto_closed'] and closed['cancelled'] and not closed['participants']
+
+
+@pytest.mark.parametrize('keep_open', [False, True])
+def test_pre_generation_closure_respects_selection_and_never_expands_an_empty_result(h, keep_open):
+    usual = h.seed['people'][0]
+    typ = _zero_min_type(h)
+    away_all_week(h, usual)
+    w = h.workspace()
+    for weekday in (0, 1):
+        w = materialise(h, _series_with_type(h, f'Optional {weekday}', weekday, [usual], 0, type_id=typ), w)
+    selected, untouched = h.detail(w)['shifts']
+    remaining = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[], typ=typ)
+    w = remaining['workspace']
+    _absence_policy(h, auto_close=True)
+    ids = [selected['id'], remaining['shift_id']] if keep_open else [selected['id']]
+    reply = h.command('coordinator', 'job.create', {
+        'workspace_id': w['id'], 'kind': 'generation', 'session_ids': ids,
+    }, revision=w['revision'], status=200 if keep_open else 422)
+    by_id = {s['id']: s for s in h.detail(w)['shifts']}
+    assert by_id[untouched['id']] == untouched
+    assert not by_id[remaining['shift_id']]['cancelled']
+    with transaction(h.app.state.engine) as db:
+        if keep_open:
+            assert reply['auto_closed_shift_ids'] == [selected['id']]
+            assert by_id[selected['id']]['cancelled']
+            snap = db.get(m.Job, reply['job']['id']).input_snapshot
+            assert snap['generation_session_ids'] == [remaining['shift_id']]
+            assert snap['generation_request']['session_ids'] == snap['generation_session_ids']
+        else:
+            assert reply['error']['code'] == 'INVALID_SCOPE'
+            assert by_id[selected['id']] == selected
+            assert db.scalar(select(m.Job.id).where(m.Job.workspace_id == w['id'], m.Job.kind == 'generation')) is None
+
+
+def test_pre_generation_rechecks_the_population_after_closure(h):
+    usual = h.seed['people'][0]
+    typ = _zero_min_type(h)
+    away_all_week(h, usual)
+    w = materialise(h, _series_with_type(h, 'Optional Monday', 0, [usual], 0, type_id=typ), h.workspace())
+    _absence_policy(h, auto_close=True)
+    before = h.detail(w)['shifts']
+    reply = h.command('coordinator', 'job.create', {
+        'workspace_id': w['id'], 'kind': 'generation',
+        'generation_scope': {'conditions': {'conditions': [{'field': 'person_ids', 'values': [usual]}]}},
+    }, revision=w['revision'], status=422)
+    assert reply['error']['code'] == 'INVALID_SCOPE'
+    assert 'No people match' in reply['error']['message']
+    assert h.detail(w)['shifts'] == before

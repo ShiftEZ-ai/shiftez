@@ -596,9 +596,11 @@ def _supervisor_pools(data, shifts):
     evidence for staying open, never authority to write an assignment or to
     close a session that lost a competition for the same person.
     """
-    from .candidate_evidence import candidate_eligible
+    from .candidate_evidence import candidate_evidence
+    from .generation import allocation_overtime_allowed
     from .generation_scope import population_allows
-    from .validation import authority_intervals, draft_type_safety_key, effective_type_definition, qualified_supervisor
+    from .validation import (authority_intervals, can_supervise_rank, draft_type_safety_key, effective_type_definition,
+                             is_trainee, qualification_evidence_state, qualified, qualified_supervisor)
 
     pools, holds = {}, {}
     for sid, shift in shifts.items():
@@ -614,24 +616,45 @@ def _supervisor_pools(data, shifts):
         a, b = aware(shift['start']), aware(shift['end'])
         intervals = authority_intervals(data, a, b)
         usual = usual_assignee_ids(shift)
-        pool = []
+        pool, trainees = {}, None
         for pid in data['people']:
             if pid in usual or not population_allows(data, shift, pid):
                 continue
             if not all(qualified_supervisor(data, shift, {'person_id': pid}, lo, hi, definition=definition)
                        for lo, hi in intervals):
                 continue
-            if candidate_eligible(data, pid, shift):
-                pool.append(pid)
-            elif _absence_needs_review(data, pid, a, b):
+            exclusions = candidate_evidence(data, pid, shift, definition=definition)['exclusions']
+            # On an ordinary duty, a service grant can authorize only the overtime
+            # placement. Neither mode may bypass absence, restriction or recurring pool checks.
+            overtime = bool(definition.get('extra_cover'))
+            if (not overtime and exclusions and all(r['code'] == 'ELIGIBILITY_MISSING' for r in exclusions)
+                    and qualified(data, pid, {**shift, 'overtime': True}, definition, a, b)):
+                overtime = True
+                exclusions = []
+            if exclusions:
+                if (_absence_needs_review(data, pid, a, b)
+                        or any(qualification_evidence_state(data, pid, shift, r) == 'unknown' for r in exclusions)):
+                    holds[sid] = 'supervision_unproven'
+                continue
+            if overtime and not allocation_overtime_allowed(
+                    data, shift, pid, participant={'participation': 'supervisor', 'team_lead': False}):
+                continue
+            # A solo trial does not exercise supervisor-specific capacity or rank limits.
+            if trainees is None:
+                trainees = [tid for tid in data['people'] if population_allows(data, shift, tid)
+                            and all(is_trainee(data, rule, {'person_id': tid}, lo, hi, shift) for lo, hi in intervals)]
+            if not any(all(can_supervise_rank(data, shift, pid, tid, lo, hi) for lo, hi in intervals)
+                       for tid in trainees):
                 holds[sid] = 'supervision_unproven'
+                continue
+            pool[pid] = overtime
         if pool:
-            pools[sid] = sorted(pool)
+            pools[sid] = pool
     return pools, holds
 
 
-def _supervision_trial(data, shifts, pools):
-    from .validation import distinct_matches, effective_type_definition
+def _supervision_trial(shifts, pools):
+    from .validation import distinct_matches
 
     # Match simultaneous starts together, reserving each person through the
     # end of their duty. A failed matching need not imply infeasibility.
@@ -640,7 +663,7 @@ def _supervision_trial(data, shifts, pools):
         starts[aware(shifts[sid]['start'])].append(sid)
     reserved, trial = {}, {}
     for start, ids in sorted(starts.items()):
-        matches = distinct_matches({sid: [pid for pid in pools[sid] if reserved.get(pid, start) <= start]
+        matches = distinct_matches({sid: [pid for pid in sorted(pools[sid]) if reserved.get(pid, start) <= start]
                                     for sid in ids})
         if len(matches) != len(ids):
             return None
@@ -649,7 +672,7 @@ def _supervision_trial(data, shifts, pools):
             reserved[pid] = aware(shift['end'])
             seat = {'id': f'{sid}-{pid}', 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
                     'participation': 'supervisor', 'source': 'auto_schedule', 'fixed': False,
-                    'overtime': bool(effective_type_definition(data, shift).get('extra_cover'))}
+                    'overtime': pools[sid][pid]}
             trial[sid] = {**shift, 'participants': [seat]}
 
     return trial
@@ -682,7 +705,7 @@ def _closure_batch_blockers(data, candidates):
             holds.update(dict.fromkeys(closing, 'cover_unproven'))
 
     if pools:
-        trial = _supervision_trial(remaining, candidates, pools)
+        trial = _supervision_trial(candidates, pools)
         # Rest, hours and other shared limits can bind even across disjoint duties.
         proven = False
         if trial:
@@ -704,7 +727,7 @@ _CLOSURE_REVIEW = {
 def closure_proposal(data, start, end, *, shift_ids=None):
     """Offer editable sessions whose usual people are away for the entire duty."""
     from . import leadership
-    from .conditions import DRAFT_PROOF_AUTHORITY_KEYS, active_rules
+    from .conditions import DRAFT_PROOF_AUTHORITY_KEYS, active_rules, counting_views
     from .date_sets import prepare_date_sets
     from .validation import (TrialPresence, coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                              index_person_rows, supervision_commitments)
@@ -720,7 +743,8 @@ def closure_proposal(data, start, end, *, shift_ids=None):
         return []
     # Prepared callers may carry mutable evaluation caches. This read owns its own.
     context = {key: value for key, value in data.items() if not key.startswith('_')
-               or key in (*DRAFT_PROOF_AUTHORITY_KEYS, '_catalogue_v2_materialized', '_group_witness_population')}
+               or key in (*DRAFT_PROOF_AUTHORITY_KEYS, '_catalogue_v2_materialized', '_group_witness_population',
+                          '_overtime_authority', '_overtime_current_offers', '_overtime_originals')}
     # A partial read can still explain the recorded absence, but an omitted
     # qualification list is not evidence that nobody can supervise.
     evidence = ('grants', 'memberships', 'eligibilities', 'availability', 'rotations')
@@ -733,7 +757,9 @@ def closure_proposal(data, start, end, *, shift_ids=None):
     days = start.astimezone(zone).date(), (finish - timedelta(microseconds=1)).astimezone(zone).date()
     context.update(_person_rows=index_person_rows(context), _line_index_cache={}, _scope_interval_cache={},
                    _restriction_interval_cache={}, _date_set_cache=prepare_date_sets({**context, 'workspace': None}, *days))
+    context.setdefault('_overtime_originals', {p['id']: p for p in data['policies']})
     context['policies'] = context['_active_policies'] = active_rules(data['policies'], context=context)
+    context['_counted_policies'] = counting_views(context, context['policies'])
     context['_supervision_commitments'] = supervision_commitments(context)
     leadership.prepare(context)
     absences = _proposal_absences(context, set().union(*(usual_assignee_ids(row) for row in candidates)), start, finish)

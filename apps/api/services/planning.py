@@ -4112,7 +4112,8 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
     return applied
 
 
-def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, reason=None, emit_audit=False):
+def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, shift_ids=None,
+                             reason=None, emit_audit=False):
     """Reconcile and persist policy-gated automatic closures on an open draft with ChangeSet + optional AuditEvent."""
     if workspace.status != 'draft' or workspace.archived_at is not None:
         return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
@@ -4125,7 +4126,8 @@ def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=No
     zone = schedule.zone_of(db, workspace.department_id)
     start, end = local_midnight(start_day, zone), local_midnight(end_day, zone)
     before = workspace_content(db, workspace)
-    closed_details = _apply_automatic_closures_to_rows(db, workspace, start=start, end=end, own_shifts=before['shifts'])
+    closed_details = _apply_automatic_closures_to_rows(
+        db, workspace, start=start, end=end, shift_ids=shift_ids, own_shifts=before['shifts'])
     if not closed_details:
         return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
                 'closed_shift_ids': [], 'closure_policy_ids': [], 'closure_provenance': {}}

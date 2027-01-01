@@ -189,3 +189,62 @@ def test_absence_must_be_confirmed_before_closing(change):
     [row] = preview(data)
     assert row['auto_close_blocker'] == 'absence_unproven'
     assert not row['selected'] and not row['auto_close_eligible']
+
+
+@pytest.mark.parametrize('collection', ['memberships', 'eligibilities'])
+def test_missing_backup_qualification_needs_review_but_an_ended_record_is_conclusive(collection):
+    data = supervised(backups=1)
+    record = data[collection].pop(2)
+    assert record['person_id'] == BACKUP
+    [row] = preview(data)
+    assert row['auto_close_blocker'] == 'supervision_unproven'
+    assert row['auto_close_review'] and not row['selected'] and not row['auto_close_eligible']
+    data[collection].append({**record, 'ends_on': '2027-06-14'})
+    assert preview(data)[0]['auto_close_eligible']
+
+
+@pytest.mark.parametrize('limit', [
+    {'mode': 'capacity', 'maximum': 0},
+    {'mode': 'capacity', 'maximum': 0, 'trainee_category_ids': [JUNIOR]},
+    {'mode': 'allowed_ranks', 'trainee_category_ids': [RANK]},
+])
+def test_an_alternate_must_have_capacity_for_the_actual_trainee_rank(limit):
+    data = supervised(backups=1)
+    data['policies'].append(policy('limit', {'kind': 'supervision_limit', **limit}, {'person_id': BACKUP}))
+    [row] = preview(data)
+    assert row['auto_close_blocker'] == 'supervision_unproven'
+    assert not row['auto_close_eligible'] and row['auto_close_review']
+    data['policies'][-1] = policy('limit', {'kind': 'supervision_limit', 'mode': 'allowed_ranks',
+                                           'trainee_category_ids': [JUNIOR]}, {'person_id': BACKUP})
+    assert preview(data)[0]['auto_close_blocker'] == 'alternate_supervisor'
+
+
+def overtime_backup(data):
+    data['eligibilities'][2]['duty_mode'] = 'overtime'
+    data['policies'].append(policy('offer', {'kind': 'allocation_overtime'}, {'person_id': BACKUP}, 'advisory'))
+
+
+@pytest.mark.parametrize('extra', [False, True])
+def test_overtime_only_backup_needs_live_permission_and_the_correct_trial_mode(extra):
+    data = supervised(backups=1, minimum=False)
+    [shift] = data['shifts']
+    for typ in (shift['type_snapshot'], data['types'][shift['assignment_type_id']]):
+        typ['definition']['extra_cover'] = extra
+    overtime_backup(data)
+    assert preview(data)[0]['auto_close_blocker'] == 'alternate_supervisor'
+    data['_overtime_current_offers'] = []
+    assert preview(data)[0]['auto_close_eligible']
+    del data['_overtime_current_offers']
+    data['policies'].pop()
+    assert preview(data)[0]['auto_close_eligible']
+
+
+def test_overtime_cannot_bypass_shared_capacity_restrictions_or_population():
+    data = supervised(backups=1, duties=('day', 'late'))
+    overtime_backup(data)
+    assert [row['auto_close_blocker'] for row in preview(data)] == ['supervision_unproven'] * 2
+    data['planning_population'] = {sid: [TRAINEE] for sid in data['focus_ids']}
+    assert all(row['auto_close_eligible'] for row in preview(data))
+    del data['planning_population']
+    data['policies'].append(policy('restricted', {'kind': 'restriction', 'weekdays': [0]}, {'person_id': BACKUP}))
+    assert all(row['auto_close_eligible'] for row in preview(data))

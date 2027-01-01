@@ -223,6 +223,24 @@ def test_paid_without_its_payment_is_asked_again(h, provider):
     assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 0
 
 
+def test_all_attempts_are_confirmed_before_recording_a_payment(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    provider.pay(page, "failed")
+    attempt = page["payments"][-1]
+    attempt["invoice_id"] = "00000000-0000-4000-8000-000000000002"
+    assert notify(h, page).status_code == 502
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == owed and seen["payments"] == []
+    attempt["invoice_id"] = page["id"]
+    assert [notify(h, page).status_code for _ in range(2)] == [204, 204]
+    seen = account(h)
+    assert not seen["checkout_open"] and seen["balance_minor"] == 0 and len(seen["payments"]) == 1
+
+
 def test_a_test_key_settles_nothing_on_a_real_deployment(h, provider):
     owed = owing(h)
     saved = connect(h)["record"]

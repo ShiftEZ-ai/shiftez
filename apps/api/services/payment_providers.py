@@ -134,11 +134,15 @@ class Moyasar:
 
     def look_up(self, invoice: Invoice) -> Outcome:
         data = self._call('GET', f'/invoices/{invoice.reference}')
-        if not self._matches(data, invoice):
+        attempts = data.get('payments', [])
+        # Check every attempt before selecting payments or accepting a terminal invoice status.
+        if (not self._matches(data, invoice) or not isinstance(attempts, list)
+                or any(not isinstance(row, dict) or row.get('invoice_id', invoice.reference) != invoice.reference
+                       for row in attempts)):
             raise Problem(502, 'PAYMENT_PAGE_UNCONFIRMED', 'The provider could not confirm this payment page. Try again later.')
         try:
             payments = tuple(Received(str(row['id']), int(row['amount']), str(row['currency']))
-                             for row in data.get('payments') or [] if row['status'] in self.PAID)
+                             for row in attempts if row['status'] in self.PAID)
         except (KeyError, TypeError, ValueError):
             raise unavailable() from None
         if data.get('status') == 'paid' and not payments:  # not the whole answer yet: asked again later

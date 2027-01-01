@@ -128,6 +128,39 @@ def test_authenticated_invoice_evidence(monkeypatch, current, fields):
     assert provider.look_up(invoice) == providers.Outcome((), True)
 
 
+@pytest.mark.parametrize("current", [True, False])
+@pytest.mark.parametrize("status", ["paid", "captured"])
+def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, current)
+    payment = {"id": "payment", "status": status, "amount": 500, "currency": "SAR",
+               "callback_url": "https://pay.example.test/payer-return"}
+    response = {"id": REFERENCE, "url": URL, "amount": 500, "currency": "SAR", "status": "paid",
+                "payments": [{"id": "attempt", "status": "failed", "invoice_id": REFERENCE}, payment]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    expected = providers.Outcome((providers.Received("payment", 500, "SAR"),), True)
+    assert provider.look_up(invoice) == expected
+    payment["invoice_id"] = "00000000-0000-4000-8000-000000000002"
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert error.value.code == "PAYMENT_PAGE_UNCONFIRMED"
+    payment["invoice_id"] = REFERENCE
+    assert provider.look_up(invoice) == expected
+
+
+@pytest.mark.parametrize("payments", [
+    {}, None, [None], [{"status": "failed", "invoice_id": None}], [{"status": "failed", "invoice_id": [REFERENCE]}],
+])
+def test_incomplete_payment_evidence_cannot_close_an_invoice(monkeypatch, payments):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    response = {"id": REFERENCE, "status": "expired", "payments": payments}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert error.value.code == "PAYMENT_PAGE_UNCONFIRMED"
+
+
 @pytest.mark.parametrize("changes", [{"amount": 100}, {"currency": "USD"}, {"callback_url": "https://other.example.test/"}])
 def test_provider_creation_must_agree_with_the_request(checkout, monkeypatch, changes):
     db, actor, settings, _ = checkout

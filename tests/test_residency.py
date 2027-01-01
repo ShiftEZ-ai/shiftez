@@ -1066,6 +1066,14 @@ def test_training_years_are_dated_programme_metadata_only(r):
     assert years("2027-07-01", "2027-07-02") == []
     other, _, _ = other_programme(h, people[0])
     h.configure("programme_memberships", change, saved["id"], saved["revision"], role="other_lead", status=403)
+    shortened = {**base, "ends_on": second["starts_on"]}
+    denied = h.configure("programme_memberships", shortened, saved["id"], saved["revision"],
+                         role="other_lead", status=403)
+    assert denied["error"]["code"] == "FORBIDDEN"
+    assert "training year" not in str(denied).lower()
+    invalid = h.configure("programme_memberships", shortened, saved["id"], saved["revision"],
+                          role="programme_lead", status=422)
+    assert "Training year 5" in invalid["error"]["details"][0]["message"]
     h.configure("programme_memberships", {**base, "programme_id": other["id"]}, saved["id"], saved["revision"], status=422)
     legacy = h.configure("programme_memberships", base, saved["id"], saved["revision"])["record"]
     assert legacy["training_years"] == [first, second]

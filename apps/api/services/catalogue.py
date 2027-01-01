@@ -453,6 +453,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         require(kind == "programmes" and update, "OWNER_CLEAR_UPDATE_ONLY", "Only an existing programme's owner can be cleared")
         require_role(actor, "admin", "coordinator")
     row = scoped(db, CATALOGUES[kind], command.target_id, actor) if update else None
+    if row is not None and kind in PROGRAMME_CATALOGUES:
+        # Validation errors can reveal stored values inherited by an older editor.
+        programme_write_access(db, actor, kind, row)
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
@@ -490,11 +493,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'event_types':
         from . import events
         events.check_type(db, actor, value)
-    if kind in PROGRAMME_CATALOGUES:
-        if row:
-            programme_write_access(db, actor, kind, row)
-        if kind != "programmes" or row:
-            programme_write_access(db, actor, kind, row if kind == "programmes" else value)
+    if kind in PROGRAMME_CATALOGUES and kind != "programmes":
+        programme_write_access(db, actor, kind, value)
         if kind == "programme_memberships":
             enrolment_access(db, actor, value, row)
             if row and row.training_years and value.training_years:

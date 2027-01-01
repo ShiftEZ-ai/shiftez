@@ -111,7 +111,8 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 145: count duties once per date-set occurrence (#6248).
-ENGINE_VERSION = "manual-core-145"
+# 152: allocate separate credits only for opted-in occurrence minima (#6248).
+ENGINE_VERSION = "manual-core-152"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

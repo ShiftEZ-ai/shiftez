@@ -87,7 +87,8 @@ from .rule_serialization import stored_definition
 # 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
 # 130: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 150: count duties once per date-set occurrence (#6248).
-COMPILER_VERSION = 'cp-sat-150'
+# 156: allocate separate credits only for opted-in occurrence minima (#6248).
+COMPILER_VERSION = 'cp-sat-156'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

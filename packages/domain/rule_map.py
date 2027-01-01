@@ -1254,6 +1254,12 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
     for p in policies:
         if p['id'] not in known:
             copies += active_rules([{**p, 'status': 'active', 'active': True}], overrides=False)
+    if details and 'workspace' in data and any(c['definition']['rule'].get('independent_minimum') for c in copies):
+        # A single-rule preview replaces its own saved copy, while the other active minima still compete for work.
+        supplied = {p['id'] for p in policies}
+        others = [p for p in data.get('policies', ()) if p['id'] not in supplied]
+        if others:
+            copies.extend(c for c in active_rules(others, context=data) if c['definition']['rule'].get('independent_minimum'))
     data = {**data, 'policies': copies, '_person_rows': index_person_rows(data), '_person_dates_cache': {}, '_line_index_cache': {}}
     selected = [p for p in policies if (policy_id is None or p['id'] == policy_id)
                 and (line_id is None or any(line.get('id') == line_id for line in p['definition']['rule'].get('lines') or []))]
@@ -1585,7 +1591,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     count_cache[metric_key] = counts
                 counts = count_cache[metric_key]
             elif rule['kind'] == 'block_quota' and quotas:
-                counts = [{k: quota[k] for k in ('starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display', 'occurrence') if k in quota}
+                counts = [{k: quota[k] for k in ('starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display', 'occurrence', 'independent_minimum') if k in quota}
                           for quota in quotas['rows'] if quota['policy_id'] == copy['id'] and quota['person_id'] == pid
                           and quota.get('line_id') == line.get('id') and quota.get('line') == line.get('line')
                           and quota.get('slot') == line.get('slot') and tuple(tuple(atom) for atom in quota.get('count_bucket', ())) == bucket

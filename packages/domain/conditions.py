@@ -2311,7 +2311,7 @@ def _changes_on_a_date(context):
 
     def first(lines):
         """One line for each pair of dates, those near the work first: most lines find their answer at once. None where no date is near."""
-        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'date_set_id', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
+        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'date_set_id', 'independent_minimum', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
                       for line, who, when in lines}.values())
         if work() is None or len(lines) < 2:
             return lines

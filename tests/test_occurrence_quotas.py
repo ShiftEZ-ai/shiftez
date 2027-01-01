@@ -1,4 +1,6 @@
 """Whole date-set occurrence commitments in the rule editor, checker and solver."""
+import csv
+import io
 from copy import deepcopy
 from datetime import date
 from itertools import combinations
@@ -10,7 +12,8 @@ from packages.contracts.rule_catalogue import workload_fields
 from packages.contracts.schemas import BlockQuota, CatalogueRule, WorkloadPeriod
 from packages.domain.cp_sat import generate
 from packages.domain.date_sets import occurrence_windows
-from packages.domain.quotas import applicable_policies, quota_identity
+from packages.domain.generation import generate as greedy
+from packages.domain.quotas import applicable_policies, quota_csv, quota_identity
 from packages.domain.rule_map import reach
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate
@@ -41,22 +44,26 @@ def rows(data):
     return evaluate(data, quota_only=True)['quota_report']['rows']
 
 
-def test_typed_workload_period_round_trip_and_exact_mandatory_bounds():
+@pytest.mark.parametrize('setting', [{}, {'independent_minimum': True}])
+def test_typed_workload_period_round_trip_and_exact_mandatory_bounds(setting):
     raw = {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit', 'on': True,
-           'lines': [{'id': uid('line'), 'measure': 'duties', 'period': {**PERIOD, 'repeat': True, 'starts_on': on(0), 'ends_on': None},
+           'lines': [{'id': uid('line'), 'measure': 'duties', 'period': {**PERIOD, **setting, 'repeat': True, 'starts_on': on(0), 'ends_on': None},
                       'numbers': {side: {'value': 3, 'level': 'mandatory'} for side in ('min', 'max')}}]}
     stored = CatalogueRule.model_validate(raw).model_dump(mode='json')
     line, = stored['lines']
     assert workload_fields(stored, line)['period'] == raw['lines'][0]['period']
     data = rota([4, 5, 10])
     data['policies'] = [policy('Catalogue', stored)]
+    assert [r.get('independent_minimum', False) for r in rows(data) if r['comparison'] == 'minimum'] == [bool(setting)]
     assert sorted((r['comparison'], r['actual'], r['status']) for r in rows(data)) == [
         ('maximum', 3, 'met'), ('minimum', 3, 'met')]
 
 
 @pytest.mark.parametrize('fields', [{'date_set_id': None}, {'window_alignment': 'calendar_week'},
                                     {'window_days': 7}, {'proration_bounds': 'both'}, {'metric': 'scheduled_hours'},
-                                    {'target_amount': 3}, {'window_anchor_on': on(0)}])
+                                    {'target_amount': 3}, {'window_anchor_on': on(0)},
+                                    {'independent_minimum': 'true'}, {'independent_minimum': 1},
+                                    {'independent_minimum': True, 'date_set_id': None, 'window_alignment': 'calendar_week'}])
 def test_ambiguous_counting_contracts_are_refused(fields):
     with pytest.raises(ValidationError):
         BlockQuota.model_validate({**RULE, **fields})
@@ -65,6 +72,8 @@ def test_ambiguous_counting_contracts_are_refused(fields):
 def test_other_periods_cannot_retain_a_date_set():
     with pytest.raises(ValidationError):
         WorkloadPeriod.model_validate({**PERIOD, 'kind': 'calendar_week'})
+    with pytest.raises(ValidationError):
+        WorkloadPeriod.model_validate({'kind': 'calendar_week', 'independent_minimum': True})
 
 
 def test_exactly_three_of_seven_across_weeks_with_an_independent_cap():
@@ -224,7 +233,7 @@ def test_advisory_occurrences_never_exclude_duties_needed_for_a_mandatory_minimu
     data = rota([4, 5, 6], placed=False)
     other = uid('second')
     data['date_sets'][other] = {**data['date_sets'][SET], 'id': other}
-    minimum = {**RULE, 'comparison': 'minimum', 'amount': 1, 'maximum_amount': None}
+    minimum = {**RULE, 'comparison': 'minimum', 'amount': 1, 'maximum_amount': None, 'independent_minimum': True}
     data['policies'] = [
         policy('Ordinary', {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum',
                             'amount': 3, 'starts_on': on(0), 'ends_on': on(14)}),
@@ -235,10 +244,14 @@ def test_advisory_occurrences_never_exclude_duties_needed_for_a_mandatory_minimu
     solved = generate(data, 5, feasibility_only=True)
     assert solved['status'] == 'candidate_feasible', solved.get('issues')
     assert len(solved['additions']) == 3
-    for checked in (assigned, solved['validation']):
+    placed = greedy(data, 5)
+    assert placed['status'] == 'candidate_feasible' and len(placed['additions']) == 3
+    for checked in (assigned, solved['validation'], placed['validation']):
         report = checked['quota_report']
         assert report['complete'] and len(report['rows']) == 3
-        assert all(r['actual'] == 3 and r['status'] == 'met' for r in report['rows'])
+        for row in report['rows']:
+            assert row['status'] == 'met'
+            assert row['actual'] == (1 if 'occurrence' in row and row['severity'] == 'mandatory' else 3)
         assert not any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in checked['findings'])
 
 
@@ -246,10 +259,14 @@ def test_different_sets_cannot_both_claim_one_duty_but_disjoint_occurrences_can(
     data = rota([4, 5, 6])
     other = uid('second')
     data['date_sets'][other] = {**data['date_sets'][SET], 'id': other}
-    data['policies'].append(policy('Second', {**RULE, 'date_set_id': other}))
+    separate = {**RULE, 'independent_minimum': True}
+    data['policies'] = [policy('First', separate), policy('Second', {**separate, 'date_set_id': other})]
     checked = evaluate(data)
-    assert not checked['quota_report']['complete']
-    assert any(f['detail'].get('reason') == 'ambiguous_occurrence_credit' for f in checked['findings'])
+    report = checked['quota_report']
+    assert report['complete']
+    assert sum(r['actual'] for r in report['rows'] if r['comparison'] == 'minimum') == 3
+    assert [r['actual'] for r in report['rows'] if r['comparison'] == 'maximum'] == [3, 3]
+    assert sum(f['detail']['difference'] for f in checked['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM') == -3
     result = generate(data, 5, feasibility_only=True)
     assert result['status'] == 'requirements_conflict'
     data['date_sets'][other]['entries'] = [span(11, 17)]
@@ -258,6 +275,121 @@ def test_different_sets_cannot_both_claim_one_duty_but_disjoint_occurrences_can(
     report = evaluate(data)['quota_report']
     assert report['complete'] and len(report['rows']) == 4
     assert all(r['actual'] == 3 and r['status'] == 'met' for r in report['rows'])
+
+
+def overlapping(days, *, placed=True, independent=True, reverse=False, narrow_end=4):
+    data = rota(days, placed=placed)
+    other = uid('second')
+    data['date_sets'][other] = {**data['date_sets'][SET], 'id': other, 'entries': [span(4, narrow_end)]}
+    minimum = {**RULE, 'comparison': 'minimum', 'amount': 1, 'maximum_amount': None}
+    if independent:
+        minimum['independent_minimum'] = True
+    data['policies'] = [policy('First', minimum), policy('Second', {**minimum, 'date_set_id': other})]
+    # Require generation to find progress from the minima themselves, without desired cover.
+    for definition in (*(row['definition'] for row in data['types'].values()),
+                       *(shift['type_snapshot']['definition'] for shift in data['shifts'])):
+        definition['requirements'][0]['target'] = 0
+    if reverse:
+        data['policies'].reverse()
+        data['shifts'].reverse()
+    return data
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('independent,days', [(False, [4]), (True, [4, 5])])
+def test_shared_by_default_and_distinct_when_requested(reverse, independent, days):
+    assigned = overlapping(days, reverse=reverse, independent=independent)
+    before = deepcopy(assigned)
+    empty = overlapping(days, placed=False, reverse=reverse, independent=independent)
+    solved = generate(empty, 5, feasibility_only=True)
+    placed = greedy(empty, 5)
+    checked_assignment = evaluate(assigned)
+    assert assigned == before
+    for result in (solved, placed):
+        assert result['status'] == 'candidate_feasible' and len(result['additions']) == len(days)
+    for checked in (checked_assignment, solved['validation'], placed['validation']):
+        report = checked['quota_report']
+        assert report['complete'] and len(report['rows']) == 2
+        assert len({quota_identity(r) for r in report['rows']}) == 2
+        assert all((r['actual'], r['status']) == (1, 'met') for r in report['rows'])
+
+
+@pytest.mark.parametrize('separate_second', [False, True])
+def test_same_occurrence_separates_only_explicitly_independent_obligations(separate_second):
+    data = overlapping([4])
+    second = data['policies'][1]['definition']['rule']
+    second.update(date_set_id=SET, independent_minimum=separate_second)
+    assert sorted(r['actual'] for r in rows(data)) == ([0, 1] if separate_second else [1, 1])
+    data['shifts'][0]['participants'] = []
+    solved = generate(data, 5, feasibility_only=True)
+    assert solved['status'] == ('requirements_conflict' if separate_second else 'candidate_feasible')
+
+
+def test_short_by_one_is_a_real_deficit_including_single_policy_preview():
+    expected = None
+    for reverse in (False, True):
+        data = overlapping([4], reverse=reverse)
+        checked = evaluate(data)
+        report = checked['quota_report']
+        assert report['complete']
+        actual = {r['policy_id']: r['actual'] for r in report['rows']}
+        assert sorted(actual.values()) == [0, 1]
+        if expected is not None:
+            assert actual == expected
+        expected = actual
+        missing, = [f for f in checked['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM']
+        assert missing['detail']['difference'] == -1 and not missing['detail']['contributing_assignments']
+        rule, = [p for p in data['policies'] if p['id'] == missing['rule_id']]
+        preview = reach(data, [rule], *(local_midnight(date.fromisoformat(on(n)), 'UTC') for n in (0, 14)),
+                        details=True)
+        lines = preview['details'][rule['id']]['lines']
+        count, = [c for line in lines for person in line['people'] for c in person['counts']]
+        assert (count['actual'], count['status']) == (0, 'below_minimum')
+        empty = overlapping([4], placed=False, reverse=reverse)
+        solved = generate(empty, 5, feasibility_only=True)
+        assert (solved['status'], solved['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+        partial = greedy(empty, 5)
+        assert partial['status'] == 'candidate_with_gaps'
+        assert {r['policy_id']: r['actual'] for r in partial['validation']['quota_report']['rows']} == expected
+
+
+@pytest.mark.parametrize('occurrence', [True, False])
+def test_caps_count_both_duties_even_when_one_credit_is_used_elsewhere(occurrence):
+    data = overlapping([4, 5])
+    cap = ({**RULE, 'independent_minimum': True, 'maximum_amount': None} if occurrence else
+           {'kind': 'block_quota', 'metric': 'duties', 'starts_on': on(0), 'ends_on': on(14)})
+    data['policies'].append(policy('Cap', {**cap, 'comparison': 'maximum', 'amount': 1}))
+    report = evaluate(data)['quota_report']
+    assert sorted((r['actual'], r['status']) for r in report['rows']) == [(1, 'met'), (1, 'met'), (2, 'above_maximum')]
+    exported = list(csv.DictReader(io.StringIO(quota_csv(report, uid('publication'), 1))))
+    assert sorted((r['independent_minimum'], float(r['actual'])) for r in exported) == [('', 2), ('True', 1), ('True', 1)]
+    for shift in data['shifts']:
+        shift['participants'] = []
+    solved = generate(data, 5, feasibility_only=True)
+    assert (solved['status'], solved['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+    partial = greedy(data, 5)
+    assert partial['status'] == 'candidate_with_gaps' and len(partial['additions']) == 1
+
+
+@pytest.mark.parametrize('swap', [False, True])
+def test_linked_work_is_allocated_once_and_releases_the_flexible_minimum(swap):
+    data = overlapping([4, 8], narrow_end=7)
+    if swap:
+        first, second = data['policies']
+        first['id'], second['id'] = second['id'], first['id']
+    data['workspace']['starts_on'] = on(7)
+    data['context_draft'] = {'id': uid('earlier'), 'content_revision': 2, 'starts_on': on(0), 'ends_on': on(7)}
+    earlier, current = data['shifts']
+    earlier['workspace_id'] = data['context_draft']['id']
+    data['focus_ids'] = [current['id']]
+    current['participants'] = []
+    for result in (generate(data, 5, feasibility_only=True), greedy(data, 5)):
+        assert result['status'] == 'candidate_feasible' and len(result['additions']) == 1
+        report = result['validation']['quota_report']
+        assert report['complete']
+        assert {r['policy_name']: (r['actual'], r['proration']['commitments'],
+                r['proration'].get('tentative_commitments', 0)) for r in report['rows']} == {
+            'First': (1, 0, 0), 'Second': (1, 1, 1)}
 
 
 def test_solve_only_the_balance_after_linked_draft_commitments():

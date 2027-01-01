@@ -5239,6 +5239,11 @@
             "default": null,
             "title": "Date Set Id"
           },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -9490,6 +9495,11 @@
             ],
             "default": null,
             "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -23177,6 +23187,11 @@
             "default": null,
             "title": "Date Set Id"
           },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -26861,6 +26876,11 @@
             ],
             "default": null,
             "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -44627,6 +44647,11 @@
             "default": null,
             "title": "Date Set Id"
           },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
+          },
           "days": {
             "anyOf": [
               {
@@ -47319,6 +47344,11 @@
             "default": null,
             "title": "Date Set Id"
           },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
+          },
           "days": {
             "anyOf": [
               {
@@ -47751,6 +47781,11 @@
             ],
             "default": null,
             "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -72555,6 +72590,11 @@
             "default": null,
             "title": "Date Set Id"
           },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
+          },
           "days": {
             "anyOf": [
               {
@@ -73912,6 +73952,11 @@
             ],
             "default": null,
             "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -113453,6 +113498,11 @@
             "default": null,
             "title": "Date Set Id"
           },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
+          },
           "days": {
             "anyOf": [
               {
@@ -114873,6 +114923,11 @@
             ],
             "default": null,
             "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -130091,6 +130146,11 @@
             "default": null,
             "title": "Date Set Id"
           },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
+          },
           "days": {
             "anyOf": [
               {
@@ -132635,6 +132695,11 @@
             ],
             "default": null,
             "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -138959,6 +139024,11 @@
             ],
             "default": null,
             "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [

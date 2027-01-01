@@ -786,6 +786,7 @@ def _strictness_qualifier(kind, rule):
             str(rule.get('ends_on') or ''),
             rule.get('window_alignment') or 'rolling',
             rule.get('date_set_id'),
+            bool(rule.get('independent_minimum')),
             rule.get('window_days'),
             str(rule.get('window_anchor_on') or ''),
             bool(rule.get('repeat')),

@@ -54,6 +54,8 @@ def test_mounted_seed_bundle_retains_a_predecessor_runtimes_defaults(installatio
     kit_script.parent.mkdir()
     shutil.copyfile(ROOT / "scripts/initial_seed.py", kit_script)
     with monkeypatch.context() as predecessor:
+        predecessor.delattr(m, "InstallationSetting")
+        predecessor.delattr(initial_seed.deployment_settings, "new_department_timezone")
         predecessor.delattr(initial_seed.deployment_settings, "new_department_session_limits")
         predecessor.delitem(initial_seed.s.AUDIT_ACTION_CATALOGUE, "installation.seed")
         predecessor.setattr(sys, "path", sys.path.copy())
@@ -63,6 +65,7 @@ def test_mounted_seed_bundle_retains_a_predecessor_runtimes_defaults(installatio
     assert initial_seed.load(engine, settings, 1, REASON) == {**result, "status": "already_applied"}
     with transaction(engine) as db:
         department = db.get(m.Department, result["department_id"])
+        assert db.get(m.Organisation, department.organisation_id).timezone == "Etc/GMT-2"
         assert (department.session_idle_minutes, department.session_max_hours) == (
             m.Department.__table__.c.session_idle_minutes.default.arg,
             m.Department.__table__.c.session_max_hours.default.arg)
@@ -117,6 +120,69 @@ def test_seed_without_a_timezone_inherits_the_installation_default(installation,
     assert initial_seed.load(engine, settings, 1, REASON)["status"] == "already_applied"
     with transaction(engine) as db:
         assert db.scalar(select(m.Organisation.timezone)) == "Etc/GMT-11"
+
+
+def test_seed_cli_observes_the_lock_and_preserves_the_original_import_on_replay(
+        installation, synthetic_initial_seed, monkeypatch, capsys):
+    engine, settings = installation
+    monkeypatch.setenv("ROTA_ENV", "test")
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "UTC")
+    monkeypatch.setattr(sys, "argv", [
+        "manage.py", "init-production-seed", "--database-url", settings.database_url,
+        "--seed-version", "1", "--reason", REASON,
+    ])
+    with transaction(engine, write=True) as db:
+        db.add(m.InstallationSetting(setting_key="default_timezone", value="Pacific/Kiritimati", state="locked"))
+    with pytest.raises(Problem, match="locked"):
+        manage.main()
+    with transaction(engine) as db:
+        assert count(db, m.Organisation) == count(db, m.Department) == 0
+    source = synthetic_initial_seed / "production-v1.json"
+    data = json.loads(source.read_text(encoding="utf-8"))
+    del data["institution"]["timezone"]
+    source.write_text(json.dumps(data), encoding="utf-8")
+    manage.main()
+    assert json.loads(capsys.readouterr().out)["status"] == "applied"
+    with transaction(engine, write=True) as db:
+        db.scalars(select(m.InstallationSetting)).one().value = "Invalid/Zone"
+    assert initial_seed.load(engine, settings, 1, REASON)["status"] == "already_applied"
+    with transaction(engine) as db:
+        assert db.scalar(select(m.Organisation.timezone)) == "Pacific/Kiritimati"
+
+
+@pytest.mark.parametrize("action,options,expected", [
+    ("init-demo", [], "Pacific/Kiritimati"),
+    ("init-institution", [], "Pacific/Kiritimati"),
+    ("init-institution", ["--timezone", "Europe/Dublin"], "Europe/Dublin"),
+])
+def test_bootstrap_cli_keeps_an_omitted_timezone_distinct_from_an_explicit_choice(
+        installation, tmp_path, monkeypatch, action, options, expected):
+    engine, settings = installation
+    with transaction(engine, write=True) as db:
+        db.add(m.InstallationSetting(setting_key="default_timezone", value="Pacific/Kiritimati", state="override"))
+    monkeypatch.setenv("ROTA_ENV", "test")
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "UTC")
+    args = ["manage.py", action, "--database-url", settings.database_url, *options]
+    if action == "init-institution":
+        users = tmp_path / "users.yml"
+        users.write_text('{"users": {}}', encoding="utf-8")
+        monkeypatch.setenv("ROTA_IDENTITY_USERS_FILE", str(users))
+        monkeypatch.setenv("PUBLIC_ORIGIN", "https://rota.test")
+        private = tmp_path / "private"
+        private.mkdir(mode=0o700)
+        args.extend(["--organisation", "Test organisation", "--department", "Test department",
+                     "--username", "first-admin", "--email", "first-admin@example.test",
+                     "--display-name", "First admin", "--reason", REASON, "--output", str(private / "setup")])
+    else:
+        config = manage.alembic_config(settings.database_url)
+        monkeypatch.setattr(manage, "alembic_config", lambda _: config)
+        monkeypatch.setattr(manage, "ROOT", tmp_path)
+        args.append("--empty")
+    monkeypatch.setattr(sys, "argv", args)
+    manage.main()
+    with transaction(engine) as db:
+        assert db.scalar(select(m.Organisation.timezone)) == expected
+        assert count(db, m.Department) == 1
 
 
 @pytest.mark.parametrize("event_defaults_available", [True, False])

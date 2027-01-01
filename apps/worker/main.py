@@ -316,6 +316,10 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
         from apps.api.services import published_limit_notices
         return published_limit_notices.describe(db, event)
+    if event.kind == "review" and event.payload.get("action") == "no_eligible_approver":
+        role = s.ROLE_LABELS[event.payload["role"]]
+        return "Approval needs another reviewer", (
+            f"An administrator can give another person the {role} role. Open Schedule to check the review.")
     if event.kind == "review":
         workspace = review_workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
@@ -522,7 +526,16 @@ def recipients_of(db, event, publication, roles, identities=None):
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
-    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+    if event.kind == "review" and event.payload.get("action") in {"published_limit_missed", "no_eligible_approver"}:
+        if event.payload["action"] == "no_eligible_approver":
+            from apps.api.services.reviews import review_approver_warning
+            workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+            if (workspace is None or workspace.department_id != event.department_id
+                    or workspace.content_revision != event.payload["content_revision"]):
+                return set()
+            warning = review_approver_warning(db, workspace)
+            if not warning or warning["step_key"] != event.payload["blocked_step"]:
+                return set()
         active = set(db.scalars(select(m.Identity.id).where(
             m.Identity.id.in_(roles), m.Identity.disabled.is_(False)))) if identities is None else set(identities)
         return {iid for iid, held in roles.items() if iid in active and "coordinator" in held}
@@ -3288,7 +3301,7 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
         if sequence_binding is not None:
             from apps.api.services.planning import draft
             draft(db, actor, workspace.id, expected_revision)
-            generation_sequence.check_previous(db, workspace, sequence_binding)
+            generation_sequence.check_previous(db, workspace, sequence_binding, job.requested_by)
         requested = generation_request_from_snapshot(workspace, prior)
         value = s.JobInput.model_validate({**requested, 'diagnostic_proposal': prior.get('diagnostic_proposal', False)})
         retained_population = prior.get('planning_population')

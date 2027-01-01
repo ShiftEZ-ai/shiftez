@@ -291,6 +291,24 @@ def test_a_save_changes_only_what_it_names_and_undo_puts_it_back(h):
     assert stored(h) == {} and organisation(h)['name'] == before['name']
 
 
+def test_new_organisation_default_does_not_replace_scheduling_edits_or_their_undo(h):
+    grant_branding_editor(h)
+    before = organisation(h)['timezone']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.InstallationSetting(setting_key='default_timezone', value='UTC', state='locked'))
+    chosen = 'Pacific/Kiritimati'
+    saved = save(h, timezone=chosen)
+    assert saved['previous'] == {'timezone': before}
+    assert organisation(h)['timezone'] == chosen
+    save(h, **saved['previous'])
+    assert organisation(h)['timezone'] == before
+    with transaction(h.app.state.engine) as db:
+        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'organisation.settings')))
+        assert len(events) == 2
+        assert {(change['field'], change['before'], change['after']) for event in events
+                for change in event.detail['changes']} == {('timezone', before, chosen), ('timezone', chosen, before)}
+
+
 def test_the_department_page_keeps_the_organisations_other_settings_in_the_history(h):
     grant_branding_editor(h)
     save(h, settings={'invitation_days': 7})

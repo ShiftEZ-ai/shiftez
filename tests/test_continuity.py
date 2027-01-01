@@ -256,7 +256,13 @@ def test_cover_that_came_for_somebody_else_is_not_the_change_asked_for(action, p
     ('extra', None, 'bob', ('cat', 'bob', 'dan'), []),
     ('extra', None, 'bob', ('cat', 'bob', 'dan'), [('add', 'ann', 'cat', 'dan')]),
     ('replace', 'ann', 'bob', ('dan', 'bob'), [('replace', 'dan', 'cat')]),
-    ('replace', 'ann', 'bob', ('dan', 'bob'), [('replace', 'ann', 'bob')])])
+    ('replace', 'ann', 'bob', ('dan', 'bob'), [('replace', 'ann', 'bob')]),
+    ('replace', 'ann', 'bob', ('dan', 'bob'), [('replace', 'ann', 'dan'), ('replace', 'ann', 'cat')]),
+    ('replace', 'ann', 'bob', ('dan', 'bob'), [('swap', 'ann', 'dan'), ('swap', 'ann', 'eve'), ('swap', 'ann', 'cat')]),
+    ('replace', 'ann', 'bob', ('bob',), [('replace', 'ann', 'dan')]),
+    ('replace', 'ann', 'bob', ('cat', 'bob'), [('replace', 'ann', 'dan')]),
+    ('replace', 'ann', 'bob', ('bob',), [('absence', 'ann'), ('add', 'ann', 'cat')]),
+    ('replace', 'ann', 'bob', ('cat', 'bob', 'dan'), [('add', 'ann', 'cat', 'dan'), ('absence', 'ann', 'cat')])])
 def test_cover_that_no_change_explains_is_not_guessed(action, person, cover, people, steps):
     """A whole new rota came between: who came for whom is not known, so a person says it."""
     shift = session('a', 'ann', 'cat')
@@ -278,10 +284,46 @@ def test_changes_that_bear_an_edit_out_record_it(action, person, cover, steps, i
     assert (verdict(result), result.change_ids) == (RECORDED, ids)
 
 
-def test_a_single_pair_that_no_change_tells_of_is_still_recorded():
+@pytest.mark.parametrize(('people', 'steps'), [
+    (('bob', 'dan'), [('replace', 'ann', 'dan')]),
+    (('bob', 'cat'), [('replace', 'ann', 'dan'), ('replace', 'ann', 'cat')]),
+    (('bob', 'eve'), [('replace', 'ann', 'dan'), ('replace', 'ann', 'eve')]),
+    (('bob',), [('absence', 'ann')]),
+    (('bob', 'cat', 'dan'), [('add', 'ann', 'cat', 'dan')])])
+def test_a_single_pair_that_no_change_tells_of_is_still_recorded(people, steps):
     shift = session('a', 'ann', 'cat')
-    _, changes = made(shift, ('replace', 'ann', 'dan'))
-    assert verdict(one(shift, [amended(shift, 'bob', 'dan')], edit(1, 'replace', shift, 'ann', 'bob'), changes)) == RECORDED
+    _, changes = made(shift, *steps)
+    result = one(shift, [amended(shift, *people)], edit(1, 'replace', shift, 'ann', 'bob'), changes)
+    assert (verdict(result), result.change_ids) == (RECORDED, ())
+
+
+def published(shift, *steps):
+    """Published changes that do not follow on from each other: each is its kind and who was there before and after it."""
+    return [change(f'c{n}', kind, amended(shift, *before), amended(shift, *after), 'published')
+            for n, (kind, before, after) in enumerate(steps, 1)]
+
+
+@pytest.mark.parametrize(('action', 'person', 'cover', 'people', 'steps', 'expected', 'ids'), [
+    # A change that a whole new rota undid no longer tells how the same people came to be there, or away, once more.
+    ('replace', 'ann', 'bob', 'bob dan', [('replace', 'ann cat', 'bob cat'), ('replace', 'ann cat', 'ann eve')], PUBLISHED_CHANGE, ('c1',)),
+    ('absent', 'ann', None, 'eve', [('absence', 'ann cat', 'cat'), ('replace', 'ann cat', 'ann eve')], PUBLISHED_CHANGE, ('c1',)),
+    ('extra', None, 'bob', 'ann bob', [('add', 'ann cat', 'ann cat bob'), ('add', 'ann cat', 'ann cat dan')], PUBLISHED_CHANGE, ('c1',)),
+    # Two new rotas: each of them moved others too, though in the end only one pair is left over.
+    ('replace', 'ann', 'bob', 'bob cat', [('replace', 'dan eve', 'dan cat')], ('decision', 'covering_joined'), ()),
+    # A new rota made it and a change took it back.
+    ('replace', 'ann', 'bob', 'ann cat', [('replace', 'bob cat', 'ann cat')], PUBLISHED_CHANGE, ('c1',)),
+    ('extra', None, 'bob', 'ann cat', [('move', 'ann cat bob', 'ann cat')], PUBLISHED_CHANGE, ('c1',)),
+    # It was made before or between changes of others, or a new rota moved only others: it stands.
+    ('replace', 'ann', 'bob', 'bob dan', [('replace', 'bob cat', 'bob dan')], RECORDED, ()),
+    ('replace', 'ann', 'bob', 'bob eve', [('replace', 'ann cat', 'ann dan'), ('replace', 'bob dan', 'bob eve')], RECORDED, ()),
+    ('replace', 'ann', 'bob', 'bob eve', [('replace', 'ann cat', 'bob cat'), ('replace', 'bob dan', 'bob eve')], RECORDED, ('c1',)),
+    ('absent', 'ann', None, 'eve', [('absence', 'ann cat', 'cat'), ('replace', 'dan', 'eve')], RECORDED, ('c1',)),
+    ('extra', None, 'bob', 'ann dan bob', [('add', 'ann cat', 'ann cat bob')], RECORDED, ('c1',))])
+def test_a_new_rota_between_changes_is_part_of_the_evidence(action, person, cover, people, steps, expected, ids):
+    shift = session('a', 'ann', 'cat')
+    changes = published(shift, *((kind, before.split(), after.split()) for kind, before, after in steps))
+    result = one(shift, [amended(shift, *people.split())], edit(1, action, shift, person, cover), changes)
+    assert (verdict(result), result.change_ids) == (expected, ids)
 
 
 def test_an_extra_person_is_not_recorded_by_a_replacement():

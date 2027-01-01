@@ -106,9 +106,9 @@ class _Change:
     """A change of the published rota, by what it does to one session: its ids are those of other copies of the rota."""
     __slots__ = ('absences', 'after', 'before', 'id', 'inactive', 'joined', 'kind', 'left', 'status')
 
-    def __init__(self, change, before, after):
+    def __init__(self, change, before, after, stopped=False):
         self.id, self.kind, self.status = change['id'], change['kind'], change['status']
-        self.before, self.after, self.inactive = _people(before), _people(after), inactive(after)
+        self.before, self.after, self.inactive = before, after, stopped
         self.left, self.joined = self.before.keys() - self.after.keys(), self.after.keys() - self.before.keys()
         self.absences = change.get('absences') or ()
 
@@ -131,21 +131,36 @@ class _Change:
 
 @dataclass(frozen=True, slots=True)
 class _Trail:
-    """What changes say of one edit, read in the order they were made."""
-    named: bool  # whether any of them moves a person of the edit: if so, they alone say how it came about
+    """What the steps of a session say of one edit, read in the order they were made."""
     standing: tuple[_Change, ...]  # those that made what the edit asks for, unless a later one undid it
     since: tuple[_Change, ...]  # from the first that made it, all that move its people
+
+
+def _steps(was, published, held):
+    """The published changes, and a step without an id wherever people came or went between them that none of them tells of:
+    a whole new rota was published there."""
+    steps, people = [], was
+    for change in published:
+        steps += _untold(people, change.before), change
+        people = change.after
+    return [step for step in (*steps, _untold(people, held)) if step]
+
+
+def _untold(before, after):
+    return None if before.keys() == after.keys() else _Change({'id': None, 'kind': None, 'status': 'published'}, before, after)
 
 
 def _trail(edit, changes, hours):
     person, cover = None if edit.action == 'extra' else edit.person_id, edit.covering_id
     named, standing, since = False, (), []
     holder, path = person, ()  # who has the place of `person` now, and the changes that gave it to them
+    untold = [change for change in changes if change.id is None]
     for change in changes:
         moved = change.left | change.joined
         if person not in moved and cover not in moved and holder not in moved:
             continue
-        named = True
+        told = change.id is not None
+        named = named or told
         made = False
         if edit.action == 'absent':
             standing = (change,) if change.proves_absent(person, hours) else ()
@@ -157,13 +172,22 @@ def _trail(edit, changes, hours):
                 holder, path = person, ()
             elif person in change.left or holder in change.left:
                 path = (change,) if person in change.left else (*path, change)
-                holder = next(iter(change.joined), None)
+                holder = next(iter(change.joined), None) if told else None
             elif holder in change.joined:  # they had left in a way no change tells of, so this is another place
                 holder, path = None, ()
             standing = path if holder == cover else ()
+            made = person in change.left and cover in change.joined
         if made or standing or since:
             since.append(change)
-    return _Trail(named, standing, tuple(since))
+    if edit.action == 'replace' and not named and len(untold) == 1 and (untold[0].left, untold[0].joined) == ({person}, {cover}):
+        standing = tuple(untold)  # no change tells of them, and nobody else ever came or went untold: they are a pair
+    if since and since[0].id is None:
+        del since[0]  # it may have made it, but nobody decided so: only what came after it counts
+    return _Trail(standing, tuple(since))
+
+
+def _ids(changes):
+    return tuple(change.id for change in changes if change.id is not None)
 
 
 def _changes_by_session(changes):
@@ -173,7 +197,7 @@ def _changes_by_session(changes):
             continue
         before = {_identity(shift): shift for shift in change['before']}
         for shift in change['after']:
-            found[_identity(shift)].append(_Change(change, before[_identity(shift)], shift))
+            found[_identity(shift)].append(_Change(change, _people(before[_identity(shift)]), _people(shift), inactive(shift)))
     return found
 
 
@@ -264,21 +288,16 @@ def _decide(edit, was, held, place, seat, people, changes, exchanged, timing):
         changed += ('people',)
     if inactive(held):
         return 'blocked', 'session_cancelled', changed, ()
-    published = [c for c in changes if c.status == 'published']
-    trail = _trail(edit, published, hours)
+    trail = _trail(edit, _steps(before, [c for c in changes if c.status == 'published'], after), hours)
 
     if edit.action == 'absent':  # Gone is not absent: they may have been moved, exchanged or replaced.
         there = seat is None and bool(trail.standing)
-    elif edit.action == 'extra':
-        # Somebody who came while another left may be their cover, unless a published change added them.
-        there = cover is not None and (not left and not trail.named or any(c.kind == 'add' or not left for c in trail.standing))
-    elif trail.named:
+    elif edit.action == 'extra':  # Somebody who came while another left may be their cover, unless a change added them.
+        there = cover is not None and any(c.kind == 'add' or not left for c in trail.standing)
+    else:
         there = cover is not None and seat is None and bool(trail.standing)
-    else:  # No change tells of them: they are a pair only if nobody else came or went untold.
-        told = {person for c in published for person in c.left | c.joined}
-        there = left - told == {edit.person_id} and joined - told == {edit.covering_id}
     if there and not session_changed and (cover is None or _hours(cover) == hours):
-        return 'recorded', 'already_recorded', changed, tuple(c.id for c in trail.standing)
+        return 'recorded', 'already_recorded', changed, _ids(trail.standing)
     if held['locked']:
         return 'blocked', 'session_locked', changed, ()
     if waiting := [c for c in changes if c.status in WAITING]:
@@ -290,7 +309,7 @@ def _decide(edit, was, held, place, seat, people, changes, exchanged, timing):
     if session_changed:
         return 'decision', 'session_changed', changed, ()
     if trail.since:  # it was made once: whatever undid it since was decided too, and an old workbook does not undo that
-        return 'decision', 'published_change', changed, tuple(c.id for c in trail.since)
+        return 'decision', 'published_change', changed, _ids(trail.since)
     if cover is not None:
         return 'decision', 'covering_joined', changed, ()
     if edit.action != 'extra' and seat is None:

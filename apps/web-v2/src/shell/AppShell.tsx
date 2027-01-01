@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Command, Menu as MenuIcon, PanelLeft, RotateCcw } from 'lucide-react'
 import { Button, Dialog } from '../ui/primitives'
-import { can, signOut, switchUiPreference, type Session } from '../core/auth/session'
+import { can, signOut, switchToClassic, type Session } from '../core/auth/session'
 import type { Capability } from '../contracts/types'
 import { navigate } from '../routes/RouterProvider'
 import { pushToast } from '../core/ui/toast'
@@ -54,8 +54,7 @@ export function AppShell({ children, session }: { children?: ReactNode; session?
 
   const switchClassic = async () => {
     try {
-      await switchUiPreference('v1')
-      window.location.assign('/')
+      await switchToClassic()
     } catch {
       pushToast('Could not switch to classic UI')
     }

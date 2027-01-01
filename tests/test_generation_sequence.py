@@ -336,6 +336,13 @@ def test_private_sequence_owner_can_read_both_receipts_without_sharing_its_reaso
     assert (h.seed['department_id'], first['id']) in workspace_signals
     assert all(workspace_id != later['id'] for _, workspace_id in workspace_signals)
     with transaction(h.app.state.engine) as db:
+        stored = db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.in_([row['id'] for row in events]))).all()
+        assert len(stored) == 3
+        for event in stored:
+            assert event.target_type is None
+            assert sequence not in (event.request_id, event.trace_id)
+            if event.action == 'generation.apply':
+                assert event.request_id == event.trace_id == event.correlation_id
         receipts = list(db.scalars(select(m.CommandReceipt).where(m.CommandReceipt.key.in_([key, *keys]))))
         assert len(receipts) == 3 and {receipt.private_owner_id for receipt in receipts} == {owner}
         shared = db.scalar(select(m.ChangeSet).where(m.ChangeSet.workspace_id == first['id'],

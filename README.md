@@ -142,6 +142,36 @@ python scripts/manage.py init-institution \
 
 If the link expires before it is used, `python scripts/manage.py reissue-first-admin --reason "…" --output <new file>` writes a new one ([limits](DELIVERY.md#data-safety--backups)).
 
+### Optional public signup
+
+Signup defaults off. Keep it off until the client serves `/verify-email` and can clear the
+fragment before submitting its token in the verification POST body. Use the same settings
+on all API replicas. Set `ROTA_SIGNUP_ENABLED=true` only with these prerequisites in place.
+
+- Configure `PUBLIC_ORIGIN`, a writable managed identity store and an available billing plan with a positive trial.
+  Verification locks and validates the lowest-priced eligible plan again. Signup never creates plans.
+- Publish `ROTA_SIGNUP_TERMS_URL` and `ROTA_SIGNUP_PRIVACY_URL` as HTTPS documents without
+  credentials, query or fragment. Set `ROTA_SIGNUP_TERMS_VERSION` and `ROTA_SIGNUP_PRIVACY_VERSION`
+  to nonblank version identifiers. Change the corresponding version whenever a document changes.
+- Set `ROTA_SIGNUP_SENDER_ADDRESS` and `ROTA_SMTP_HOST`. The platform uses STARTTLS on
+  `ROTA_SMTP_PORT` (default 587) and the deployment sender and private relay allowlists.
+  For authenticated SMTP set `ROTA_SIGNUP_SMTP_USERNAME` and mount `ROTA_SMTP_PASSWORD_FILE`.
+  Department mail settings are never consulted.
+- `ROTA_SIGNUP_WEEK_START` defaults to 6 (Sunday, 0 is Monday). `ROTA_SIGNUP_VERIFICATION_HOURS`
+  defaults to 24 and accepts 1–168. Request attempts per `ROTA_SIGNUP_WINDOW_SECONDS` (3600) are
+  limited by `ROTA_SIGNUP_ADDRESS_LIMIT` (10), `ROTA_SIGNUP_EMAIL_LIMIT` (5) and
+  `ROTA_SIGNUP_ORGANISATION_LIMIT` (10). Verification uses `ROTA_SIGNUP_VERIFY_ADDRESS_LIMIT` (30)
+  and `ROTA_SIGNUP_VERIFY_TOKEN_LIMIT` (10) per `ROTA_SIGNUP_VERIFY_WINDOW_SECONDS` (900).
+  Limits and windows must be positive and at most 86400.
+
+`GET /api/signup/policy` returns only `{"available":false}` when unavailable. When available it
+also returns both versions and URLs, `week_start` and `verification_hours`. Both acceptances
+must be explicit. A changed version requires a fresh signup and email, invalidating the old link.
+The API acknowledges a request only after the relay accepts the email. This cannot guarantee
+arrival in the inbox. On recorded failure, resubmit after 30 seconds for a fresh token subject
+to the same limits. If the process stops before recording the outcome, further sends and
+verification are blocked until that reservation expires. No raw token is stored for redelivery.
+
 ### More Organisations
 
 One deployment holds any number of organisations. Someone with the Developer role adds the next one at **Console › Organisations** and gives its first administrator the one-time link. The same page pauses an organisation (nobody there can sign in or work, and nothing is deleted) and reactivates it. The Developer role therefore reaches every organisation on the deployment, whichever organisation it was given in: keep it to the people who run the platform.

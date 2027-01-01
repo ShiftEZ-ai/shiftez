@@ -137232,6 +137232,104 @@
     "title": "PlatformOrganisationChanged",
     "type": "object"
   },
+  "OrganisationSignupPolicy": {
+    "additionalProperties": false,
+    "properties": {
+      "available": {
+        "title": "Available",
+        "type": "boolean"
+      },
+      "terms_version": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Terms Version"
+      },
+      "terms_url": {
+        "anyOf": [
+          {
+            "maxLength": 2048,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Terms Url"
+      },
+      "privacy_version": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Privacy Version"
+      },
+      "privacy_url": {
+        "anyOf": [
+          {
+            "maxLength": 2048,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Privacy Url"
+      },
+      "week_start": {
+        "anyOf": [
+          {
+            "maximum": 6,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Week Start"
+      },
+      "verification_hours": {
+        "anyOf": [
+          {
+            "maximum": 168,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Verification Hours"
+      }
+    },
+    "required": [
+      "available"
+    ],
+    "title": "OrganisationSignupPolicy",
+    "type": "object"
+  },
   "OrganisationSignupInput": {
     "additionalProperties": false,
     "description": "Public self-serve organisation request. Consent versions are retained with the request.",
@@ -137267,7 +137365,6 @@
         "type": "string"
       },
       "week_start": {
-        "default": 6,
         "maximum": 6,
         "minimum": 0,
         "title": "Week Start",
@@ -137276,14 +137373,26 @@
       "terms_version": {
         "maxLength": 80,
         "minLength": 1,
+        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
         "title": "Terms Version",
         "type": "string"
       },
       "privacy_version": {
         "maxLength": 80,
         "minLength": 1,
+        "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
         "title": "Privacy Version",
         "type": "string"
+      },
+      "accepted_terms": {
+        "const": true,
+        "title": "Accepted Terms",
+        "type": "boolean"
+      },
+      "accepted_privacy": {
+        "const": true,
+        "title": "Accepted Privacy",
+        "type": "boolean"
       }
     },
     "required": [
@@ -137292,8 +137401,11 @@
       "organisation_name",
       "department_name",
       "timezone",
+      "week_start",
       "terms_version",
-      "privacy_version"
+      "privacy_version",
+      "accepted_terms",
+      "accepted_privacy"
     ],
     "title": "OrganisationSignupInput",
     "type": "object"

@@ -96,7 +96,7 @@ CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceIn
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
-CLASSES += [s.OrganisationSignupInput, s.OrganisationSignupAccepted, s.OrganisationSignupVerificationInput,
+CLASSES += [s.OrganisationSignupPolicy, s.OrganisationSignupInput, s.OrganisationSignupAccepted, s.OrganisationSignupVerificationInput,
             s.OrganisationSignupVerification]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None

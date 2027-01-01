@@ -18,31 +18,29 @@ from .api_command_cases import DATA_KEY_ATTR
 from .api_security_support import db_digest
 from .test_accounts import PASSWORD, anonymous, users_file, with_users_file
 from .test_billing_plans import PLAN
+from .test_signup_policy import SIGNUP
 
 
 def value(**changes):
-    data = {
-        "email": "founder@example.test",
-        "display_name": "Avery Founder",
-        "organisation_name": "Synthetic Signup Org",
-        "department_name": "Synthetic Signup Team",
-        "timezone": "UTC",
-        "week_start": 1,
-        "terms_version": "terms-v1",
-        "privacy_version": "privacy-v1",
-    }
-    return s.OrganisationSignupInput(**{**data, **changes})
+    return s.OrganisationSignupInput(**{**SIGNUP, **changes})
+
+
+def configure_consent(h):
+    h.settings = replace(h.settings, signup_terms_version=SIGNUP["terms_version"],
+                         signup_privacy_version=SIGNUP["privacy_version"])
 
 
 def test_duplicate_request_and_replayed_or_expired_token(h):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         first = request_signup(db, value(), h.settings, "signup-test")
+        organisation_signup.record_delivery(db, first["signup_id"], True, h.settings, "signup-test")
         again = request_signup(
             db, value(email="FOUNDER@example.test"), h.settings, "signup-test"
         )
         assert (
             again["signup_id"] == first["signup_id"]
-            and again["status"] == "already_pending"
+            and again["status"] == "already_pending" and again["verification_token"] is None
         )
         token = first["verification_token"]
         assert token and "signup_verification_token" not in db.info
@@ -69,6 +67,7 @@ def test_duplicate_request_and_replayed_or_expired_token(h):
 
 
 def test_only_one_pending_request_per_normalized_email(h):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         first = request_signup(db, value(), h.settings, "signup-test")
         other = request_signup(db, value(email="other@example.test"), h.settings, "other-test")
@@ -85,10 +84,12 @@ def test_only_one_pending_request_per_normalized_email(h):
 
 def test_both_public_routes_are_disabled_even_for_valid_requests(h, tmp_path):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
         pending = request_signup(db, value(), h.settings, "pending")
+        organisation_signup.record_delivery(db, pending["signup_id"], True, h.settings, "pending")
     before = db_digest(engine)
     client = anonymous(h)
     for path, payload in (
@@ -110,11 +111,13 @@ def test_both_public_routes_are_disabled_even_for_valid_requests(h, tmp_path):
 ], ids=["empty", "disabled", "no-trial", "over-limit", "invalid-terms"])
 def test_no_eligible_trial_leaves_token_and_all_provisioning_state_untouched(h, tmp_path, changes):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         if changes is not None:
             db.add(m.BillingPlan(**{**PLAN, **changes}))
         pending = request_signup(db, value(), h.settings, "pending")
+        organisation_signup.record_delivery(db, pending["signup_id"], True, h.settings, "pending")
     before = db_digest(engine)
     with transaction(engine, write=True) as db:
         # Catch inside the transaction so rollback cannot mask a partial write.
@@ -135,11 +138,13 @@ def test_no_eligible_trial_leaves_token_and_all_provisioning_state_untouched(h, 
 
 def test_promotion_is_idempotent_and_records_consents(h, tmp_path):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         signup = request_signup(
             db, value(email="second-founder@example.test"), h.settings, "promotion-test"
         )
         row = db.get(m.OrganisationSignup, signup["signup_id"])
+        organisation_signup.record_delivery(db, row.id, True, h.settings, "promotion-test")
         days = s.PLAN_FIELD_LIMITS["trial_days"]
         chosen = m.BillingPlan(**{**PLAN, "trial_days": days})
         db.add_all([m.BillingPlan(**{**PLAN, "price_minor": 0, "available": False}),
@@ -167,6 +172,7 @@ def test_promotion_is_idempotent_and_records_consents(h, tmp_path):
 
 
 def test_promoted_signup_without_a_subscription_never_gets_a_new_trial(h):
+    configure_consent(h)
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
@@ -184,6 +190,7 @@ def test_promoted_signup_without_a_subscription_never_gets_a_new_trial(h):
 
 
 def test_replay_cannot_fall_back_to_another_organisations_department(h):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         pending = request_signup(db, value(), h.settings, "existing")
         row = db.get(m.OrganisationSignup, pending["signup_id"])
@@ -195,9 +202,11 @@ def test_replay_cannot_fall_back_to_another_organisations_department(h):
 
 def test_verification_bootstraps_only_first_admin_and_one_time_invite(h, tmp_path):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
         signup = request_signup(db, value(), h.settings, "verify-test")
+        organisation_signup.record_delivery(db, signup["signup_id"], True, h.settings, "verify-test")
     with transaction(h.app.state.engine, write=True) as db:
         result = organisation_signup.verify(db, signup["verification_token"], h.settings, "verify-test")
     assert result["status"] == "promoted"
@@ -228,6 +237,7 @@ def test_verification_bootstraps_only_first_admin_and_one_time_invite(h, tmp_pat
 def test_prune_removes_pending_and_already_expired_rows_but_keeps_promoted(
     h,
 ):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         selected = request_signup(
             db, value(email="prune-selected@example.test"), h.settings, "prune-test"

@@ -126,3 +126,104 @@ document.body.append(table.root);const words=()=>table.root.textContent;
 const failed=[words().includes(failure),words().includes('No matching people')];failure='';table.refresh();
 console.log(JSON.stringify([failed,words().includes('No matching people')]));""")
     assert got == [[True, False], True]
+
+
+def test_configuration_setup_rota_read(client_modules):
+    """Hold the sidebar response until the real Configuration renderer and API reader finish."""
+    parts = [
+        r'\n(const permits = [^\n]+;)\n',
+        r'\n(let rotaTotal = .*?\n\})\n',
+        r'\n(async function loadNavBadges\(.*?\n\})\n',
+        r'\n(async function configurationPage\(.*?\n\}\nasync function setupGuide\(.*?\n\})\n',
+        r'\n(async function renderCatalogue\(.*?\n\})\n',
+    ]
+    got = run(client_modules, r"""
+const {get,background,readOutcome,outcomeData,ApiError,sessionChanged,sessionKey,pageReadSignal,
+       ownSavingNow,savingNow,currentReply,forgetReads,beginSaveHold,clearSessionState,command}=await at('api.js');
+const {setupSteps,stepDone,readWorkLimits}=await at('setup_guide.js');
+const {CAPABILITY,hasAccess}=await at('dom.js');
+const node=()=>new N('div'),ctx=()=>({me,catalogues}),setupOpeners=()=>({}),setupCounts=async()=>null,
+  scheduleBadge=()=>null,applyNavBadges=()=>{},configSections=()=>['setup','tags'],sectionOf=k=>k,addressOf=k=>k,
+  routeHash=(page,parts,q)=>'#'+page+'/'+parts.join('/')+(q?.size?'?'+q:''),writeAddress=h=>{routeSeen=location.hash=h;},
+  CONFIG_GROUPS=[['',configSections()]],areaList=()=>[],settingsSearch=()=>{},menuRow=node,kindLabel=k=>k,
+  configSectionLayout=()=>({skip:node(),layout:node(),nav:node(),pane:node()}),observeSize=()=>{},syncSetupProgress=()=>{},
+  tabsFor=()=>[],dataHealth=()=>[],tagsPage=()=>events.push('tags'),agentAccessOn=()=>false,knownAdminAgentGrants=()=>null,
+  probeAdminAgentGrants=async()=>{events.push('grants');},readFailed=()=>{events.push('failed');return node();},
+  retryRefresh=()=>{},sectionHead=node,setupGuidePage=(_,steps,health,imports,unavailable)=>{
+    const rota=steps.find(s=>s.id==='rota');
+    events.push(['guide',rota.optional?null:rota.count,steps.filter(s=>!s.optional&&stepDone(s)).length]);
+    if(unavailable)events.push('rank unavailable');
+    if(steps.find(s=>s.id==='rules').missing)events.push('limits unavailable');
+  };
+let me,events,catalogues,view='configuration',renderSerial=1,routeSeen,routeParts,routeQuery,catalogueKind,rankCodeClashes,
+    badgesLoading=false,badgesOwed=null,badgesLoaded=0,badgesRun=0,unreadShown=null,seenUnread=0,navBadges={};
+""" + '\n'.join(app(client_modules, pattern) for pattern in parts) + r"""
+async function visit({total=0,first=false,older=null,section='',picked=false,full=false,role='coordinator',fail=0,down=false,during,late}={}){
+  me={roles:[role],organisation:{timezone:'UTC'},department:{id:'d'},identity_id:'i'};
+  routeParts=section?[section]:[];routeQuery=new URLSearchParams();routeSeen=location.hash='#configuration'+(section?'/'+section:'');
+  catalogueKind='tags';configPicked=picked;rotaTotal=older;rankCodeClashes=null;events=[];
+  catalogues=full?Object.fromEntries(['location_types','locations','services','operating_calendars','assignment_types',
+      'categories','people','policies'].map(k=>[k,[{id:k,calendar_id:'cal'}]])):{};
+  let release,reads=0;
+  const held=new Promise(ok=>{release=ok;});
+  const error=()=>new Response('{}',{status:500});
+  globalThis.fetch=async path=>{
+    if(path==='/api/workspaces?limit=50&offset=0'){events.push('sidebar');await held;events.push('released');return json({total:7,workspaces:[]});}
+    if(path==='/api/workspaces?limit=1&offset=0'){
+      events.push('count');
+      if(++reads===1)await during?.();
+      return reads<=fail?error():json({total:reads>1&&during?4:total});
+    }
+    if(path==='/api/commands')return json({});
+    if(path.includes('/requests/'))return json({counts:{to_decide:0}});
+    if(path.includes('limits=true')){events.push('limits');return down?error():json({});}
+    if(path.endsWith('/duplicate-codes')){events.push('ranks');late?.();return down?error():json({duplicates:[]});}
+    throw Error(path);
+  };
+  const sidebar=loadNavBadges(true);
+  if(first){release();await sidebar;}
+  try{await configurationPage(node(),renderSerial);}
+  catch(e){if(!sessionChanged(e))throw e;events.push(['left',rotaTotal,rankCodeClashes]);}
+  release();await sidebar;
+  if(!me||!canReadRotas())events.push(rotaTotal);
+  return [location.hash,...events];
+}
+const cold=[await visit(),await visit({total:3}),await visit({first:true}),await visit({older:9})];
+const sections=[await visit({full:true,total:1}),await visit({section:'tags'}),await visit({picked:true}),
+  await visit({full:true,section:'setup'}),await visit({role:'admin'})];
+const failures=[await visit({fail:1}),await visit({fail:3}),await visit({down:true})];
+let end;
+const refresh=[await visit({during:()=>forgetReads(null)}),await visit({during:()=>command('workspace.create')}),
+  await visit({during:()=>{end=beginSaveHold('workspace.create',[]);}})];
+end();
+const pending=beginSaveHold('workspace.create',[]);
+refresh.push(await visit({during:pending}));
+const left=[];
+for(const during of [()=>renderSerial++,()=>me=null,()=>me.roles=['admin'],()=>location.hash='#home',clearSessionState])
+  left.push(await visit({during}));
+left.push(await visit({late:()=>renderSerial++}));
+console.log(JSON.stringify({cold,sections,failures,refresh,left}));
+""")
+    guide = ['guide', 0, 0]
+    cold = ['#configuration/setup', 'sidebar', 'count', 'limits', 'ranks', guide, 'released']
+    assert got['cold'] == [
+        cold, [*cold[:5], ['guide', 3, 1], 'released'],
+        ['#configuration/setup', 'sidebar', 'released', 'limits', 'count', 'ranks', guide],
+        ['#configuration/setup', 'sidebar', 'limits', 'count', 'ranks', guide, 'released'],
+    ]
+
+    tags = ['#configuration/tags', 'sidebar', 'count', 'tags', 'released']
+    assert got['sections'] == [
+        tags, tags, tags, [*cold[:5], ['guide', 0, 8], 'released'],
+        ['#configuration/setup', 'grants', 'limits', 'ranks', ['guide', None, 0], None],
+    ]
+    assert got['failures'] == [
+        [*cold[:3], 'count', 'limits', 'count', *cold[4:]],
+        [*cold[:3], 'count', 'limits', 'count', 'failed', 'released'],
+        [*cold[:-1], 'rank unavailable', 'limits unavailable', 'released'],
+    ]
+    assert got['refresh'] == [[*cold[:4], 'count', 'ranks', ['guide', 4, 1], 'released']] * 4
+    stopped = ['#configuration', 'sidebar', 'count', ['left', None, None], 'released']
+    assert got['left'] == [
+        stopped, [*stopped, None], [*stopped, None], ['#home', *stopped[1:]], stopped, [*cold[:5], ['left', 0, None], 'released'],
+    ]

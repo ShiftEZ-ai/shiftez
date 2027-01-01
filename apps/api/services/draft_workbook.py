@@ -6,11 +6,14 @@ Rebuild the source under the same access and revision checks at review and apply
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+import re
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 from apps.api.snapshots import snapshot_hash
-from packages.contracts.schemas import MAX_SHIFT_PARTICIPANTS, SCHEDULE_EXPORT_MAX_SHIFTS, ScheduleExportDraft
+from packages.contracts.schemas import (
+    MAX_DB_INT, MAX_SHIFT_PARTICIPANTS, SCHEDULE_EXPORT_MAX_SHIFTS, ScheduleExportDraft, valid_timezone,
+)
 from packages.domain.capacity_absence import has_capacity_evidence
 from packages.domain.recurrence import usual_assignee_fixed
 from packages.domain.schedule_export import tabular_xlsx
@@ -20,16 +23,21 @@ from packages.domain.supervision_teams import shown_role
 from packages.domain.time import aware
 from packages.domain.xlsx import xlsx_column
 
-from .score_check_parser import MAX_CELLS, MAX_ROWS, ScoreCheckParseError, check_workbook_room, prepare_score_check_file
+from .score_check_parser import (
+    MAX_CELLS, MAX_ROWS, PreparedScoreCheckFile, ScoreCheckParseError, check_workbook_room, prepare_score_check_file,
+)
 from .staff_import import candidate_ids, distinct_person_labels, match_key
 from .staffing import fill_slot
 
 GRID = 'Assignments'
 STAFF = 'Staff'
 INFO = 'Draft'
+SHEETS = frozenset((GRID, STAFF, INFO))
+WRONG_SHEETS = 'Keep only the original draft workbook sheets.'
 OPEN = '[OPEN]'
 REMOVE = '[REMOVE]'
 HEAD = ('Duty', 'Location', 'Services', 'Local hours', 'Session', 'Place', 'Details', 'Reference')
+INFO_FIELDS = ('Draft ID', 'Revision', 'Time zone', 'First date', 'Last date', 'Staff reference')
 
 
 @dataclass(frozen=True)
@@ -59,6 +67,14 @@ class DraftSource:
     matches: dict[str, set[str]] = field(repr=False)
     info: tuple[tuple[str, str], ...]
     staff: tuple[tuple[str, ...], ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class PreparedWorkbook:
+    source: ScheduleExportDraft
+    starts_on: date
+    ends_on: date
+    upload: PreparedScoreCheckFile = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -209,26 +225,35 @@ def _grid(source, shifts, labels, locations, services, zone, dates):
     return rows
 
 
-def draft_source(source: ScheduleExportDraft, shifts, candidates: dict[str, tuple[str, str | None]],
-                 locations, services, timezone: str, *, starts_on: date, ends_on: date) -> DraftSource:
-    """Use projected workspace_shifts and scoped labels. Select by local session start, end exclusive."""
+def _dates(starts_on, ends_on):
     span = (ends_on - starts_on).days
-    if not isinstance(source, ScheduleExportDraft) or not 1 <= span <= 31:
+    if not 1 <= span <= 31:
         raise ValueError('Choose a draft and up to 31 days')
-    if not 1 <= len(shifts) <= SCHEDULE_EXPORT_MAX_SHIFTS or len(candidates) >= MAX_ROWS:
-        raise ValueError('Select a nonempty draft within the schedule and staff export limits')
-    dates = tuple((starts_on + timedelta(days=i)).isoformat() for i in range(span))
-    labels, matches, staff = _directory(candidates)
-    rows = _grid(source, shifts, labels, locations, services, ZoneInfo(timezone), dates)
-    info = (
+    return tuple((starts_on + timedelta(days=i)).isoformat() for i in range(span))
+
+
+def _info(source, dates, timezone, staff_ref):
+    values = (source.id, str(source.revision), timezone, dates[0], dates[-1], staff_ref)
+    return (
         ('Draft grid', 'Version 1'),
-        ('Draft ID', source.id), ('Revision', str(source.revision)), ('Time zone', timezone),
-        ('First date', dates[0]), ('Last date', dates[-1]),
-        ('Staff reference', snapshot_hash(candidates)),
+        *zip(INFO_FIELDS, values, strict=True),
         ('Assign', f'Use a Staff label or unique name or short code. Replace {OPEN} to add.'),
         ('Remove', f'Type {REMOVE} to remove. Clearing a name never removes it.'),
         ('Review', 'Leave read-only cells as they are. Review changes in the draft before applying.'),
     )
+
+
+def draft_source(source: ScheduleExportDraft, shifts, candidates: dict[str, tuple[str, str | None]],
+                 locations, services, timezone: str, *, starts_on: date, ends_on: date) -> DraftSource:
+    """Use projected workspace_shifts and scoped labels. Select by local session start, end exclusive."""
+    if not isinstance(source, ScheduleExportDraft):
+        raise ValueError('Choose a draft')
+    dates = _dates(starts_on, ends_on)
+    if not 1 <= len(shifts) <= SCHEDULE_EXPORT_MAX_SHIFTS or len(candidates) >= MAX_ROWS:
+        raise ValueError('Select a nonempty draft within the schedule and staff export limits')
+    labels, matches, staff = _directory(candidates)
+    rows = _grid(source, shifts, labels, locations, services, ZoneInfo(timezone), dates)
+    info = _info(source, dates, timezone, snapshot_hash(candidates))
     return DraftSource(source, dates, rows, labels, matches, info, staff)
 
 
@@ -248,7 +273,7 @@ def build_workbook(expected: DraftSource) -> bytes:
     chars = sum(len(value) for _, table in tables for line in table for value in line if value)
     check_workbook_room(data, extra_bytes=5 * reserve, total_chars=chars + reserve)
     # Enforce actual ZIP, text and sheet limits, including escaped labels, on the download too.
-    check = read_workbook(data, expected)
+    check = read_workbook(prepare_workbook(data), expected)
     if check.problems or check.edits:
         raise ValueError(check.problems[0].message if check.problems else 'Could not preserve draft labels')
     return data
@@ -256,6 +281,43 @@ def build_workbook(expected: DraftSource) -> bytes:
 
 def _cells(rows):
     return {(r, c): value for r, row in enumerate(rows, 1) for c, value in enumerate(row, 1) if value}
+
+
+def _parse(data):
+    return prepare_score_check_file(data, 'draft.xlsx', flat_table=True)
+
+
+def _has_header(grid, dates):
+    return {c: value for (r, c), value in grid.items() if r == 1} == dict(enumerate((*HEAD, *dates), 1))
+
+
+def prepare_workbook(data: bytes) -> PreparedWorkbook:
+    """Extract untrusted lookup hints. Rebuild the authorised draft for read_workbook, end exclusive."""
+    upload = _parse(data)
+    if upload.sheets.keys() != SHEETS:
+        raise ValueError(WRONG_SHEETS)
+    info = upload.sheets[INFO]
+    try:
+        if any(p['cell_ref'].startswith(f'{INFO}!') for p in upload.unparsed):
+            raise ValueError
+        draft_id, revision, timezone, first, last, staff_ref = (
+            info[row, 2] for row, _ in enumerate(INFO_FIELDS, 2)
+        )
+        if not revision.isascii() or not revision.isdecimal() or len(revision) > len(str(MAX_DB_INT)):
+            raise ValueError
+        source = ScheduleExportDraft(kind='draft', id=draft_id, revision=int(revision))
+        if source.revision > MAX_DB_INT or not re.fullmatch('[0-9a-f]{64}', staff_ref):
+            raise ValueError
+        starts_on = date.fromisoformat(first)
+        ends_on = date.fromisoformat(last) + timedelta(days=1)
+        dates = _dates(starts_on, ends_on)
+        if info != _cells(_info(source, dates, valid_timezone(timezone), staff_ref)):
+            raise ValueError
+        if not _has_header(upload.sheets[GRID], dates):
+            raise ValueError
+    except (KeyError, ValueError, OverflowError) as exc:
+        raise ValueError('Keep the original draft details, revision and dates.') from exc
+    return PreparedWorkbook(source, starts_on, ends_on, upload)
 
 
 def _proposal(slot, value, expected, *, number, cell, reference, locked):
@@ -285,32 +347,32 @@ def _proposal(slot, value, expected, *, number, cell, reference, locked):
                           covering_id=covering)
 
 
-def read_workbook(data: bytes, expected: DraftSource) -> WorkbookReview:
+def read_workbook(data: bytes | PreparedWorkbook, expected: DraftSource) -> WorkbookReview:
     """Compare with the authoritative grid. Never release a partial batch from an invalid file."""
     def reject(code, message, cell=None):
         return WorkbookReview((), (Problem(code, message, cell),))
 
     try:
-        upload = prepare_score_check_file(data, 'draft.xlsx', flat_table=True)
+        upload = _parse(data) if isinstance(data, bytes) else data.upload
     except ScoreCheckParseError as exc:
         return reject('invalid_workbook', str(exc))
     if upload.unparsed:
         return WorkbookReview((), tuple(Problem('invalid_cell', p['reason'], p['cell_ref']) for p in upload.unparsed))
-    if set(upload.sheets) != {GRID, STAFF, INFO}:
-        return reject('wrong_sheets', 'Keep only the original draft workbook sheets.')
+    if upload.sheets.keys() != SHEETS:
+        return reject('wrong_sheets', WRONG_SHEETS)
     if upload.sheets[INFO] != _cells(expected.info):
         return reject('wrong_draft', 'Check the original draft, revision, staff and dates.')
     if upload.sheets[STAFF] != _cells(expected.staff):
         return reject('changed_staff', 'Restore the Staff sheet. Edit only the assignment grid.')
     grid = upload.sheets[GRID]
-    header = (*HEAD, *expected.dates)
-    if any(grid.get((1, c)) != text for c, text in enumerate(header, 1)):
+    if not _has_header(grid, expected.dates):
         return reject('changed_header', 'Restore the original columns and dates.')
     refs = [grid.get((r, len(HEAD))) for r in range(2, len(expected.rows) + 2)]
     if set(refs) != expected.rows.keys():
         return reject('wrong_slots', 'Keep every original duty row and reference exactly once.')
 
-    if any(r > len(expected.rows) + 1 or c > len(header) for r, c in grid):
+    width = len(HEAD) + len(expected.dates)
+    if any(r > len(expected.rows) + 1 or c > width for r, c in grid):
         return reject('outside_grid', 'Remove extra rows or columns.')
 
     edits, problems = [], []

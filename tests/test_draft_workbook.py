@@ -76,7 +76,9 @@ def test_native_grid_last_night_and_same_day_duplicates_round_trip_after_real_ce
         assert cell.get('s') is not None
         cell.find('./{*}is/{*}t').text = value
     files[path] = ET.tostring(sheet)
-    result = book.read_workbook(zip_parts(files), expected)
+    prepared = book.prepare_workbook(zip_parts(files))
+    assert (prepared.source, prepared.starts_on, prepared.ends_on) == (DRAFT, FIRST, END)
+    result = book.read_workbook(prepared, expected)
     assert not result.problems
     assert [(e.cell_ref, e.action, e.shift_id, e.assignment_id, e.person_id, e.covering_id) for e in result.edits] == [
         ('Assignments!AM2', 'replace', 'c', 'c-one', 'one', 'two'),
@@ -86,6 +88,53 @@ def test_native_grid_last_night_and_same_day_duplicates_round_trip_after_real_ce
     assert last.reference == f"{grid['H2']}/2026-07-31"
     assert (last.start, last.end) == (aware(sessions[2]['start']), aware(sessions[2]['end']))
     assert sessions == saved
+
+
+def test_prepared_one_day_lookup_reuses_the_parse_and_checks_the_authoritative_snapshot(monkeypatch):
+    expected = source(shift(), end=FIRST + timedelta(days=1))
+    cells = sheets(book.build_workbook(expected))
+    cells[book.GRID]['I2'] = 'Sam'
+    data = workbook(cells)
+    direct = book.read_workbook(data, expected)
+    prepared = book.prepare_workbook(data)
+    assert (prepared.source, prepared.starts_on, prepared.ends_on) == (DRAFT, FIRST, FIRST + timedelta(days=1))
+    monkeypatch.setattr(book, 'prepare_score_check_file', lambda *a, **kw: pytest.fail('parsed twice'))
+    assert book.read_workbook(prepared, expected) == direct
+    assert direct.edits[0].covering_id == 'three'
+    for current in (DRAFT.model_copy(update={'revision': 8}), OTHER):
+        actual = source(shift(workspace_id=current.id), draft=current, end=prepared.ends_on)
+        result = book.read_workbook(prepared, actual)
+        assert not result.edits and result.problems[0].code == 'wrong_draft'
+    result = book.read_workbook(prepared, source(shift()))
+    assert not result.edits and result.problems[0].code == 'wrong_draft'
+
+
+@pytest.mark.parametrize('change', [
+    {'B1': 'Version 2'}, {'A2': 'Publication ID'}, {'B2': 'unknown'}, {'B2': ''}, {'B3': '0'},
+    {'B3': '-1'}, {'B3': '07'}, {'B3': '+7'}, {'B3': '7.0'}, {'B3': '٧'}, {'B3': '2147483648'},
+    {'B3': {'formula': '7', 'value': '7'}}, {'B4': 'Bad/Zone'}, {'B5': '20260701'}, {'B5': '2026-06-30'},
+    {'B3': {'s': 1, 'value': '60'}}, {'B6': '2026-07-30'},
+    {'B5': '2026-07-02'}, {'B6': '2026-06-30'}, {'B6': '2026-02-30'}, {'B6': '9999-12-31'},
+    {'B7': 'bad'}, {'A11': 'Draft ID', 'B11': OTHER.id},
+])
+def test_prepare_rejects_invalid_or_inconsistent_lookup_hints(change):
+    cells = sheets(book.build_workbook(source(shift())))
+    cells[book.INFO].update(change)
+    with pytest.raises(ValueError, match='original'):
+        book.prepare_workbook(workbook(cells))
+
+
+def test_valid_looking_tampered_revision_cannot_retarget_original_slots():
+    cells = sheets(book.build_workbook(source(shift())))
+    cells[book.INFO]['B3'] = '8'
+    cells[book.GRID]['I2'] = 'Sam'
+    prepared = book.prepare_workbook(workbook(cells))
+    assert prepared.source.revision == 8
+    result = book.read_workbook(prepared, source(shift(), draft=prepared.source))
+    assert not result.edits and result.problems[0].code == 'wrong_slots'
+    del cells[book.INFO]
+    with pytest.raises(ValueError, match='original'):
+        book.prepare_workbook(workbook(cells))
 
 
 def test_row_sort_keeps_source_refs_and_aliases_for_original_staff_are_noops():

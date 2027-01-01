@@ -14096,10 +14096,16 @@ const NOTE_KIND:Record<string,[IconName,string,string]>={feedback:['message','te
   [DUTY_REMINDER_EVENT_ID]:['bell','teal',PWA_NOTIFICATION_EVENTS.find(event=>event.id===DUTY_REMINDER_EVENT_ID)!.label],
   [COVER_ALERT_EVENT_ID]:['bell','amber',PWA_NOTIFICATION_EVENTS.find(event=>event.id===COVER_ALERT_EVENT_ID)!.label]};
 const noteKindOf=(n:Row)=>NOTE_KIND[n.kind]||['bell','slate','Other'] as [IconName,string,string];
-const ackNote=(n:Row)=>command('notification.ack',{reason:'Explicit acknowledgement by recipient'},n.id,n.revision);
-const ackAll=()=>command('notification.ack_all',{reason:'Read'});  // one request for the whole inbox
+// announceSave dispatches rota-saved before the command resolves. The menu must check freshness
+// before its receipt can reset a newer alert baseline. Keep this distinction off the wire.
+const menuReceipts=new WeakSet<object>();
+function receiptReason(reason:string,menu:boolean){
+  const payload={reason};if(menu)menuReceipts.add(payload);return payload;
+}
+const ackNote=(n:Row,menu=false)=>command('notification.ack',receiptReason('Explicit acknowledgement by recipient',menu),n.id,n.revision);
+const ackAll=(menu=false)=>command('notification.ack_all',receiptReason('Read',menu));  // one request for the whole inbox
 /** A required announcement is done only when acknowledged, not when opened. */
-const acknowledge=(n:Row)=>command('notification.acknowledge',{reason:'Acknowledged by recipient'},n.id,n.revision);
+const acknowledge=(n:Row,menu=false)=>command('notification.acknowledge',receiptReason('Acknowledged by recipient',menu),n.id,n.revision);
 // SW3-C-09: by the department's day, as the Inbox groups it (never "Yesterday" for two days ago, or "20 h ago" yesterday).
 function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/60000),z=zone(),day=toLocal(value,z).slice(0,10),today=departmentToday();
   if(day===today)return m<1?'Just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;return day===addDays(today,-1)?'Yesterday':formatDate(value,z);}
@@ -14155,7 +14161,8 @@ const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
 /** A duty reminder's stored text names no time; its current start comes only from the live Inbox link. */
 const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
   ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
-function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
+function noteItem(n:Row,after:(saved:Row,before:number)=>void,tag:'li'|'div'='li',menu=false){
+  const mark=async(save:typeof ackNote)=>{const before=unreadShown;after(await save(n,menu),before);};
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
   // A message is whole where it must be acknowledged, and on a phone; elsewhere a cut one says so and opens in place.
   // A request's days and where it stands now (read with the list, under Requests' own visibility): they say more than the stored sentence.
@@ -14164,8 +14171,8 @@ function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
   const words=el('span',{class:'note-msg'},days&&rq?.sent?days:[days,noteMessage(n)].filter(Boolean).join(' · ')),more=el('button',{type:'button',class:'link-button small note-more',hidden:true,'aria-expanded':'false','aria-label':'More: '+title},'More');
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
     el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`),stands),words),
-    owed?button('I acknowledge',async()=>{after(await acknowledge(n));},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
-      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{after(await ackNote(n));},{class:'bare note-ack',once:true}));
+    owed?button('I acknowledge',()=>mark(acknowledge),'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
+      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',()=>mark(ackNote),{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
   // The one next step stands before the tick, for the keyboard too.
   const step=(words:string,run:()=>unknown)=>{const b=button(words,run,'secondary small',{'aria-label':`${words}: ${title}`});b.classList.add('note-step');item.children[2]!.before(b);};
@@ -14187,23 +14194,30 @@ function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
 /** The bell's menu opens on the click (maintenance: it used to wait for its read, so a first click looked dead and a second
  *  one closed what the first opened) and fills in when the read lands; a click while open closes it. */
 function notificationsMenu(anchor:HTMLElement){
-  const session=sessionKey(),path=`/api/notifications?limit=${NOTE_MENU}`;
+  const session=sessionKey(),path=`/api/notifications?limit=${NOTE_MENU}`,opening=unreadShown;
   popover(anchor,(panel,close)=>{panel.classList.add('note-pop');panel.setAttribute('aria-busy','true');
     panel.append(el('div',{class:'note-pop-head'},el('strong',{},TERMS.inbox)),skeleton('lines',`Loading ${TERMS.inbox.toLowerCase()}…`));
-    void background<NotificationList>(path).then(list=>{if(panel.isConnected&&session===sessionKey())fill(panel,close,list);},
+    void freshBackground<NotificationList>(path).then(list=>{if(panel.isConnected&&session===sessionKey())fill(panel,close,list);},
       e=>{if(!panel.isConnected||session!==sessionKey())return;close();if(!sessionChanged(e))reportError(e,couldntLoad(`the ${TERMS.inbox.toLowerCase()}`)+' ');});
   },{label:TERMS.inbox,placement:'below-end'});
   function fill(panel:HTMLElement,close:()=>void,list:NotificationList){
     const messages=list.notifications,total=list.total??messages.length;
     const current=()=>panel.isConnected&&session===sessionKey();
-    const markAll=button('Mark all as read',async()=>{await ackAll();if(!current())return;close();void loadNavBadges(true);notify('All notifications marked as read.');},'ghost small');
+    const markAll=button('Mark all as read',async()=>{
+      const before=unreadShown,saved=await ackAll(true);if(!current())return;
+      updateCount(saved.unread_total,before);close();notify('All notifications marked as read.');
+    },'ghost small');
     const count=el('span',{class:'muted'}),cards=new Map<string,{row:Row;li:HTMLElement}>();
     let left=list.unread_total??0,refresh=0;
-    function updateCount(unread:number){
-      left=unread;count.textContent=unreadCount(left).label;markAll.hidden=!left;
-      showUnread(left);setUnreadBaseline(left);
+    function updateCount(unread:number|undefined,before:number){
+      if(before===unreadShown&&typeof unread==='number'){
+        left=unread;showUnread(left);
+        // Repeating a pulse's total must not cancel its pending arrival read.
+        if(left!==seenUnread)setUnreadBaseline(left);
+      }else left=seenUnread??left;
+      count.textContent=unreadCount(left).label;markAll.hidden=!left;
     }
-    updateCount(left);
+    updateCount(left,opening);
     // Keep the menu open and leave unchanged cards (including expanded text and focus) alone.
     function replace(row:Row){
       const card=cards.get(row.id);if(!card||row.revision<card.row.revision)return;
@@ -14219,22 +14233,19 @@ function notificationsMenu(anchor:HTMLElement){
       void freshBackground<NotificationList>(path).then(next=>{
         if(!current()||run!==refresh)return;
         next.notifications.forEach(replace);
-        // A later save or pulse may already have shown a newer total.
-        if(before===unreadShown&&typeof next.unread_total==='number')updateCount(next.unread_total);
+        updateCount(next.unread_total,before);
       },e=>{if(current()&&run===refresh&&!sessionChanged(e))reportError(e,couldntLoad('notifications')+' ');});
     }
-    const item=(n:Row):HTMLElement=>{const li=noteItem(n,saved=>{
+    const item=(n:Row):HTMLElement=>{const li=noteItem(n,(saved,before)=>{
         if(!current())return;
         const row=saved.notification,unread=saved.unread_total;
         if(row?.id===n.id)replace(row);
         // A receipt can also acknowledge already-read siblings, even when the total does not move.
         const siblings=n.source_id&&messages.some(m=>m.id!==n.id&&m.source_kind===n.source_kind&&m.source_id===n.source_id);
-        const ambiguous=row?.id!==n.id||siblings||left-unread!==(noteRead(n)?0:1);
-        // A late command reply can predate another read. Confirm an increase before raising the count.
-        if(typeof unread==='number'&&unread<=left)updateCount(unread);
-        else setUnreadBaseline(left);
+        const ambiguous=before!==unreadShown||row?.id!==n.id||siblings||left-unread!==(noteRead(n)?0:1);
+        updateCount(unread,before);
         if(ambiguous)reconcile();
-      });
+      },'li',true);
       cards.set(n.id,{row:n,li});
       li.addEventListener('click',e=>{if((e.target as HTMLElement).closest('.note-main'))close();});return li;};
     // Focus moves to the first item only if it is still where the open put it (in the panel, or on the bell).
@@ -15328,6 +15339,8 @@ window.addEventListener('rota-saved',e=>{const {activity:a,kind,result,key}=(e a
     if(lastJobs&&lastJobs.activity===seenActivity&&!String(kind).startsWith('job.'))lastJobs.activity=a;seenActivity=a;seenAt='';}
   if(typeof a==='number'){ownActivities.delete(a);ownActivities.add(a);if(ownActivities.size>32)ownActivities.delete(ownActivities.values().next().value!);}
   if(key&&result?.inputs_moved===true){inputSaves.add(key);if(inputSaves.size>200)inputSaves.delete(inputSaves.values().next().value!);}
+  const payload=(e as CustomEvent).detail?.payload;
+  if(payload&&menuReceipts.has(payload))return;
   if(typeof result?.unread_total==='number'&&String(kind).startsWith('notification.'))setUnreadBaseline(result.unread_total);
   else if(['notification.ack','notification.acknowledge','notification.ack_all','notification.unack'].includes(String(kind)))setUnreadBaseline(null);});
 // Live updates: the server pushes the pulse when something changes (EventSource reconnects by itself). The periodic

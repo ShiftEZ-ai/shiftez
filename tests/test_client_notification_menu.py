@@ -10,17 +10,24 @@ SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
 def menu(case):
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
+    api = (SRC / 'api.ts').read_text(encoding='utf-8')
     dom = (SRC / 'dom.ts').read_text(encoding='utf-8')
     alerts = (SRC / 'inbox_alerts.ts').read_text(encoding='utf-8')
     source = '\n'.join([
         cut(dom, r'\n(export function el<.*?\n\})'),
-        cut(alerts, r'\n(export const unreadCount=.*?;)\n'),
+        cut(alerts, r'\n(export const unreadCount=.*?)'
+                    r'\nexport const freshReceiptSends'),
+        cut(api, r'\n(function announceSave<.*?\n\})'),
+        cut(app, r'\n(let inboxAlerts=freshInboxAlerts.*?'
+                 r'function setUnreadBaseline.*?\})\n'),
+        cut(app, r"\n(window.addEventListener\('rota-saved',e=>\{const \{activity:a,"
+                 r".*?setUnreadBaseline\(null\);\}\);)"),
         cut(app, r'\n(function noteRead\(.*?\})\n'),
-        cut(app, r'\n(const ackNote=.*?const acknowledge=.*?;)\n'),
+        cut(app, r'\nconst noteKindOf=[^\n]*\n(.*?const acknowledge=.*?;)\n'),
         cut(app, r'\n(function noteItem\(.*?function notificationsMenu\(.*?\n\})'),
         cut(app, r'\n(const NOTE_MENU=.*?;)\n'),
     ])
-    script = FAKE_DOM + source + r"""
+    script = FAKE_DOM + 'const window=new EventTarget();\n' + source + r"""
 import assert from 'node:assert/strict';
 const FSI='\u2068',TERMS={inbox:'Inbox'};
 const icon=()=>null,skeleton=()=>el('div'),observeSize=()=>{};
@@ -28,21 +35,32 @@ const noteKindOf=n=>['bell','teal',n.kind],noteTitle=n=>n.title;
 const noteMessage=n=>n.message,ago=()=>'Now';
 const button=(label,run,kind,attrs={})=>Object.assign(el('button',attrs,label),{run});
 const iconButton=(label,glyph,run,attrs)=>button(label,run,'',attrs);
-const panel=el('div'),bell=el('button');
-const popover=(anchor,build)=>build(panel,()=>panel.remove());
-body.append(bell,panel);
-let session=1,shown,baseline,unreadShown=0;
+let panel;const bell=el('button');body.append(bell);
+const popover=(anchor,build)=>{
+  const opened=panel=el('div');body.append(opened);build(opened,()=>opened.remove());
+};
+let session=1,shown,unreadShown=0;
 const sessionKey=()=>session,sessionChanged=()=>false;
 const showUnread=n=>{shown=n;unreadShown++;};
-const setUnreadBaseline=n=>baseline=n,loadNavBadges=()=>{};
+const notify=()=>{},commandRotas=()=>[],standingEnds=new Set();
+const endDoubt=()=>{},changesPages=()=>false,automatic=()=>true;
+const pulse=(n,title='New')=>{
+  showUnread(n);const rise=beginInboxRise(inboxAlerts,n);seenUnread=inboxAlerts.seen;
+  return ()=>takeInboxArrivals(inboxAlerts,rise.seq,n,
+    {notifications:[ordinary(title)],unread_total:n}).map(r=>r.id);
+};
 const errors=[],reportError=e=>errors.push(e),couldntLoad=x=>x;
-const reads=[],saves=[],background=path=>{
+let pending;const reads=[],saves=[],freshBackground=path=>{
   assert.equal(path,'/api/notifications?limit='+NOTE_MENU);
-  const read=Promise.withResolvers();reads.push(read);return read.promise;
-},freshBackground=background;
+  const read=Promise.withResolvers();reads.push(read);
+  const request=read.promise.finally(()=>{if(pending===request)pending=null;});
+  return pending=request;
+};
+const background=path=>pending??freshBackground(path);
 const command=(kind,payload,id,revision)=>{
   const save={kind,id,revision,...Promise.withResolvers()};
-  saves.push(save);return save.promise;
+  saves.push(save);
+  return save.promise.then(result=>announceSave(kind,payload,result,false,id,'key'));
 };
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const open=async (notifications,unread_total)=>{
@@ -60,7 +78,7 @@ const press=id=>{
 const check=n=>{
   const head=panel.querySelector('.note-pop-head');
   assert.equal(head.querySelector('.muted').textContent,unreadCount(n).label);
-  assert.equal(shown,n);assert.equal(baseline,n);assert.ok(panel.isConnected);
+  assert.equal(shown,n);assert.equal(seenUnread,n);assert.ok(panel.isConnected);
   assert.equal(head.querySelectorAll('button').some(b=>!b.hidden),n>0);
 };
 const at='2026-11-01T08:02:00Z';
@@ -180,10 +198,71 @@ def test_pending_replies_cannot_update_another_account():
     menu(r"""
 const a=row('A'),b=row('B'),c=ordinary('C');await open([a,b,c],3);
 const change=press('A');saves[0].resolve(reply(saved(a),1));await change;
-const last=press('C');session++;shown=baseline=17;
+const last=press('C');session++;shown=17;setUnreadBaseline(17);
 saves[1].resolve(reply(saved(c),0));await last;
 reads[1].resolve({notifications:[saved(a),saved(b),c],unread_total:1});await settle();
-assert.equal(shown,17);assert.equal(baseline,17);
+assert.equal(shown,17);assert.equal(seenUnread,17);
 assert.ok(card('B').querySelector('.note-acknowledge'));
 assert.ok(card('C').querySelector('.note-ack'));
+""")
+
+
+def test_delayed_receipt_after_a_new_alert_does_not_roll_back_or_silence_it():
+    menu(r"""
+const a=ordinary('A');await open([a],2);
+const action=press('A'),arrivals=pulse(3);
+saves[0].resolve(reply(saved(a),1));await action;
+assert.equal(shown,3);check(3);
+assert.ok(card('A').querySelector('[aria-label="Read"]'));
+reads[1].resolve({notifications:[saved(a)],unread_total:3});await settle();
+check(3);assert.deepEqual(arrivals(),['New']);
+""")
+
+
+def test_menu_open_and_sibling_refresh_cannot_overtake_newer_alerts():
+    menu(r"""
+const a=row('A'),b=row('B');setUnreadBaseline(2);notificationsMenu(bell);
+const first=pulse(3);
+reads[0].resolve({notifications:[a,b],unread_total:2});await settle();
+check(3);assert.deepEqual(first(),['New']);
+const action=press('A');saves[0].resolve(reply(saved(a),1));await action;check(1);
+const second=pulse(2,'Another');
+reads[1].resolve({notifications:[saved(a),saved(b)],unread_total:1});await settle();
+check(2);assert.ok(card('B').querySelector('[aria-label="Acknowledged"]'));
+assert.deepEqual(second(),['Another']);
+""")
+
+
+def test_closed_menu_ignores_delayed_saves_and_sibling_refreshes():
+    menu(r"""
+const a=row('A'),b=row('B'),c=ordinary('C');await open([a,b,c],3);
+const receipt=press('A');saves[0].resolve(reply(saved(a),1));await receipt;
+const last=press('C');panel.remove();const arrivals=pulse(2);
+saves[1].resolve(reply(saved(c),0));await last;
+reads[1].resolve({notifications:[saved(a),saved(b),c],unread_total:1});await settle();
+assert.equal(shown,2);assert.equal(seenUnread,2);
+assert.deepEqual(arrivals(),['New']);assert.equal(reads.length,2);
+""")
+
+
+def test_reopening_does_not_join_an_older_inflight_menu_read():
+    menu(r"""
+setUnreadBaseline(1);notificationsMenu(bell);panel.remove();
+const arrivals=pulse(2);notificationsMenu(bell);assert.equal(reads.length,2);
+reads[1].resolve({notifications:[ordinary('New')],unread_total:2});await settle();
+reads[0].resolve({notifications:[ordinary('Old')],unread_total:1});await settle();
+check(2);assert.ok(card('New'));assert.deepEqual(arrivals(),['New']);
+""")
+
+
+def test_mark_all_respects_a_later_alert_and_non_menu_receipts_still_set_baseline():
+    menu(r"""
+const a=ordinary('A');await open([a],1);
+const all=panel.querySelector('.note-pop-head').querySelector('button').run();
+assert.equal(saves[0].kind,'notification.ack_all');
+const arrivals=pulse(2);saves[0].resolve({unread_total:0});await all;
+assert.ok(!panel.isConnected);assert.equal(seenUnread,2);assert.equal(shown,2);
+assert.deepEqual(arrivals(),['New']);
+const outside=ackNote(a);saves[1].resolve(reply(saved(a),1));await outside;
+assert.equal(seenUnread,1);assert.equal(inboxAlerts.toasted,1);
 """)

@@ -32,7 +32,8 @@ const NAMES:Record<string,Record<string,Partial<SettingDef>&{label:string}>>={
   auto_schedule:{weight_preset:{label:'Priority mix'},supervision_spread_tiebreak:{label:'Spread trainees evenly on ties'},generation_stop_grace_seconds:{label:'Time to finish after Stop',unit:'seconds'}},
   scheduling_groups:{scheduling_groups:{label:'Scheduling settings'},coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
   names:{person_label:{label:'Person label'},properties:{label:'Details beside names'},tags:{label:'Tags'}},
-  organisation:{organisation:{label:'Organisation settings'}},
+  organisation:{organisation:{label:'Organisation settings'},open_window_min_mode:{label:'Minimum before the period ends'}},
+  department:{open_window_min_mode:{label:'Minimum before the period ends'}},
   notifications:{notifications:{label:'Notification settings'},'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
 };
 /** A change whose values are never kept, said by what happened. */

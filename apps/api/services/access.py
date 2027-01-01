@@ -453,6 +453,10 @@ def department_settings(db, actor, command, settings):
     changed_offline_duties_ttl = offline_ttl is not None and offline_ttl != offline_duties_ttl_hours(display)
     published_changes = {key: val for key, was in published_change_settings(display).items()
                          if (val := getattr(value, key)) is not None and val != was}
+    if ('open_window_min_mode' in value.model_fields_set
+            and display.get('open_window_min_mode') != value.open_window_min_mode):
+        published_changes['open_window_min_mode'] = value.open_window_min_mode
+        changed_inputs = True
     score_check_enabled = (value.score_check_enabled if value.score_check_enabled is not None
                            else department.score_check_enabled)
     changed_score_check = department.score_check_enabled != score_check_enabled
@@ -500,6 +504,8 @@ def department_settings(db, actor, command, settings):
             if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool)
             else s.PRINT_MIN_SCALE_DEFAULT
         )
+    if 'open_window_min_mode' in published_changes:
+        previous['open_window_min_mode'] = display.get('open_window_min_mode')
     if offline_ttl is not None:
         previous['offline_duties_ttl_hours'] = offline_duties_ttl_hours(display)
     previous.update({key: was for key, was in published_change_settings(display).items() if getattr(value, key) is not None})

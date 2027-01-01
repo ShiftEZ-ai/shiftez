@@ -1595,9 +1595,11 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
         **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}), **facts,
         **({'planned_days': horizon[0], 'window_days': horizon[1]} if horizon else {}),
         **({'window': decision} if decision else {}), **_freed_fields(freed)}
-    if explicit:
+    if explicit or events:
         exact = rule.get('workload_mode') == 'exact'
-        detail.update(status=status, bounds=rule['proration_bounds'], numerator=raw.numerator,
+        if explicit:
+            detail['bounds'] = rule['proration_bounds']
+        detail.update(status=status, numerator=raw.numerator,
                       denominator=raw.denominator, unrounded_amount=round(float(raw), 4),
                       eligible_dates=sorted(map(str, counted)), excluded_dates=excluded)
         if exact:
@@ -2256,6 +2258,17 @@ def proration_notes(proration):
     return notes
 
 
+def fte_factor_text(proration):
+    if proration.get('status') != 'prorated' or not proration.get('denominator'):
+        return ''
+    raw = Fraction(proration['numerator'], proration['denominator'])
+    expected = Fraction(str(proration['configured_amount'])) * Fraction(
+        proration['working_days'], proration['full_working_days'])
+    if proration.get('counted_days'):
+        expected *= Fraction(proration['kept_days'], proration['counted_days'])
+    return f" × {raw / expected} FTE" if expected and raw != expected else ''
+
+
 def explicit_display(actual, proration, metric):
     """The row text under an explicit policy: the effective amount and, when prorated, the arithmetic behind it."""
     amount = proration['amount']
@@ -2275,6 +2288,7 @@ def explicit_display(actual, proration, metric):
         formula = f"{proration['configured_amount']:g} × {proration['working_days']} / {proration['full_working_days']}"
         if proration.get('counted_days') is not None:
             formula += f" × {proration['kept_days']} / {proration['counted_days']}"
+        formula += fte_factor_text(proration)
         unit_note = ''
         if metric == 'session_units':
             quantum = Fraction(str(proration.get('session_unit_quantum', 1)))

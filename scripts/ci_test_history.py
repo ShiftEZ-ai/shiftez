@@ -86,7 +86,8 @@ class Recorder:
         self.open, self.write_bytes, self.getpid, self.dumps = os.open, os.write, os.getpid, json.dumps
         self.fspath, self.absolute, self.path_types = os.fspath, os.path.abspath, (str, os.PathLike)
         self.prefix, self.sources, self.separator, self.stderr = PREFIX, SOURCES, os.sep, sys.stderr
-        self.cache_file = CACHE_FILE.search
+        self.tests = PREFIX + "tests" + os.sep
+        self.cache_file, self.frame = CACHE_FILE.search, sys._getframe
         self.flags, self.shard = os.O_WRONLY | os.O_CREAT | os.O_APPEND, os.environ.get("CI_SHARD", "local")
         try:
             self.directory = Path(directory)
@@ -121,13 +122,26 @@ class Recorder:
         except Exception as error:
             self.fail(error)
 
-    def use(self, path):
-        if self.test is None or not path.startswith(self.prefix):
+    def use(self, path, user=None):
+        user = user or self.test
+        if user is None or not path.startswith(self.prefix):
             return
         name = path[len(self.prefix):].replace(self.separator, "/")
-        if name.startswith(self.sources) and name != self.test and name not in self.seen and not self.cache_file(name):
-            self.seen.add(name)
-            self.write("use", self.test, name)
+        if (name.startswith(self.sources) and name != user and (user, name) not in self.seen
+                and not self.cache_file(name)):
+            self.seen.add((user, name))
+            self.write("use" if user == self.test else "read", user, name)
+
+    def importing(self):
+        """The module in tests/ whose own body is running, or None. A helper's body runs once per process, whichever test
+        file imports it first, so its reads are written under its own name; merge() gives them to every test that uses it."""
+        frame = self.frame(1)
+        while frame is not None:
+            path = frame.f_code.co_filename
+            if frame.f_code.co_name == "<module>" and path.startswith(self.tests):
+                return path[len(self.prefix):].replace(self.separator, "/")
+            frame = frame.f_back
+        return None
 
     def called(self, code, _offset):
         try:
@@ -138,14 +152,18 @@ class Recorder:
         return self.disable_event  # Once per function and test file keeps this almost free.
 
     def audited(self, event, arguments):
-        if event != "open" or self.test is None:
+        if event != "open" or not self.active:
             return
         try:
             if isinstance(arguments[0], self.path_types):
                 path = self.fspath(arguments[0])
                 # Importing opens Python sources too; calls into them are recorded above instead.
                 if isinstance(path, str) and not path.endswith((".py", ".pyc")):
-                    self.use(self.absolute(path))
+                    path = self.absolute(path)
+                    if self.test is not None:
+                        self.use(path)
+                    elif path.startswith(self.prefix) and (module := self.importing()):
+                        self.use(path, module)
         except Exception as error:
             self.fail(error)
 
@@ -168,7 +186,7 @@ class Recorder:
             self.fail(error)
 
     def stop(self):
-        self.test = None
+        self.active, self.test = False, None
         try:
             if self.tool is not None:
                 self.monitoring.set_events(self.tool, 0)
@@ -254,13 +272,14 @@ def smoothed(value, earlier):
     return rounded((min(value, MAX_UPWARD_FACTOR * max(earlier, MIN_CAPPED_SECONDS)) + earlier) / 2)
 
 
-def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_file()):
+def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_file(), helpers=lambda path: {path}):
     """Fold a run's records into the history. Tests that did not run, failed or have a damaged duration keep
-    their earlier one."""
+    their earlier one. helpers(test) names the test modules a test file is built from, itself included: what those read
+    while they were imported counts as used by the test."""
     from scripts.ci_shard_tests import durations
 
     times, units = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float))
-    unusable, uses, failed, postgres = defaultdict(set), defaultdict(set), set(), set()
+    unusable, uses, reads, failed, postgres = defaultdict(set), defaultdict(set), defaultdict(set), set(), set()
     cases = defaultdict(lambda: defaultdict(int))
     for record in sorted(Path(directory).rglob("*.jsonl")):
         for line in record.read_text(encoding="utf-8").splitlines():
@@ -270,6 +289,8 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
                 continue  # A killed server process can leave half a line.
             if kind == "use":
                 uses[path].add(rest[0])
+            elif kind == "read":  # While this module was being imported.
+                reads[path].add(rest[0])
             else:
                 name, duration, layer, failure, started = rest
                 if failure:
@@ -284,6 +305,9 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
                     units[path][name] += duration
                 elif layer == "postgres":
                     postgres.add(path)
+    for path in times:
+        if exists(path):
+            uses[path].update(*(reads.get(module, ()) for module in helpers(path)))
     files = {path: record for path, record in ((path, clean(record)) for path, record in history["files"].items())
              if record is not None and exists(path)}
     expected = durations({"files": dict(files)})
@@ -383,7 +407,8 @@ if __name__ == "__main__":
     parser.add_argument("--history", type=Path, required=True)
     parser.add_argument("--summary", type=Path, help="Append the shard balance to this Markdown file.")
     options = parser.parse_args()
-    merged = merge(load(SEED, options.history), options.records, Repository().signature)
+    repository = Repository()
+    merged = merge(load(SEED, options.history), options.records, repository.signature, helpers=repository.helpers)
     options.history.parent.mkdir(parents=True, exist_ok=True)
     options.history.write_text(json.dumps(merged, separators=(",", ":"), sort_keys=True), encoding="utf-8")
     print(f"Recorded {len(merged['files'])} test files and {len(merged['sources'])} source files")

@@ -227,13 +227,13 @@ def _block(db, row, reason):
     return False
 
 
-def _purge_bound(engine, organisation_id, *, now):
+def _purge_bound(engine, organisation_id, *, now, deadline=None):
     if _hold_guard() is None:
         return False
     bound = organisation_engine(engine, organisation_id)
     revision = None
     try:
-        with transaction(bound, write=True, context={'operation': 'organisation_closure.purge'}) as db:
+        with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.purge'}) as db:
             row = db.scalar(select(m.OrganisationClosure).where(
                 m.OrganisationClosure.organisation_id == organisation_id,
                 m.OrganisationClosure.state == 'pending',
@@ -266,7 +266,7 @@ def _purge_bound(engine, organisation_id, *, now):
         # The failed transaction is gone. Never block a concurrently refreshed or re-requested export.
         if revision is None:
             raise
-        with transaction(bound, write=True, context={'operation': 'organisation_closure.blocked'}) as db:
+        with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.blocked'}) as db:
             row = db.scalar(select(m.OrganisationClosure).where(
                 m.OrganisationClosure.organisation_id == organisation_id,
                 m.OrganisationClosure.state == 'pending',
@@ -276,11 +276,11 @@ def _purge_bound(engine, organisation_id, *, now):
         return False
 
 
-def _expire_retained(engine, organisation_id, *, now):
+def _expire_retained(engine, organisation_id, *, now, deadline=None):
     if _hold_guard() is None:
         return False
     bound = organisation_engine(engine, organisation_id)
-    with transaction(bound, write=True, context={'operation': 'organisation_closure.retention_expiry'}) as db:
+    with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.retention_expiry'}) as db:
         row = db.scalar(select(m.OrganisationClosure).where(
             m.OrganisationClosure.organisation_id == organisation_id,
             m.OrganisationClosure.state == 'purged',
@@ -310,19 +310,19 @@ def purge_due(engine, *, stop=None, now=None, one=False, limit=20, budget_second
     query = select(m.Organisation.id).order_by(m.Organisation.id).limit(limit)
     if after:
         query = query.where(m.Organisation.id > after)
-    with transaction(engine) as db:
+    with transaction(engine, deadline=deadline) as db:
         ids = list(db.scalars(query))
     worked = False
     for organisation_id in ids:
         if time.monotonic() >= deadline or (stop and stop.asked.is_set()):
             break
         _scan_position[engine] = (organisation_id, 0)
-        if _purge_bound(engine, organisation_id, now=moment):
+        if _purge_bound(engine, organisation_id, now=moment, deadline=deadline):
             if one:
                 return True
             worked = True
         elif not one and time.monotonic() < deadline and not (stop and stop.asked.is_set()):
-            worked = _expire_retained(engine, organisation_id, now=moment) or worked
+            worked = _expire_retained(engine, organisation_id, now=moment, deadline=deadline) or worked
     else:
         if len(ids) < limit:
             _scan_position[engine] = (None, time.monotonic() + 600)

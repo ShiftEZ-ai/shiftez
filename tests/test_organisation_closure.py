@@ -254,6 +254,11 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
     closure = select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == org)
     with transaction(bound, write=True) as db:
         db.scalar(settings).values = {'example': 'changed'}
+    with monkeypatch.context() as held:
+        held.setattr(organisation_closure, '_hold_guard', lambda: lambda db, org: False)
+        assert not purge_one(engine, organisation_id=org)
+        with transaction(bound, write=True) as db, pytest.raises(PurgeIncomplete):
+            organisation_closure._delete_owned_rows(db, org, organisation_closure._scope(db, org))
     with monkeypatch.context() as mixed:
         mixed.setattr(organisation_closure, 'supported_revision', lambda: 'earlier_release')
         assert not purge_one(engine, organisation_id=org)
@@ -271,6 +276,9 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         assert b'changed' in refreshed
     assert purge_one(engine, organisation_id=org)
     later = m.now() + timedelta(days=31)
+    with monkeypatch.context() as mixed:
+        mixed.setattr(organisation_closure, 'supported_revision', lambda: 'earlier_release')
+        assert not organisation_closure._expire_retained(engine, org, now=later)
     with monkeypatch.context() as held:
         held.setattr(organisation_closure, '_hold_guard', lambda: lambda db, org: False)
         assert not organisation_closure._expire_retained(engine, org, now=later)
@@ -308,10 +316,11 @@ def test_housekeeping_resumes_after_budget_and_cools_down(h, cleared, monkeypatc
         db.add_all(m.Organisation(name='Synthetic') for _ in range(3))
         db.flush()
         expected = list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
-    clock = [0]
+    clock = [organisation_closure.time.monotonic()]
     monkeypatch.setattr(organisation_closure, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
 
-    def visit(_engine, org, *, now):
+    def visit(_engine, org, *, now, deadline):
+        assert deadline > clock[0]
         visited.append(org)
         clock[0] += 1
         return False

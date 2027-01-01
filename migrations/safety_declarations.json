@@ -907,9 +907,9 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
-  "0199_rota_department_links": {
+  "0216_rota_department_links": {
     "class": "additive",
     "review": "Adds five PostgreSQL department foreign keys on indexed pairs. Existing rows stay untouched. New links are checked by commit, with historical validation and row security activation left to separate releases.",
-    "sha256": "7c3ecdfe047a1f5b2390529403c4cf375bd3ad61c43a881261785783ff1f0ba6"
+    "sha256": "d80f62d9592bcb9e7d463f6e48230d37689166754822a74b8724a3391bd7074b"
   }
 }

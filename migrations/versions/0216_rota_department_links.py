@@ -9,7 +9,7 @@ The other 0170 tables still need their own ownership keys before activation.
 from alembic import op
 
 
-revision = "0199_rota_department_links"
+revision = "0216_rota_department_links"
 down_revision = "0198_audit_envelope"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"

@@ -33,7 +33,7 @@ from .test_schema_compatibility import Release, add_session, draft, image
 from .test_postgres_roles import apply_grants, runtime  # noqa: F401 (the production-shaped role harness)
 
 SLICE = importlib.import_module("migrations.versions.0170_published_rota_ownership")
-EXPAND = importlib.import_module("migrations.versions.0199_rota_department_links")
+EXPAND = importlib.import_module("migrations.versions.0216_rota_department_links")
 KEYS = {"workspaces": "id", "publications": "id", "shifts": "id", "assignments": "id",
         "publication_people": "publication_id"}
 START, END = "2026-10-05T08:00:00+00:00", "2026-10-05T12:00:00+00:00"

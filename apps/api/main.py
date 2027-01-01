@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 import secrets
 import time
 import traceback
@@ -529,9 +529,14 @@ def create_app(settings: Settings | None = None, engine=None):
             # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
             why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
             return RedirectResponse("/?signin_error=" + why, status_code=303)
+        headers = {"Retry-After": str(retry)} if retry else {}
+        if request.url.path == "/api/v1" or request.url.path.startswith("/api/v1/"):
+            # Keep quota policy visible on refusals as well as successful replies.
+            from .public_api import quota_headers
+            headers.update(quota_headers(request))
         return JSONResponse({"error": problem_payload(exc),
                              "correlation_id": request.state.correlation_id}, status_code=exc.status,
-                            headers={"Retry-After": str(retry)} if retry else None)
+                            headers=headers or None)
 
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
@@ -1123,7 +1128,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine, snapshot=True) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
-            return session_context.choices(db, actor)
+            return session_context.choices(db, actor, settings)
 
     @app.post("/api/me/context", response_model=s.SessionContext)
     def switch_session_context(request: Request, data: s.SessionContext, response: Response):
@@ -2811,9 +2816,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     W.department_id == actor.department_id, W.ends_on <= context_before,
                     *context_draft_clauses()).order_by(W.ends_on.desc(), W.created_at.desc(), W.id).offset(offset)
                     .limit(limit + 1)).mappings())
-                from .services.common import neutral_rota_name, rota_names
+                from .services.common import neutral_rota_names, rota_names
                 names = (rota_names(db, actor.roles, actor.person_id, {row['id']: row['name'] for row in choices[:limit]})
-                         if etag_meta.get('swap_count', 1) else {row['id']: neutral_rota_name(row['name']) for row in choices[:limit]})
+                         if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {row['id']: row['name'] for row in choices[:limit]}))
                 payload = {"workspaces": [{**row, "name": names[row['id']]} for row in choices[:limit]],
                            "has_more": len(choices) > limit}
                 if use_byte_cache:
@@ -2928,9 +2933,9 @@ def create_app(settings: Settings | None = None, engine=None):
             previous = db.scalar(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
                 m.Workspace.archived_at.is_(None), m.Workspace.ends_on <= copy_starts_on).order_by(
                 m.Workspace.ends_on.desc(), m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1)) if copy_starts_on else None
-            from .services.common import neutral_rota_name, rota_names
+            from .services.common import neutral_rota_names, rota_names
             names = (rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
-                     if etag_meta.get('swap_count', 1) else {r.id: neutral_rota_name(r.name) for r in rows})
+                     if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {r.id: r.name for r in rows}))
             from .services.duty_relative import rota_notices
             rule_notices = rota_notices(db, actor.department_id, rows, today=today)
             from .services.former_staff import return_notes
@@ -5472,6 +5477,20 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return score_check_ai.choices(db, score_actor_for(request, db))
 
+    @app.get("/api/score-imports/template.xlsx")
+    def score_import_template(request: Request, starts_on: date | None = None, ends_on: date | None = None,
+                              workspace_id: str | None = None, publication_id: str | None = None):
+        from .services import score_check_template
+        with transaction(engine) as db:
+            actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
+            require(starts_on is not None and ends_on is not None, 'SCHEMA_INVALID',
+                    'Choose starts_on and ends_on dates for the template', 422)
+            content = score_check_template.build_template(db, actor, starts_on, ends_on,
+                                                          workspace_id=workspace_id, publication_id=publication_id)
+            return Response(content=content, media_type=XLSX_MEDIA,
+                            headers={'Content-Disposition': 'attachment; filename="score-check-template.xlsx"'})
+
     @app.get("/api/score-imports/{import_id}")
     def score_import_detail(import_id: str, request: Request):
         from .services import score_check_api
@@ -5626,12 +5645,13 @@ def create_app(settings: Settings | None = None, engine=None):
                                tool: str | None = Query(None, max_length=128),
                                outcome: str | None = Query(None, max_length=80),
                                start: s.date | None = Query(None, alias="from"),
-                               end: s.date | None = Query(None, alias="to")):
+                               end: Annotated[s.date | None, Query(alias="to")] = None,
+                               cursor: Annotated[str | None, Query(max_length=1000)] = None):
         from .services.agent_grants import agent_calls
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return agent_calls(db, actor, offset=offset, limit=limit, grant_id=grant_id,
-                               tool=tool, outcome=outcome, start=start, end=end)
+            return agent_calls(db, actor, app.state.settings, offset=offset, limit=limit, grant_id=grant_id,
+                               tool=tool, outcome=outcome, start=start, end=end, cursor=cursor)
 
     @app.get("/api/access")
     def access_list(request: Request):
@@ -5676,6 +5696,21 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return billing.overview(db, actor_for(request, db))
 
+    @app.get("/api/billing/usage", response_model=s.OrganisationUsage)
+    def billing_usage(request: Request, start: Annotated[date | None, Query(alias="from")] = None,
+                      end: Annotated[date | None, Query(alias="to")] = None,
+                      limit: Annotated[int, Query(ge=1, le=100)] = 100,
+                      offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0):
+        from .services import organisation_usage
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, 'billing.manage')
+            try:
+                return organisation_usage.organisation_usage(
+                    db, actor.organisation_id, starts=start, ends=end, limit=limit, offset=offset)
+            except ValueError as error:
+                raise Problem(422, 'USAGE_PERIOD_INVALID', str(error)) from None
+
     @app.get("/api/billing/plans", response_model=s.BillingPlanList)
     def billing_plans(request: Request):
         from .services import billing
@@ -5698,15 +5733,15 @@ def create_app(settings: Settings | None = None, engine=None):
     def open_checkout(request: Request):
         from .services import checkouts
         request.state.database.write_intent = True
-        with transaction(engine) as db:
-            prepared = checkouts.prepare(db, actor_for(request, db, write=True), settings)
+        admit_before_writer(request, csrf=True)
+        prepared = retry_write(engine, lambda db: checkouts.prepare(db, actor_for(request, db, write=True), settings))
         if isinstance(prepared, str):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
         page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
         return {"url": retry_write(engine, lambda db: checkouts.keep(
-            db, actor_for(request, db, write=True), prepared, page))}
+            db, actor_for(request, db, write=True), prepared, page, settings))}
 
     @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
     def refresh_checkout(request: Request):
@@ -6731,6 +6766,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor_for(request, db)
         return app.openapi()
+
+    # The public contract is registered separately from the browser API.  Its
+    # module owns an explicit route allowlist and a separate discovery document.
+    from .public_api import register as register_public_api
+    register_public_api(app)
 
     web = WEB
     web_v2 = WEB_V2

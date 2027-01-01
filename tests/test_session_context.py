@@ -1,5 +1,6 @@
 """An authenticated department change replaces one browser session and nothing else."""
 from datetime import date, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -9,11 +10,14 @@ from sqlalchemy import select
 from apps.api import auth, models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
+from apps.api.services import auth_configuration, session_context
+from apps.api.settings import Settings
 from packages.domain.time import aware
 from . import test_organisation_isolation as isolation
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_postgres_roles import runtime as runtime
+from .test_signin_password import provider
 
 tenants = isolation.tenants
 PATH = "/api/me/context"
@@ -40,6 +44,40 @@ def assert_refused(reply, status, code):
     assert (reply.status_code, reply.json()["error"]["code"]) == (status, code), reply.text
     assert "set-cookie" not in reply.headers
     assert "x-session-id" not in reply.headers
+
+
+def test_method_check_distinguishes_proposed_membership_from_live_recovery(monkeypatch):
+    who, here, there = m.uid(), m.uid(), m.uid()
+    settings = Settings(environment="test")
+    identity = m.Identity(id=who, issuer="local-development", password_hash="synthetic", disabled=False)
+    session = m.Session(identity_id=who, auth_method="password", revoked=False)
+    db = SimpleNamespace(scalar=lambda query: None)
+    held = {here: {"admin"}}
+    monkeypatch.setattr(auth, "active_department_roles", lambda *args, **kwargs: (held, False))
+    config = provider(who)
+    monkeypatch.setattr(auth_configuration, "current", lambda *_: config)
+
+    def allowed():
+        return session_context.method_allowed(db, session, identity, there, settings)
+
+    assert allowed() is False
+    held[there] = {"staff"}
+    assert allowed() is False
+    held[there].add("admin")
+    assert allowed() is True
+    identity.password_hash = None
+    assert allowed() is False
+    identity.password_hash = "synthetic"
+    del held[there]
+    config = provider(m.uid())
+    assert allowed() is True
+    assert session_context._eligible_departments(db, session, identity, settings) == {here}
+    session.auth_method = "oidc"
+    assert allowed() is False
+    config = provider(who)
+    assert allowed() is True
+    config.institutional_bindings[0].issuer = "https://other.example.test"
+    assert allowed() is False
 
 
 def test_switch_rotates_secrets_and_rebuilds_the_actor_and_audit_in_each_organisation(tenants, monkeypatch):
@@ -104,7 +142,8 @@ def test_switch_rotates_secrets_and_rebuilds_the_actor_and_audit_in_each_organis
         for action, session, local_person in (("auth.sign_out", old, person), ("auth.sign_in", new, None)):
             event = events[action]
             assert (event.department_id, event.target_id, event.actor_id) == (session.department_id, session.id, who)
-            assert event.detail["context_switch"] and event.detail["person_id"] == local_person
+            assert event.detail["context_switch"] is True
+            assert event.detail["person_id"] == local_person
             assert old_token not in str(event.detail) and "synthetic-legacy-token" not in str(event.detail)
     assert client.post(PATH, json=here, headers=fresh).json() == here
     assert client.get("/api/me").json()["person_id"] == person
@@ -175,6 +214,35 @@ def test_switch_requires_both_proofs_and_a_live_source(tenants):
     assert_refused(client.post(PATH, json=target, headers=headers), 401, "ACCESS_REVOKED")
 
 
+def test_password_choices_recheck_recovery_after_discovery(tenants):
+    h, owner, other, _ = tenants
+    client = h.client("staff")
+    headers, target = proof(client), scope(other)
+    who, department = h.seed["identities"]["staff"], target["department_id"]
+    with transaction(owner, write=True) as db:
+        grant(db, who, department)
+        grant(db, who, h.seed["department_id"], role="admin")
+        binding = grant(db, who, department, role="admin")
+        db.add(m.AuthConfiguration(id="environment", data=provider(who).model_dump(mode="json")))
+    assert department in client.get(PATH, headers=headers).text
+    with transaction(owner, write=True) as db:
+        db.get(m.RoleBinding, binding).revoked = True
+    reply = client.post(PATH, json=target, headers=headers)
+    assert_refused(reply, 404, "NOT_FOUND")
+    unknown = client.post(PATH, json={**target, "department_id": m.uid()}, headers=headers)
+    assert_refused(unknown, 404, "NOT_FOUND")
+    assert reply.json()["error"] == unknown.json()["error"]
+    choices = client.get(PATH, headers=headers)
+    assert choices.status_code == 200
+    assert [d["id"] for org in choices.json()["organisations"] for d in org["departments"]] == [h.seed["department_id"]]
+    assert all(value not in choices.text for value in (*target.values(), "Second synthetic organisation"))
+    assert proof(client) == headers
+    with transaction(owner, write=True) as db:
+        db.get(m.RoleBinding, binding).revoked = False
+    reply = client.post(PATH, json=target, headers=headers)
+    assert reply.status_code == 200 and reply.json() == target
+
+
 def test_switch_fails_closed_on_insufficient_method_or_age_and_uses_current_oidc_link(tenants, monkeypatch):
     h, owner, other, _ = tenants
     client = h.client("staff")
@@ -185,8 +253,11 @@ def test_switch_fails_closed_on_insufficient_method_or_age_and_uses_current_oidc
     config = {"mode": "institutional_only", "institutional_enabled": True, "issuer": issuer,
               "client_id": "synthetic", "allowed_hosts": ["idp.example.test"]}
 
-    def refused():
-        assert_refused(client.post(PATH, json=target, headers=headers), 409, "SIGN_IN_AGAIN")
+    def refused(status=404, code="NOT_FOUND"):
+        choices = client.get(PATH, headers=headers)
+        assert choices.status_code == 200
+        assert all(value not in choices.text for value in (*target.values(), "Second synthetic organisation"))
+        assert_refused(client.post(PATH, json=target, headers=headers), status, code)
         assert proof(client) == headers
 
     with transaction(owner, write=True) as db:
@@ -195,8 +266,10 @@ def test_switch_fails_closed_on_insufficient_method_or_age_and_uses_current_oidc
         db.add(m.AuthConfiguration(id="environment", data=config))
     refused()  # A password recovery role here cannot waive the institutional requirement there.
     with TestClient(h.app, base_url=h.settings.public_origin, headers={"origin": h.settings.public_origin}) as direct:
-        reply = direct.post("/auth/login", json={"username": "staff", "password": TEST_PASSWORD,
-                                                "department_id": target["department_id"]})
+        credentials = {"username": "staff", "password": TEST_PASSWORD}
+        assert direct.post("/auth/login", json=credentials).status_code == 200
+        assert direct.get(PATH).json()["current"] == scope(h.seed)
+        reply = direct.post("/auth/login", json={**credentials, "department_id": target["department_id"]})
         assert_refused(reply, 401, "INVALID_LOGIN")
     for method in (None, "oidc"):
         with transaction(owner, write=True) as db:
@@ -210,9 +283,10 @@ def test_switch_fails_closed_on_insufficient_method_or_age_and_uses_current_oidc
         old.created_at = moment - timedelta(hours=2)
         department = db.get(m.Department, target["department_id"])
         department.session_max_unlimited, department.session_max_hours = False, 1
-    refused()
+    refused(409, "SIGN_IN_AGAIN")
     with transaction(owner, write=True) as db:
         db.get(m.Department, target["department_id"]).session_max_hours = 3
+    assert target["department_id"] in client.get(PATH, headers=headers).text
     reply = client.post(PATH, json=target, headers=headers)
     assert reply.status_code == 200 and reply.json() == target
     with transaction(owner) as db:
@@ -256,7 +330,8 @@ def test_fresh_sign_in_and_account_wide_revocation_keep_person_ids_local(tenants
         second = auth.issue_session(db, db.get(m.Identity, who), other["department_id"], h.settings, method="password")
         end_sessions(db, who)
         db.flush()
-        events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id.in_([original, second["session_id"]])))
+        events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id.in_([original, second["session_id"]]))).all()
+        assert all("context_switch" not in event.detail for event in events)
         assert {(event.department_id, event.action, event.detail["person_id"]) for event in events} == {
             (department, action, person)
             for department, person in ((h.seed["department_id"], h.seed["people"][0]), (other["department_id"], None))

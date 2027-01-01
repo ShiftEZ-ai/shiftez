@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
 from .. import models as m
-from ..auth import current_roles, require_permission
+from ..auth import active_department_roles, admin_departments, current_roles, require_permission
 from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
 from ..identity_store import IdentityStoreUnavailable, store_for
@@ -21,22 +21,20 @@ def current(db, settings):
     return s.AuthSettings.model_validate(row.data) if row else s.AuthSettings()
 
 
-def local_password_admin(db, identity, settings=None, *, password_verified=False, unknown_store_counts=False,
-                         department_id=None):
+def local_password_admin(db, identity, settings=None, *, held=None, unknown_store_counts=False):
+    if held is None:
+        held, _ = active_department_roles(db, identity.id if identity else "")
+    usable = local_password_usable(db, identity, settings, unknown_store_counts=unknown_store_counts)
+    return usable and bool(admin_departments(held))
+
+
+def local_password_usable(db, identity, settings, *, password_verified=False, unknown_store_counts=False):
     identity_id = identity.id if identity else ""
     # Before a password is verified (e.g. /auth/identify), known and unknown names do the same queries and the same
     # users-file read, so neither the answer time nor the query trail reveals whether an account exists. Only after a
     # verified password may the file read be skipped (it then reveals nothing new). An unreadable store proves no
     # credential, so it counts as unusable; only protect_break_glass for disable and role revocation counts an
     # accepted account instead.
-    query = (select(m.RoleBinding.starts_on, m.RoleBinding.ends_on, m.Organisation.timezone)
-             .join(m.Department, m.Department.id == m.RoleBinding.department_id)
-             .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-             .where(m.RoleBinding.identity_id == identity_id, m.RoleBinding.role == "admin",
-                    m.RoleBinding.revoked.is_(False)))
-    if department_id is not None:
-        query = query.where(m.RoleBinding.department_id == department_id)
-    grants = db.execute(query).all()
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
     usable = False
     if settings is not None and not password_verified:
@@ -45,10 +43,7 @@ def local_password_admin(db, identity, settings=None, *, password_verified=False
             usable = bool(users and users.has_credential(account.username if account else ""))
         except IdentityStoreUnavailable:
             usable = unknown_store_counts
-    active_admin = any(start <= m.now().astimezone(ZoneInfo(zone)).date()
-                       and (end is None or m.now().astimezone(ZoneInfo(zone)).date() < end)
-                       for start, end, zone in grants)
-    if identity is None or identity.disabled or not active_admin:
+    if identity is None or identity.disabled:
         return False
     if settings is None:
         return bool(account and account.accepted_at or identity.password_hash)
@@ -57,15 +52,9 @@ def local_password_admin(db, identity, settings=None, *, password_verified=False
     return bool(settings.environment != "production" and identity.issuer == "local-development" and identity.password_hash)
 
 
-def password_eligible(db, identity, settings, *, password_verified=False, department_id=None):
-    config = current(db, settings)
-    if identity is None:
-        return False
-    if config.mode == "password_only" or local_password_admin(db, identity, settings,
-                                                              password_verified=password_verified,
-                                                              department_id=department_id):
-        return True
-    return config.mode == "both" and not any(v.identity_id == identity.id for v in config.institutional_bindings)
+def password_requires_admin(config, identity_id):
+    return config.mode == "institutional_only" or (
+        config.mode == "both" and any(v.identity_id == identity_id for v in config.institutional_bindings))
 
 
 def has_break_glass(db, settings, *, outage_affected=None):

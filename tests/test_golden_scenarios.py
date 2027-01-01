@@ -235,6 +235,33 @@ def test_golden_compiler_is_idempotent_by_scenario(golden_harness, scenario_id):
     assert_golden_compiler_is_idempotent(golden_harness, SCENARIOS[scenario_id])
 
 
+def test_first_paired_rule_cannot_reuse_a_check_after_request_undo(golden_harness):
+    from apps.worker.main import process_one
+    from scripts.golden_scenarios import compile_scenario
+
+    spec = SCENARIOS['I-PAIRED-WINDOWS-01']
+    pending = {**spec, 'commands': [row for row in spec['commands'] if row['kind'] != 'policy.activate']}
+    with golden_harness() as h:
+        records = compile_scenario(h.command, pending, read=h.get, committed=h.committed)['records']
+        workspace, policy, decision = records['workspace'], records['quota'], records['approved']
+        baseline = h.snapshot(workspace)
+        leave, = [row for row in baseline['availability'] if row.get('request_id') == decision['id']]
+        assert leave['verified_leave_request'] is True
+        job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+            'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
+            revision=workspace['revision'])['job']
+        assert process_one(h.app.state.engine, solver_workers=1)
+        result = h.get('approver', f"/api/jobs/{job['id']}")['job']['result']
+        assert result['comparison_complete'] and result['no_new_problems']
+        assert all(result['checks'][phase]['status'] == 'candidate_feasible' for phase in ('baseline', 'proposed'))
+
+        h.command('approver', 'request.undo', {'reason': 'Withdraw synthetic approval'},
+                  decision['id'], decision['revision'])
+        refused = h.command('approver', 'policy.activate', {'reason': 'Review previous check',
+            'check_job_ids': [job['id']], 'acknowledge_unresolved': True}, policy['id'], policy['revision'], status=409)
+        assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
+
+
 def test_golden_replayed_activation_still_rejects_changed_content(budget_h):
     import copy
     from apps.worker.main import process_one

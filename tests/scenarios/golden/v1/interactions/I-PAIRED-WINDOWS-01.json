@@ -1,7 +1,7 @@
 {
   "id": "I-PAIRED-WINDOWS-01",
   "check": "check_paired_windows",
-  "revision": 1,
+  "revision": 2,
   "title": "Exact duties opposite an approved break",
   "intent": "An approved request covering the second window requires both duties in the first window.",
   "pressure": "Trading one duty for a fully staffed day between windows preserves the total but leaves the first window one duty short.",
@@ -54,7 +54,7 @@
     {"key": "quota", "role": "coordinator", "kind": "policy.create",
      "payload": {"name": "Two duties opposite the approved break", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-04-04", "definition": {"rule": {"kind": "block_quota", "starts_on": "2027-04-04", "ends_on": "2027-04-11", "metric": "duties", "comparison": "range", "amount": 2, "maximum_amount": 2, "paired_windows": {"date_set_id": "$windows", "leave_type_id": "$leave"}}, "scope": {"person_id": "$member"}, "severity": "mandatory"}}},
     {"key": "quota_active", "role": "approver", "kind": "policy.activate", "target": "$quota", "revision": "$quota.revision",
-     "payload": {"acknowledge_unresolved": true, "reason": "Check the paired workload on the synthetic draft"}}
+     "payload": {"reason": "Check the paired workload on the synthetic draft"}}
   ],
   "expect": {
     "binding_rules": [

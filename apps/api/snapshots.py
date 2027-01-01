@@ -2788,12 +2788,12 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     return copied, dict(department_settings), *context
 
 
-def _paired_request_evidence(db, department_id, availability, leave_types):
-    """Verify current request decisions in one read. Never copy request contents into the solver."""
+def _leave_request_evidence(db, department_id, availability):
+    """Verify typed leave independently of which rules use it, including before the first paired rule."""
     from .services.leave_types import approved_leave_request
     A, R = m.Availability, m.RequestRecord
     ids = [row['id'] for row in availability if row.get('request_id') and row.get('department_id') == department_id
-           and row.get('leave_type_id') in leave_types and row['kind'] == 'approved_leave']
+           and row.get('leave_type_id') and row['kind'] == 'approved_leave']
     if not ids:
         return availability
     decision = approved_leave_request(department_id).where(
@@ -2846,7 +2846,7 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
 
     ident, definition = policy['id'], policy['definition']
     predecessors = (set(definition.get('merged_ids') or ()) | {definition.get('replaces_id')}) - {None, ident}
-    if (definition['rule'].get('paired_windows')  # The earlier snapshot may not have verified the new request type.
+    if (definition['rule'].get('paired_windows')  # Resolve the mandatory calendar for both windows from current inputs.
             or any(before.get(key) for key in ('source_bindings', 'policy_seed_lines', 'scheduling_facts'))
             or any(line.get('source_bindings') for line in definition['rule'].get('lines', ()))
             or definition.get('legacy_lead_conversion')
@@ -3099,7 +3099,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         availability_lo -= timedelta(days=buffer)
         absence_hi += timedelta(days=buffer)
     preview_events = [] if (can_cache_preview and _event_currency is None) else _event_currency
-    window_derived_key = (tuple(department_ids), tuple(result['people']), lo, hi, availability_lo, absence_hi, org.timezone)
+    window_derived_key = (workspace.department_id, tuple(department_ids), tuple(result['people']),
+                          lo, hi, availability_lo, absence_hi, org.timezone)
     window_derived = (_edit_sources.get('window_derived') if _edit_sources is not None and _event_now is None else None)
     if (window_derived is not None and window_derived[0] == window_derived_key
             and (not window_derived[1][3] or prepared_event_currency_matches(db, window_derived[1][3]))):
@@ -3119,6 +3120,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         result['availability'] = [row for row in result['rotation_leave_availability']
                                   if row['counts_as_unavailable'] or row.get('unresolved')
                                   or row.get('status') == 'unresolved']
+        result['availability'] = _leave_request_evidence(db, workspace.department_id, result['availability'])
         # Approved weekly patterns count as ordinary unavailability for the same window.
         weekly = availability_patterns.expand(db, department_ids, list(result["people"]), availability_lo, hi, org.timezone,
                                              acquired=window_inputs['patterns'])
@@ -3137,10 +3139,6 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 window_derived_key,
                 (list(result['rotation_leave_availability']), list(result['availability']), list(facts), recorded_events),
             )
-    paired_types = {pair['leave_type_id'] for p in quota_policies
-                    if (pair := p['definition']['rule'].get('paired_windows'))}
-    if paired_types:
-        result['availability'] = _paired_request_evidence(db, workspace.department_id, result['availability'], paired_types)
     from packages.domain.rule_lines import fact_policy
     if facts:
         result["scheduling_facts"] = [*result["scheduling_facts"], *facts]

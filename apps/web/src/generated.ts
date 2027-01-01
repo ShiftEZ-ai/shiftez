@@ -925,6 +925,8 @@ export type BillingPlanList = {
 export type BlockQuota = {
   "kind": "block_quota";
   "accounting_calendar_id"?: string | null;
+  "open_window_min_mode"?: "open_window_carryover" | "eager_proportional_pacing" | null;
+  "fte_periods"?: Array<QuotaFtePeriod>;
   "starts_on": string;
   "ends_on"?: string | null;
   "repeat"?: boolean;
@@ -2112,6 +2114,7 @@ export type DepartmentRulesExplainedResponse = {
 };
 
 export type DepartmentSettingsInput = {
+  "open_window_min_mode"?: "open_window_carryover" | "eager_proportional_pacing" | null;
   "generation_controls"?: GenerationControls | null;
   "score_check_enabled"?: boolean | null;
   "agent_access_enabled"?: boolean | null;
@@ -4556,6 +4559,7 @@ export type OrganisationPolicyBlueprintDrift = {
 };
 
 export type OrganisationSettings = {
+  "open_window_min_mode"?: "open_window_carryover" | "eager_proportional_pacing" | null;
   "invitation_days"?: number;
   "password_reset_hours"?: number;
   "invitation_email_domains"?: Array<string>;
@@ -5999,7 +6003,14 @@ export type QuotaExcludedDate = {
   "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed";
 };
 
+export type QuotaFtePeriod = {
+  "starts_on": string;
+  "ends_on": string;
+  "fte_ratio": number;
+};
+
 export type QuotaProration = {
+  "window"?: QuotaWindowDecision | null;
   "configured_amount": number;
   "amount": number;
   "working_days": number;
@@ -6031,6 +6042,20 @@ export type QuotaProration = {
   "earlier_days"?: number | null;
   "earlier_amount"?: number | null;
   "unmatched_days"?: number | null;
+};
+
+export type QuotaWindowDecision = {
+  "mode": "open_window_carryover" | "eager_proportional_pacing";
+  "source": "system" | "organisation" | "department" | "rule";
+  "planned_through": string;
+  "planned_working_days": number;
+  "full_window_working_days": number;
+  "required_now": number;
+  "carryover_remaining": number;
+  "remaining_tail_capacity"?: number | null;
+  "pacing_min"?: number | null;
+  "code"?: "UNREACHABLE_MIN_HEADROOM" | "PREFIX_PACING_NOT_MET" | "MIN_NOT_MET" | "MAX_EXCEEDED" | null;
+  "shortfall"?: number | null;
 };
 
 export type RankedTurnDates = {
@@ -9859,7 +9884,7 @@ export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, 
 export const PERSON_CODE_MAX = 6 as const;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const DEPARTMENT_SETTING_DEFAULTS = {"score_check_enabled": false, "agent_access_enabled": false, "swap_auto_prepare": true, "swap_auto_publish": true, "policy_retire_approvals_required": 1, "week_start": 6, "share_people_between_departments": false, "weekend_days": [4, 5], "leave_reason_display": "type", "swap_offer_window_days": 7, "swap_open_offer_cap": 25, "swap_kinds_allowed": ["exchange", "give"], "swap_open_offers": true, "announcement_send_time": "07:00", "announcement_reminder_interval_hours": 24, "event_horizon_days": 365, "event_receipt_window_days": 14, "cover_alert_lead_hours": [24, 2]} as const;
-export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
+export const ORGANISATION_SETTING_DEFAULTS = {"open_window_min_mode": null, "invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
 export const ORGANISATION_SETTING_LIMITS = {"invitation_days": {"min": 1, "max": 30}, "password_reset_hours": {"min": 1, "max": 72}} as const;
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
 export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;

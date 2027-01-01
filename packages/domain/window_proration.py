@@ -15,11 +15,24 @@ from fractions import Fraction
 from functools import reduce
 from math import gcd, lcm
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, get_args
+
+from packages.contracts.schemas import DEFAULT_OPEN_WINDOW_MIN_MODE, OpenWindowMinMode
 
 
-OpenWindowMinMode = Literal["open_window_carryover", "eager_proportional_pacing"]
 _EVENT_KINDS = {"approved_leave", "rotation_bounds", "employment_bounds", "fte_change"}
+
+
+def resolve_open_window_min_mode(organisation, department, rule):
+    """Validate every supplied level, including values shadowed by a narrower setting."""
+    mode, source = DEFAULT_OPEN_WINDOW_MIN_MODE, 'system'
+    for level, settings in (('organisation', organisation), ('department', department), ('rule', rule)):
+        value = settings.get('open_window_min_mode')
+        if value is not None:
+            if value not in get_args(OpenWindowMinMode):
+                raise ValueError(f"Invalid {level} open_window_min_mode: {value!r}")
+            mode, source = value, level
+    return mode, source
 
 
 def _as_decimal(value: Decimal | int | float | Fraction) -> Decimal:
@@ -102,6 +115,7 @@ class ProratedQuotaBounds:
     quantum: Fraction
     proration_applied: bool
     proration_sources: tuple[ProrationSource, ...] = ()
+    exact_ratio: Fraction = Fraction(1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +137,7 @@ class OpenWindowQuotaEvaluation:
     carryover_remaining: Decimal
     diagnostics: tuple[QuotaDiagnostic, ...] = ()
     pacing_min: Decimal | None = None
+    required_now: Decimal = Decimal(0)
 
     @property
     def violations(self) -> tuple[QuotaDiagnostic, ...]:
@@ -198,8 +213,14 @@ def prorate_accounting_window(
     base_min: Decimal | int | Fraction | None,
     base_max: Decimal | int | Fraction | None,
     duty_unit_increments: Sequence[Decimal | int | Fraction],
+    *,
+    eligible_days: set[date] | None = None,
+    retained_share: Fraction = Fraction(1),
+    rounding: Literal["down", "up", "nearest"] = "down",
 ) -> ProratedQuotaBounds:
     """Apply only real human availability events across the full accounting window."""
+    if not 0 <= retained_share <= 1:
+        raise ValueError('retained_share must be between 0 and 1')
     days = _working_day_dates(accounting_window, working_days)
     if not days:
         raise ValueError("accounting_window must contain at least one working day")
@@ -231,7 +252,7 @@ def prorate_accounting_window(
         }
         if len(fte_ratios) > 1:
             raise ValueError(f"conflicting fte_change ratios overlap on {current.isoformat()}")
-        if any(
+        if (eligible_days is not None and current not in eligible_days) or any(
             kind_events
             and not any(event.starts_on <= current < event.ends_on for event in kind_events)
             for kind_events in bounds_by_kind.values()
@@ -245,7 +266,9 @@ def prorate_accounting_window(
         if fte_ratios:
             factor *= next(iter(fte_ratios))
         factors.append(factor)
-    effective_ratio = sum(factors, Decimal(0)) / Decimal(len(days))
+    # Keep the fraction exact until quantization (3 * (1 / 3) must still be one).
+    ratio = Fraction(sum(factors, Decimal(0))) * retained_share / len(days)
+    effective_ratio = _as_decimal(ratio)
     changed_events = tuple(
         ProrationSource(event.kind, event.source_id, event.starts_on, event.ends_on)
         for event in events
@@ -256,16 +279,18 @@ def prorate_accounting_window(
             for day in days
         )
     )
-    applied = effective_ratio != 1
+    applied = ratio != 1
     if not applied:
         changed_events = ()
-    scaled_min = _as_decimal(base_min) * effective_ratio if base_min is not None else None
-    scaled_max = _as_decimal(base_max) * effective_ratio if base_max is not None else None
-    # Both bounds must remain realizable and ordered.  Flooring the minimum is
-    # deliberate because a ceil/floor pair can otherwise make a valid base
-    # interval empty after scaling (for example, 0.75..0.75 at quantum 1).
-    prorated_min = quantize_to_gcd(scaled_min, quantum, "down") if scaled_min is not None else None
-    prorated_max = quantize_to_gcd(scaled_max, quantum, "down") if scaled_max is not None else None
+
+    def scaled(value):
+        if value is None:
+            return None
+        if not applied:
+            return _as_decimal(value)
+        return min(_as_decimal(value), quantize_to_gcd(_as_fraction(value) * ratio, quantum, rounding))
+
+    prorated_min, prorated_max = scaled(base_min), scaled(base_max)
     if prorated_min is not None and prorated_max is not None and prorated_min > prorated_max:
         raise ValueError("prorated quota minimum cannot exceed maximum")
     return ProratedQuotaBounds(
@@ -275,6 +300,7 @@ def prorate_accounting_window(
         quantum,
         applied,
         changed_events,
+        ratio,
     )
 
 
@@ -286,10 +312,10 @@ def evaluate_open_window_quota(
     max_achievable_in_unplanned_tail: Decimal | int | Fraction,
     planned_working_days: int,
     full_window_working_days: int,
-    open_window_min_mode: OpenWindowMinMode = "open_window_carryover",
+    open_window_min_mode: OpenWindowMinMode = DEFAULT_OPEN_WINDOW_MIN_MODE,
 ) -> OpenWindowQuotaEvaluation:
     """Evaluate a quota prefix and any unplanned tail without draft proration."""
-    if open_window_min_mode not in {"open_window_carryover", "eager_proportional_pacing"}:
+    if open_window_min_mode not in get_args(OpenWindowMinMode):
         raise ValueError(f"unsupported open_window_min_mode: {open_window_min_mode!r}")
     if planned_working_days < 0 or full_window_working_days <= 0 or planned_working_days > full_window_working_days:
         raise ValueError("working-day counts must satisfy 0 <= planned <= full")
@@ -306,21 +332,27 @@ def evaluate_open_window_quota(
     if minimum is None:
         return OpenWindowQuotaEvaluation("ok", has_tail, Decimal(0))
     if has_tail:
+        pacing_min = None
+        if open_window_min_mode == "eager_proportional_pacing":
+            share = Fraction(planned_working_days, full_window_working_days)
+            pacing_min = min(minimum, quantize_to_gcd(Fraction(minimum) * share, prorated_bounds.quantum, "up"))
+        required = max(minimum - capacity, pacing_min or Decimal(0))
         reachable = earned + capacity >= minimum
         if not reachable:
             shortfall = minimum - earned - capacity
             diagnostic = QuotaDiagnostic("UNREACHABLE_MIN_HEADROOM", True, "remaining tail capacity cannot reach the minimum", shortfall, capacity)
-            return OpenWindowQuotaEvaluation("unreachable_min_headroom", True, max(Decimal(0), minimum - earned), (diagnostic,))
-        if open_window_min_mode == "open_window_carryover":
-            return OpenWindowQuotaEvaluation("ok_carryover", True, max(Decimal(0), minimum - earned))
-        pacing_min = quantize_to_gcd(minimum * Decimal(planned_working_days) / Decimal(full_window_working_days), prorated_bounds.quantum, "up")
+            return OpenWindowQuotaEvaluation("unreachable_min_headroom", True, max(Decimal(0), minimum - earned),
+                                             (diagnostic,), pacing_min, required)
+        if pacing_min is None:
+            return OpenWindowQuotaEvaluation("ok_carryover", True, max(Decimal(0), minimum - earned),
+                                             required_now=required)
         if maximum is not None and pacing_min > maximum:
             raise ValueError("eager pacing minimum cannot exceed prorated maximum")
         if earned < pacing_min:
             diagnostic = QuotaDiagnostic("PREFIX_PACING_NOT_MET", True, "earned quota is below the proportional prefix target", pacing_min - earned, capacity)
-            return OpenWindowQuotaEvaluation("pacing_not_met", True, max(Decimal(0), minimum - earned), (diagnostic,), pacing_min)
-        return OpenWindowQuotaEvaluation("ok_pacing", True, max(Decimal(0), minimum - earned), (), pacing_min)
+            return OpenWindowQuotaEvaluation("pacing_not_met", True, max(Decimal(0), minimum - earned), (diagnostic,), pacing_min, required)
+        return OpenWindowQuotaEvaluation("ok_pacing", True, max(Decimal(0), minimum - earned), (), pacing_min, required)
     if earned < minimum:
         diagnostic = QuotaDiagnostic("MIN_NOT_MET", True, "earned quota is below the closed-window minimum", minimum - earned, Decimal(0))
-        return OpenWindowQuotaEvaluation("min_not_met", False, minimum - earned, (diagnostic,))
-    return OpenWindowQuotaEvaluation("ok", False, Decimal(0))
+        return OpenWindowQuotaEvaluation("min_not_met", False, minimum - earned, (diagnostic,), required_now=minimum)
+    return OpenWindowQuotaEvaluation("ok", False, Decimal(0), required_now=minimum)

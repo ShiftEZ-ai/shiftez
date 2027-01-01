@@ -42,6 +42,7 @@ DEPARTMENT_FIELDS = {
     'department': {'department_name': ('name',), 'weekend_days': ('weekend_days',),
                    'operating_calendar_id': ('operating_calendar_id',),
                    'leave_reason_display': ('leave_reason_display',),
+                   'open_window_min_mode': (_DISPLAY, 'open_window_min_mode'),
                    'print_min_scale': (_DISPLAY, 'print_min_scale'),
                    'offline_duties_ttl_hours': (_DISPLAY, 'offline_duties_ttl_hours')},
     'swaps': {key: (key,) for key in ('swap_kinds_allowed', 'swap_open_offers', 'swap_offer_window_days',

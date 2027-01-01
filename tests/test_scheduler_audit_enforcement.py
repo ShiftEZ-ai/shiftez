@@ -180,10 +180,10 @@ def test_pair_objective_counts_every_present_and_supervised_opportunity(h, pairi
     assert result['additions'] == result['removals'] == []
 
 
-def test_quota_v6_keeps_historical_v5_reports_readable():
+def test_quota_v7_keeps_historical_v5_reports_readable():
     from packages.domain.quotas import METRIC_VERSION, project_report
 
-    assert METRIC_VERSION == 'block-quota-v6'
+    assert METRIC_VERSION == 'block-quota-v7'
     old = {'metric_version': 'block-quota-v5', 'rows': [{'person_id': 'one', 'actual': 2}, {'person_id': 'two', 'actual': 3}]}
     assert project_report(old, 'one') == {'metric_version': 'block-quota-v5', 'rows': [{'person_id': 'one', 'actual': 2}]}
     assert len(old['rows']) == 2

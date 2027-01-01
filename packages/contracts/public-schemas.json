@@ -5058,6 +5058,30 @@
             "default": null,
             "title": "Accounting Calendar Id"
           },
+          "open_window_min_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open_window_carryover",
+                  "eager_proportional_pacing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Window Min Mode"
+          },
+          "fte_periods": {
+            "items": {
+              "$ref": "#/$defs/QuotaFtePeriod"
+            },
+            "maxItems": 366,
+            "title": "Fte Periods",
+            "type": "array"
+          },
           "starts_on": {
             "format": "date",
             "title": "Starts On",
@@ -7635,6 +7659,35 @@
           "definition"
         ],
         "title": "PolicyInput",
+        "type": "object"
+      },
+      "QuotaFtePeriod": {
+        "additionalProperties": false,
+        "description": "Dated contractual fraction for the people selected by this quota.",
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "fte_ratio": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Fte Ratio",
+            "type": "number"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on",
+          "fte_ratio"
+        ],
+        "title": "QuotaFtePeriod",
         "type": "object"
       },
       "RelativeOperand": {
@@ -16707,6 +16760,22 @@
     },
     "additionalProperties": false,
     "properties": {
+      "open_window_min_mode": {
+        "anyOf": [
+          {
+            "enum": [
+              "open_window_carryover",
+              "eager_proportional_pacing"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Open Window Min Mode"
+      },
       "generation_controls": {
         "anyOf": [
           {
@@ -23032,6 +23101,30 @@
             "default": null,
             "title": "Accounting Calendar Id"
           },
+          "open_window_min_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open_window_carryover",
+                  "eager_proportional_pacing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Window Min Mode"
+          },
+          "fte_periods": {
+            "items": {
+              "$ref": "#/$defs/QuotaFtePeriod"
+            },
+            "maxItems": 366,
+            "title": "Fte Periods",
+            "type": "array"
+          },
           "starts_on": {
             "format": "date",
             "title": "Starts On",
@@ -25294,6 +25387,35 @@
           "rule"
         ],
         "title": "PolicyDefinition",
+        "type": "object"
+      },
+      "QuotaFtePeriod": {
+        "additionalProperties": false,
+        "description": "Dated contractual fraction for the people selected by this quota.",
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "fte_ratio": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Fte Ratio",
+            "type": "number"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on",
+          "fte_ratio"
+        ],
+        "title": "QuotaFtePeriod",
         "type": "object"
       },
       "RelativeOperand": {
@@ -34046,6 +34168,17 @@
         "additionalProperties": false,
         "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/QuotaWindowDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "configured_amount": {
             "minimum": 0,
             "title": "Configured Amount",
@@ -34437,6 +34570,119 @@
           "calendar_id"
         ],
         "title": "QuotaProration",
+        "type": "object"
+      },
+      "QuotaWindowDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "open_window_carryover",
+              "eager_proportional_pacing"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "system",
+              "organisation",
+              "department",
+              "rule"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "planned_through": {
+            "format": "date",
+            "title": "Planned Through",
+            "type": "string"
+          },
+          "planned_working_days": {
+            "minimum": 0,
+            "title": "Planned Working Days",
+            "type": "integer"
+          },
+          "full_window_working_days": {
+            "minimum": 0,
+            "title": "Full Window Working Days",
+            "type": "integer"
+          },
+          "required_now": {
+            "minimum": 0,
+            "title": "Required Now",
+            "type": "number"
+          },
+          "carryover_remaining": {
+            "minimum": 0,
+            "title": "Carryover Remaining",
+            "type": "number"
+          },
+          "remaining_tail_capacity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Tail Capacity"
+          },
+          "pacing_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pacing Min"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "UNREACHABLE_MIN_HEADROOM",
+                  "PREFIX_PACING_NOT_MET",
+                  "MIN_NOT_MET",
+                  "MAX_EXCEEDED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "shortfall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shortfall"
+          }
+        },
+        "required": [
+          "mode",
+          "source",
+          "planned_through",
+          "planned_working_days",
+          "full_window_working_days",
+          "required_now",
+          "carryover_remaining"
+        ],
+        "title": "QuotaWindowDecision",
         "type": "object"
       },
       "RotaCoverageGap": {
@@ -95502,6 +95748,17 @@
         "additionalProperties": false,
         "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/QuotaWindowDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "configured_amount": {
             "minimum": 0,
             "title": "Configured Amount",
@@ -95893,6 +96150,119 @@
           "calendar_id"
         ],
         "title": "QuotaProration",
+        "type": "object"
+      },
+      "QuotaWindowDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "open_window_carryover",
+              "eager_proportional_pacing"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "system",
+              "organisation",
+              "department",
+              "rule"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "planned_through": {
+            "format": "date",
+            "title": "Planned Through",
+            "type": "string"
+          },
+          "planned_working_days": {
+            "minimum": 0,
+            "title": "Planned Working Days",
+            "type": "integer"
+          },
+          "full_window_working_days": {
+            "minimum": 0,
+            "title": "Full Window Working Days",
+            "type": "integer"
+          },
+          "required_now": {
+            "minimum": 0,
+            "title": "Required Now",
+            "type": "number"
+          },
+          "carryover_remaining": {
+            "minimum": 0,
+            "title": "Carryover Remaining",
+            "type": "number"
+          },
+          "remaining_tail_capacity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Tail Capacity"
+          },
+          "pacing_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pacing Min"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "UNREACHABLE_MIN_HEADROOM",
+                  "PREFIX_PACING_NOT_MET",
+                  "MIN_NOT_MET",
+                  "MAX_EXCEEDED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "shortfall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shortfall"
+          }
+        },
+        "required": [
+          "mode",
+          "source",
+          "planned_through",
+          "planned_working_days",
+          "full_window_working_days",
+          "required_now",
+          "carryover_remaining"
+        ],
+        "title": "QuotaWindowDecision",
         "type": "object"
       },
       "SeriesOverlapConflict": {
@@ -97187,6 +97557,17 @@
         "additionalProperties": false,
         "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/QuotaWindowDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "configured_amount": {
             "minimum": 0,
             "title": "Configured Amount",
@@ -97578,6 +97959,119 @@
           "calendar_id"
         ],
         "title": "QuotaProration",
+        "type": "object"
+      },
+      "QuotaWindowDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "open_window_carryover",
+              "eager_proportional_pacing"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "system",
+              "organisation",
+              "department",
+              "rule"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "planned_through": {
+            "format": "date",
+            "title": "Planned Through",
+            "type": "string"
+          },
+          "planned_working_days": {
+            "minimum": 0,
+            "title": "Planned Working Days",
+            "type": "integer"
+          },
+          "full_window_working_days": {
+            "minimum": 0,
+            "title": "Full Window Working Days",
+            "type": "integer"
+          },
+          "required_now": {
+            "minimum": 0,
+            "title": "Required Now",
+            "type": "number"
+          },
+          "carryover_remaining": {
+            "minimum": 0,
+            "title": "Carryover Remaining",
+            "type": "number"
+          },
+          "remaining_tail_capacity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Tail Capacity"
+          },
+          "pacing_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pacing Min"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "UNREACHABLE_MIN_HEADROOM",
+                  "PREFIX_PACING_NOT_MET",
+                  "MIN_NOT_MET",
+                  "MAX_EXCEEDED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "shortfall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shortfall"
+          }
+        },
+        "required": [
+          "mode",
+          "source",
+          "planned_through",
+          "planned_working_days",
+          "full_window_working_days",
+          "required_now",
+          "carryover_remaining"
+        ],
+        "title": "QuotaWindowDecision",
         "type": "object"
       },
       "RotaEligibility": {
@@ -99381,6 +99875,17 @@
         "additionalProperties": false,
         "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/QuotaWindowDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "configured_amount": {
             "minimum": 0,
             "title": "Configured Amount",
@@ -99772,6 +100277,119 @@
           "calendar_id"
         ],
         "title": "QuotaProration",
+        "type": "object"
+      },
+      "QuotaWindowDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "open_window_carryover",
+              "eager_proportional_pacing"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "system",
+              "organisation",
+              "department",
+              "rule"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "planned_through": {
+            "format": "date",
+            "title": "Planned Through",
+            "type": "string"
+          },
+          "planned_working_days": {
+            "minimum": 0,
+            "title": "Planned Working Days",
+            "type": "integer"
+          },
+          "full_window_working_days": {
+            "minimum": 0,
+            "title": "Full Window Working Days",
+            "type": "integer"
+          },
+          "required_now": {
+            "minimum": 0,
+            "title": "Required Now",
+            "type": "number"
+          },
+          "carryover_remaining": {
+            "minimum": 0,
+            "title": "Carryover Remaining",
+            "type": "number"
+          },
+          "remaining_tail_capacity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Tail Capacity"
+          },
+          "pacing_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pacing Min"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "UNREACHABLE_MIN_HEADROOM",
+                  "PREFIX_PACING_NOT_MET",
+                  "MIN_NOT_MET",
+                  "MAX_EXCEEDED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "shortfall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shortfall"
+          }
+        },
+        "required": [
+          "mode",
+          "source",
+          "planned_through",
+          "planned_working_days",
+          "full_window_working_days",
+          "required_now",
+          "carryover_remaining"
+        ],
+        "title": "QuotaWindowDecision",
         "type": "object"
       },
       "RotationInput": {
@@ -100819,6 +101437,17 @@
         "additionalProperties": false,
         "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/QuotaWindowDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "configured_amount": {
             "minimum": 0,
             "title": "Configured Amount",
@@ -101210,6 +101839,119 @@
           "calendar_id"
         ],
         "title": "QuotaProration",
+        "type": "object"
+      },
+      "QuotaWindowDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "open_window_carryover",
+              "eager_proportional_pacing"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "system",
+              "organisation",
+              "department",
+              "rule"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "planned_through": {
+            "format": "date",
+            "title": "Planned Through",
+            "type": "string"
+          },
+          "planned_working_days": {
+            "minimum": 0,
+            "title": "Planned Working Days",
+            "type": "integer"
+          },
+          "full_window_working_days": {
+            "minimum": 0,
+            "title": "Full Window Working Days",
+            "type": "integer"
+          },
+          "required_now": {
+            "minimum": 0,
+            "title": "Required Now",
+            "type": "number"
+          },
+          "carryover_remaining": {
+            "minimum": 0,
+            "title": "Carryover Remaining",
+            "type": "number"
+          },
+          "remaining_tail_capacity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Tail Capacity"
+          },
+          "pacing_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pacing Min"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "UNREACHABLE_MIN_HEADROOM",
+                  "PREFIX_PACING_NOT_MET",
+                  "MIN_NOT_MET",
+                  "MAX_EXCEEDED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "shortfall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shortfall"
+          }
+        },
+        "required": [
+          "mode",
+          "source",
+          "planned_through",
+          "planned_working_days",
+          "full_window_working_days",
+          "required_now",
+          "carryover_remaining"
+        ],
+        "title": "QuotaWindowDecision",
         "type": "object"
       },
       "RotationRecord": {
@@ -132039,6 +132781,22 @@
     "additionalProperties": false,
     "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
     "properties": {
+      "open_window_min_mode": {
+        "anyOf": [
+          {
+            "enum": [
+              "open_window_carryover",
+              "eager_proportional_pacing"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Open Window Min Mode"
+      },
       "invitation_days": {
         "default": 3,
         "maximum": 30,
@@ -132185,6 +132943,22 @@
         "additionalProperties": false,
         "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
         "properties": {
+          "open_window_min_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open_window_carryover",
+                  "eager_proportional_pacing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Window Min Mode"
+          },
           "invitation_days": {
             "default": 3,
             "maximum": 30,

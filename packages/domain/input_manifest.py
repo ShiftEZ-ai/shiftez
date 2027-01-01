@@ -18,8 +18,8 @@ FORMAT = 3
 QUOTA_ADVICE_VERSION = 2  # Includes live qualifications for projected recurring duties.
 # Explicit input fields: adding an evaluator input requires extending this contract.
 FIELDS = {
-    'organisation': ('id', 'timezone', 'week_start'),
-    'department': ('id', 'operating_calendar_id', 'weekend_days'),
+    'organisation': ('id', 'timezone', 'week_start', 'open_window_min_mode'),
+    'department': ('id', 'operating_calendar_id', 'weekend_days', 'open_window_min_mode'),
     'workspace': ('id', 'department_id', 'starts_on', 'ends_on', 'origin', 'base_publication_id',
                   'replaces_publication_id', 'rule_adjustments', 'target_overrides'),
     'people': ('id', 'active', 'inactive_from', 'tags'),

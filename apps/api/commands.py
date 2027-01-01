@@ -997,6 +997,8 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         return feedback.redact_export_result(db, actor, result, settings)
     if kind in {'request.edit', 'request.undo_edit'}:
         return {key: value for key, value in result.items() if key != '_request_edit_previous'}
+    if kind == 'settings.override':
+        return {key: value for key, value in result.items() if key != '_timezone_previous'}
     return {key: value for key, value in result.items() if key != 'path'} if kind == 'calendar_feed.create' else result
 
 
@@ -1428,6 +1430,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         outcome = receipt_result(command.kind, result)
         if previous := db.info.pop('_request_edit_previous', None):
             outcome = {**outcome, '_request_edit_previous': previous}
+        if command.kind == 'settings.override':
+            outcome = {**outcome, '_timezone_previous': db.info.pop('_timezone_previous')}
         db.add(m.CommandReceipt(id=receipt_id, department_id=actor.department_id, actor_id=actor.identity_id,
                                 command_kind=command.kind, required_roles=allowed, key=idempotency_key,
                                 payload_hash=payload_hash, result=outcome))

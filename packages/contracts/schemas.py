@@ -9993,6 +9993,14 @@ class DisplayTimezoneInput(HierarchicalSettingInput):
     compliance_floor_id: None = None
 
 
+class DisplayTimezoneUndo(Schema):
+    """Replay the returned previous payload with the revision of the change it reverses."""
+    scope_type: TenantSettingScope
+    scope_id: ID
+    undo_of: ID
+    reason: Reason
+
+
 class SettingFloorValidity(Schema):
     id: ID
     starts_on: date
@@ -10018,7 +10026,7 @@ class EffectiveDisplayTimezone(EffectiveHierarchicalSetting):
 
 class DisplayTimezoneChange(Schema):
     setting: EffectiveDisplayTimezone
-    previous: DisplayTimezoneInput
+    previous: DisplayTimezoneUndo
     setting_id: ID
 
 

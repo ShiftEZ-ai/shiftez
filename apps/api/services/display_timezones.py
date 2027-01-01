@@ -1,5 +1,5 @@
 """Session-bound display preferences. Scheduling continues to use Organisation.timezone."""
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
 
 from apps.api import models as m
 from apps.api.auth import _local_today, require_catalogue_read, require_permission
@@ -91,6 +91,16 @@ def _floor(db, actor, winner, active):
     return s.SettingFloorValidity(id=floor.id, starts_on=floor.starts_on, ends_on=floor.ends_on, active=active)
 
 
+def _absent_revision(db, actor, scope, ident):
+    # Undo of a first write removes the row to restore live inheritance. Its revision
+    # survives across all departments of this tenant, including for a shared user.
+    history = m.DefinitionHistory
+    return db.scalar(select(func.max(history.object_revision)).join(
+        m.Department, m.Department.id == history.department_id).where(
+        m.Department.organisation_id == actor.organisation_id, history.kind == f"timezone.{scope}",
+        history.object_id == ident)) or 1
+
+
 def _view(db, actor, scope_type, ident, row):
     effective = _resolve(db, actor, scope_type, ident)
     source = f"{effective.scope_type}:{effective.scope_id}"
@@ -104,7 +114,8 @@ def _view(db, actor, scope_type, ident, row):
         **effective.model_dump(exclude={"inherited_from", "overridden_at"}),
         overridden_at=aware(effective.overridden_at) if effective.overridden_at else None,
         requested_scope_type=scope_type, requested_scope_id=ident,
-        requested_state=row.state if row else None, revision=row.revision if row else 1,
+        requested_state=row.state if row else None,
+        revision=row.revision if row else _absent_revision(db, actor, scope_type, ident),
         source=source, inherited_from=None if local else source,
         legacy_fallback=effective.scope_type == "organisation" and (winner is None or winner.state == "inherit"),
         floor=_floor(db, actor, winner, locked),
@@ -117,31 +128,70 @@ def read(db, actor, scope_type, scope_id):
     return _view(db, actor, scope_type, ident, _row(db, actor, scope_type, ident))
 
 
+def _snapshot(row):
+    if row is None:
+        return None
+    return dict(state=row.state, value=row.value, compliance_floor_id=row.compliance_floor_id,
+                locked_by=row.locked_by, overridden_at=aware(row.overridden_at).isoformat() if row.overridden_at else None)
+
+
+def _restore(db, actor, value, row, revision):
+    """Only the actor's exact, still-current receipt can restore a dormant floor association."""
+    result = db.scalar(select(m.CommandReceipt.result).filter_by(
+        id=value.undo_of, actor_id=actor.identity_id, department_id=actor.department_id, command_kind="settings.override"))
+    source = (result or {}).get("_timezone_previous")
+    require(source and source["organisation_id"] == actor.organisation_id
+            and result["previous"] == value.model_dump(mode="json"), "NOT_FOUND", "Timezone change not found", 404)
+    require(result["setting"]["revision"] == revision and source["after"] == _snapshot(row)
+            and (row is None or result["setting_id"] == row.id),
+            "STALE_REVISION", "This timezone change is no longer current", 409)
+    prior = source["before"]
+    if prior is None:
+        db.add(m.DefinitionHistory(department_id=actor.department_id, actor_id=actor.identity_id, reason=value.reason,
+                                   kind=f"timezone.{value.scope_type}", object_id=value.scope_id,
+                                   object_revision=revision + 1, snapshot={"removed_setting_id": row.id}))
+        db.delete(row)
+        return None
+    if row is None:
+        row = m.HierarchicalSetting(id=result["setting_id"], organisation_id=actor.organisation_id,
+                                    scope_type=value.scope_type, scope_id=value.scope_id, setting_key="timezone")
+        db.add(row)
+    row.state, row.value = prior["state"], prior["value"]
+    row.compliance_floor_id, row.locked_by = prior["compliance_floor_id"], prior["locked_by"]
+    row.overridden_at = aware(prior["overridden_at"]) if prior["overridden_at"] else None
+    row.updated_by = actor.identity_id
+    return row
+
+
 def change(db, actor, command):
-    value = s.DisplayTimezoneInput.model_validate(command.payload)
+    undo = "undo_of" in command.payload
+    value = (s.DisplayTimezoneUndo if undo else s.DisplayTimezoneInput).model_validate(command.payload)
     require(command.target_id == actor.department_id, "NOT_FOUND", "Record not found", 404)
     scope = value.scope_type
     ident = authorize(db, actor, scope, value.scope_id, write=True)
     row = _row(db, actor, scope, ident)
     before = _view(db, actor, scope, ident, row)
-    require(value.state in before.allowed_actions, "SETTING_LOCKED", "A higher or local policy locks this setting", 409)
+    require(bool(before.allowed_actions), "SETTING_LOCKED", "A higher or local policy locks this setting", 409)
     expected(before, command.expected_revision)
 
-    old_value, old_state = (row.value, row.state) if row else (None, None)
-    # Undo the first organisation edit to its prior display value even when an
-    # installation override exists. Other absent rows were already inheriting.
-    previous_value = before.value if row is None and scope == "organisation" else old_value
-    previous = s.DisplayTimezoneInput(scope_type=scope, scope_id=ident, reason="Undo display timezone change",
-                                      state="override" if previous_value is not None else "inherit", value=previous_value)
-    saved = hierarchy.upsert(db, organisation_id=actor.organisation_id, scope_type=scope, scope_id=ident,
-                             setting_key=value.setting_key, state=value.state, value=value.value,
-                             updated_by=actor.identity_id, audit=False)
-    saved.revision = before.revision + 1
+    prior = _snapshot(row)
+    if undo:
+        saved = _restore(db, actor, value, row, before.revision)
+    else:
+        saved = hierarchy.upsert(db, organisation_id=actor.organisation_id, scope_type=scope, scope_id=ident,
+                                 setting_key=value.setting_key, state=value.state, value=value.value,
+                                 updated_by=actor.identity_id, audit=False)
+    if saved is not None:
+        saved.revision = before.revision + 1
     db.flush()
-    # The command bus owns the single event and receipt for all four scopes.
-    changes = {"state": (old_state, saved.state), "revision": (before.revision, saved.revision)}
+    after = _snapshot(saved)
+    db.info["_timezone_previous"] = dict(organisation_id=actor.organisation_id, before=prior, after=after)
+    previous = s.DisplayTimezoneUndo(scope_type=scope, scope_id=ident, reason="Undo display timezone change",
+                                     undo_of=db.info["receipt_id"])
+    changes = {"state": (before.requested_state, saved.state if saved else None),
+               "revision": (before.revision, before.revision + 1)}
     if scope != "user":
-        changes["value"] = (old_value, saved.value)
+        changes["value"] = ((prior or {}).get("value"), (after or {}).get("value"))
     note_changes(db, changes)
     return s.DisplayTimezoneChange(setting=_view(db, actor, scope, ident, saved), previous=previous,
-                                   setting_id=saved.id).model_dump(mode="json")
+                                   setting_id=(saved or row).id).model_dump(mode="json")

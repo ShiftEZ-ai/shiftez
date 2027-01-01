@@ -6708,7 +6708,7 @@ def create_app(settings: Settings | None = None, engine=None):
                  s.ConditionResolution,
                  s.ConditionResolveBatchInput, s.ConditionResolveBatchResult,
                  s.ConditionDateParseInput, s.ConditionDateParseResult,
-                 s.DisplayTimezoneInput, s.EffectiveDisplayTimezone, s.DisplayTimezoneChange,
+                 s.DisplayTimezoneInput, s.DisplayTimezoneUndo, s.EffectiveDisplayTimezone, s.DisplayTimezoneChange,
                  ]
         return {
             "schema_version": 1,

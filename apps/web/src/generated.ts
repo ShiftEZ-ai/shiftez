@@ -2233,7 +2233,7 @@ export type DisplaySettingsRestore = {
 
 export type DisplayTimezoneChange = {
   "setting": EffectiveDisplayTimezone;
-  "previous": DisplayTimezoneInput;
+  "previous": DisplayTimezoneUndo;
   "setting_id": string;
 };
 
@@ -2244,6 +2244,13 @@ export type DisplayTimezoneInput = {
   "value"?: string | null;
   "state": "override" | "inherit";
   "compliance_floor_id"?: null;
+  "reason": string;
+};
+
+export type DisplayTimezoneUndo = {
+  "scope_type": "organisation" | "department" | "location" | "user";
+  "scope_id": string;
+  "undo_of": string;
   "reason": string;
 };
 

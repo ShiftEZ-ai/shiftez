@@ -133791,6 +133791,46 @@
     "title": "DisplayTimezoneInput",
     "type": "object"
   },
+  "DisplayTimezoneUndo": {
+    "additionalProperties": false,
+    "description": "Replay the returned previous payload with the revision of the change it reverses.",
+    "properties": {
+      "scope_type": {
+        "enum": [
+          "organisation",
+          "department",
+          "location",
+          "user"
+        ],
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Scope Id",
+        "type": "string"
+      },
+      "undo_of": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Undo Of",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "scope_type",
+      "scope_id",
+      "undo_of",
+      "reason"
+    ],
+    "title": "DisplayTimezoneUndo",
+    "type": "object"
+  },
   "SettingFloorValidity": {
     "additionalProperties": false,
     "properties": {
@@ -134042,9 +134082,9 @@
   },
   "DisplayTimezoneChange": {
     "$defs": {
-      "DisplayTimezoneInput": {
+      "DisplayTimezoneUndo": {
         "additionalProperties": false,
-        "description": "settings.override payload. Bind target_id to the current department and use the requested scope's revision.",
+        "description": "Replay the returned previous payload with the revision of the change it reverses.",
         "properties": {
           "scope_type": {
             "enum": [
@@ -134061,38 +134101,10 @@
             "title": "Scope Id",
             "type": "string"
           },
-          "setting_key": {
-            "const": "timezone",
-            "default": "timezone",
-            "title": "Setting Key",
+          "undo_of": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Undo Of",
             "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 80,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Value"
-          },
-          "state": {
-            "enum": [
-              "override",
-              "inherit"
-            ],
-            "title": "State",
-            "type": "string"
-          },
-          "compliance_floor_id": {
-            "default": null,
-            "title": "Compliance Floor Id",
-            "type": "null"
           },
           "reason": {
             "maxLength": 500,
@@ -134104,10 +134116,10 @@
         "required": [
           "scope_type",
           "scope_id",
-          "state",
+          "undo_of",
           "reason"
         ],
-        "title": "DisplayTimezoneInput",
+        "title": "DisplayTimezoneUndo",
         "type": "object"
       },
       "EffectiveDisplayTimezone": {
@@ -134325,7 +134337,7 @@
         "$ref": "#/$defs/EffectiveDisplayTimezone"
       },
       "previous": {
-        "$ref": "#/$defs/DisplayTimezoneInput"
+        "$ref": "#/$defs/DisplayTimezoneUndo"
       },
       "setting_id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",

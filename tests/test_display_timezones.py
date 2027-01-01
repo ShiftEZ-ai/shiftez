@@ -11,7 +11,7 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services import audit_log, hierarchical_settings as hierarchy
 from packages.contracts import schemas as s
-from .conftest import grant_branding_editor
+from .conftest import TEST_PASSWORD, grant_branding_editor
 from .test_hierarchical_settings import _active_floor, _login
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
 
@@ -45,7 +45,16 @@ def test_display_timezone_contract_is_tenant_only(bad):
         s.DisplayTimezoneInput.model_validate({**payload, **bad})
 
 
-def test_roles_scope_and_stale_session_controls(h):
+def test_undo_contract_cannot_supply_any_setting_fields():
+    inverse = dict(scope_type="user", scope_id=m.uid(), undo_of=m.uid(), reason=REASON)
+    assert s.DisplayTimezoneUndo.model_validate(inverse).undo_of == inverse["undo_of"]
+    for field, value in (("value", ZONE), ("state", "locked"), ("setting_key", "timezone"),
+                         ("locked_by", "system:system"), ("compliance_floor_id", m.uid())):
+        with pytest.raises(ValidationError):
+            s.DisplayTimezoneUndo.model_validate({**inverse, field: value})
+
+
+def test_roles_and_scope_controls(h):
     org, dept, location = h.seed["organisation_id"], h.seed["department_id"], h.seed["locations"][0]
     read(h, "organisation", status=403)
     save(h, "organisation", org, ZONE, status=403)
@@ -68,18 +77,46 @@ def test_roles_scope_and_stale_session_controls(h):
     assert read(h, "department")["requested_state"] is None
 
 
-@pytest.mark.parametrize("installation", [None, OTHER_ZONE])
-@pytest.mark.parametrize("prior", [False, True])
-def test_organisation_reset_preserves_legacy_or_inherits_installation(h, installation, prior):
+def configure_organisation(h, installation):
     grant_branding_editor(h)
-    org, dept = h.seed["organisation_id"], h.seed["department_id"]
     authorise = _login(h)
     with transaction(h.app.state.engine, write=True) as db:
         if installation:
             hierarchy.platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
                                       setting_key="timezone", state="override", value=installation,
                                       updated_by=authorise(db).identity_id)
-        db.get(m.Organisation, org).timezone = ZONE
+        db.get(m.Organisation, h.seed["organisation_id"]).timezone = ZONE
+
+
+@pytest.mark.parametrize("installation", [None, OTHER_ZONE])
+@pytest.mark.parametrize("value", [None, "UTC"])
+def test_first_organisation_undo_restores_live_legacy_and_advances_revision(h, installation, value):
+    configure_organisation(h, installation)
+    org, dept = h.seed["organisation_id"], h.seed["department_id"]
+    original = read(h, "organisation")
+    changed = save(h, "organisation", org, value)
+    inverse = changed["previous"]
+    assert inverse["undo_of"] == changed["receipt_id"]
+    undone = h.command("admin", "settings.override", inverse, dept, 2)
+    assert undone["setting"] == {**original, "revision": 3}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, org).timezone = "Europe/London"
+    assert read(h, "organisation") == {**original, "revision": 3, "value": "Europe/London"}
+    assert h.get("staff", "/api/me")["display_timezone"] == "Europe/London"
+    for stale in (1, 2):
+        assert save(h, "organisation", org, ZONE, stale, status=409)["error"]["code"] == "STALE_REVISION"
+    assert h.command("admin", "settings.override", inverse, dept, 3, status=409)["error"]["code"] == "STALE_REVISION"
+    redone = h.command("admin", "settings.override", undone["previous"], dept, 3)
+    assert redone["setting"]["revision"] == 4
+    assert redone["setting"]["value"] == (value or installation or "Europe/London")
+    assert redone["setting"]["requested_state"] == changed["setting"]["requested_state"]
+
+
+@pytest.mark.parametrize("installation", [None, OTHER_ZONE])
+@pytest.mark.parametrize("prior", [False, True])
+def test_organisation_reset_preserves_legacy_or_inherits_installation(h, installation, prior):
+    configure_organisation(h, installation)
+    org, dept = h.seed["organisation_id"], h.seed["department_id"]
     original = h.get("admin", "/api/me")["organisation"]
     first = read(h, "organisation")
     assert (first["value"], first["legacy_fallback"], first["requested_state"]) == (ZONE, True, None)
@@ -103,7 +140,7 @@ def test_organisation_reset_preserves_legacy_or_inherits_installation(h, install
         assert event.detail["receipt_id"] == change["receipt_id"]
     assert h.get("admin", "/api/audit?group=organisation")["events"][0]["action"] == "organisation.timezone.reset"
     undone = h.command("admin", "settings.override", change["previous"], dept, result["revision"])
-    assert undone["setting"]["value"] == first["value"]
+    assert undone["setting"] == {**first, "revision": result["revision"] + 1}
     assert h.get("admin", "/api/me")["organisation"] == original
 
 
@@ -135,6 +172,8 @@ def test_self_override_reload_reset_undo_receipt_and_atomic_audit(h):
     change = save(h, "user", person, ZONE, role="staff", key=key)
     replay = save(h, "user", person, ZONE, role="staff", key=key)
     assert change["receipt_id"] == replay["receipt_id"]
+    for result in (change, replay, h.committed("staff", key)):
+        assert "_timezone_previous" not in result and result["previous"] == change["previous"]
     saved = change["setting"]
     assert saved == h.get("staff", PATH)
     assert saved["revision"] == 2 and saved["inherited_from"] is None
@@ -147,6 +186,7 @@ def test_self_override_reload_reset_undo_receipt_and_atomic_audit(h):
     assert h.get("staff", PATH) == saved
     reset = h.command("staff", "settings.override", change["previous"], dept, saved["revision"])
     assert reset["setting"]["value"] == OTHER_ZONE
+    assert reset["setting"]["requested_state"] is None
     assert h.get("staff", "/api/me")["display_timezone"] == OTHER_ZONE
     h.command("staff", "settings.override", reset["previous"], dept, reset["setting"]["revision"])
     assert h.get("staff", PATH)["value"] == ZONE
@@ -215,6 +255,48 @@ def test_active_ancestor_denies_even_masked_writes_until_local_midnight(h, monke
     assert save(h, "user", person, ZONE, role="staff")["setting"]["value"] == ZONE
 
 
+@pytest.mark.parametrize("value", [None, ZONE])
+def test_undo_restores_dormant_lock_only_from_the_current_receipt(h, monkeypatch, value):
+    monkeypatch.setattr(hierarchy, "now", lambda: datetime(2026, 2, 1, tzinfo=UTC))
+    org, dept = h.seed["organisation_id"], h.seed["department_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, org)
+        floor = _active_floor(db, org, h.seed["identities"]["admin"])
+        floor_id = floor.id
+        hierarchy.upsert(db, organisation_id=org, scope_type="department", scope_id=dept,
+                         setting_key="timezone", state="locked", value=OTHER_ZONE, compliance_floor_id=floor_id)
+        floor.status = "retired"
+    dormant = read(h, "department")
+    assert dormant["requested_state"] == "locked" and dormant["floor"]["active"] is False
+    change = save(h, "department", dept, value)
+    inverse = change["previous"]
+    assert change["setting"]["floor"] is None
+    for extra, status in ((dict(state="locked", compliance_floor_id=floor_id), 422), (dict(undo_of=m.uid()), 404),
+                          (dict(scope_type="user", scope_id=h.seed["identities"]["admin"]), 404)):
+        h.command("admin", "settings.override", {**inverse, **extra}, dept, 1 if "scope_type" in extra else 2, status=status)
+    undone = h.command("admin", "settings.override", inverse, dept, 2)
+    assert undone["setting"] == {**dormant, "revision": 3}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.OrganisationComplianceFloor, floor_id).status = "active"
+    locked = read(h, role="staff")
+    assert locked["floor"]["id"] == floor_id and locked["floor"]["active"]
+    assert locked["locked_by"] == f"department:{dept}" and locked["value"] == OTHER_ZONE
+    assert locked["allowed_actions"] == []
+    save(h, "user", h.seed["identities"]["staff"], ZONE, role="staff", status=409)
+    h.command("admin", "settings.override", undone["previous"], dept, 3, status=409)
+
+
+def test_revoked_session_cannot_read_write_or_undo(h):
+    person, dept = h.seed["identities"]["staff"], h.seed["department_id"]
+    change = save(h, "user", person, ZONE, role="staff")
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalars(select(m.Session).filter_by(identity_id=person, revoked=False)).one()
+        session.revoked = True
+    read(h, role="staff", status=401)
+    save(h, "user", person, None, 2, role="staff", status=401)
+    h.command("staff", "settings.override", change["previous"], dept, 2, status=401)
+
+
 def test_system_lock_denies_organisation_reset(h):
     grant_branding_editor(h)
     authorise = _login(h)
@@ -225,6 +307,29 @@ def test_system_lock_denies_organisation_reset(h):
     assert result["locked_by"] == "system:system" and result["floor"] is None
     save(h, "organisation", h.seed["organisation_id"], None, status=409)
     assert h.get("admin", "/api/me")["display_timezone"] == ZONE
+
+
+def test_user_revision_is_shared_but_undo_is_bound_to_the_originating_department(tenants):
+    h, _, _, sibling = tenants
+    person, dept = h.seed["identities"]["admin"], h.seed["department_id"]
+    change = save(h, "user", person, ZONE)
+    undone = h.command("admin", "settings.override", change["previous"], dept, 2)
+    client = h.client("admin")
+
+    def sign_in(department):
+        login = client.post("/auth/login", json=dict(username="admin", password=TEST_PASSWORD, department_id=department))
+        assert login.status_code == 200, login.text
+        client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
+
+    sign_in(sibling["id"])
+    assert read(h)["revision"] == 3
+    h.command("admin", "settings.override", undone["previous"], sibling["id"], 3, status=404)
+    payload = dict(scope_type="user", scope_id=person, state="inherit", reason=REASON)
+    h.command("admin", "settings.override", payload, sibling["id"], 1, status=409)
+    assert h.command("admin", "settings.override", payload, sibling["id"], 3)["setting"]["revision"] == 4
+    sign_in(dept)
+    assert read(h)["revision"] == 4
+    h.command("admin", "settings.override", undone["previous"], dept, 4, status=409)
 
 
 def test_real_tenant_and_sibling_boundaries_including_restricted_postgres(tenants):

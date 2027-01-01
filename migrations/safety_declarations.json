@@ -901,5 +901,10 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "pending_org_region": {
+    "class": "additive",
+    "review": "Adds one nullable organisation region key. Pre-upgrade rows inherit deployment storage without a backfill or a change to existing data.",
+    "sha256": "011273ce26629d03012a878b94becfadc99ac055da9d6fc6ee6a2ba8c5f698e9"
   }
 }

@@ -123,6 +123,21 @@ Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
 
+### Organisation storage region
+
+A deployment declares one storage region. Leave both variables unset on an existing single-region installation to use the opaque key `default`. To declare a named region, supply both values consistently to the API, worker and setup commands. For example, a deployment whose storage is in `north-1` can use
+
+```sh
+export ROTA_STORAGE_REGION=north-1
+export ROTA_DATA_REGIONS='[{"key":"north-1"},{"key":"south-2"},{"key":"retired","enabled":false}]'
+```
+
+Use public, unique keys of 1–64 lowercase ASCII letters, digits or interior hyphens. Keep hostnames, account identifiers and secrets out of keys. Rows accept only `key` and the optional boolean `enabled` (defaults to true). Startup rejects partial configuration, invalid rows and missing or disabled storage keys.
+
+Bootstrap and initial seeding record the deployment key. On `POST /api/platform/organisations`, omitting `data_region` or passing null selects this same key. An explicit key must be enabled and match storage, including on retries. Earlier organisations with no recorded key inherit deployment storage without a database rewrite. Organisation administrators can read the effective key on `GET /api/organisation`. Operator organisation responses include the same fields. A matching assignment reports `data_region_constraint=deployment_storage`. If a recorded key conflicts with storage, reads return `incompatible` and a null key, and creation replay fails. Verify the deployment configuration before proceeding.
+
+These declarations neither verify physical location nor route traffic or move data. There is no region edit operation. Changing configuration cannot migrate an organisation. Check database and file placement, backups, log destinations, exports and external processors separately.
+
 ### First Administrator
 
 On an empty installation, create the organisation, its first department and the first administrator with the API's settings (database, `PUBLIC_ORIGIN`, data key and `ROTA_IDENTITY_USERS_FILE`):

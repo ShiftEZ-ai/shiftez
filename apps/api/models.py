@@ -3,7 +3,8 @@
 No browser-owned operational state; no name-derived identifiers. Published snapshots
 are immutable projections, not write authorities. Every mutable command is audited.
 """
-from packages.contracts.schemas import (valid_timezone, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
+from packages.contracts.schemas import (DATA_REGION_LENGTH, valid_timezone, COVER_ALERT_LEAD_TIMES,
+                                        EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
                                         DRAFT_CONFIG_DEFAULTS, DraftSafetyChange, DraftSafetyUseDefault,
                                         DraftConfigEditors, DraftConfigApproval, DraftConfigSource,
                                         DraftDefaultChange, DraftConfigReason, DraftSettingsStatus,
@@ -107,6 +108,8 @@ class BrandingIconArtifact(Record, Base):
 
 class Organisation(Record, Base):
     __tablename__ = "organisations"
+    # NULL is reserved for organisations created before region assignment was supported.
+    data_region: Mapped[str | None] = mapped_column(String(DATA_REGION_LENGTH))
     name: Mapped[str] = mapped_column(String(160))
     timezone: Mapped[str] = mapped_column(String(80), default=DEFAULT_TIME_ZONE)
     week_start: Mapped[int] = mapped_column(Integer, default=6)  # Python: Monday=0

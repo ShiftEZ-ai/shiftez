@@ -4499,6 +4499,8 @@ export type OrganisationMembers = {
 };
 
 export type OrganisationOverview = {
+  "data_region": string | null;
+  "data_region_constraint": "deployment_storage" | "incompatible";
   "settings": OrganisationSettings;
   "departments": Array<OrganisationDepartment>;
 };
@@ -5366,6 +5368,8 @@ export type PlatformFirstAdmin = {
 };
 
 export type PlatformOrganisation = {
+  "data_region": string | null;
+  "data_region_constraint": "deployment_storage" | "incompatible";
   "id": string;
   "name": string;
   "timezone": string;
@@ -5394,6 +5398,7 @@ export type PlatformOrganisationChanged = {
 export type PlatformOrganisationCreate = {
   "id": string;
   "name": string;
+  "data_region"?: string | null;
   "timezone": string;
   "week_start": number;
   "department_name": string;

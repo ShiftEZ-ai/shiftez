@@ -11,6 +11,7 @@ from sqlalchemy import and_, func, or_, select, update
 
 from apps.api import models as m
 from apps.api.auth import department_person
+from apps.api.data_regions import DataRegions
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -143,7 +144,7 @@ def members(db, actor):
                         for row in rows]}
 
 
-def overview(db, actor):
+def overview(db, actor, regions: DataRegions | None = None):
     """What the Organisation page shows beside the organisation itself: its settings, and each department with who
     administers it now."""
     require_editor(db, actor)
@@ -175,6 +176,8 @@ def overview(db, actor):
     people = {identifier: count for identifier, count in db.execute(select(m.Department.id, select(func.count()).select_from(m.Person).where(
         m.Person.active.is_(True), department_person(actor.organisation_id, m.Department.id)).scalar_subquery())
         .where(m.Department.id.in_(ids)))}
-    return {'settings': effective(db, actor.organisation_id).model_dump(mode='json'),
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    return {**(regions or DataRegions.from_env()).describe(organisation.data_region),
+            'settings': effective(db, actor.organisation_id).model_dump(mode='json'),
             'departments': [{'id': department.id, 'name': department.name, 'people': people[department.id],
                              'admins': list(admins.get(department.id, {}).values())} for department in departments]}

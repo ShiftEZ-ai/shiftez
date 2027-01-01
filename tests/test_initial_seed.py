@@ -1,4 +1,5 @@
 """Explicit configuration bootstrap, safe repeats and atomic refusal; no operational data."""
+from dataclasses import replace
 from datetime import date
 import json
 import os
@@ -12,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from apps.api import models as m
+from apps.api.data_regions import DataRegions
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
 from apps.api.settings import Settings
@@ -59,6 +61,18 @@ def test_mounted_seed_bundle_retains_a_predecessor_runtimes_defaults(installatio
             m.Department.__table__.c.session_idle_minutes.default.arg,
             m.Department.__table__.c.session_max_hours.default.arg)
         assert count(db, m.AuditEvent) == result["counts"]["catalogues"] + result["counts"]["rule_templates"] + 1
+
+
+def test_seed_records_storage_and_refuses_replay_after_region_drift(installation):
+    engine, settings = installation
+    regions = DataRegions(storage="north-1", rows=({"key": "north-1"},))
+    selected = replace(settings, data_regions=regions)
+    initial_seed.load(engine, selected, 1, REASON)
+    assert initial_seed.load(engine, selected, 1, REASON)["status"] == "already_applied"
+    with pytest.raises(RuntimeError, match="different storage assignment"):
+        initial_seed.load(engine, settings, 1, REASON)
+    with transaction(engine) as db:
+        assert db.scalars(select(m.Organisation.data_region)).one() == "north-1"
 
 
 def test_seed_without_a_timezone_inherits_the_installation_default(installation, synthetic_initial_seed, monkeypatch):

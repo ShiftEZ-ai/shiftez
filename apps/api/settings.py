@@ -16,6 +16,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
+from .data_regions import DataRegions
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
 from packages.contracts.release_version import (
     validate_commit_sha,
@@ -430,6 +431,7 @@ class Settings:
     release_commit: str = ""
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
+    data_regions: DataRegions = field(default_factory=DataRegions.from_env, repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -537,6 +539,8 @@ class Settings:
         return (self.worker_cpu_cap - self.worker_interactive_slots) // self.worker_long_solve_slots
 
     def check(self, *, require_authentication: bool = True, require_proxy: bool = False) -> None:
+        if not isinstance(self.data_regions, DataRegions):
+            raise RuntimeError("Expected a validated deployment region registry")
         if self.database_url.startswith("sqlite"):
             self.check_sqlite_synchronous()
         if self.legacy_client_prefix and (not LEGACY_CLIENT_PREFIX.fullmatch(self.legacy_client_prefix)

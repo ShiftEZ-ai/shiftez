@@ -80,17 +80,26 @@ def load(engine, settings, version, reason):
     if seed.version != version or len({r.key for r in seed.catalogues}) != len(seed.catalogues):
         raise ValueError("Seed version/record keys must be unambiguous")
     checksum = hashlib.sha256(raw).hexdigest()
+    # The operator kit also runs inside older images without region support.
+    regions = getattr(settings, "data_regions", None)
     with transaction(engine, write=True) as db:
         require_current_schema(db)
         applied = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "installation.seed"))
         if applied:
             if applied.detail.get("version") != version or applied.detail.get("sha256") != checksum:
                 raise RuntimeError("Refusing a different seed on an initialized installation")
+            if regions is not None:
+                department = db.get(m.Department, applied.department_id)
+                if not regions.compatible(db.get(m.Organisation, department.organisation_id).data_region):
+                    raise RuntimeError("Refusing seed replay with a different storage assignment")
             return {"status": "already_applied", "department_id": applied.department_id, **applied.detail}
         if any(db.scalar(select(model.id).limit(1)) for model in (m.Organisation, m.Department, m.Identity, m.Person)):
             raise RuntimeError("Refusing initial seed on a nonempty installation; existing data was not changed")
         institution = seed.institution
-        org = m.Organisation(name=institution.organisation_name, timezone=institution.timezone, week_start=institution.week_start)
+        org = m.Organisation(name=institution.organisation_name, timezone=institution.timezone,
+                             week_start=institution.week_start)
+        if regions is not None:
+            org.data_region = regions.storage
         db.add(org)
         db.flush()
         # This operator bundle also runs inside predecessor release images: retain their own defaults.

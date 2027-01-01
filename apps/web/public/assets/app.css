@@ -180,9 +180,14 @@ button,input,select,textarea{font:inherit;color:inherit;transition:background-co
 button{cursor:pointer}
 /* Disabled is tokens, never opacity (WCAG 1.4.3): the colours sit in the Disabled state block at the end of this file. */
 button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[aria-disabled=true]{cursor:not-allowed}
-/* DL-007 (dom.ts unavailable): an action that can't be used now says why in words after it. */
+/* DL-007 (dom.ts sayWhy): what stops an action is a quiet note beside it, never loose words. */
 .why-unavailable{font-size:var(--text-xs);color:var(--muted);font-weight:400}
-.topbar .why-unavailable:not(.sr-only){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+.why-unavailable:not(.sr-only,.held){padding:var(--space-0-5) var(--space-2);border-radius:var(--r-sm);background:var(--subtle)}
+.topbar .why-unavailable:not(.sr-only,.held){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+/* A held step that only has to wait wears a clock; its words are its tip, its description and what a press says. */
+.why-unavailable.held{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+[data-held-why]{position:relative}
+[data-held-why]::after{content:'';position:absolute;top:0;right:0;width:13px;height:13px;border:1px solid var(--surface);border-radius:var(--r-full);background:linear-gradient(var(--surface),var(--surface)) 5px 2px/1.5px 4.5px no-repeat,linear-gradient(var(--surface),var(--surface)) 5px 5px/4px 1.5px no-repeat,var(--warn)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Forced colours focus outline lives in the Forced colours block under @layer utilities. */
 /* The page's main area takes focus after a route change (so screen readers start there); it is a landmark, not a control: no ring. */
@@ -270,7 +275,7 @@ time,.ag-time{white-space:nowrap}
 /* ---------- Shell ---------- */
 .shell{display:grid;grid-template-columns:var(--rail-w) minmax(0,1fr);min-height:100vh}
 .shell[data-nav=pinned]{grid-template-columns:var(--nav-w) minmax(0,1fr)}
-.sidebar{position:fixed;inset:0 auto 0 0;width:var(--rail-w);z-index:900;background:var(--subtle);color:var(--ink);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:var(--space-3-5);padding:var(--space-3-5) var(--space-3);overflow:hidden;transition:width .18s var(--ease),box-shadow .18s var(--ease)}
+.sidebar{position:fixed;inset-block:0;inset-inline-start:0;width:var(--rail-w);z-index:900;background:var(--subtle);color:var(--ink);border-inline-end:1px solid var(--line);display:flex;flex-direction:column;gap:var(--space-3-5);padding:var(--space-3-5) var(--space-3);overflow:hidden;transition:width .18s var(--ease),box-shadow .18s var(--ease)}
 .shell[data-nav=pinned] .sidebar,.sidebar.peek{width:var(--nav-w)}
 .shell[data-nav=rail] .sidebar.peek{box-shadow:var(--sh-lg)}
 .brand{display:flex;align-items:center;gap:var(--space-2-5);padding:0 var(--space-0-5);min-height:34px;min-width:224px}
@@ -808,6 +813,12 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .form-grid>:is(.notice,fieldset.multi-field,.form-grid,.actions,.duty-preview){grid-column:1/-1}
 .form-grid>.notice{margin:0}
 .form-grid>.button{grid-column:1/-1;justify-self:start}
+.training-period{display:grid;grid-template-columns:9rem minmax(0,1fr) auto;gap:var(--space-3);align-items:end}
+.training-period>.date-range{grid-column:auto}
+@media(max-width:720px){
+  .training-period{grid-template-columns:minmax(0,1fr) auto}
+  .training-period>.date-range{grid-column:1/-1;grid-row:2}
+}
 .form-section{grid-column:1/-1;padding:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .form-section h3{margin-bottom:var(--space-1)}
 .form-section-head{display:flex;align-items:center;gap:var(--space-1);margin-bottom:var(--space-1)}  /* the About button sits beside the h3, outside its name */
@@ -1343,6 +1354,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 @media(max-width:720px){
   .shell,.shell[data-nav=pinned]{display:block}
   .sidebar{transform:translateX(-100%);width:min(300px,86vw);box-shadow:var(--sh-lg);transition:transform .2s var(--ease)}
+  [dir=rtl] .sidebar{transform:translateX(100%)}
   .sidebar.navigation-open{transform:none}
   .shell[data-nav] .sidebar .nav-group-label{visibility:inherit;height:22px;padding:0 var(--space-2-5) var(--space-1-5);margin:0;background:none}
   .nav .nav-dot{display:none}
@@ -5511,7 +5523,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
   .shell:has(>.dock-panel){grid-template-columns:var(--rail-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--rail-w) - 360px))}
   .shell[data-nav=pinned]:has(>.dock-panel){grid-template-columns:var(--nav-w) minmax(360px,1fr) min(var(--panel-w,560px),calc(100% - var(--nav-w) - 360px))}
 }
-.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:100%;max-width:100%;display:flex;flex-direction:column;min-width:0;background:var(--surface);border-left:1px solid var(--line);z-index:750}
+.shell>.dock-panel{grid-column:3;grid-row:1;position:sticky;top:0;height:100vh;height:100dvh;width:100%;max-width:100%;display:flex;flex-direction:column;min-width:0;background:var(--surface);border-inline-start:1px solid var(--line);z-index:750}
 .dock-inner{display:flex;flex-direction:column;flex:1;min-height:0}
 .dock-panel .side-head{min-height:var(--top-h)}
 .dock-panel .side-head h2:focus{outline:none}
@@ -5541,11 +5553,11 @@ button.det-chip.plain:hover{border-color:transparent;text-decoration:underline}
 @media(min-width:901px) and (max-width:1180px){.shell>.dock-panel>.panel-grip{display:block}.shell>.dock-panel .panel-resize-btn{display:inline-grid}}
 @media print{.dock-panel,.panel-resize-btn{display:none!important}}
 @media(max-width:900px){
-  .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-left:0;z-index:850}
+  .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-inline-start:0;z-index:850}
   .shell.has-dock-panel>.workspace-shell{visibility:hidden}
 }
-/* Tablets keep the navigation rail (or the pinned navigation) on screen: the panel starts beside it, not under it. */
-@media(min-width:721px) and (max-width:900px){.shell>.dock-panel{left:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{left:var(--nav-w)}}
+/* Tablets: start beside the sidebar rail/nav. */
+@media(min-width:721px) and (max-width:900px){.shell>.dock-panel{inset-inline-start:var(--rail-w)}.shell[data-nav=pinned]>.dock-panel{inset-inline-start:var(--nav-w)}}
 /* What a side panel has open or points to is highlighted in its list (panelHighlight). Table rows use cell tinting
    rather than a tr outline, which sticky and positioned editable cells slice into stray horizontal rules; cards and
    list items keep an inset ring. */
@@ -7605,10 +7617,10 @@ p.score-line .muted{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* B7 signin: the way to the usual address fills the card. */
 .login-go{width:100%;justify-content:center}
 /* FE-B H end */
-/* FE-B P begin: changes to a published rota (B1 Replace on a published session, B2 the change list) */
+/* FE-B P begin: published rota changes */
 .pc-step{display:flex;flex-direction:column;gap:var(--space-3-5);min-width:0}
 .pc-step>.wk-search{flex:none;width:100%}
-.pc-step .segmented{width:100%}
+.pc-step .segmented{width:100%;flex-wrap:wrap}
 .pc-step>.field{display:flex;flex-direction:column;gap:var(--space-1-5)}
 .pc-step .wk-flash .icon-button{margin-left:auto;color:inherit}
 .pc-route{border:0;margin:0;padding:0;min-width:0}
@@ -8241,7 +8253,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
-  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,[data-held-why]::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
   .version-pill{border:1px solid ButtonText;color:ButtonText}
   .badge,.role-chip,.tag-chip,.code-chip,.rp{border:1px solid CanvasText}
   .rp.except,.tag-chip.rc-not{border:1px dashed CanvasText}

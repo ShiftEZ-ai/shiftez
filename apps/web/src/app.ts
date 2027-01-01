@@ -124,7 +124,7 @@ import {type ProfileParts} from './person_profile.js';
 import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {nextTryDue,noteRunAnswer,runHandedOver,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
-import {decidesStep,notDecider} from './review_facts.js';
+import {decidesStep,notDecider,notifyReview} from './review_facts.js';
 import {canCreateRequest,when as requestWhen} from './request_words.js';
 import {wishKindLabel} from './wishes.js';
 import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
@@ -153,7 +153,7 @@ import {wishTypeSettingsFields} from './wishes.js';
 import {conditionBuilder,operands,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {diagnosticContext} from './candidate_review.js';
 import type {NotificationRequest,AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePart,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
-import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
+import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel,trainingYearText} from './person_label.js';
 import {personCard,swapInPanel} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
 import {placedOn} from './dated_facts.js';
@@ -1840,7 +1840,10 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
+  // A failed receipt can prompt a healthy pulse. Only a confirmed outage warrants asking again.
+  if(now==='ok')askReceipts(!wasDown);
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;
+    if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background(billingOnly()?'/api/me':'/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -1980,8 +1983,9 @@ const endSaveRefusal=()=>{if(saveUnconfirmed&&ownUnconfirmedNow())return;
   saveError=ownUnconfirmedNow()?unconfirmedSaid:'';saveUnconfirmed=!!saveError;saveErrorIn=null;paintSave();};
 /** Asks for the receipts of the saves in doubt (api.ts settleUnconfirmed). One that is stored is announced there as any
  *  save, and the page reads again. True: nothing is in doubt any more, and the footer and the rota steps say so. */
-async function settleDoubts(){
-  const {unsaved}=await settleUnconfirmed();
+async function settleDoubts(onlyNew=false){
+  const session=sessionKey(),{unsaved}=await settleUnconfirmed(onlyNew);
+  if(session!==sessionKey())return false;
   if(unsaved&&!hasUnconfirmedSaving())notify('Your change was not saved. Make it again if you still need it.','warning');
   if(ownUnconfirmedNow())return false;
   if(saveUnconfirmed){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
@@ -2076,10 +2080,8 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   settleRefusal();
   if((e as CustomEvent).detail?.replayed)void refresh(true);});
 window.addEventListener('rota-recheck',()=>void checkRotaAfterUnconfirmed());
-// Another page opened, or the server reached again: a save still in doubt is asked about without waiting for a press.
-const askReceipts=()=>{if(me&&unconfirmedReceipts())void settleDoubts();};
-for(const type of ['hashchange','online'])window.addEventListener(type,askReceipts);
-window.addEventListener('server-health',e=>{if((e as CustomEvent).detail==='ok')askReceipts();});
+function askReceipts(onlyNew=false){if(me&&unconfirmedReceipts(onlyNew))void settleDoubts(onlyNew);}
+for(const type of ['hashchange','online'])window.addEventListener(type,()=>askReceipts());
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
 let saveErrorIn:Element|null=null;
 window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail||{};
@@ -5794,7 +5796,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const kind=footerCheck({stalled,checking:!!checking,provisional:!!provisional,checked:hasCheck(read?.workspace||w),counts:!!fixSum,current:holds,
       partial:unproven,jobsRead:!!heldJobs,ended:checkIsOver({draft,live:!!heldJob||toCome,stopped:!!unfinished||cancelled}),whole:!!draftData,draft,
       refreshing:!!results,refreshFailed:!!results?.failed});  // a window knows its freshness
-    const health=(s:FixSummary)=>fixHealth(w.id,s,data,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
+    const health=(s:FixSummary)=>fixHealth(w.id,s,data,undefined,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
     const activeSummary=(status?:string):FixSummary=>({...fixSum!,checking:true,stale:false,...(status?{check_status:status}:{})}) as FixSummary;
     const idleSummary=(stale=false):FixSummary=>({...fixSum!,checking:false,stale}) as FixSummary;
     const needsCheck=()=>el('span',{class:'health-pill warn','data-tip':'The rota or its rules changed since the last check.'},icon('clock'),TERMS.needsCheck);
@@ -7895,7 +7897,12 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
       if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
       if(choice){const v=choice.value();if(v?.choice==='amend'){await applyOverlap(w,v);return;}await applyOverlap(w,v);w=(await rotaMeta(w.id)).workspace;}
       const why=routineReason(reason.input.value);
-      if(!approved){const gaps=review.payload();await command('workspace.submit',{reason:why,...gaps},w.id,w.revision);notify(review.ack?`Submitted for review with ${plural(review.gaps,'acknowledged gap')}`:'Submitted for review');await refresh();return;}
+      if(!approved){
+        const gaps=review.payload();
+        const submitted=await command('workspace.submit',{reason:why,...gaps},w.id,w.revision);
+        notifyReview(submitted.approval_warning,review.ack?`Submitted for review with ${plural(review.gaps,'acknowledged gap')}`:'Submitted for review');
+        await refresh();return;
+      }
       const result=await command('workspace.publish',{reason:why},w.id,w.revision);
       let discarded=0;
       for(const {d,discard} of competing)if(discard?.input.checked)await command('workspace.archive',{reason:`Not used: ${w.name} was published`},d.id,(await rotaMeta(d.id)).workspace.revision).then(()=>{discarded++;},reportError);
@@ -7942,7 +7949,7 @@ const readyStep=(w:Row|null|undefined,data:Pick<WorkspaceData,'review_progress'>
   if(w.status==='draft')return w.purpose!=='sandbox'&&permits(CAPABILITY.COORDINATOR)?'submit':null;
   if(w.status==='submitted')return decidesStep(data)?'approve':null;
   return w.status==='approved'&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?'publish':null;};
-function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace,step:FixStep=readyStep(w,data),
+function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,pageList?:FixList,w:Row|null|undefined=data?.workspace,step:FixStep=readyStep(w,data),
   loadWhole?:(replay:()=>void)=>Promise<boolean>,displayData=data){
   // maintenance: with scheduling groups the footer counts the group shown ("Consultants · ⚠ 3 must fix"), the server's per-group
   // numbers; the score is the whole rota's, so it waits for All groups.
@@ -7957,8 +7964,15 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   }:undefined;
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
-  const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id),held:()=>{const h=freshFix(fixCache.get(id)?.list);return h&&agrees(h,s)?h:freshFix(heldFixList(id,s))||null;},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  const held=()=>{
+    const cached=fixCache.get(id),list=freshFix(cached?.list);
+    // The page read the list after the draft. Its own result may supersede that draft's check at the same revision.
+    if(pageList&&w&&s.checked_at&&!summaryWaits(s))
+      return list===pageList&&cached?.key===fixKey(w.revision,w.validation)?heldFixList(id,s,w,pageList):null;
+    return list&&agrees(list,s,w)?list:freshFix(heldFixList(id,s,w))||null;
+  };
+  const added=g?0:held()?.causes.filter(c=>c.level==='must'&&c.new).length??0;
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id,w),held,open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
   const problem=ruleProblemPill(id,rotaNotices(id),openNotice);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
@@ -8253,7 +8267,7 @@ const fixCache=new Map<string,{key:string;list:FixList}>(),fixChipsOpen=new Set<
 const fixInputs=new WeakMap<FixList,number>(),inputsNow=()=>me?.organisation.input_revision??0;
 /** `l` unless the rules changed since it was read, or it is not known when it was read: then it is read again, never shown. */
 const freshFix=(l:FixList|null|undefined)=>l&&(fixInputs.get(l)??-1)>=inputsNow()?l:undefined;
-const readFix=(id:string)=>{const inputs=inputsNow();return readFixList(id).then(l=>{fixInputs.set(l,inputs);return l;});};
+const readFix=(id:string,w?:Row|null)=>{const inputs=inputsNow();return readFixList(id,undefined,w).then(l=>{fixInputs.set(l,inputs);return l;});};
 const planOnDesk=()=>!phoneQuery.matches&&permits(CAPABILITY.COORDINATOR);
 const openIssuesPage=(workspace:string)=>navigate(routeHash('schedule',['issues'],{draft:workspace}).slice(1));
 function openIssues(workspace:string,focus:{cause?:string;shift?:string;only?:string[];chosen?:boolean}={}){
@@ -8374,7 +8388,7 @@ function settleDone(id:string,l:FixList){
 }
 /** A Fix list's cache key: the rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's
  *  sessions were checked). */
-const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.evaluated_at??null,v?.scope??null]);
+const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.fingerprint??null,v?.evaluated_at??null,v?.scope??null]);
 /** The summary (or the lean list) describes exactly the draft's stored check, idle: no job queued or running (`waiting`:
  *  one still queued is allowed). The lean list says Z for the same UTC instant (edit_delta.ts compareCheckedAt keeps the
  *  microseconds). */
@@ -8496,7 +8510,7 @@ async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise
   const now=fixCache.get(id),inputs=inputsNow();if(now?.key===key&&!force&&freshFix(now.list))return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
   const pending=fixReading.get(id);if(pending?.key===key&&pending.inputs>=inputs&&!force)return pending.read;
-  const read=readFix(id).then(l=>{
+  const read=readFix(id,data?.workspace).then(l=>{
     if(fixReading.get(id)?.read!==read)return freshFix(fixCache.get(id)?.list)||l;
     fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
@@ -8543,7 +8557,7 @@ async function drawFixPanel(force=false){
 
   if(n!==fixDraws||fixPanelRota!==id)return;
   // The footer said other counts (drawn before this read): draw it again from this list, once per list.
-  {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
+  {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could||f?.score!==l.summary.score)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
   const list=l;
   const shown=!!document.querySelector('.dock-panel.fix-side');
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
@@ -8812,7 +8826,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   if(press?.id===id&&press.surface.startsWith('issues:')&&manualAccess(press,data?.workspace))
     press.mounted=data&&!closureReadError&&pageGate.kind==='idle'?{serial:mySerial,root:column,workspace:data.workspace,list}:undefined;
   const pageActive=gateBusy(pageGate.kind),jobActive=pageActive&&pageGate.kind!=='results';
-  const summary=checkSummary({...list.summary,checking:pageActive,...(jobActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:gateWarns(pageGate.kind)?{stale:true}:{})} as FixSummary),health=fixHealth(id,summary,data),retry=summary.check_stop?.tryAgain;
+  const summary=checkSummary({...list.summary,checking:pageActive,...(jobActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:gateWarns(pageGate.kind)?{stale:true}:{})} as FixSummary),health=fixHealth(id,summary,data,list),retry=summary.check_stop?.tryAgain;
   if(!health.childElementCount&&!retry)health.append(el('span',{class:'health-pill neutral',role:'status'},icon('clock'),summary.checking?waitingWord(summary.check_status||undefined)||'Checking…':TERMS.needsCheck));
   target.append(footerStatus(retry?staleHealth(health,button(CHECK_AGAIN,retry,'secondary small',{'data-check-request':''})):health));
   // A mandatory shortfall can prevent submission. The approver can still inspect the closes on the Fix list.
@@ -9660,7 +9674,8 @@ function catalogueColumns(kind:string):[string,(row:Row)=>Node|string,string?][]
   if(kind==='rotation_templates')return [['Programme',r=>r.programme_id?name('programmes',r.programme_id):'Any programme'],
     ['Blocks',r=>`${(r.blocks||[]).length} · ${(r.blocks||[]).map((x:Row)=>x.length+(x.unit==='weeks'?' wk':' mo')).join(', ')}`]];
   if(kind==='programme_memberships')return [['Effective',r=>dateUnits([formatDate(r.starts_on),'– '+formatDate(lastIncludedDate(r.ends_on))])],
-    ['Trainee',r=>r.external?badge('External rotator'+(r.home_programme?' · '+r.home_programme:''),'warn'):'Local']];
+    ['Trainee',r=>r.external?badge('External rotator'+(r.home_programme?' · '+r.home_programme:''),'warn'):'Local'],
+    ['Training year',r=>trainingYearText(r)||unset('Not recorded')]];
   return [['Effective',r=>dateUnits([r.starts_on?formatDate(r.starts_on):'From creation',...(r.ends_on?['– '+formatDate(lastIncludedDate(r.ends_on))]:[])])]];
 }
 /** Section addresses say what the section is called (#configuration/opening-hours), not an internal list name. The old
@@ -9841,6 +9856,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const gaps=short?gapsOf(kind,items):[],needs=(r:Row)=>r.active===false?[]:missingOf(kind,r).filter(m=>!gaps.find(g=>g.text===m.text)?.most),mostMiss=(what:string)=>gaps.some(g=>g.short===what&&g.most),
     // Where most have none, a silent row means that; so one that has it says so.
     modeUnsaid=mostMiss('Mode'),usual=short&&!mostMiss('Hours')?usualHours(kind,items):'';
+  const editable=rowEditable(kind);
   const list=dataTable<Row>({id:'catalogue-'+kind,noun:[singularOf(kind),kindLabel(kind).toLowerCase()],rows:items,rowId:r=>r.id,
     ...(registry(kind)?{collection:kind,afterChange:()=>refresh()}:{}),
     ...(announcementPresets?{presets:announcementPresets}:{}),
@@ -9878,17 +9894,17 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       {key:'status',label:'Status',text:statusOf,facet:statusOf,cell:r=>el('span',{class:'ct-status '+(statusOf(r)==='Active'?'on':'off'),...(statusOf(r)==='Archived'?{'data-tip':'Stays on old leave; cannot be chosen'}:{})},statusOf(r)),
         edit:items.every(r=>typeof r.active==='boolean')?inlineField(kind,'active',{kind:'toggle',value:r=>r.active!==false}):undefined},
     ],
-    bulk:catalogueEditable(kind)?ids=>rows(kind).filter(r=>ids.includes(r.id)).every(rowEditable(kind))?catalogueBulkActions(kind,ids):[]:undefined,
+    bulk:catalogueEditable(kind)?ids=>rows(kind).filter(r=>ids.includes(r.id)).every(editable)?catalogueBulkActions(kind,ids):[]:undefined,
     rowButtons:r=>[...(kind==='rotation_types'&&may('rule.propose')?[formButton('Add rotation rule',()=>policyForm(ctx(),r.id),'secondary small')]:[]),
       ...(kind==='cohorts'&&may('rule.propose')?[formButton('Add cohort rule',()=>policyForm(ctx(),'',{cohort_id:r.id,title:labelOf(r)+' · '}),'secondary small')]:[]),
       ...(kind==='programme_calendar_entries'?[button('Protected time',()=>calendarProtectionPanel(ctx(),r),'secondary small')]:[]),
       ...(kind==='department_content'&&r.kind==='announcement'?[formButton('Who',()=>announcementReceipts(r as {id:string;revision:number},zone()),'secondary small',{'aria-label':'Who: '+labelOf(r)})]:[]),
       ...(kind==='date_sets'?[button('Dates',()=>dateSetDates(ctx(),r),'secondary small',{'aria-label':'Dates of '+labelOf(r)})]:[]),
-      ...(rowEditable(kind)(r)?[short?opensForm(iconButton('Edit','edit',()=>catalogueForm(ctx(),kind,r),{class:'bare'})):formButton('Edit',()=>catalogueForm(ctx(),kind,r),'secondary small')]:[])],
+      ...(editable(r)?[short?opensForm(iconButton('Edit','edit',()=>catalogueForm(ctx(),kind,r),{class:'bare'})):formButton('Edit',()=>catalogueForm(ctx(),kind,r),'secondary small')]:[])],
     rowActions:r=>[{label:'History',icon:'history',form:true,run:()=>showHistory(r)},
       ...(kind==='department_content'&&r.kind==='announcement'?[{label:'Email and draft',icon:'send' as const,form:true,run:()=>emailPanel('content',r.id,labelOf(r))}]:[]),
       // The state is silent while it is the usual one, so it is changed from here (with the same check as its own cell).
-      ...(short&&typeof r.active==='boolean'&&rowEditable(kind)(r)?[{label:kind==='leave_types'?(r.active?'Archive…':'Restore'):r.active?'Switch off…':'Switch on',icon:'power' as const,form:r.active,danger:r.active,
+      ...(short&&typeof r.active==='boolean'&&editable(r)?[{label:kind==='leave_types'?(r.active?'Archive…':'Restore'):r.active?'Switch off…':'Switch on',icon:'power' as const,form:r.active,danger:r.active,
         run:():unknown=>list.change(r,'status',r.active===false)}]:[]),
       ...(kind==='date_sets'&&catalogueEditable(kind)&&r.active!==false?[{label:'Import entries…',icon:'upload' as const,run:()=>importDateSet(ctx(),r)},{label:'Copy to next year…',icon:'copy' as const,run:()=>copyDateSet(ctx(),r)}]:[])],
   });
@@ -9905,13 +9921,16 @@ const catalogueEditable=(kind:string)=>{const roles=editRoles(kind);
 const leadTemplates=(kind:string)=>kind==='rotation_templates'&&!permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR);
 /** The server's programme_write_access: a programme lead (not a coordinator) changes a membership only in a programme
  *  they lead (they own it, or hold a current membership in it), and never their own membership. */
-function programmeMembershipWritable(r:Row){
-  if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))return true;
-  const today=departmentToday();
-  return !!me?.person_id&&r.person_id!==me.person_id&&(find('programmes',r.programme_id)?.owner_identity_id===me.identity_id
-    ||rows('programme_memberships').some(m=>m.person_id===me!.person_id&&m.programme_id===r.programme_id&&m.starts_on<=today&&m.ends_on>today));
+function rowEditable(kind:string):(r:Row)=>boolean{
+  if(!catalogueEditable(kind))return ()=>false;
+  if(kind!=='programme_memberships'||permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))return r=>!leadTemplates(kind)||!!r.programme_id;
+  const today=departmentToday(),person=me?.person_id;
+  const led=new Set(rows('programmes').filter(p=>p.owner_identity_id===me?.identity_id).map(p=>p.id));
+  const current=rows(kind).filter(m=>!m.withdrawn&&activeOn(m,today));
+  for(const m of current)if(person&&m.person_id===person)led.add(m.programme_id);
+  const trainees=new Set(current.filter(m=>led.has(m.programme_id)).map(m=>m.person_id));
+  return r=>r.person_id!==person&&led.has(r.programme_id)&&(r.ends_on>today||trainees.has(r.person_id));
 }
-const rowEditable=(kind:string)=>(r:Row)=>catalogueEditable(kind)&&!(leadTemplates(kind)&&!r.programme_id);
 /** Inline editing for a configuration field: saves one or many rows with one checked, audited command. */
 function inlineField(kind:string,fieldName:string,edit:Omit<EditSpec<Row>,'save'|'value'>&{value?:(r:Row)=>unknown;write?:(value:unknown)=>unknown},allowed=catalogueEditable(kind)&&!leadTemplates(kind)):EditSpec<Row>|undefined{
   if(!allowed)return undefined;
@@ -10327,7 +10346,8 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
     const withdrawAction=collectionAction(kind,'withdraw');
-    const withdrawable=(r:Row)=>can&&!!withdrawAction&&stateOf(r)==='Upcoming'&&(kind!=='programme_memberships'||programmeMembershipWritable(r));
+    const editProgramme=kind==='programme_memberships'&&can?rowEditable(kind):null;
+    const withdrawable=(r:Row)=>can&&!!withdrawAction&&stateOf(r)==='Upcoming'&&(!editProgramme||editProgramme(r));
     const withdraw=(r:Row)=>{const action=withdrawAction!,confirm=commandConfirmation(action);
       return coverConfirmation(`Withdraw ${named(r[key])}?`,
         kind==='memberships'?'The rank will no longer apply. Published duties stay in place.':"It won't apply. Published rotas keep it.",
@@ -10335,7 +10355,8 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         reason=>({kind:action.kind,payload:{reason},target_id:r.id,expected_revision:r.revision}),
         async result=>{impactNotice(`${named(r[key])} withdrawn.`,result);await refresh();},confirm);};
     // A skill can be limited to one clinic; the clinic is part of what it says.
-    const scope=(r:Row)=>kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
+    const scope=(r:Row)=>kind==='programme_memberships'?trainingYearText(r)
+      :kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
     // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).
     const datesCommand=['memberships','eligibilities','grants'].includes(kind)?`${kind==='memberships'?'membership':kind==='eligibilities'?'eligibility':'grant'}.update_dates`:'';
     const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;
@@ -10364,6 +10385,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         impactNotice(`${named(r[key])} dates changed.`,result);await refresh();};},'Save');
     // DL-071: one visible action per row (End / Revoke); Change dates and Withdraw wait in the row's ⋯ menu.
     const more=(r:Row)=>{const what=named(r[key]),items=[...(changeable(r)?[{label:'Change dates',icon:'edit' as const,run:()=>dates(r)}]:[]),
+      ...(editProgramme?.(r)?[{label:'Edit programme membership',icon:'edit' as const,run:()=>catalogueForm(ctx(),kind,r)}]:[]),
       ...(withdrawable(r)?[{label:'Withdraw',icon:'close' as const,run:()=>withdraw(r)}]:[])];
       if(!items.length)return '';
       const b:HTMLButtonElement=opens(iconButton('More for '+what,'dots',()=>menu(b,'More for '+what,items),{class:'bare','data-tip':'More'}),'menu');return b;};
@@ -12567,7 +12589,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // A3/A4: the run in Fix-list terms (autoschedule_result.ts) once the result carries the Fix list; the clash and a
   // rota that changed during the run are said in either layout.
   // `applied`: the run is history; what the draft did after it is said beside the saved draft (savedDraft).
-  const facts=runFacts(job),saved=s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
+  const facts=runFacts(job),saved=r.score_completed===false?null:s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
   const retained=data&&o.panel&&absence?runIssueCard(data,absence,byId.get(absence.shift_id),close,o.strict):undefined;
   const clash=isClash(facts)&&now?clashCard(facts.conflict!,clashHooks(now,close,!applied&&!(data&&o.strict!==false))):'';
   // Everything the review counts and lists is the run's own; the saved draft has its own place after it (savedDraft).
@@ -14135,6 +14157,8 @@ function openNoteTarget(n:Row){
     navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
   else if(l.publication_id){publicationId=l.publication_id;navigate('published');}
+  // A shortage asks the coordinator to check the rota, even if they could decide an earlier step.
+  else if(l.workspace_id&&l.blocked_step&&canReadPhoneRota())navigate('schedule?rota='+encodeURIComponent(l.workspace_id));
   // A rota review notice opens the review as Home's "Review" does (D25), so a phone keeps it (paths.schedule.phone).
   else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate(n.kind==='review'&&canReadPhoneReview()?'schedule?approve='+encodeURIComponent(l.workspace_id):'schedule');}
   else if(l.swap_id||l.request_id)navigate('requests?open='+encodeURIComponent(l.swap_id||l.request_id));else if(n.kind==='availability')navigate('requests');

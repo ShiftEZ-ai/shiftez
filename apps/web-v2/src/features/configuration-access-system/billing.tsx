@@ -167,13 +167,15 @@ export function CustomerBilling({ session }: { session: Session }) {
   const writable = !session.supportMode && !query.isFetching
   const choose = (plan: BillingPlan, trial: boolean) => {
     const total = plan.price_minor + (plan.person_price_minor ?? 0) * usage.people.used
+    const switchingPaidPlan = !trial && status === 'active' && !!(subscription?.terms.price_minor || subscription?.terms.person_price_minor)
     setAction({
       kind: 'billing.plan.choose', target: plan, trial, subscriptionRevision: subscription?.revision ?? null,
       title: trial ? `Try ${plan.name}` : `Choose ${plan.name}`, confirm: trial ? 'Start trial' : 'Choose plan',
       summary: <div>
         <p>{price(plan)}</p>
         {trial ? <p>{status === 'trial' ? `Trial ends ${subscription?.trial_ends_on}.` : `${plan.trial_days} days free.`} No automatic charge.</p> :
-          <p>Starting today, {money(total, plan.currency)} per {plan.interval} for {usage.people.used} active people before tax.</p>}
+          <p>Starting today, {money(total, plan.currency)} per full {plan.interval} for {usage.people.used} active people before tax.</p>}
+        {switchingPaidPlan && <p>Your invoice will credit any charges for unused days on your previous plan. The total may be a credit.</p>}
       </div>,
     })
   }

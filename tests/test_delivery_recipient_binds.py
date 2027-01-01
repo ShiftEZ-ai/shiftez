@@ -78,6 +78,29 @@ def test_small_recipient_lists_still_use_inline_parameters(kind):
     assert not any(v for params in bound for v in params.values() if isinstance(v, list))
 
 
+def test_preference_rows_keeps_the_parent_inbox_select_in_sql():
+    db = postgres_session()
+    ids = select(m.Notification.identity_id).where(m.Notification.outbox_id == 'parent')
+    pwa.preference_rows(db, 'dept', ids)
+    db.scalars.assert_called_once()
+    query = db.scalars.call_args.args[0].compile(dialect=psycopg.dialect())
+    assert 'IN (SELECT notifications.identity_id' in str(query)
+    assert sorted(query.params.values()) == ['dept', 'dept', 'parent']
+
+
+@pytest.mark.parametrize('size', [0, 2, 65_534])
+def test_preference_rows_accepts_one_shot_iterators(size):
+    db = postgres_session()
+    ids = [str(i) for i in range(size)]
+    pwa.preference_rows(db, 'dept', iter(ids))
+    bound = parameters(db.scalars.call_args.args[0])
+    assert len(bound) <= 65_535
+    values = [v for v in bound.values() if v != 'dept']
+    if size == 65_534:
+        [values] = values
+    assert set(values) == set(ids)
+
+
 def test_person_lookups_keep_role_and_profile_sets_separate():
     db = postgres_session()
     db.info = {}

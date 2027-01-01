@@ -7,9 +7,10 @@ administrator (who may do everything) is not swept into every "staff" message.
 `profile` gathers what one person holds; `matches` is the single rule, used both for one viewer (Overview) and for
 every recipient of a delivery.
 """
+from collections.abc import Sized
 from datetime import timedelta
 import json
-from sqlalchemy import String, cast, inspect, select
+from sqlalchemy import ClauseElement, String, cast, inspect, select
 from apps.api import models as m
 from apps.api.auth import department_roles, held_roles, role_bindings
 from packages.domain import conditions
@@ -23,7 +24,12 @@ GROUPS = (("category_ids", m.Membership, "category_id"), ("service_ids", m.Eligi
 
 
 def recipient_in(db, column, ids):
-    """Keep tiny lookups inline and bind larger audiences once, even in multi-set statements."""
+    """Leave SQL subqueries in the database and bound parameters for computed audiences."""
+    if isinstance(ids, ClauseElement):
+        return column.in_(ids)
+    if not isinstance(ids, Sized):
+        ids = list(ids)
+    # Inline binds cost about the same up to 16 recipients. Event inserts bind two sets.
     if len(ids) <= 16:
         return column.in_(ids)
     return _id_in(db, column, ids)

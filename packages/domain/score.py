@@ -50,6 +50,24 @@ def _component_totals(components, settings, assigned):
     return weights, present, total_weight, raw - empty_loss, empty_loss
 
 
+def _blocking_gate(findings):
+    """Count every error, formatting details only to break ties for the displayed diagnosis."""
+    count, best, tied = 0, None, []
+    for f in findings:
+        if f['severity'] != 'error':
+            continue
+        count += 1
+        key = (f['code'], f.get('rule_id') or '', f.get('person_id') or '', f.get('shift_id') or '',
+               f.get('start') or '', f.get('end') or '')
+        if best is None or key < best:
+            best, tied = key, [f]
+        elif key == best:
+            tied.append(f)
+    if len(tied) > 1:
+        return count, min(tied, key=lambda f: (str(f.get('detail')), f['message']))
+    return count, tied[0] if tied else None
+
+
 def compiled_progress_score(program, solution, options=None):
     """Evaluate recorded score arithmetic, never unchecked derived callback variables.
 
@@ -404,9 +422,10 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                 items[rule_copy_key(policy), pid] = [weight, 0.0, f"{who(pid)} · {policy['name']}", pid, None, policy['id'], policy_provenance(policy)]
     breaches = defaultdict(int)
     for f in finding_observations(validation):
+        if f['severity'] != 'warning' or f['code'] in NOT_BREACHES or f['code'].startswith('QUOTA_'):
+            continue
         policy = finding_policy(f)
-        if (f['severity'] != 'warning' or f['code'] in NOT_BREACHES or f['code'].startswith('QUOTA_') or not policy
-                or policy['definition']['severity'] != 'advisory' or policy['definition']['rule']['kind'] in SHAPE_KINDS):
+        if not policy or policy['definition']['severity'] != 'advisory' or policy['definition']['rule']['kind'] in SHAPE_KINDS:
             continue
         key = (rule_copy_key(policy), f['person_id'] or f['shift_id'])
         if key not in items:  # the validator saw a subject the scan above did not: still counted
@@ -543,8 +562,11 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                     shapes[rule_copy_key(policy), pid] = [strength(policy, settings), 0.0, f"{who(pid)} · {policy['name']}", policy['id'], policy_provenance(policy)]
     counts = defaultdict(int)
     for f in validation.get('findings', []):
+        # Older findings can omit the field. Only a matching shape requires it.
+        if 'person_id' in f and not f['person_id']:
+            continue
         policy = finding_policy(f)
-        if policy and policy['definition']['rule']['kind'] in SHAPE_KINDS and f['person_id']:
+        if policy and policy['definition']['rule']['kind'] in SHAPE_KINDS:
             key = (rule_copy_key(policy), f['person_id'])
             shapes.setdefault(key, [strength(policy, settings), 0.0, f"{who(f['person_id'])} · {policy['name']}", policy['id'], policy_provenance(policy)])[1] = 1.0
             counts[key] += 1
@@ -598,17 +620,13 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                        f'{who(pid)} · {n} assignment change{"s" if n > 1 else ""}', pid, None, None, provenance()) for pid, n in changes.items()]
 
     weights, present, total_weight, raw, empty_loss = _component_totals(components, settings, bool(assigned))
-    errors = [f for f in validation.get('findings', []) if f['severity'] == 'error']
-    # The displayed gate diagnosis must not depend on the database's rule order.
-    first = min(errors, key=lambda f: (
-        f['code'], f.get('rule_id') or '', f.get('person_id') or '', f.get('shift_id') or '',
-        f.get('start') or '', f.get('end') or '', str(f.get('detail')), f['message'])) if errors else None
-    score = min(raw, CAP) if errors else raw
+    blocking_count, first = _blocking_gate(validation.get('findings', []))
+    score = min(raw, CAP) if blocking_count else raw
     lines = [(100 * weights[c] * loss / total_weight, c, text, pid, sid, rid, source)
              for c, loss, text, pid, sid, rid, source in instances if c in present]
     if empty_loss:
         lines.append((empty_loss, 'other', 'No assignments in this rota', None, None, None, provenance()))
-    if errors and raw > CAP:
+    if blocking_count and raw > CAP:
         lines.append((raw - CAP, 'gate', f"Capped at {CAP}: not publishable until the rota check errors are fixed ({first['message']})",
                       first['person_id'], first['shift_id'], first['rule_id'], policy_provenance(finding_policy(first))))
     # Equal remainders belong to the same source regardless of rule/report traversal order.
@@ -655,7 +673,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                            **{c: round(v, 3) for c, v in parts.items()},
                            'issues': list(why_by_person.get(pid, ()))}
     return {'version': VERSION, 'score': shown, 'raw': round(raw, 1), 'uncapped_score': round(raw, 1),
-            'blocking_count': len(errors), 'capped': bool(errors and raw > CAP), 'publishable': not errors,
+            'blocking_count': blocking_count, 'capped': bool(blocking_count and raw > CAP), 'publishable': not blocking_count,
             'gate': {'code': first['code'], 'message': first['message']} if first else None,
             'settings': settings, 'capped_points': lost['gate'] / 10,
             'components': {c: {'value': round(components[c], 4) if c in components else None, 'weight': settings['weights'][c],

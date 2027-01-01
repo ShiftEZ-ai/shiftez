@@ -2437,7 +2437,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     deferred_rows = 0
     occurrence_claims = defaultdict(list)
     exhausted = False
-    invalid_pairs = _invalid_exact_pairs(policies)
+    # A competing minimum's exact maximum may be outside the preview. Validate the pair before filtering.
+    invalid_pairs = _invalid_exact_pairs(catalogue if visible is not None else policies)
     fixed_people = None
 
     def evaluate_policy(policy):
@@ -2787,7 +2788,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         **({'explanation': explain(policy, pid, a, b, amount, state=state, actual=row['actual'], proration=proration, catalogue=catalogue)}
                            if explain is not None and not exc else {}))
 
-            if (duties and amount and independent_minimum(policy) and not invalid
+            if amount == 0 and independent_minimum(policy):
+                finish(set())
+            elif (duties and amount and independent_minimum(policy) and not invalid
                     and not exception_for(data, policy, pid, a, b)):
                 key = repr((_quota_source_identity(policy), _quota_line_identity(policy),
                             (policy.get('template_line') or {}).get('slot'), counting_key(policy),

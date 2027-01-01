@@ -353,6 +353,34 @@ def test_short_by_one_is_a_real_deficit_including_single_policy_preview():
         assert {r['policy_id']: r['actual'] for r in partial['validation']['quota_report']['rows']} == expected
 
 
+def test_single_rule_preview_keeps_competing_exact_workload_pair():
+    data = overlapping([4])
+    first, second = data['policies']
+    data['policies'][1] = policy('Second', {**second['definition']['rule'], 'comparison': 'range',
+        'maximum_amount': 1, 'workload_mode': 'exact', 'overtime': 'exclude', 'proration_bounds': 'none'})
+    report = evaluate(data)['quota_report']
+    assert report['complete']
+    assert sorted((r['policy_name'], r['comparison'], r['actual'], r['status']) for r in report['rows']) == [
+        ('First', 'minimum', 0, 'below_minimum'), ('Second', 'maximum', 1, 'met'), ('Second', 'minimum', 1, 'met')]
+    preview = reach(data, [first], *(local_midnight(date.fromisoformat(on(n)), 'UTC') for n in (0, 14)),
+                    details=True)
+    lines = preview['details'][first['id']]['lines']
+    count, = [c for line in lines for person in line['people'] for c in person['counts']]
+    assert (count['actual'], count['status']) == (0, 'below_minimum')
+
+
+@pytest.mark.parametrize('days', [[4], [4, 5]])
+def test_zero_independent_minimum_receives_no_credits_but_workload_counts_all_duties(days):
+    data = overlapping(days)
+    first = data['policies'][0]['definition']['rule']
+    first.update(comparison='range', amount=0, maximum_amount=2)
+    data['policies'].append(policy('Shared', {**first, 'comparison': 'minimum', 'amount': 1,
+                                               'maximum_amount': None, 'independent_minimum': False}))
+    assert sorted((r['policy_name'], r['comparison'], r['actual'], r['status']) for r in rows(data)) == [
+        ('First', 'maximum', len(days), 'met'), ('First', 'minimum', 0, 'met'),
+        ('Second', 'minimum', 1, 'met'), ('Shared', 'minimum', len(days), 'met')]
+
+
 @pytest.mark.parametrize('occurrence', [True, False])
 def test_caps_count_both_duties_even_when_one_credit_is_used_elsewhere(occurrence):
     data = overlapping([4, 5])

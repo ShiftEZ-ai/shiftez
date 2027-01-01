@@ -944,6 +944,15 @@ def workspace_content(db, workspace, *, shifts=None) -> dict:
             **({CLOSURE_REASONS_KEY: reasons} if reasons else {})}
 
 
+def draft_edit_manifest_options(db, workspace):
+    """A staged session save uses the precondition fingerprint and compact check receipt only."""
+    preparation = db.info.get('_planning_preparation')
+    if (preparation and preparation.get('kind') == 'shift.update' and not db.info.get('_planner_preview')
+            and workspace.status == 'draft' and not workspace.base_publication_id):
+        return {'include_manifest_sources': False}
+    return {}
+
+
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     """Acquire current preview inputs once per unchanged rota in this transaction."""
     held = db.info.get('_precondition_snapshot') or {}
@@ -967,7 +976,7 @@ def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     inputs = snapshot_inputs(db, organisation)
     content = workspace_content(db, workspace)
     edit_sources = {'shared_inputs': inputs} if for_series_expansion else None
-    snapshot_options = {'complete_own_shifts': True} if for_series_expansion else {}
+    snapshot_options = {'complete_own_shifts': True} if for_series_expansion else draft_edit_manifest_options(db, workspace)
     events = []
     if state is not None:
         snapshot_options['_event_currency'] = events

@@ -448,7 +448,8 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
         current_mandatory=current_mandatory, current_openings=current_openings,
         current_place_capacity=current_place_capacity, edit_sources=edit_sources,
-        _known_own_shifts=known_own_shifts)
+        _known_own_shifts=known_own_shifts,
+        **(snapshots.draft_edit_manifest_options(db, workspace) if final_compute else {}))
     if defer_full_validation:
         # Large structural writes are persisted synchronously and checked by the
         # durable validation worker. Keep the previous evidence visibly stale and

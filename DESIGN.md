@@ -1587,6 +1587,15 @@ and a desktop window narrowed below it gets the same rule at once.
   list. One that no longer applies, or was edited in its reopened draft, ends: a box above the list gives the reason, YOURS beside NOW and one press to take it
   away, the top bar shows "N ended", and its author gets one notice that names the duty and nobody.
 
+### Work in Excel
+
+- On a computer, coordinators open **Work in Excel** from Schedule tools for the current published rota.
+  Its panel names the version and full dates before download. Filters only affect reports in **Print or export**.
+- **Bring changes back** stays available on a different version or draft. It previews the working copy only.
+  The panel names the original rota, current version and time zone. Problems and the next step come before
+  changes, with workbook row numbers, duty, place, time, Before and After. Already recorded and unchanged rows
+  start folded. No changes are saved or approved. A newer file or a live change clears the previous review.
+
 ## Print and export
 
 - One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the

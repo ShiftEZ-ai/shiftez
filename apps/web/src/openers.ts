@@ -10,6 +10,7 @@ import type {Context} from './forms.js';
 export const forms=lazy(()=>import('./forms.js'));
 export const calendarProtectionPanel=forms.opens('calendarProtectionPanel');
 export const catalogueForm=forms.opens('catalogueForm');
+export const excelPanel=lazy(()=>import('./schedule_excel.js')).opens('excelPanel');
 export const coverConfirmation=lazy(()=>import('./configuration_impact.js')).opens('coverConfirmation');
 export const draftContextForm=forms.opens('draftContextForm');
 export const exceptionForm=forms.opens('exceptionForm');

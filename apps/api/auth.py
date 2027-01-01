@@ -12,7 +12,7 @@ from threading import BoundedSemaphore
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
-from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, update
+from sqlalchemy import SQLColumnExpression, and_, delete, func, inspect, null, or_, select, text, update
 from sqlalchemy.orm import Session as DatabaseSession, aliased
 from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
                      Organisation, Person, RateLimit, RoleBinding, Session, now)
@@ -1264,18 +1264,22 @@ def rotate_session(db, actor, settings, *, presented_token):
 
 def department_person(organisation_id, department_id, *, person=Person):
     """A person's department links also preserve access to retired records."""
-    # Start with this person's identities so a miss needn't scan the department's roles.
-    binding = select(RoleBinding.id).where(RoleBinding.identity_id == Identity.id,
-        RoleBinding.department_id == department_id).correlate(Identity, Department).exists()
-    session = select(Session.id).where(Session.identity_id == Identity.id,
-        Session.department_id == department_id).correlate(Identity, Department).exists()
+    identities = select(Identity.id).where(Identity.person_id == person.id).correlate(person)
+    # A fixed department's bound identities can be read once. When the department
+    # varies per row, look up the identity's departments instead.
+    if isinstance(department_id, SQLColumnExpression):
+        binding = department_id.in_(select(RoleBinding.department_id).where(
+            RoleBinding.identity_id == Identity.id).correlate(Identity))
+    else:
+        binding = Identity.id.in_(select(RoleBinding.identity_id).where(RoleBinding.department_id == department_id))
     return and_(person.organisation_id == organisation_id, or_(
         select(DefinitionHistory.id).where(DefinitionHistory.department_id == department_id,
             DefinitionHistory.kind == "people", DefinitionHistory.object_id == person.id).correlate(person, Department).exists(),
         select(Membership.id).where(Membership.department_id == department_id,
             Membership.person_id == person.id).correlate(person, Department).exists(),
-        select(Identity.id).where(Identity.person_id == person.id,
-            or_(binding, session)).correlate(person, Department).exists()))
+        identities.where(binding).correlate(person, Department).exists(),
+        select(Session.id).where(Session.department_id == department_id,
+            Session.identity_id.in_(identities)).correlate(person, Department).exists()))
 
 
 def person_access(db, actor: Actor, person_id: str, *, department_people=None):

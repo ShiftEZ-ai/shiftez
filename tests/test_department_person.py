@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, department_person
@@ -80,26 +80,60 @@ def test_historical_department_links_across_people_and_actor_reads(h):
         assert names[accounts['Elsewhere']] == ('Account Elsewhere', None)
 
 
-def test_unrelated_role_history_does_not_multiply_people_lookup_work(h):
+def _lookup_work(db, query, expected):
+    raw = db.connection().connection.driver_connection
+    steps = []
+    raw.set_progress_handler(lambda: steps.append(1), 10)
+    try:
+        assert set(db.scalars(query)) == expected
+    finally:
+        raw.set_progress_handler(None, 0)
+    return len(steps) * 10
+
+
+@pytest.mark.parametrize('department_counts', [False, True])
+def test_unrelated_role_history_does_not_multiply_people_lookup_work(h, department_counts):
     here, org = h.seed['department_id'], h.seed['organisation_id']
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Person), [{'organisation_id': org, 'display_name': f'Example {i}'} for i in range(128)])
-        query = select(m.Person.id).where(department_person(org, here))
-        raw = db.connection().connection.driver_connection
-
-        def work():
-            steps = []
-            raw.set_progress_handler(lambda: steps.append(1), 100)
-            try:
-                assert set(db.scalars(query)) == set(h.seed['people'])
-            finally:
-                raw.set_progress_handler(None, 0)
-            return len(steps) * 100
-
+        people = [m.uid() for _ in range(128)]
+        db.execute(insert(m.Person), [{'id': pid, 'organisation_id': org, 'display_name': 'Example'} for pid in people])
+        db.execute(insert(m.Identity), [{'issuer': 'test', 'subject': pid, 'person_id': pid,
+                                        'display_name': 'Account'} for pid in people])
+        if department_counts:
+            # With statistics a correlated department can use the identity index.
+            # Materialising the department's entire role set per person loses that advantage.
+            query = select(select(func.count()).select_from(m.Person).where(
+                department_person(org, m.Department.id)).scalar_subquery()).where(m.Department.id == here)
+            expected = {len(h.seed['people'])}
+            db.connection().exec_driver_sql('ANALYZE')
+        else:
+            query = select(m.Person.id).where(department_person(org, here))
+            expected = set(h.seed['people'])
         # Hold the candidates fixed. Doubling the work would indicate that unrelated
         # department history is being revisited for each person without links.
-        before = work()
+        before = _lookup_work(db, query, expected)
         db.add_all(_binding(h.seed['identities']['staff'], here) for _ in range(128))
         db.flush()
-        after = work()
+        after = _lookup_work(db, query, expected)
+        assert 0 < after < 2 * before, (before, after)
+
+
+def test_role_on_another_identity_avoids_sibling_session_history(h):
+    here, org = h.seed['department_id'], h.seed['organisation_id']
+    person, there = m.uid(), m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all([m.Department(id=there, organisation_id=org, name='Sibling'),
+                    m.Person(id=person, organisation_id=org, display_name='Example')])
+        db.flush()
+        accounts = [m.uid() for _ in range(8)]
+        db.add_all(m.Identity(id=identity, issuer='test', subject=identity, person_id=person,
+                              display_name='Account', disabled=True) for identity in accounts)
+        db.flush()
+        db.add(_binding(accounts[-1], here))
+        db.flush()
+        query = select(m.Person.id).where(m.Person.id == person, department_person(org, here))
+        before = _lookup_work(db, query, {person})
+        db.add_all(_session(identity, there) for identity in accounts[:-1] for _ in range(32))
+        db.flush()
+        after = _lookup_work(db, query, {person})
         assert 0 < after < 2 * before, (before, after)

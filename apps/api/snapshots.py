@@ -1134,33 +1134,58 @@ def _context_sources(linked):
     chain = chain.union(select(*columns, literal(True)).join_from(chain, W, W.id == c.context_draft_id)
         .where(c.status.in_(UNPUBLISHED_ROTA_STATES), c.archived_at.is_(None), W.department_id == c.department_id,
                W.ends_on <= c.starts_on, eligible, c.starts_on >= oldest))
-    # An issued night can be shortened or moved entirely before the quota.
-    # Either side can require pairing. Aggregate once per competing rota, even
-    # when one publication spans several drafts in the batch.
-    P, S, c = m.Publication, m.Shift, chain.c
+    S, D, Org, c = m.Shift, m.Department, m.Organisation, chain.c
     ancestor = and_(c.ancestor, c.status.in_(UNPUBLISHED_ROTA_STATES), c.archived_at.is_(None))
-    competing = (select(c.id, P.workspace_id).join_from(chain, P, and_(
-        P.department_id == c.department_id, P.current.is_(True), P.starts_on < c.ends_on,
-        func.coalesce(P.effective_until, P.ends_on) > c.starts_on))
-        .where(ancestor).cte())
-    ids = select(c.id).where(ancestor).union(select(competing.c.workspace_id))
     latest = (select(S.workspace_id, func.max(S.end).label('last_end'))
-              .where(S.workspace_id.in_(ids)).group_by(S.workspace_id).cte())
-    issued = (select(competing.c.id, func.max(latest.c.last_end).label('issued_end'))
-              .join_from(competing, latest, latest.c.workspace_id == competing.c.workspace_id)
-              .group_by(competing.c.id).subquery())
-    return (select(chain, latest.c.last_end, issued.c.issued_end)
-            .outerjoin(latest, latest.c.workspace_id == c.id).outerjoin(issued, issued.c.id == c.id))
+              .where(S.workspace_id.in_(select(c.id).where(ancestor))).group_by(S.workspace_id).subquery())
+    competing = select(m.Publication.id).where(_competing_publication(c)).exists()
+    zone = case((and_(ancestor, competing), Org.timezone)).label('issued_zone')
+    return (select(chain, latest.c.last_end, zone).join_from(chain, D, D.id == c.department_id)
+            .join(Org, Org.id == D.organisation_id).outerjoin(latest, latest.c.workspace_id == c.id))
+
+
+def _competing_publication(period):
+    P = m.Publication
+    return and_(P.department_id == period.department_id, P.current.is_(True), P.starts_on < period.ends_on,
+                func.coalesce(P.effective_until, P.ends_on) > period.starts_on)
+
+
+def _starts_in_period(start, end):
+    return and_(m.Shift.start >= start, m.Shift.start < end)
+
+
+def _issued_ends(db, sources):
+    """An issued night may be shortened before the quota. Only starts in the
+    matching draft period can supply a replacement, even on a longer publication.
+    """
+    from sqlalchemy import values
+    from .services.common import chunked_ids, local_date_span, sql_in_read_chunk_size
+
+    P, S = m.Publication, m.Shift
+    periods = [(r.id, r.department_id, r.starts_on, r.ends_on, *local_date_span(r.starts_on, r.ends_on, r.issued_zone))
+               for r in sources if r.issued_zone is not None]
+    ends = {}
+    for batch in chunked_ids(periods, sql_in_read_chunk_size(db)):
+        bounds = values(column('id', Text), column('department_id', Text), column('starts_on', Date),
+                        column('ends_on', Date), column('lo', S.start.type), column('hi', S.start.type)).data(batch).cte()
+        c = bounds.c
+        query = (select(c.id, func.max(S.end)).join_from(bounds, P, _competing_publication(c))
+                 .join(S, and_(S.workspace_id == P.workspace_id, _starts_in_period(c.lo, c.hi))).group_by(c.id))
+        ends.update(db.execute(query).all())
+    return ends
 
 
 def context_draft_hints(db, workspaces, *, missing=None):
-    """One bounded read for a batch. Unscoped stamps guard preparations and projections
-    before their rules are known. Checks use only the sources in their own quota windows.
+    """Batched reads for drafts and any competing publications. Unscoped stamps guard
+    preparations and projections. Checks use only the sources in their quota windows.
     """
     linked = [w for w in workspaces if getattr(w, 'context_draft_id', None) and w.status in UNPUBLISHED_ROTA_STATES]
     if not linked:
         return {}
-    sources = {row.id: row for row in db.execute(_context_sources(linked))}
+    rows = list(db.execute(_context_sources(linked)))
+    # The same draft may be both a direct link and an ancestor in this batch.
+    issued = _issued_ends(db, rows)
+    sources = {row.id: row for row in rows}
     hints = {}
     for w in linked:
         source_id, before = w.context_draft_id, w.starts_on
@@ -1178,8 +1203,8 @@ def context_draft_hints(db, workspaces, *, missing=None):
                      'starts_on': source.starts_on.isoformat(), 'ends_on': source.ends_on.isoformat()}
             if drafts and source.last_end:
                 draft['last_end'] = aware(source.last_end).isoformat()
-            if drafts and source.issued_end:
-                draft['issued_end'] = aware(source.issued_end).isoformat()
+            if drafts and source.id in issued:
+                draft['issued_end'] = aware(issued[source.id]).isoformat()
             drafts.append(draft)
             source_id, before = source.context_draft_id, source.starts_on
         if source_id and not drafts and missing is not None:
@@ -1205,21 +1230,14 @@ def _quota_context_hint(hint, since):
     if since is not None:
         context['quota_since'] = since
         start = aware(since)
-        # A longer publication may extend beyond the draft. Only its possible
-        # overnight tail can still supply a match from that draft's dates.
-        first = date.fromisoformat(since[:10])
-
-        def could_overlap(end):
-            return (first - date.fromisoformat(end)).days <= MAX_DUTY_DURATION.days + 1
-
         needed = [{k: v for k, v in row.items() if k not in ('last_end', 'issued_end')} for row in history
                   if row['ends_on'] > since[:10] or (row.get('last_end') and aware(row['last_end']) > start)
-                  or (row.get('issued_end') and could_overlap(row['ends_on']) and aware(row['issued_end']) > start)]
+                  or (row.get('issued_end') and aware(row['issued_end']) > start)]
         if needed:
             context['history'] = needed
         # An unavailable predecessor could contain an overnight duty. Without
         # its actual end, only a gap beyond the duty duration proves exclusion.
-        if unresolved and could_overlap(unresolved):
+        if unresolved and (date.fromisoformat(since[:10]) - date.fromisoformat(unresolved)).days <= MAX_DUTY_DURATION.days + 1:
             context['unresolved_before'] = unresolved
     return {'context_draft': context}
 
@@ -2151,6 +2169,7 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None, quota_context=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
+    from .services.common import local_date_span
     from .services.schedule import counted_publications, in_force_clause, until
     publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
@@ -2168,8 +2187,8 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
         periods = []
         for draft in reversed(contexts):
             first, last = (date.fromisoformat(draft[key]) for key in ('starts_on', 'ends_on'))
-            start, end = local_midnight(first, zone), local_midnight(last, zone)
-            days = and_(m.Shift.start >= start, m.Shift.start < end)
+            start, end = local_date_span(first, last, zone)
+            days = _starts_in_period(start, end)
             draft_id = draft['id']
             own = and_(m.Shift.workspace_id == draft_id, days)
             clauses[draft_id] = (own if draft is context_draft else

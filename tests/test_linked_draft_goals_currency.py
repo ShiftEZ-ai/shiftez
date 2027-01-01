@@ -162,6 +162,26 @@ def test_standalone_check_and_score_follow_only_drafts_in_the_quota_window(datab
 
 
 @pytest.mark.parametrize('database', DATABASES)
+def test_publication_spanning_two_drafts_only_counts_starts_in_the_earlier_draft_for_pairing(database, request):
+    h = request.getfixturevalue(database)
+    issued = h.workspace('Two published weeks', end='2026-10-18')
+    # Midnight in the second week is still the previous UTC date.
+    issued = h.shift(issued, '2026-10-11T00:00:00+02:00', '2026-10-11T04:00:00+02:00',
+                     people=[h.seed['people'][1]])['workspace']
+    h.publish(issued)
+    first, second, third = quota_weeks(h, 7)
+    balance = Balance(h, [third])
+    before = h.snapshot(third)
+    assert [p['workspace_id'] for p in before['quota_context']['publications']] == [issued['id']]
+    assert 'history' not in before['context_draft']
+    add_session(h, first, '2026-10-06')
+    assert balance.read(third) == (304, True)
+    assert h.snapshot(third)['fingerprint'] == before['fingerprint']
+    add_session(h, second, '2026-10-13')
+    assert balance.read(third) == (200, False)
+
+
+@pytest.mark.parametrize('database', DATABASES)
 @pytest.mark.parametrize('action', ['submit', 'approve', 'publish'])
 def test_restored_quota_context_blocks_official_transitions(database, request, action):
     from packages.domain.validation import evaluate

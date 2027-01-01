@@ -24,7 +24,7 @@ def week(day, ident, previous, revision=1):
     return SimpleNamespace(id=ident, department_id=DEPARTMENT, status='draft', archived_at=None,
                            starts_on=date(2026, 10, day), ends_on=date(2026, 10, day + 7),
                            context_draft_id=previous, content_revision=revision,
-                           last_end=None, issued_end=None, base_publication_id=None, replaces_publication_id=None)
+                           last_end=None, issued_zone=None, base_publication_id=None, replaces_publication_id=None)
 
 
 def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False, published=False, archived=None):
@@ -161,6 +161,29 @@ def test_an_overnight_ancestor_only_supplies_work_across_the_exact_boundary(monk
     assert not selected(shift)
 
 
+def test_issued_ends_batch_local_boundaries_across_a_clock_change():
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    a, b = week(4, A, None), week(11, B, A)
+    a.issued_zone = b.issued_zone = 'Australia/Sydney'
+    queries = []
+
+    def execute(query):
+        queries.append(query)
+        return SimpleNamespace(all=lambda: [])
+
+    assert snapshots._issued_ends(SimpleNamespace(execute=execute), [a, b]) == {}
+    [query] = queries
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        bounds = [v for v in query.compile(dialect=dialect).params.values() if isinstance(v, datetime)]
+        assert [v.isoformat() for v in bounds] == ['2026-10-03T14:00:00+00:00', '2026-10-10T13:00:00+00:00',
+                                                 '2026-10-10T13:00:00+00:00', '2026-10-17T13:00:00+00:00']
+    selected = _EvaluatorCompiler(m.Shift).process(snapshots._starts_in_period(*bounds[:2]))
+    assert selected(m.Shift(start=bounds[0]))
+    assert selected(m.Shift(start=datetime.fromisoformat('2026-10-10T12:59:59.999999+00:00')))
+    assert not selected(m.Shift(start=bounds[1]))
+
+
 def test_publication_matching_never_certifies_a_truncated_prefix(monkeypatch):
     from packages.domain import quotas
 
@@ -206,8 +229,9 @@ def test_shortened_replacement_cannot_leave_issued_hours_in_the_minimum(monkeypa
     if other_night:
         candidates.append(dict(night('other', A, '02'), participants=[]))
     a.last_end = max(datetime.fromisoformat(s['end']) for s in candidates[1:])
-    a.issued_end = datetime.fromisoformat(old['end'])
-    db = SimpleNamespace(execute=lambda _: [b, a], scalars=lambda _: candidates)
+    a.issued_zone = ZONE
+    ends = SimpleNamespace(all=lambda: [(A, datetime.fromisoformat(old['end']))])
+    db = SimpleNamespace(execute=lambda q: [b, a] if 'ancestor' in q.selected_columns else ends, scalars=lambda _: candidates)
     monkeypatch.setattr(schedule, 'counted_publications', lambda *args, **kwargs: [issued])
     monkeypatch.setattr(snapshots, 'shift_records', lambda db, rows: rows)
     policies = applicable_policies(data)

@@ -22,7 +22,8 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .test_browser import reads_settled, browser, live_server, sign_in, navigate, open_config, expect_loaded, route_fetch, holding  # noqa: F401
 
-pytestmark = pytest.mark.browser
+# The shell reports alerts as denied, and the settings then show other controls.
+pytestmark = [pytest.mark.browser, pytest.mark.full_browser]
 PHONE = {'width': 390, 'height': 844}
 IPHONE_SAFARI = ('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
                  'Version/18.0 Mobile/15E148 Safari/604.1')
@@ -136,7 +137,6 @@ def test_manifest_icons_and_head_make_the_app_installable(browser, live_server):
         context.close()
 
 
-@pytest.mark.full_browser
 def test_worker_registers_under_csp_and_shows_a_visible_alert_for_every_push(browser, live_server):
     context, page = sign_in(browser, live_server, 'staff', service_workers='allow')
     errors = []
@@ -919,7 +919,6 @@ DEPARTMENT_OFF = 'Your department hasn’t turned alerts on · updates appear in
 SERVER_OFF = 'Alerts are off for this server · updates appear in your Inbox'
 
 
-@pytest.mark.full_browser
 @pytest.mark.parametrize(('server', 'department', 'says'), [
     (False, False, DEPARTMENT_OFF), (True, False, DEPARTMENT_OFF), (False, True, SERVER_OFF), (True, True, None),
 ], ids=['both-off', 'department-off', 'server-off', 'both-on'])
@@ -948,7 +947,6 @@ def test_this_device_says_each_off_switch_plainly_with_no_button(browser, h, liv
         context.close()
 
 
-@pytest.mark.full_browser
 @pytest.mark.parametrize('server', [True, False], ids=['server-on', 'server-off'])
 def test_an_older_server_reply_without_the_server_switch_never_claims_it_is_off(browser, h, live_server, server):
     if server:

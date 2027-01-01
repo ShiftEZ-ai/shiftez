@@ -279,6 +279,7 @@ def test_desktop_alerts_not_offered_while_department_or_system_alerts_are_off(br
         context.close()
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 def test_desktop_alert_unsupported_browser_keeps_alerts_off(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff')
     try:

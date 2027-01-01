@@ -834,7 +834,8 @@ class BrowserSession:
 def launch_test_browser(playwright,engine,whole=False):
     """The browser behind the fixtures: Chromium's headless shell, the same engine without the desktop browser around it,
     for about 40% less CPU. The whole Chromium opens for a test marked full_browser, because the shell reports
-    Notification.permission "denied" whatever is granted, and for every test of the nightly run (ROTA_FULL_CHROMIUM=yes)."""
+    Notification.permission "denied" whatever is granted and does not load a failed page again by itself, and for every
+    test of the nightly run (ROTA_FULL_CHROMIUM=yes)."""
     if whole or engine!="chromium" or os.getenv("CHROMIUM_EXECUTABLE") or os.getenv("ROTA_FULL_CHROMIUM")=="yes":
         return launch_browser(playwright,engine)
     return playwright.chromium.launch(headless=True,args=SHELL_ARGS)

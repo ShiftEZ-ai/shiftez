@@ -303,7 +303,8 @@ def test_validation_conflict_recovers_live_work_or_refuses(pg, monkeypatch, winn
     engine = pg.app.state.engine
     workspace_id = pg.workspace()['id']
     seed = pg.seed
-    actor = SimpleNamespace(department_id=seed['department_id'], identity_id=seed['identities']['coordinator'])
+    actor = SimpleNamespace(department_id=seed['department_id'], organisation_id=seed['organisation_id'],
+                            identity_id=seed['identities']['coordinator'])
     # Workspace creation queues its own check. Commit its cancellation before starting the race.
     with engine.begin() as db:
         db.execute(update(m.Job).where(m.Job.workspace_id == workspace_id, m.Job.kind == 'validation')

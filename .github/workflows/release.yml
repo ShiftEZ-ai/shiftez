@@ -852,36 +852,38 @@ jobs:
             exit 1
           fi
 
-          # Read-before-create GHCR registry tag: idempotent no-op on exact digest match, fail closed on mismatch or unexpected error.
-          ghcr_tag_exists="false"
-          img_err_file="$(mktemp)"
-          img_code=0
-          img_out="$(docker buildx imagetools inspect "${IMAGE_NAME}:${RELEASE_TAG}" --format '{{json .Manifest.Digest}}' 2>"${img_err_file}")" || img_code=$?
-          img_err="$(cat "${img_err_file}")"
-          rm -f "${img_err_file}"
-          if (( img_code == 0 )); then
-            existing_digest="$(printf '%s' "${img_out}" | tr -d '"[:space:]')"
-            if [[ ! "${existing_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::Unexpected registry digest for ${IMAGE_NAME}:${RELEASE_TAG}: ${img_out}" >&2
+          registry_tag="${IMAGE_NAME}:${RELEASE_TAG}"
+          inspect_registry_tag() {
+            local phase="$1" img_err_file img_code=0 img_out img_err
+            local digest_pattern='^"(sha256:[0-9a-f]{64})"$'
+            img_err_file="$(mktemp)"
+            img_out="$(docker buildx imagetools inspect "${registry_tag}" --format '{{json .Manifest.Digest}}' 2>"${img_err_file}")" || img_code=$?
+            img_err="$(cat "${img_err_file}")"
+            rm -f "${img_err_file}"
+            if (( img_code != 0 )) || [[ -n "${img_err}" ]]; then
+              # Formatted inspect also fetches content after resolution. Only the
+              # resolver's exact missing-reference error proves this tag is absent.
+              if [[ "${phase}" == preflight && "${img_code}" == 1 && -z "${img_out}" &&
+                    "${img_err}" == "ERROR: ${registry_tag}: not found" ]]; then
+                ghcr_tag_exists=false
+                return 0
+              fi
+              echo "::error::Could not inspect registry tag ${registry_tag} (docker exit ${img_code})." >&2
+              printf '%s\n' "${img_err}" "${img_out}" >&2
               exit 1
             fi
-            if [[ "${existing_digest}" != "${DIGEST}" ]]; then
-              echo "::error::Existing registry tag ${IMAGE_NAME}:${RELEASE_TAG} points to ${existing_digest}, expected ${DIGEST}." >&2
+            if [[ ! "${img_out}" =~ ${digest_pattern} ]]; then
+              echo "::error::Unexpected registry digest for ${registry_tag}." >&2
               exit 1
             fi
-            ghcr_tag_exists="true"
-            echo "Registry tag ${IMAGE_NAME}:${RELEASE_TAG} already points to ${DIGEST}."
-          else
-            img_diag="${img_err}${img_out}"
-            img_diag_lc="$(printf '%s' "${img_diag}" | tr '[:upper:]' '[:lower:]')"
-            if [[ "${img_diag_lc}" != *"unauthorized"* && "${img_diag_lc}" != *"denied"* && ( "${img_diag_lc}" == *"not found"* || "${img_diag_lc}" == *"manifest unknown"* || "${img_diag_lc}" == *"manifest_unknown"* ) ]]; then
-              ghcr_tag_exists="false"
-            else
-              echo "::error::Could not inspect registry tag ${IMAGE_NAME}:${RELEASE_TAG} (docker exit ${img_code})." >&2
-              printf '%s\n' "${img_diag}" >&2
+            if [[ "${BASH_REMATCH[1]}" != "${DIGEST}" ]]; then
+              echo "::error::Existing registry tag ${registry_tag} points to ${BASH_REMATCH[1]}, expected ${DIGEST}." >&2
               exit 1
             fi
-          fi
+            ghcr_tag_exists=true
+            echo "Registry tag ${registry_tag} points to ${DIGEST}."
+          }
+          inspect_registry_tag preflight
 
           # Both pre-flight checks passed; create missing Git tag first, then GHCR registry tag.
           if [[ "${git_tag_exists}" != "true" ]]; then
@@ -899,8 +901,9 @@ jobs:
           fi
 
           if [[ "${ghcr_tag_exists}" != "true" ]]; then
-            docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
-            echo "Tagged ${IMAGE_NAME}:${RELEASE_TAG} -> ${DIGEST}."
+            # Buildx otherwise wraps a single manifest in an index, changing its digest.
+            docker buildx imagetools create --prefer-index=false --tag "${registry_tag}" "${IMAGE_NAME}@${DIGEST}"
+            inspect_registry_tag readback
           fi
 
           # Create the GitHub Release idempotently (fail closed on unexpected API errors).

@@ -3,7 +3,7 @@ import type { ApiPath } from "../../contracts/openapi";
 import type { PublicationPage } from "../../contracts/types";
 import { command, request, type ApiError } from "../../core/api/client";
 import { bootstrapSession, can, type Session } from "../../core/auth/session";
-import { scopedKey } from "../../core/query/client";
+import { queryClient, scopedKey } from "../../core/query/client";
 import type {
   ScheduleAssignment,
   ScheduleIssue,
@@ -249,6 +249,24 @@ export function useWorkspaces(session?: Session) {
   });
 }
 
+const workspaceKey = (session: Session | undefined, id: string) =>
+  scopedKey(session?.orgId, session?.deptId, "schedule-workbench", session?.id, "schedule", id);
+
+export async function refreshDraft(session: Session, id: string, signal: AbortSignal) {
+  const queryKey = workspaceKey(session, id);
+  await queryClient.cancelQueries({ queryKey });
+  signal.throwIfAborted();
+  void queryClient.invalidateQueries({
+    queryKey: scopedKey(session.orgId, session.deptId, "schedule-workbench", session.id, "workspaces"),
+  });
+  const data = await loadWorkspace(id, signal) as { workspace?: WorkspaceRecord };
+  signal.throwIfAborted();
+  const row = data?.workspace;
+  if (row?.id !== id || typeof row.revision !== "number") throw new Error("Invalid workspace response");
+  queryClient.setQueryData(queryKey, data);
+  return row.revision;
+}
+
 export function loadWorkspace(
   workspaceId: string,
   signal?: AbortSignal,
@@ -290,13 +308,7 @@ export function useScheduleData(sessionProp?: Session, workspaceId?: string) {
   const firstPage = can(session, "planning.read") ? workspaces.data?.pages[0]?.workspaces ?? [] : [];
   const activeId = workspaceId ?? firstPage[0]?.id;
   const schedule = useQuery({
-    queryKey: [
-      ...scope,
-      "schedule",
-      window.start,
-      window.end,
-      activeId ?? "published",
-    ],
+    queryKey: activeId ? workspaceKey(session, activeId) : [...scope, "schedule", window.start, window.end, "published"],
     queryFn: ({ signal }) =>
       activeId
         ? loadWorkspace(activeId, signal)

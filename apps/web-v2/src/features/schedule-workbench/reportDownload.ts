@@ -1,11 +1,11 @@
 import type { ApiPath } from "../../contracts/openapi";
-import type { ScheduleExportInput, ScheduleExportPublished } from "../../contracts/types";
+import type { DraftGridInput, ScheduleExportInput, ScheduleExportPublished } from "../../contracts/types";
 import { ApiError, getSessionGeneration, requestResponse } from "../../core/api/client";
 import { t } from "../../core/i18n";
 import { isDraft, type WorkspaceRecord } from "./api";
 
 type Source = ScheduleExportInput["source"];
-export type RotaOption = { key: string; label: string; source: Source };
+export type RotaOption = { key: string; label: string; source: Source; start: string; end: string; editable: boolean };
 
 function option(row: WorkspaceRecord | Record<string, unknown>, source: Source, end: unknown, status: string): RotaOption[] {
   const { name, starts_on: start } = row;
@@ -16,14 +16,19 @@ function option(row: WorkspaceRecord | Record<string, unknown>, source: Source, 
   if (!dates) return [];
   const label = `${status} · ${name} · ${dates}`;
   // Pin the exact version the planner chose, even across a background list refresh.
-  return [{ key: JSON.stringify(source), label, source }];
+  return [{ key: JSON.stringify(source), label, source, start, end, editable: row.status === "draft" }];
 }
 
 export function rotaDates(start: string, end: string) {
+  const last = civilDay(end, -1);
+  return last ? `${start} – ${last}` : "";
+}
+
+export function civilDay(end: string, offset: number) {
   const last = new Date(end);
   if (!Number.isFinite(last.getTime())) return "";
-  last.setUTCDate(last.getUTCDate() - 1);
-  return `${start} – ${last.toISOString().slice(0, 10)}`;
+  last.setUTCDate(last.getUTCDate() + offset);
+  return last.toISOString().slice(0, 10);
 }
 
 export function draftOptions(row: WorkspaceRecord) {
@@ -54,7 +59,7 @@ export function downloadWorkingCopy(source: ScheduleExportPublished, signal: Abo
   return downloadExcel("/api/schedule/continuity/download", source, "working-rota.xlsx", signal);
 }
 
-async function downloadExcel(path: ApiPath, body: ScheduleExportInput | ScheduleExportPublished,
+export async function downloadExcel(path: ApiPath, body: ScheduleExportInput | ScheduleExportPublished | DraftGridInput,
   fallback: string, signal: AbortSignal) {
   const generation = getSessionGeneration();
   const response = await requestResponse(path, {

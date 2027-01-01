@@ -149,7 +149,8 @@ export default function ScheduleWorkbench({
       return <p role="status">No published schedule is available.</p>;
     return null;
   }, [data.error, data.isLoading, data.snapshot, data.session, readAllowed]);
-  const excel = !phone && data.session && <ExcelTools session={data.session} />;
+  const excel = !phone && data.session && <ExcelTools session={data.session}
+    activeDraft={snapshot.status === "draft"} />;
   if (content)
     return (
       <section aria-labelledby="v2-schedule-title" className="space-y-3">

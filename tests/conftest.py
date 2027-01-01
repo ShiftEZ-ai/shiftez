@@ -60,6 +60,8 @@ def _load_integration_dependencies():
     migrate, demo_data = _migrate, _demo_data
     capture_state, restore_state = _capture_state, _restore_state
     _load_late_modules()
+    from tests import shared_fields
+    shared_fields.use()
     _INTEGRATION_LOADED = True
 
 

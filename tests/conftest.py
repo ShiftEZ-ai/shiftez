@@ -60,6 +60,8 @@ def _load_integration_dependencies():
     migrate, demo_data = _migrate, _demo_data
     capture_state, restore_state = _capture_state, _restore_state
     _load_late_modules()
+    from tests import shared_statements
+    shared_statements.use()
     _INTEGRATION_LOADED = True
 
 
@@ -556,6 +558,17 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.integration if _uses_boundary(item) else pytest.mark.unit)
         elif layers == ['unit'] and _uses_boundary(item):
             raise pytest.UsageError(f"{item.nodeid}: unit test uses an integration boundary")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """A test about a cold statement cache, and every CPU or wall time budget, compiles its own SQL."""
+    own = any(item.get_closest_marker(name) for name in ('own_statements', 'cpu_budget', 'wall_benchmark'))
+    if own:
+        _load_integration_dependencies()
+    if _INTEGRATION_LOADED:
+        from tests import shared_statements
+        shared_statements.sharing = not own
 
 
 def pytest_collection_finish(session):

@@ -136909,13 +136909,24 @@
     },
     "additionalProperties": false,
     "properties": {
-      "organisation_name": {
-        "title": "Organisation Name",
+      "checkout_status": {
+        "enum": [
+          "reconciliation_required",
+          "refresh_required",
+          "available",
+          "settled",
+          "unavailable"
+        ],
+        "title": "Checkout Status",
         "type": "string"
       },
-      "today": {
-        "format": "date",
-        "title": "Today",
+      "balance_minor": {
+        "title": "Balance Minor",
+        "type": "integer"
+      },
+      "balance_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Balance Minor Exact",
         "type": "string"
       },
       "currency": {
@@ -136929,9 +136940,29 @@
         ],
         "title": "Currency"
       },
-      "balance_minor": {
-        "title": "Balance Minor",
-        "type": "integer"
+      "pay_online": {
+        "anyOf": [
+          {
+            "enum": [
+              "live",
+              "test"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pay Online"
+      },
+      "organisation_name": {
+        "title": "Organisation Name",
+        "type": "string"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
       },
       "details": {
         "anyOf": [
@@ -136957,35 +136988,22 @@
         "title": "Payments",
         "type": "array"
       },
-      "pay_online": {
-        "anyOf": [
-          {
-            "enum": [
-              "live",
-              "test"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Pay Online"
-      },
       "checkout_open": {
         "title": "Checkout Open",
         "type": "boolean"
       }
     },
     "required": [
+      "checkout_status",
+      "balance_minor",
+      "balance_minor_exact",
+      "currency",
+      "pay_online",
       "organisation_name",
       "today",
-      "currency",
-      "balance_minor",
       "details",
       "invoices",
       "payments",
-      "pay_online",
       "checkout_open"
     ],
     "title": "BillingAccount",
@@ -137052,12 +137070,63 @@
   "CheckoutRefresh": {
     "additionalProperties": false,
     "properties": {
+      "checkout_status": {
+        "enum": [
+          "reconciliation_required",
+          "refresh_required",
+          "available",
+          "settled",
+          "unavailable"
+        ],
+        "title": "Checkout Status",
+        "type": "string"
+      },
+      "balance_minor": {
+        "title": "Balance Minor",
+        "type": "integer"
+      },
+      "balance_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Balance Minor Exact",
+        "type": "string"
+      },
+      "currency": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Currency"
+      },
+      "pay_online": {
+        "anyOf": [
+          {
+            "enum": [
+              "live",
+              "test"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pay Online"
+      },
       "received": {
         "title": "Received",
         "type": "integer"
       }
     },
     "required": [
+      "checkout_status",
+      "balance_minor",
+      "balance_minor_exact",
+      "currency",
+      "pay_online",
       "received"
     ],
     "title": "CheckoutRefresh",

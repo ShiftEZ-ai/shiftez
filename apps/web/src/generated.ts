@@ -886,14 +886,16 @@ export type BenchmarkSolverEvidence = {
 };
 
 export type BillingAccount = {
+  "checkout_status": "reconciliation_required" | "refresh_required" | "available" | "settled" | "unavailable";
+  "balance_minor": number;
+  "balance_minor_exact": string;
+  "currency": string | null;
+  "pay_online": "live" | "test" | null;
   "organisation_name": string;
   "today": string;
-  "currency": string | null;
-  "balance_minor": number;
   "details": BillingDetails | null;
   "invoices": Array<Invoice>;
   "payments": Array<Payment>;
-  "pay_online": "live" | "test" | null;
   "checkout_open": boolean;
 };
 
@@ -1610,6 +1612,11 @@ export type CheckSuggested = {
 };
 
 export type CheckoutRefresh = {
+  "checkout_status": "reconciliation_required" | "refresh_required" | "available" | "settled" | "unavailable";
+  "balance_minor": number;
+  "balance_minor_exact": string;
+  "currency": string | null;
+  "pay_online": "live" | "test" | null;
   "received": number;
 };
 
@@ -9978,7 +9985,7 @@ export const BRANDING_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG",
 export const BRANDING_IMAGE_LIMITS = {"file_bytes": 10485760, "image_pixels": 16000000} as const;
 export const PLAN_LIMITS = {"people": "Active people", "departments": "Departments"} as const;
 export const PLAN_FIELD_LIMITS = {"trial_days": 365, "description": 300, "price_minor": 2147483647} as const;
-export const INVOICE_LIMITS = {"address": 500, "tax_number": 40, "tax_name": 20, "number_prefix": 12, "due_days": 365, "reference": 120} as const;
+export const INVOICE_LIMITS = {"address": 500, "tax_number": 40, "tax_name": 20, "number_prefix": 12, "due_days": 365, "reference": 120, "amount_minor": 2147483647} as const;
 export const PAYMENT_PROVIDERS = {"moyasar": "Moyasar"} as const;
 export const SEARCH_DEFAULTS = {"match": "partial", "scope": "all", "case_sensitive": false, "reference": null} as const;
 export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];

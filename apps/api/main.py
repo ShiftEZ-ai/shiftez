@@ -5692,8 +5692,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/billing/account", response_model=s.BillingAccount)
     def billing_account(request: Request):
         from .services import invoices
-        with transaction(engine) as db:
-            return invoices.account(db, actor_for(request, db))
+        with transaction(engine, snapshot=True) as db:
+            return invoices.account(db, actor_for(request, db), settings)
 
     @app.get("/api/billing/settings", response_model=s.InvoiceSettingsReply)
     def invoice_settings(request: Request):
@@ -5709,7 +5709,7 @@ def create_app(settings: Settings | None = None, engine=None):
         prepared = retry_write(engine, lambda db: checkouts.prepare(db, actor_for(request, db, write=True), settings))
         if isinstance(prepared, str):
             return {"url": prepared}
-        enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
+        enforce(engine, "billing-checkout", [prepared.organisation_id], checkouts.CHECKOUTS_PER_HOUR, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
         page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
         return {"url": retry_write(engine, lambda db: checkouts.keep(
@@ -5724,7 +5724,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_permission(actor, "billing.manage")
         enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
                 "The provider was asked too often; try again later")
-        return {"received": checkouts.sync(engine, actor.organisation_id, settings)}
+        return checkouts.refresh(engine, actor, settings, lambda db: actor_for(request, db, write=True))
 
     @app.post("/api/billing/notices/{organisation_id}/{token}", status_code=204, response_class=Response)
     def payment_notice(organisation_id: str, token: str, request: Request):

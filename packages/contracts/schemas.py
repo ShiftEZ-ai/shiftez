@@ -5455,9 +5455,9 @@ class OrganisationUsage(Schema):
 
 
 INVOICE_LIMITS = {'address': 500, 'tax_number': 40, 'tax_name': 20, 'number_prefix': 12, 'due_days': 365,
-                  'reference': 120}
+                  'reference': 120, 'amount_minor': MAX_DB_INT}
 InvoiceStatus = Literal['open', 'overdue', 'paid', 'credit']
-Money = Annotated[int, Field(strict=True, ge=-MAX_DB_INT, le=MAX_DB_INT)]
+Money = Annotated[int, Field(strict=True, ge=-INVOICE_LIMITS['amount_minor'], le=INVOICE_LIMITS['amount_minor'])]
 
 
 class InvoiceParty(Schema):
@@ -5535,7 +5535,18 @@ class CheckoutReply(Schema):
     url: str
 
 
-class CheckoutRefresh(Schema):
+class CheckoutState(Schema):
+    # Only available offers an explicit checkout. An open page needs fresh provider evidence.
+    checkout_status: Literal['reconciliation_required', 'refresh_required', 'available', 'settled', 'unavailable']
+    # What is still owed; negative when the organisation is in credit.
+    balance_minor: int
+    # Exact even for clients whose JSON numbers lose integer precision.
+    balance_minor_exact: str = Field(pattern=r'^(0|-?[1-9][0-9]*)$')
+    currency: str | None
+    pay_online: Literal['live', 'test'] | None
+
+
+class CheckoutRefresh(CheckoutState):
     received: int
 
 
@@ -5599,17 +5610,12 @@ class Payment(Schema):
     reference: str
 
 
-class BillingAccount(Schema):
+class BillingAccount(CheckoutState):
     organisation_name: str
     today: date
-    currency: str | None
-    # What is still owed; negative when the organisation is in credit.
-    balance_minor: int
     details: BillingDetails | None
     invoices: list[Invoice]
     payments: list[Payment]
-    # How the balance can be paid online, null when it cannot.
-    pay_online: Literal['live', 'test'] | None
     # A payment page was opened and has not reported back yet.
     checkout_open: bool
 

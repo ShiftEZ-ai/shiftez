@@ -248,7 +248,16 @@ function heldCheck(w:Checked):Held{
     const left=shared.filter(id=>!waits(id));return left.length||f.shift_id?[{...f,detail:{...f.detail,affected_shift_ids:left}}]:[];};
   const all=(v.findings||[]) as Row[],rows=(v.coverage||[]) as Row[];
   const is:Held={ended,old,findings:old.size&&!ended?all.flatMap(without):all,
-    coverage:old.size?rows.filter(r=>!waits(r.shift_id)||(ended?r.status==='gap'||placesOpen(r)>0:counted.has(String(r.shift_id))&&placesOpen(r)>0)):rows};
+    coverage:old.size?rows.flatMap(r=>{
+      if(!waits(r.shift_id))return [r];
+      if(ended){
+        if(placesOpen(r)>0)return [r];
+        // Keep the gap so a missing role still shows, without its old filled count (e.g. 3/3) in totals.
+        if(r.status==='gap')return [{...r,required:0,places_needed:0,places_filled:0,places_open:0,available_eligible:0}];
+        return [];
+      }
+      return counted.has(String(r.shift_id))&&placesOpen(r)>0?[r]:[];
+    }):rows};
   heldChecks.set(v,is);return is;}
 /** The sessions changed since the rota's last check, whose new check has not answered: they never look checked. Every
  *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),

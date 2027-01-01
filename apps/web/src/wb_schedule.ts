@@ -87,7 +87,7 @@ const gridLook=(b:Board|null):GridLook=>{
     table:b?{band,
       everyone:()=>(!b.view.hideEmpty||!!b.view.search)&&!b.view.filter?.conditions.length&&!b.view.status.length,leave:()=>b.view.layers.leave,
       day:(head,day,n,narrow)=>{
-        const h=b.view.head,bar=n?.need&&h.count?el('span',{class:'wk-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
+        const h=b.view.head,bar=n?.need&&h.count&&(!n.waiting||n.short)?el('span',{class:'wk-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
         if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
         const top=el('div',{class:'wk-day-top'},el('strong',{},weekdayName(day)),el('span',{},dayNumber(day)),n?.fix&&h.trouble?el('span',{class:'wg-fix',role:'img','aria-label':`${n.fix} to fix`,'data-tip':`${n.fix} to fix`},wbIcon('triangle-alert',12),String(n.fix)):null,
           n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null,n?.waiting);

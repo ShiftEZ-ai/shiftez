@@ -1,12 +1,14 @@
 """Durable execution, progress projection, and cancellation for asynchronous bulk changes."""
+from collections import deque
 from datetime import timedelta
 from math import ceil
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, bindparam, func, or_, select
+from sqlalchemy.orm import load_only
 
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles
-from apps.api.db import DatabaseWriteDeferred, organisation_engine, retry_write, transaction
+from apps.api.db import DatabaseWriteDeferred, bind_organisation, organisation_engine, retry_write, transaction
 from apps.api.errors import Problem, require
 from apps.api.services.audit_log import record_event
 from packages.contracts import schemas as s
@@ -133,9 +135,8 @@ def _actor(db, job) -> Actor:
     department = db.get(m.Department, job.department_id)
     identity = db.get(m.Identity, job.requested_by)
     organisation = db.get(m.Organisation, department.organisation_id) if department is not None else None
-    legacy_mock = not hasattr(db, 'scalars')
     require(department is not None and identity is not None and not getattr(identity, 'disabled', False)
-            and ((organisation is None and legacy_mock) or (organisation is not None and organisation.paused_at is None)),
+            and organisation is not None and organisation.paused_at is None,
             'ACCESS_REVOKED', 'The requester no longer has access', 409)
     from .test_classification import is_test_identity
     is_test = is_test_identity(identity, db) if isinstance(identity, m.Identity) else False
@@ -158,30 +159,48 @@ def _finish(db, job, actor, status, *, error_code=None):
                              'failed_items': job.failed_items})
 
 
+_ACTIVE_ORGANISATIONS = select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
+_ELIGIBLE = select(m.BulkJob).where(
+    m.BulkJob.organisation_id == bindparam('organisation'),
+    or_(m.BulkJob.status == 'queued', and_(
+        m.BulkJob.status == 'running',
+        func.coalesce(m.BulkJob.heartbeat_at, m.BulkJob.started_at) < bindparam('stale_before'))),
+    m.BulkJob.expires_at > bindparam('now')).limit(1)
+_PROBE = _ELIGIBLE.with_only_columns(m.BulkJob.id)
+_CLAIM = (_ELIGIBLE.where(_ACTIVE_ORGANISATIONS.where(m.Organisation.id == bindparam('organisation')).exists())
+          .options(load_only(m.BulkJob.id, m.BulkJob.department_id, m.BulkJob.started_at, m.BulkJob.revision))
+          .order_by(m.BulkJob.created_at, m.BulkJob.id).with_for_update(skip_locked=True))
+
+
+def _claim_parameters(organisation_id, now):
+    return {'organisation': organisation_id, 'now': now, 'stale_before': now - timedelta(seconds=JOB_LEASE_SECONDS)}
+
+
 def process_one(engine, settings, worker_id: str, *, stop=None) -> bool:
     """Claim and execute one chunk of one durable bulk job, returning whether work was done."""
-    if stop is not None and stop.asked.is_set():
-        return False
-    now = m.now()
-    stale = func.coalesce(m.BulkJob.heartbeat_at, m.BulkJob.started_at) < now - timedelta(seconds=JOB_LEASE_SECONDS)
-    with transaction(engine, write=False) as db:
-        legacy_mock = not hasattr(db, 'scalars')
-        if not legacy_mock:
-            organisation_ids = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))))
-        else:
-            queued = db.scalar(select(m.BulkJob))
-            department = db.get(m.Department, queued.department_id) if queued is not None else None
-            organisation_ids = [department.organisation_id] if department is not None else []
-    for organisation_id in organisation_ids:
+    organisation_ids = None
+    while organisation_ids is None or organisation_ids:
+        if stop is not None and stop.asked.is_set():
+            return False
+        # Use the discovery transaction for the first probe. Bind each read to exactly one organisation.
+        with transaction(engine, write=False) as db:
+            if organisation_ids is None:
+                organisation_ids = deque(db.scalars(_ACTIVE_ORGANISATIONS))
+                if not organisation_ids:
+                    return False
+            organisation_id = organisation_ids.popleft()
+            bind_organisation(db, organisation_id)
+            if db.scalar(_PROBE, _claim_parameters(organisation_id, m.now())) is None:
+                continue
+        if stop is not None and stop.asked.is_set():
+            return False
+        # Only a hint. Recheck the whole queue and the pause under the writer, with a fresh lease cutoff.
         scoped = organisation_engine(engine, organisation_id)
         with transaction(scoped, write=True, serialize=True) as db:
-            organisation = db.get(m.Organisation, organisation_id) if not legacy_mock else True
-            if not organisation or (not legacy_mock and organisation.paused_at is not None):
-                continue
-            job = db.scalar(select(m.BulkJob).where(
-                m.BulkJob.organisation_id == organisation_id,
-                or_(m.BulkJob.status == 'queued', and_(m.BulkJob.status == 'running', stale)),
-                m.BulkJob.expires_at > now).order_by(m.BulkJob.created_at, m.BulkJob.id).with_for_update(skip_locked=True))
+            now = m.now()
+            job = db.scalar(_CLAIM, _claim_parameters(organisation_id, now))
+            if stop is not None and stop.asked.is_set():
+                return False
             if job is None:
                 continue
             job.status, job.worker_id, job.heartbeat_at = 'running', worker_id, now
@@ -193,8 +212,8 @@ def process_one(engine, settings, worker_id: str, *, stop=None) -> bool:
                             .with_for_update())
             if job is None or job.status != 'running' or job.worker_id != worker_id:
                 return True
-            organisation = db.get(m.Organisation, organisation_id) if not legacy_mock else True
-            if not legacy_mock and organisation is not None and organisation.paused_at is not None:
+            organisation = db.get(m.Organisation, organisation_id)
+            if organisation is not None and organisation.paused_at is not None:
                 job.status, job.worker_id, job.heartbeat_at = 'queued', None, None
                 job.revision += 1
                 return True

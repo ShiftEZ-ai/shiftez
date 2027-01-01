@@ -614,8 +614,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
   (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
   status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
-  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
-  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  administrator and shows the invitation link once. A row opens the docked panel with facts and action history.
+  Pause, Reactivate and New invitation link require a reason. Only the organisation’s audit shows it. Pausing refuses every sign-in,
   session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
   but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
   the deployment allows it. Desktop only.
@@ -1204,7 +1204,8 @@ and a desktop window narrowed below it gets the same rule at once.
   ranges "1 Nov 2026 – 5 Nov 2026"; Ctrl+V on the list adds). Never a textarea of ISO dates.
 - Named department dates (Holidays & dates off, `date_sets.ts`): the server resolves every
   date (Hijri included); the client never converts calendars. A set's Dates open docked beside its list (a year, one
-  row per occurrence, "Adjusted" badge, Adjust this year / Back to the computed dates under the entry). Day headers
+  row per occurrence, "Adjusted" badge, Adjust this year / Cancel this year / Back to the computed dates under the entry).
+  List cancelled years separately using the entry’s own calendar so admins can restore them without a date. Day headers
   (Week, Month, Day, the phone agenda) show each named date as a quiet outlined chip with its words (`dateMarks`);
   Year underlines the day and names it in its accessible name.
 - A rule the server enforces on a field (a one-year limit) is checked beside that field as it is typed (`inlineCheck`

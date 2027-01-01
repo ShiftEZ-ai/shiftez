@@ -113,7 +113,8 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
 # 150: check lead nominations and handovers in each attendee's booked mode (#6256).
 # 153: quota windows include earlier shared drafts beyond the direct context (#6090).
-ENGINE_VERSION = "manual-core-153"
+# 154: verify weekly and ranked supervision against the actual bookings (#6254).
+ENGINE_VERSION = "manual-core-154"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -190,7 +191,7 @@ def policy_group_tiers(policies):
     return tiers
 
 
-def grouped_rule_findings(findings, policies, *, tiers=None):
+def grouped_rule_findings(findings, policies, *, tiers=None, retained=None, gap_keys=None):
     """One visible rule/person/window issue, retaining every independently checked line."""
     from .rota_summary import issue_key
 
@@ -210,24 +211,46 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
                 ('low', 'medium', 'high', 'critical').index(detail.get('rule_strength') or 'medium'), deficit)
 
     groups, result = {}, []
-    for finding in (observation for finding in findings for observation in
-                    (finding_observations({'findings': [finding]}) if finding['code'] in codes else [finding])):
-        if finding['code'] not in codes or not finding.get('rule_id'):
-            result.append(finding)
-            continue
-        if policies:
-            existing_detail = finding.get('detail') or {}
-            tier = tiers.get((finding['rule_id'], existing_detail.get('line'), existing_detail.get('slot')), 1)
-            if existing_detail.get('rule_tier') != tier:
-                detail = dict(existing_detail)
-                detail['rule_tier'] = tier
-                finding = {**finding, 'detail': detail}
-        # Match the stored/selected issue identity; independently clipped ends remain in the observations.
-        key = issue_key(finding)
-        if key not in groups:
-            groups[key] = []
-            result.append(groups[key])
-        groups[key].append(finding)
+    # A collision must be able to replay the original list in full.
+    verify_gaps = gap_keys is not None and retained is not None and isinstance(findings, list)
+    for row in findings:
+        if (verify_gaps and row['code'] == 'SCOPED_COVERAGE_GAP' and row.get('rule_id')
+                and retained.get(id(row)) is row):
+            # Prove this whole group (including every child key) with the current policies once.
+            # A different primary, tier, missing key or split group takes the ordinary path.
+            if id(row) not in gap_keys:
+                grouped = grouped_rule_findings([row], policies, tiers=tiers)
+                detail = row.get('detail') or {}
+                # Regrouping appends the children last, even for stored JSON in a different field order.
+                ordered = not detail.get('derived_findings') or next(reversed(detail)) == 'derived_findings'
+                unchanged = ordered and materialize_finding_keys(grouped) == [row]
+                gap_keys[id(row)] = issue_key(row) if unchanged else None
+            if key := gap_keys[id(row)]:
+                # Reserve its exact position. On a collision in either order, regroup all observations.
+                if key in groups:
+                    return grouped_rule_findings(findings, policies, tiers=tiers)
+                groups[key] = None
+                result.append(row)
+                continue
+        for finding in (finding_observations({'findings': [row]}) if row['code'] in codes else [row]):
+            if finding['code'] not in codes or not finding.get('rule_id'):
+                result.append(finding)
+                continue
+            if policies:
+                existing_detail = finding.get('detail') or {}
+                tier = tiers.get((finding['rule_id'], existing_detail.get('line'), existing_detail.get('slot')), 1)
+                if existing_detail.get('rule_tier') != tier:
+                    detail = dict(existing_detail)
+                    detail['rule_tier'] = tier
+                    finding = {**finding, 'detail': detail}
+            # Match the stored/selected issue identity; independently clipped ends remain in the observations.
+            key = issue_key(finding)
+            if key not in groups:
+                groups[key] = []
+                result.append(groups[key])
+            elif groups[key] is None:
+                return grouped_rule_findings(findings, policies, tiers=tiers)
+            groups[key].append(finding)
     for n, group in enumerate(result):
         if not isinstance(group, list):
             continue
@@ -238,14 +261,15 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
     return result
 
 
-def checked_findings(findings, data, *, retained=None):
+def checked_findings(findings, data, *, retained=None, gap_keys=None):
     """The findings a check returns, grouped and with their published `finding_key`.
 
     Whole, partial and quota checks all return through here. Grouping alone also reads stored checks, which it must
     not rewrite.
     """
     return materialize_finding_keys(
-        grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
+        grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'),
+                              retained=retained, gap_keys=gap_keys),
         retained=retained)
 
 
@@ -4976,7 +5000,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
              allocation_round_source=None, apply_round_source=None, _ranked_proof=None, previous_scope=None,
-             session_focus=None, _person_blockers_only=False) -> dict:
+             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -7158,7 +7182,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
     retained_findings = ({id(f): f for f in partial['previous']['findings']}
                          if complete_partial and isinstance(partial['previous'].get('findings'), list) else None)
-    findings = checked_findings(without_replaced_older(findings), data, retained=retained_findings)
+    findings = checked_findings(without_replaced_older(findings), data, retained=retained_findings,
+                                gap_keys=_placement_gap_keys)
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']

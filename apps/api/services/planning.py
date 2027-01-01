@@ -1371,13 +1371,18 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         db, workspace, [row for row in now if was.get(row['id']) != row], live_types=live_types)
     changed_rows = session_actions(db, actor, changed_rows, disclose=False)
     result = finding_actions(db, actor, {**result, **({'checking': True} if pending_reply else {})}, own=own_ids)
+    issues_after = {}
     delta = edit_delta(before, workspace, changed_rows, sorted(set(was) - {r['id'] for r in now}),
                        previous_validation, result, scope=locals().get('delta_scope'),
+                       issues_after_out=issues_after,
                        current_fingerprint=current_fingerprint,
                        current_input_revision=current_organisation.get('input_revision'),
                        current_availability_revision=current_organisation.get('availability_revision'),
                        bounded=not (generation_apply or allow_large_reply_delta),
                        validation_job_id=validation_job_id if pending_reply else None)
+    # With no token or edit scope the delta returns before grouping any findings.
+    issues = issue_changes(issues_before, issues_after or {issue_key(f): f for f in result['findings']})
+    del issues_after
     target = change if undoable else undo_target(db, workspace)
     # A command receipt must not retain a colleague's identity. The detail read projects it for the viewer.
     workspace_record = {**record(workspace, exclude=("validation",)), 'can_undo': target is not None,
@@ -1392,7 +1397,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     reply = {"workspace": workspace_record, "validation": result,
              "shifts": changed_rows, "removed_shift_ids": sorted(set(was) - {r['id'] for r in now}),
              'fix_list_delta': result['fix_list_delta'],
-             "issues": issue_changes(issues_before, {issue_key(f): f for f in result['findings']}),
+             "issues": issues,
              "can_redo": can_redo,
              "delta": delta}
     if pending_reply:
@@ -1924,7 +1929,7 @@ def check_name(check):
 
 def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_validation, validation, *, scope=None,
                current_fingerprint='', current_input_revision=None, current_availability_revision=None, bounded=True,
-               validation_job_id=None):
+               validation_job_id=None, issues_after_out=None):
     """Build the bounded patch consumed by the planner after a draft edit.
 
     Project changed sessions, affected findings and their coverage. A broad
@@ -1974,6 +1979,13 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
             if finding.get('person_id'):
                 touched_people.add(finding['person_id'])
             touched_shifts.update((finding.get('detail') or {}).get('affected_shift_ids') or [])
+
+    del old_findings
+    if issues_after_out is not None:
+        # Match the reply's dict comprehension: first key order, last evidence, even for an oversized patch.
+        for key, rows in new_findings.items():
+            issues_after_out[key] = rows[-1]
+    del new_findings
 
     before_check = previous_validation or {}
     pending = (validation or {}).get('checking') and validation.get('scope') == 'command_changes'

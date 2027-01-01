@@ -1,7 +1,8 @@
 """Reply latency boundaries: admission now, canonical complete evidence in the durable worker."""
 from uuid import uuid4
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from collections import Counter
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,79 @@ from tests.test_p2_groups import fork
 from tests.test_planning_groups_drafts import integrated, edit as group_edit, REASON
 from tests.test_resources_calendars import pool, typ
 from tests.unit_seed import fast_lifecycle, fast_shift, fast_workspace
+
+
+@pytest.mark.parametrize('case', ['scoped', 'pending', 'oversize', 'no_scope', 'no_token'])
+def test_edit_reply_keys_projected_findings_once_and_keeps_ordered_evidence(monkeypatch, case):
+    from apps.api.services import issues, planning_groups, series_conflicts, workspace_access
+
+    day = freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC)).date()
+    first = {'code': 'MIN_REST', 'severity': 'error', 'shift_id': 'new', 'detail': {'gap': 1}}
+    last = {**first, 'detail': {'gap': 2}}
+    other = {**first, 'shift_id': 'other'}
+    retained = {**first, 'shift_id': 'retained'}
+    unchanged = {**first, 'shift_id': 'unchanged'}
+    removed = [{**first, 'shift_id': sid} for sid in ('z', 'a')]
+    previous = {'findings': [*removed, retained, unchanged], 'fingerprint': 'old'}
+    # Only the earlier evidence of a retained issue changes. Comparing last rows alone would miss it.
+    rows = [first, other, {**retained, 'detail': {'gap': 3}}, last, retained]
+    if case == 'oversize':
+        rows.extend([last] * (s.EDIT_DELTA_LIMITS['findings'] + 1 - len(rows)))
+    current = {'findings': [*rows, {**unchanged, 'finding_key': 'derived'}],
+               'fingerprint': 'new', 'fix_list_delta': {'summary': {}}}
+    pending = case == 'pending'
+    if pending:
+        current['scope'] = 'command_changes'
+    workspace = m.Workspace(id='draft', status='draft', starts_on=day, ends_on=day + timedelta(days=1),
+                            revision=7, content_revision=7, validation=previous)
+    before = {'workspace': {'revision': 7, 'starts_on': day.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
+              'shifts': [] if case == 'no_scope' else [{'id': 'edited', 'participants': []}]}
+    original = deepcopy((before, previous, current))
+    db = SimpleNamespace(info={'_command_overlap_flags': ({}, {})}, add=lambda row: None)
+    # Replay's incremental baseline is independent of the check on the draft being edited.
+    db.info['_planning_preparation'] = {'validation_baselines': {workspace.id: {'findings': []}}}
+    calls = []
+
+    def revalidate(db, workspace, own, *, data_out, **kwargs):
+        data_out.append({'focus_ids': [], 'shifts': [], 'fingerprint': '' if case == 'no_token' else 'new'})
+        workspace.validation = current
+        calls.clear()  # Count only reply assembly, after the original issue keys have been captured.
+        return current
+
+    monkeypatch.setattr(planning_groups, 'guard_changes', lambda *args, **kwargs: None)
+    monkeypatch.setattr(planning_groups, 'record_group_changes', lambda *args: None)
+    monkeypatch.setattr(series_conflicts, 'session_actions', lambda db, actor, rows, **kwargs: rows)
+    monkeypatch.setattr(planning, 'revalidate', revalidate)
+    if pending:
+        db.info['_edit_validation_job_id'] = 'queued'
+        monkeypatch.setattr(planning, 'defer_complete_check', lambda *args, **kwargs: current)
+        monkeypatch.setattr(workspace_access, 'access_record', lambda *args: {'purpose': 'sandbox'})
+    key = issues.issue_key
+
+    def counted(row):
+        calls.append(row)
+        return key(row)
+
+    monkeypatch.setattr(issues, 'issue_key', counted)
+    reply = planning.changed(db, SimpleNamespace(identity_id='editor'), workspace, before, 'edit',
+                             session_count=0, content_changed=False, defer_full_validation=pending)
+    assert (before, previous, current) == original
+    assert reply['issues'] == {'added': [last, other], 'removed': sorted(map(key, removed))}
+    if case in ('no_scope', 'no_token', 'oversize'):
+        assert reply['delta'] is None
+    else:
+        scope = {'shift_ids': ['a', 'edited', 'new', 'other', 'retained', 'z'], 'person_ids': []}
+        assert reply['delta'] == {
+            'base_revision': 7, 'revision': 8, 'shifts': [], 'removed_shift_ids': ['edited'],
+            'assignments': [], 'removed_assignment_ids': [], 'findings': {**scope, 'items': rows},
+            'coverage': {**scope, 'items': []}, 'current_fingerprint': 'new', 'current_input_revision': None,
+            'current_availability_revision': None, 'base_evaluated_at': None, 'base_check': '/old',
+            'check': '/new', 'stale': False,
+            **({'validation_job_id': 'queued'} if pending else {'summary_counts': {
+                'sessions': 0, 'places_needed': 0, 'places_filled': 0, 'places_open': 0, 'open_sessions': 0}})}
+    grouped_before = [] if case in ('no_scope', 'no_token') else previous['findings']
+    assert len(calls) == len(grouped_before) + len(current['findings'])
+    assert Counter(map(id, calls)) == Counter(map(id, [*grouped_before, *reply['validation']['findings']]))
 
 
 def test_edit_delta_is_revision_bound_and_scoped_to_touched_people_and_sessions():

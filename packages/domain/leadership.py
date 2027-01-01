@@ -542,25 +542,30 @@ def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap
     return requirement.get('continuity') != 'whole_duty' or covers_required(data, participant, duty)
 
 
+def _tier_windows(data, shift, requirement, a, b):
+    """A whole-duty tier must hold across every active interval of this line."""
+    if requirement['continuity'] != 'whole_duty':
+        return [(a, b)]
+    key = requirement_key(requirement)
+    return [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
+            if requirement_key(r) == key]
+
+
 def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pairs=None, tiers_only=False):
     """Partition qualified candidates by their first matching group, in rule order."""
     order = requirement.get('selection_order', ())
     if not order:
         return []
-    windows = [(a, b)]
-    if requirement['continuity'] == 'whole_duty':
-        key = requirement_key(requirement)
-        windows = [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
-                   if requirement_key(r) == key]
-        if not windows:
-            return [set() for _ in order]
-        if not tiers_only:
-            overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
-            participants = {p['person_id']: p for p in shift.get('participants', ())}
-            candidates = [pid for pid in candidates if all(
-                available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
-                               overlap_pairs=overlap_pairs)
-                for lo, hi in windows)]
+    windows = _tier_windows(data, shift, requirement, a, b)
+    if not windows:
+        return [set() for _ in order]
+    if requirement['continuity'] == 'whole_duty' and not tiers_only:
+        overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
+        participants = {p['person_id']: p for p in shift.get('participants', ())}
+        candidates = [pid for pid in candidates if all(
+            available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
+                           overlap_pairs=overlap_pairs)
+            for lo, hi in windows)]
     scope_data = safety_scope_inputs(data, requirement)
     return partition_priority_tiers(scope_data, order, candidates, shift=shift, windows=windows)
 
@@ -1741,9 +1746,10 @@ def lead_decision_rationale(data, shifts=None, focus=None):
         for req, _ in orders:
             scope_data = safety_scope_inputs(work, req)
             order = req['selection_order']
-            static_tiers.append((scope_data, order, resolve_tier_scopes(scope_data, order)))
+            windows = _tier_windows(work, shift, req, start, end)
+            static_tiers.append((scope_data, order, resolve_tier_scopes(scope_data, order), windows))
 
-        def tier_info_for(pid, *, orders=orders, static_tiers=static_tiers, shift=shift, windows=((start, end),)):
+        def tier_info_for(pid, *, orders=orders, static_tiers=static_tiers, shift=shift):
             for req, groups in orders:
                 order = req.get('selection_order') or ()
                 for idx, group in enumerate(groups):
@@ -1751,7 +1757,7 @@ def lead_decision_rationale(data, shifts=None, focus=None):
                         label = selection_tier_label(work, order[idx]) if idx < len(order) else None
                         return idx + 1, label
             # Skipped people have no attendee group. Use the same resolved tiers.
-            for scope_data, order, scopes in static_tiers:
+            for scope_data, order, scopes, windows in static_tiers:
                 idx = match_tier_index(scope_data, scopes, pid, shift, windows)
                 if idx >= 0:
                     return idx + 1, selection_tier_label(work, order[idx])

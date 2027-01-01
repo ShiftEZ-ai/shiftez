@@ -214,6 +214,61 @@ def test_solver_and_validator_use_the_same_order_and_preserve_hard_lead_minimum(
     assert short == evidence
 
 
+def _overnight_lead_snapshot(*, extra_cover=False):
+    from .test_hotfix_placement_seniority import _base_snapshot, _catalogue_policy, _id
+
+    duty, clinic, room, skill = map(_id, ('night', 'clinic', 'room', 'skill'))
+    effective = '2027-01-05'
+    order = [{'conditions': [{'field': 'capability_ids', 'values': [skill]}]}]
+    line = {'id': _id('night-line'), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}},
+            'settings': {'team_lead_requirement': {'selection_order': order}}}
+    policy = _catalogue_policy(_id('leaders'), 'Lead', 'team_leads', [line], starts_on=effective)
+    data = _base_snapshot(
+        people_specs=[{'id': _id(name), 'name': name} for name in ('One', 'Two')],
+        locations=[{'id': room, 'name': 'Room'}], services=[{'id': clinic, 'name': 'Service'}],
+        types=[{'id': duty, 'name': 'Night', 'definition': {
+            'extra_cover': extra_cover, 'requirements': [{'minimum': 1, 'maximum': 1}]}}],
+        shifts=[{'id': _id('session'), 'assignment_type_id': duty, 'location_id': room,
+                 'service_ids': [clinic], 'start': '2027-01-04T20:00:00+00:00', 'end': '2027-01-05T08:00:00+00:00'}],
+        policies=[policy])
+    data['capabilities'][skill] = {'id': skill, 'name': 'Night lead', 'starts_on': '2020-01-01', 'ends_on': None}
+    data['grants'] = [{'person_id': pid, 'capability_id': skill, 'department_id': policy['department_id'],
+                       'service_id': None, 'starts_on': effective, 'ends_on': None} for pid in data['people']]
+    return data
+
+
+def test_skipped_lead_uses_only_the_required_part_of_an_overnight_duty():
+    from packages.domain.cp_sat import generate
+    from packages.domain.validation import evaluate
+
+    data = _overnight_lead_snapshot()
+    [gap] = [row for row in evaluate(data)['findings'] if row['code'] == 'LEAD_GAP']
+    assert gap['start'] == '2027-01-05T00:00:00+00:00'
+    assert gap['cause']['stage_counts']['after_tag_tiers'] == 2
+    solved = generate(data, 5, workers=1, deterministic=True)
+    assert solved['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, solved
+    assert solved['validation']['valid']
+    [decision] = solved['summary']['lead_decisions']
+    [selected], [skipped] = decision['selected'], decision['skipped']
+    assert {selected['person_id'], skipped['person_id']} == set(data['people'])
+    assert selected['matched_tier'] == skipped['matched_tier'] == 1
+    assert selected['matched_tier_label'] == skipped['matched_tier_label'] == 'Night lead'
+
+
+def test_open_extra_cover_keeps_the_grouped_lead_rule_in_shortfall_evidence():
+    from packages.domain.solver_summary import summarise
+    from packages.domain.validation import evaluate
+
+    data = _overnight_lead_snapshot(extra_cover=True)
+    checked = evaluate(data)
+    assert checked['valid']
+    assert all(row['code'] != 'LEAD_GAP' for row in checked['findings'])
+    summary = summarise(data, checked, [], set(data['focus_ids']))
+    [lead] = [row for row in summary['staffing_shortfalls'] if row['code'] == 'LEAD_GAP']
+    assert lead['rule_id'] == data['policies'][0]['id']
+    assert lead['start'] == '2027-01-05T00:00:00+00:00'
+
+
 def test_raw_cover_credit_and_scoped_gap_share_tag_ids_and_display_names():
     from packages.domain.finding_causes import FindingCauses
     from packages.domain.validation import staffing_credit

@@ -211,6 +211,11 @@ def validation_staffing_diagnostics(validation: Mapping[str, Any]) -> tuple[dict
         if not isinstance(cause.get("stage_counts"), Mapping) or not isinstance(cause.get("dropoff_counts"), Mapping):
             continue
         row = {key: finding.get(key) for key in ("code", "shift_id", "rule_id", "start", "end")}
+        if row["code"] == "LEAD_GAP" and row["rule_id"] is None:
+            # Open extra cover groups abbreviated lead gaps under a duty-level warning.
+            sources = (finding.get("detail") or {}).get("lead_sources") or ()
+            if len(sources) == 1:
+                row["rule_id"] = sources[0].get("policy_id")
         row.update(stage_counts=dict(cause["stage_counts"]), dropoff_counts=dict(cause["dropoff_counts"]))
         evidence.append(row)
     return tuple(evidence)

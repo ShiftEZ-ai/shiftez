@@ -642,3 +642,34 @@ def _(h, method, path):
         return Send('coordinator', options=options)
     value = upload(h)
     return Send('coordinator', options={**options, 'data': {'revision': str(value['revision'])}}, path={'import_id': value['id']})
+
+
+@route('POST /api/webhooks/endpoints', 'PUT /api/webhooks/endpoints/{endpoint_id}',
+       'DELETE /api/webhooks/endpoints/{endpoint_id}', 'POST /api/webhooks/endpoints/{endpoint_id}/rotate',
+       'POST /api/webhooks/endpoints/{endpoint_id}/ping', 'POST /api/webhooks/endpoints/{endpoint_id}/subscriptions',
+       'DELETE /api/webhooks/subscriptions/{subscription_id}')
+def _(h, method, path):
+    from apps.api.services import webhooks
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    destination = 'https://sink.example.test/hook'
+    if path.endswith('/endpoints'):
+        return Send('admin', {'name': 'Create', 'url': destination}, patches=((webhooks, 'validate_url', lambda url: url),))
+    scope = {key: h.seed[key] for key in ('organisation_id', 'department_id')}
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, scope['organisation_id'])
+        endpoint = m.WebhookEndpoint(**scope, name='Test', url=destination)
+        db.add(endpoint)
+        db.flush()
+        params = {'endpoint_id': endpoint.id}
+        body = {'expected_revision': endpoint.revision}
+        if method == 'PUT':
+            body['name'] = 'Revised'
+        if path.endswith('/subscriptions'):
+            db.add(m.PublicEventCatalog(event_type='sample', version=1, schema_json={'type': 'object'}))
+            body = {'event_type': 'sample', 'catalog_version': 1, 'expected_revision': 0}
+        if path.endswith('/{subscription_id}'):
+            sub = m.WebhookSubscription(**scope, endpoint_id=endpoint.id, event_type='sample')
+            db.add(sub)
+            db.flush()
+            params = {'subscription_id': sub.id}
+    return Send('admin', body, path=params, patches=((webhooks, 'send', lambda *_: (204, 'delivered', 1)),))

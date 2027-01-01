@@ -6437,6 +6437,8 @@ def create_app(settings: Settings | None = None, engine=None):
     async def account_link_page(token: str):
         return await index()  # the app reads the token from the address and asks the API about it
 
+    from .services import webhook_management
+    webhook_management.register(app, actor_for, limit_command_request, cookie_name)
     agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     return app
 

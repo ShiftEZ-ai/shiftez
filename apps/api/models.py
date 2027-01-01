@@ -145,6 +145,7 @@ class OrganisationComplianceFloor(Record, Base):
     __table_args__ = (
         CheckConstraint("status IN ('proposed','active','retired')"),
         CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
+        Index("uq_setting_floor_owner", "organisation_id", "id", unique=True),
         Index("ix_org_compliance_floors_active", "organisation_id", "status", "starts_on"),
     )
 
@@ -172,6 +173,42 @@ class OrganisationPolicyBlueprint(Record, Base):
         CheckConstraint("status IN ('draft','published','archived')", name="ck_org_policy_blueprints_status"),
         CheckConstraint("revision >= 1", name="ck_org_policy_blueprints_revision"),
         Index("ix_org_policy_blueprints_org_status", "organisation_id", "status", "name"),
+    )
+
+
+class SettingValue(Record):
+    setting_key: Mapped[str] = mapped_column(String(120))
+    value: Mapped[object | None] = mapped_column(JSON(none_as_null=True))
+    state: Mapped[str] = mapped_column(String(12), default="override", server_default="override")
+    locked_by: Mapped[str | None] = mapped_column(String(120))
+    overridden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+def _setting_checks():
+    return (CheckConstraint("state IN ('inherit','override','locked')"),
+            CheckConstraint("state = 'inherit' OR value IS NOT NULL"))
+
+
+class InstallationSetting(SettingValue, Base):
+    __tablename__ = "installation_settings"
+    scope_type = scope_id = "system"
+    __table_args__ = (UniqueConstraint("setting_key"), *_setting_checks())
+
+
+class HierarchicalSetting(SettingValue, Base):
+    __tablename__ = "hierarchical_settings"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    scope_type: Mapped[str] = mapped_column(String(16))
+    scope_id: Mapped[str] = mapped_column(String(36))
+    compliance_floor_id: Mapped[str | None] = mapped_column(String(36))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "compliance_floor_id"],
+                             ["organisation_compliance_floors.organisation_id", "organisation_compliance_floors.id"]),
+        UniqueConstraint("organisation_id", "setting_key", "scope_type", "scope_id"),
+        CheckConstraint("scope_type IN ('organisation','location','department','user')"),
+        *_setting_checks(),
     )
 
 
@@ -298,12 +335,17 @@ class BillingInvoice(Record, Base):
     total_minor: Mapped[int] = mapped_column(BigInteger)
     seller: Mapped[dict] = mapped_column(JSON)
     buyer: Mapped[dict] = mapped_column(JSON)
-    # Explicit legal identity snapshots remain stable after billing details change.
-    billing_address: Mapped[str | None] = mapped_column(String(500))
-    vat_tax_id: Mapped[str | None] = mapped_column(String(40))
     # A period is invoiced once, however often issuing runs.
     __table_args__ = (UniqueConstraint("organisation_id", "agreement", "period_starts_on",
                                        name="uq_billing_invoices_organisation_id_agreement_period_starts_on"),)
+
+    @property
+    def billing_address(self):
+        return self.buyer.get('address', '')
+
+    @property
+    def vat_tax_id(self):
+        return self.buyer.get('tax_number', '')
 
 
 class PaymentProviderSettings(Record, Base):
@@ -358,12 +400,14 @@ class BillingAdjustment(Record, Base):
     amount_minor: Mapped[int] = mapped_column(BigInteger)
     currency: Mapped[str] = mapped_column(String(3))
     reference: Mapped[str] = mapped_column(String(120))
-    reason: Mapped[str] = mapped_column(String(1000))
+    reason: Mapped[str] = mapped_column(String(500))
     __table_args__ = (
-        UniqueConstraint("organisation_id", "kind", "reference",
-                         name="uq_billing_adjustments_organisation_kind_reference"),
+        UniqueConstraint("organisation_id", "reference", name="uq_billing_adjustments_organisation_reference"),
         CheckConstraint("kind IN ('credit_note', 'adjustment')", name="ck_billing_adjustments_kind"),
-        CheckConstraint("amount_minor <> 0", name="ck_billing_adjustments_amount"),
+        CheckConstraint("amount_minor <> 0 AND (kind <> 'credit_note' OR amount_minor < 0)",
+                        name="ck_billing_adjustments_amount"),
+        CheckConstraint("reference = trim(reference) AND length(reference) BETWEEN 1 AND 120",
+                        name="ck_billing_adjustments_reference"),
     )
 
 
@@ -2064,14 +2108,30 @@ class BulkJob(InsertionOrdered, Record, DepartmentRecord, Base):
 
 class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "audit_events"
+    # Standardized envelope. These fields are nullable during the expand/contract window so legacy writers and
+    # historical rows remain readable while all new record_event() writes populate them.
+    organisation_id: Mapped[str | None] = mapped_column(String(36))
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    impersonator_id: Mapped[str | None] = mapped_column(String(36))
+    support_grant_id: Mapped[str | None] = mapped_column(String(36))
     action: Mapped[str] = mapped_column(String(80))
+    target_type: Mapped[str | None] = mapped_column(String(80))
     target_id: Mapped[str | None] = mapped_column(String(36))
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    ip_address: Mapped[str | None] = mapped_column(String(45))
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    trace_id: Mapped[str | None] = mapped_column(String(64))
+    schema_version: Mapped[int | None] = mapped_column(Integer)
+    before_summary: Mapped[dict | None] = mapped_column(JSON)
+    after_summary: Mapped[dict | None] = mapped_column(JSON)
     reason: Mapped[str] = mapped_column(String(500))
     # Deliberately minimised: revision links and field names, never private leave text.
     detail: Mapped[dict] = mapped_column(JSON)
     correlation_id: Mapped[str] = mapped_column(String(64))
-    __table_args__ = (Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
+    __table_args__ = (Index("ix_audit_events_organisation_request", "organisation_id", "request_id"),
+                     Index("ix_audit_events_support_grant", "support_grant_id", "created_at"),
+                     Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
                      Index("ix_audit_events_department_at", "department_id", text("created_at DESC"), text("id DESC")),
                      Index("ix_audit_events_department_actor", "department_id", "actor_id"),
                      Index("ix_audit_events_department_action_at", "department_id", "action", "created_at", "target_id"))

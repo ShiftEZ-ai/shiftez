@@ -114,9 +114,7 @@ def _issue(db, row, settings, starts, ends, day, lines):
         subtotal_minor=subtotal, tax_name=settings.tax_name, taxes=taxes, tax_minor=tax,
         total_minor=subtotal + tax, seller=_values(settings, s.InvoiceParty),
         buyer=_values(buyer, s.InvoiceParty) if buyer is not None else
-              {'name': db.get(m.Organisation, row.organisation_id).name, 'address': '', 'tax_number': ''},
-        billing_address=buyer.address if buyer is not None else '',
-        vat_tax_id=buyer.tax_number if buyer is not None else '')
+              {'name': db.get(m.Organisation, row.organisation_id).name, 'address': '', 'tax_number': ''})
     settings.next_number += 1
     db.add(invoice)
     db.flush()
@@ -208,9 +206,7 @@ def settled(invoices, payments, day):
         left -= paid
         status = ('credit' if row.total_minor <= 0 else 'paid' if paid == row.total_minor
                   else 'overdue' if day > row.due_on else 'open')
-        rows.append({**{key: getattr(row, key) if getattr(row, key, None) is not None else (
-                          row.buyer.get('address', '') if key == 'billing_address' else row.buyer.get('tax_number', '')
-                      ) for key in s.Invoice.model_fields if key not in {'paid_minor', 'status'}},
+        rows.append({**{key: getattr(row, key) for key in s.Invoice.model_fields if key not in {'paid_minor', 'status'}},
                      'paid_minor': paid, 'status': status})
     return rows
 
@@ -238,7 +234,6 @@ def add_adjustment(db, organisation_id, value, currency):
     reference = value.reference.strip()
     row = db.scalar(select(m.BillingAdjustment).where(
         m.BillingAdjustment.organisation_id == organisation_id,
-        m.BillingAdjustment.kind == value.kind,
         m.BillingAdjustment.reference == reference))
     if row is not None:
         return row, False

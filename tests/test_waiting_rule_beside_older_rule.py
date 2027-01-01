@@ -10,7 +10,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.conditions import active_rules
-from .governance_support import retire_rule, transition
+from .governance_support import assert_neutral_offer_error, retire_rule, swap_refusal, transition
 from .test_rule_catalogue_api import approve, propose
 from .test_rule_catalogue_v2_api import preview, proposed
 
@@ -380,8 +380,9 @@ def test_a_swap_that_would_break_the_approved_rule_is_refused(swap_time, h):
     activate(h, waiting)
     assert version(h) == 1
     refused = h.command('staff', 'swap.offer', offer, status=422)['error']
-    assert refused['code'] == 'SWAP_INELIGIBLE'
-    assert {f['code'] for f in refused['details']['findings']} == {'MIN_REST'}
+    assert_neutral_offer_error(refused)
+    exact = swap_refusal(h, pid, offer['assignment_id'], offer['recipient_person_id'])
+    assert {f['code'] for f in exact['findings']} == {'MIN_REST'}
 
 
 @pytest.mark.parametrize('state', STATES)

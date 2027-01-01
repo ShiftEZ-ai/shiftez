@@ -902,9 +902,19 @@
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
   },
+  "0198_audit_envelope": {
+    "class": "additive",
+    "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
+    "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
   "0205_billing_tax_reconciliation": {
     "class": "destructive",
-    "review": "Adds nullable legal identity snapshots and a tenant-scoped append-only adjustment ledger. Existing invoice and payment rows remain readable and unchanged.",
-    "sha256": "c3ffac365c02ecd922369a3bc4b6450ce65f493803ccfa15b1d14bc39be3b484"
+    "review": "Adds only the new empty tenant ledger with row security and immutable triggers. Existing records are unchanged. Roll forward retaining adjustments.",
+    "sha256": "45630d68ea7c3f9acfe5558a7124ce2e0951c7155c9fe24b751c0c4a5593666a"
   }
 }

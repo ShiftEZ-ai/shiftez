@@ -70,6 +70,43 @@ def test_other_peoples_runs_need_no_outgoing_rechecks(monkeypatch, leave):
     assert passes == []
 
 
+@pytest.mark.parametrize('run_rule', [True, False])
+@pytest.mark.parametrize(('limit', 'partial'), [
+    ({'kind': 'max_hours', 'hours': 24}, False),
+    ({'kind': 'max_duties', 'maximum': 0}, False),
+    ({'kind': 'max_duties', 'maximum': 0}, True),
+])
+@pytest.mark.parametrize('covers_week_end', [True, False])
+def test_weekly_cap_moves_to_the_last_duty(monkeypatch, run_rule, limit, partial, covers_week_end):
+    data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-14', 'people': 4,
+                     'duties': [[1, 'day'], [5, 'night']], 'placed': [[0, 0], [1, 0]],
+                     'cover': {'day': [1, 1], 'night': [1, 1]}, 'rules': [], 'leave': []})
+    data['workspace']['ends_on'] = '2027-06-20'
+    night = data['shifts'][1]
+    data['types'][uid('night')]['definition']['maximum_duration_minutes'] = 36 * 60
+    night['type_snapshot']['definition']['maximum_duration_minutes'] = 36 * 60
+    night['start'] = night['participants'][0]['start'] = '2027-06-19T18:00:00+00:00'
+    night['end'] = night['participants'][0]['end'] = (
+        '2027-06-21T00:00:00+00:00' if covers_week_end else '2027-06-20T23:00:00+00:00')
+    if partial:
+        night['participants'][0]['end'] = '2027-06-19T23:00:00+00:00'
+    scope = {'person_id': uid('p0')} if limit['kind'] == 'max_duties' else {}
+    data['policies'] = [policy('weekly', {**limit, 'window': 'week'}, scope)]
+    if run_rule:
+        data['policies'].append(policy('rest', {'kind': 'rest_after_duty_run', 'assignment_type_ids': [uid('night')],
+                                                'run_days': 1, 'hours': 12}, {'person_id': uid('p3')}))
+    # Removing Tuesday lowers the count but moves the violation to Saturday's
+    # shift. Only a shift covering the whole window end changes outside_rota.
+    rows, passes = preview(data, monkeypatch, [0])
+    if covers_week_end:
+        assert rows[0]['replacement_id'] is None
+        assert rows[0]['why'] == 'No one free who no rule stops'
+        assert passes == [2, 2]
+    else:
+        assert rows[0]['replacement_id'] in {uid('p1'), uid('p2')}
+        assert rows[0]['findings'] == []
+
+
 @pytest.mark.parametrize('scope', [
     {}, {'person_ids': [uid('p0'), uid('p3')]}, {'category_id': RANK},
     {'conditions': {'match': 'any', 'conditions': [

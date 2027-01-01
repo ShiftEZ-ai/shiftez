@@ -3073,7 +3073,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                   progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    from packages.domain.time import aware, week_start_of, zone_info
+    from packages.domain.time import aware, local_midnight, week_start_of, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         pair_scope, pair_matches, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
@@ -3161,9 +3161,12 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             own = {row['id']: row for pid in outgoing for row, _, _, _ in duties.get(pid, ())}
             if len(own) > 1 and any(p['definition']['rule']['kind'] not in NOT_PERSON_RULES
                                      for p in index['fast']['_counted_policies']):
-                # Fixed-window upper-bound counting and next-day transition rules are monotone under duty removal;
-                # only duty-run/rolling rules, overlapping duties, a rest/travel pair bridging the removed seat,
-                # or splitting an existing consecutive-day/weekend run can create a new finding window.
+                # A fixed-window count can only fall, but the violation can move to a different
+                # shift. A shift straddling the rota end can change outside_rota and window
+                # even when the person's own participation ends earlier.
+                workspace = source.get('workspace')
+                rota_end = local_midnight(str(workspace['ends_on']), zone.key) if workspace else None
+                crosses_end = rota_end is not None and any(times[sid][0] < rota_end < times[sid][1] for sid in own)
                 skip_removal = False
                 # A run for someone else cannot split here. Keep the ordinary comparison
                 # for shared seats, role changes, manual reasons and outside commitments.
@@ -3175,7 +3178,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                     and not kept and not replaced.get('supervisor_person_id') and not replaced.get('team_lead')
                     and not any(p.get('override_reason') for _, p, _, _ in out_mine)
                     and not any(r['kind'] == 'external_commitment' for r in rows_of['availability'].get(out_pid, ())))
-                if ((not index.get('has_duty_run_policies', True) or fixed_limits_only)
+                if (not crosses_end and (not index.get('has_duty_run_policies', True) or fixed_limits_only)
                         and not index.get('has_rolling_workload_policies', True)
                         and len(outgoing) == 1):
                     out_start, out_end = aware(replaced['start']), aware(replaced['end'])

@@ -628,13 +628,22 @@ def test_export_redacts_free_text_errors_and_private_browser_suffixes(h, monkeyp
 
 @pytest.mark.parametrize("version,commit", [
     ("", ""), ("0.8.0-rc.13", "abcdef0"), ("v0.8.0-rc.13+abcdef0", "A" * 40),
-    ("0.8.0", "1" * 40), ("development", "local-build"), ("0.8.0", ""), ("", "abcdef0"),
+    ("0.8.0", "1" * 40),
+    ("2026.12.30.1", "abcdef0"),
+    ("v2026.12.30.1+abcdef0", "1" * 40),
+    ("development", "local-build"), ("0.8.0", ""), ("", "abcdef0"),
 ])
 def test_normal_export_preserves_present_version_build_and_labels_absent_metadata(h, version, commit):
     report = submit(h, app_version=version, build_commit=commit)
     body = h.command("operator", "feedback.export_github", {"id": report["id"]})["body"]
     assert f"Version: {version or 'Not captured'}\n" in body
     assert f"Build: {commit or 'Not captured'}\n" in body
+
+
+def test_export_redacts_invalid_calver_calendar_date(h):
+    report = submit(h, app_version="2026.02.31.1", build_commit="abcdef0")
+    body = h.command("operator", "feedback.export_github", {"id": report["id"]})["body"]
+    assert "Version: [redacted]\n" in body and "Build: abcdef0\n" in body
 
 
 def test_export_scrubs_personal_and_secret_metadata(h):

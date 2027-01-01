@@ -3,6 +3,8 @@ from collections import Counter
 from copy import deepcopy
 import json
 
+import pytest
+
 from packages.domain import rule_map as mapping
 from packages.domain.conditions import INHERITED_LEVEL
 from .test_rule_lines import line, person, rule
@@ -87,7 +89,7 @@ def test_group_and_person_exclusions_clinic_skills_and_overrides_keep_their_own_
 
     # Use the full person scopes and the entire workspace as the reference, with no cross-call reuse.
     with monkeypatch.context() as reference:
-        reference.setattr(mapping, '_personal_winners', lambda *_: None)
+        reference.setattr(mapping, '_mask_exclusion', lambda *_: (None, None))
         reference.setattr(mapping, 'dated_span', lambda _, start, end, zone: (start, end))
         expected = mapping.rule_map(data)
         reach = mapping.rule_map(data, reach_only=True)
@@ -105,3 +107,124 @@ def test_group_and_person_exclusions_clinic_skills_and_overrides_keep_their_own_
     assert broad['replaced'] == {PERSON: [[0, 7]]} and broad['overridden_by'] == [narrow['id']]
     assert coverage['sessions'] == [0, 1] and coverage['not_here'] == {PERSON: [1]}
     assert data == pristine
+
+
+def group_department():
+    data = department()
+    lines = []
+    for shift in data['shifts']:
+        where = {'conditions': [{'field': 'service_ids', 'values': shift['service_ids']}]}
+        who = {'conditions': [{'field': 'category_ids', 'values': [U('junior')]}]}
+        lines.extend([line(where=where, numbers={'max': n(8)}),
+                      line(where=where, who=who, starts_on='2026-10-05', ends_on='2026-10-10',
+                           numbers={'max': n(4)})])
+    data['policies'] = [rule('duties_per_week', *lines)]
+    return data
+
+
+def count_masks(monkeypatch):
+    calls = Counter()
+    segments = mapping.scope_segments
+
+    def counted(view, scope, pid, *args, **kwargs):
+        calls['all'] += 1
+        if next(mapping._lines(scope.get('conditions'), {mapping.OUTRANKED}), None):
+            calls['precedence'] += 1
+        return segments(view, scope, pid, *args, **kwargs)
+
+    monkeypatch.setattr(mapping, 'scope_segments', counted)
+    return calls
+
+
+def test_identical_group_exclusions_read_each_person_once_across_clinics(monkeypatch):
+    data = group_department()
+    pristine = deepcopy(data)
+    masks = {}
+
+    def store(token):
+        return masks.setdefault(token, {})
+
+    calls = count_masks(monkeypatch)
+    result = mapping.rule_map(data, masks=store)
+    [row] = result['rules']
+    assert row['line_people'] == {
+        pid: [[0, 1, 0], [3, 7, 0], [1, 3, 1], [0, 1, 2], [3, 7, 2], [1, 3, 3]]
+        for pid in (PERSON, 'q')}
+    assert row['sessions'] == [0, 1] and row['days'] == [0, 5]
+    assert calls['precedence'] == 2
+    assert len(store(mapping.mask_token(data))) == calls['all']
+    assert data == pristine
+    calls.clear()
+    edited = deepcopy(data)
+    edited['shifts'][0]['participants'] = []
+    [reach] = mapping.rule_map(edited, reach_only=True, masks=store)['rules']
+    assert reach['people'] == {PERSON: 127, 'q': 127} and reach['sessions'] == {0, 1}
+    assert json.dumps(mapping.rule_map(data, masks=store)) == json.dumps(result)
+    assert not calls
+
+
+@pytest.mark.parametrize(('change', 'evaluations'), [
+    ('same', 2), ('rank', 4), ('start', 4), ('end', 4), ('clinic skill', 4), ('personal', 5)])
+def test_group_masks_match_full_scopes_in_display_and_reach(monkeypatch, change, evaluations):
+    data = group_department()
+    lines = data['policies'][0]['definition']['rule']['lines']
+    second = lines[-1]
+    if change == 'rank':
+        second['who']['conditions'][0]['values'] = [U('senior')]
+    elif change == 'start':
+        second['starts_on'] = '2026-10-06'
+    elif change == 'end':
+        second['ends_on'] = '2026-10-06'
+    elif change == 'clinic skill':
+        skill = U('skill')
+        data['capabilities'][skill] = {'active': True}
+        data['grants'] = [{'person_id': PERSON, 'department_id': 'd', 'capability_id': skill,
+                           'service_id': data['shifts'][0]['service_ids'][0], 'starts_on': '2026-10-04'}]
+        for row in (lines[1], second):
+            row['who'] = {'conditions': [{'field': 'capability_ids', 'op': 'none', 'values': [skill]}]}
+    elif change == 'personal':
+        lines.append(line(where=second['where'], who=person(PERSON), numbers={'max': n(2)}))
+    pristine = deepcopy(data)
+    with monkeypatch.context() as reference:
+        reference.setattr(mapping, '_mask_exclusion', lambda *_: (None, None))
+        expected = mapping.rule_map(data)
+        reach = mapping.rule_map(data, reach_only=True)
+    calls = count_masks(monkeypatch)
+    held = {}
+    assert mapping.rule_map(data, masks=lambda _: held, reach_only=True) == reach
+    assert calls['precedence'] == evaluations
+    calls.clear()
+    assert json.dumps(mapping.rule_map(data, masks=lambda _: held)) == json.dumps(expected)
+    # The display builds additional marker masks, but every exclusion came from reach.
+    assert not calls['precedence']
+    calls.clear()
+    assert mapping.rule_map(data, masks=lambda _: held, reach_only=True) == reach
+    assert not calls
+    assert data == pristine
+
+
+def test_group_reuse_needs_every_unguarded_source_in_order():
+    rank = {'category_ids': ['junior'], 'service_ids': ['first']}
+    first = {'policy_id': 'policy', 'definition': {'scope': rank}}
+    second = {'policy_id': 'policy', 'definition': {'scope': {'programme_id': 'training'}}}
+
+    def key(source=first, values=('a', 'b'), **parent):
+        view = {'policies': [{'id': 'policy', '_catalogue_sources': {'a': source, 'b': second}}]}
+        exclusion = {'field': mapping.OUTRANKED, 'op': 'none', 'values': list(values)}
+        who = {**parent, 'conditions': {'match': 'all', 'conditions': [exclusion]}}
+        return mapping._mask_exclusion(view, who)[1]
+
+    original = key()
+    assert original is not None
+    assert key({**first, 'definition': {'scope': {**rank, 'service_ids': ['other']}}}) == original
+    assert key(values=('b', 'a')) != original
+    assert key(category_ids=['senior']) != original
+    assert key({**first, 'policy_id': 'another'}) != original
+    assert key({**first, 'active': False}) != original
+    assert key(values=('a', 'missing')) is None
+    assert key(values=('a', 'b#max#mandatory')) is None
+    assert key(_current_safety_scope=True) is None
+    assert key({**first, 'exclude_fixed_schedule': True}) is None
+    nested = {'conditions': [{'field': mapping.OUTRANKED, 'op': 'none', 'values': ['b']}]}
+    for extra in ({'_current_safety_scope': True}, {'conditions': nested}, {'capability_ids': ['skill']}):
+        assert key({**first, 'definition': {'scope': {**rank, **extra}}}) is None

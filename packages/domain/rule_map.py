@@ -18,9 +18,11 @@ from .conditions import (
     OVERRIDDEN,
     OWN_LINE,
     PERSON_FIELDS,
+    PURE_PERSON_SCOPE_FIELDS,
     SESSION_SETUP_FIELDS,
     _bucket_descriptor,
     _source_points,
+    _tree_fields_in,
     _winners,
     absolute_values,
     active_rules,
@@ -28,6 +30,7 @@ from .conditions import (
     bucket_count,
     change_points,
     effective_severity,
+    freeze_key,
     has_person_lines,
     has_session_lines,
     read_for,
@@ -510,17 +513,36 @@ def person_side_scope(scope):
     return out
 
 
-def _personal_winners(view, who):
-    """People who can lose a number to the scope's sole exclusion, or None if it needs a full reading."""
+def _mask_exclusion(view, who):
+    """Return either the named winners or an equivalent group key. Mixed exclusions need a full reading."""
     children = (who.get('conditions') or {}).get('conditions') or ()
     if len(children) != 1 or who.get('_current_safety_scope'):
-        return None
+        return None, None
     line = children[0]
     if ('conditions' in line or line.get('field') != OUTRANKED or line.get('op') != 'none'
             or line.get('value') is not None or not line.get('values')):
-        return None
+        return None, None
     by_person, others = _winners(view, line['values'])
-    return None if others else by_person
+    if not others:
+        return by_person or None, None
+    if (by_person or len(others) != len(line['values']) or who.get('capability_ids')
+            or who['conditions'] != {'match': 'all', 'conditions': [line]}
+            or line.keys() != {'field', 'op', 'values'}):
+        return None, None
+
+    # With no duty, scope_segments skips session_matches. Only omit flat clinic IDs,
+    # retaining each source's full person predicates and validity in selector order.
+    group = []
+    for _, source, guard in others:
+        definition = source['definition']
+        scope = definition['scope']
+        if (guard is not None or not source.get('policy_id') or source.get('exclude_fixed_schedule')
+                or 'rule' in definition or source.get('_current_safety_scope') or scope.get('_current_safety_scope')
+                or not _tree_fields_in(scope_tree(scope), PURE_PERSON_SCOPE_FIELDS)):
+            return None, None
+        group.append((source['policy_id'], source.get('active', True), source.get('starts_on'), source.get('ends_on'),
+                      {k: v for k, v in scope.items() if k != 'service_ids'}))
+    return None, freeze_key(({**who, 'conditions': None}, group))
 
 
 def _skill_context(data, scope, pool, by_clinic):
@@ -840,6 +862,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         return skill_scopes[key]
 
     pools = {id(copies): 'rules'}  # Named, not by id, so a later call's store keys match.
+    group_keys = {}
 
     def person_masks(copy, pool):
         """Person-side days needed by this copy. Callers intersect them with its exact date mask."""
@@ -863,12 +886,6 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 # Clinic-dependent absence cannot be inferred from the union of a person's grants.
                 projected_views[key] = {**view, '_project_clinic_skills': project, '_line_index_cache': {}}
             view = projected_views[key]
-        # When every narrower line names its people, all other people share the ordinary
-        # person scope across clinics. Keep the full subview for per-duty checks.
-        winners = None if project else _personal_winners(view, who)
-        if winners is not None:
-            ordinary = {**who, 'conditions': None}
-            ordinary_key = (json.dumps(ordinary, sort_keys=True), pools[id(pool)])
         fixed_people = None
         rule = copy.get('definition', {}).get('rule') or {}
         if (copy.get('exclude_fixed_schedule') or
@@ -876,6 +893,16 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                  rule.get('exclude_fixed_schedule'))):
             from .recurrence import fixed_schedule_people
             fixed_people = fixed_schedule_people(data)
+        winners, group = (None, None) if project else _mask_exclusion(view, who)
+        if winners is not None:
+            # All other people share the ordinary person scope across clinics.
+            ordinary = {**who, 'conditions': None}
+            ordinary_key = (json.dumps(ordinary, sort_keys=True), pools[id(pool)])
+        elif group is not None and fixed_people is None and not copy.get('_current_safety_scope'):
+            # Reuse the first original store key only within this pool. Duty checks still get their own view.
+            owner = copy.get('_catalogue_source_id', copy['id'])
+            key = (id(pool), owner, copy.get('starts_on'), copy.get('ends_on'), frozenset(cuts), group)
+            skey = group_keys.setdefault(key, skey)
         out = {}
         for pid in (people if listed is None else sorted(members.intersection(listed))):
             if fixed_people is not None and pid in fixed_people:

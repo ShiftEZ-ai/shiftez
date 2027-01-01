@@ -1028,6 +1028,66 @@ def test_copy_overflow_and_unknown_filters_are_rejected(r):
     h.get("programme_lead", "/api/rotation-board?start=2026-10-01&end=2026-11-01&programme_id=" + str(uuid.uuid4()), status=404)
 
 
+def test_training_years_are_dated_programme_metadata_only(r):
+    from datetime import datetime
+    from packages.domain.validation import qualified
+    h, p, _, _, people, _ = r
+    pid = h.configure("people", {"display_name": "Synthetic unranked trainee"})["record"]["id"]
+    base = {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2028-07-01"}
+    member = h.configure("programme_memberships", base, role="coordinator")["record"]
+    assert member["training_years"] == []
+    workspace = h.shift(h.workspace())["workspace"]
+
+    def decisions():
+        data = h.snapshot(workspace)
+        duty = data["shifts"][0]
+        assert all("training_years" not in m for m in data["programme_memberships"])
+        return [qualified(data, person, duty, duty["type_snapshot"]["definition"],
+                          datetime.fromisoformat(duty["start"]), datetime.fromisoformat(duty["end"]))
+                for person in (people[0], pid)]
+
+    assert decisions() == [True, False]
+    first = {"year": 3, "starts_on": "2026-07-01", "ends_on": "2026-10-05"}
+    second = {"year": 5, "starts_on": "2026-10-05", "ends_on": "2027-07-01"}
+    change = {**base, "training_years": [second, first]}
+    for role in ("staff", "credentialer"):
+        h.configure("programme_memberships", change, member["id"], member["revision"], role=role, status=403)
+    saved = h.configure("programme_memberships", change, member["id"], member["revision"], role="programme_lead")["record"]
+    assert saved["training_years"] == [first, second]
+    assert decisions() == [True, False]
+
+    def years(start, end):
+        board = h.get("programme_lead", f"/api/rotation-board?start={start}&end={end}")
+        return next(m["training_years"] for m in board["memberships"] if m["id"] == member["id"])
+
+    assert years("2026-10-04", "2026-10-05") == [first]
+    assert years("2026-10-05", "2026-10-06") == [second]
+    assert years("2026-10-04", "2026-10-06") == [first, second]
+    assert years("2027-07-01", "2027-07-02") == []
+    other, _, _ = other_programme(h, people[0])
+    h.configure("programme_memberships", change, saved["id"], saved["revision"], role="other_lead", status=403)
+    h.configure("programme_memberships", {**base, "programme_id": other["id"]}, saved["id"], saved["revision"], status=422)
+    legacy = h.configure("programme_memberships", base, saved["id"], saved["revision"])["record"]
+    assert legacy["training_years"] == [first, second]
+    cleared = h.configure("programme_memberships", {**base, "training_years": []}, legacy["id"], legacy["revision"])
+    assert cleared["record"]["training_years"] == []
+
+
+def test_training_years_require_positive_integers_and_disjoint_membership_dates():
+    from uuid import uuid4
+    base = {"person_id": str(uuid4()), "programme_id": str(uuid4()), "starts_on": "2026-07-01", "ends_on": "2028-07-01"}
+    period = {"year": 1, "starts_on": "2026-07-01", "ends_on": "2027-07-01"}
+    repeat = {**period, "starts_on": "2027-07-01", "ends_on": "2028-07-01"}
+    assert [p.year for p in s.ProgrammeMembershipInput(**base, training_years=[period, repeat]).training_years] == [1, 1]
+    for invalid in (0, -1, 1.5, True, "3", s.TRAINING_YEAR_LIMITS["max_year"] + 1):
+        with pytest.raises(s.ValidationError):
+            s.ProgrammeMembershipInput(**base, training_years=[{**period, "year": invalid}])
+    for periods in ([period, {**repeat, "starts_on": "2027-06-30"}], [{**period, "starts_on": "2026-06-30"}],
+                    [{**period, "ends_on": "2026-07-01"}], [{**repeat, "ends_on": "2028-07-02"}]):
+        with pytest.raises(s.ValidationError):
+            s.ProgrammeMembershipInput(**base, training_years=periods)
+
+
 def test_external_rotators_use_canonical_rank_eligibility_protection_and_fairness(r):
     from datetime import date
     from packages.domain.fairness import member_days

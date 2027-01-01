@@ -29907,6 +29907,36 @@
     "type": "object"
   },
   "ProgrammeMembershipInput": {
+    "$defs": {
+      "TrainingYearPeriod": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "year",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "TrainingYearPeriod",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "person_id": {
@@ -29942,6 +29972,14 @@
         "maxLength": 160,
         "title": "Home Programme",
         "type": "string"
+      },
+      "training_years": {
+        "items": {
+          "$ref": "#/$defs/TrainingYearPeriod"
+        },
+        "maxItems": 100,
+        "title": "Training Years",
+        "type": "array"
       }
     },
     "required": [

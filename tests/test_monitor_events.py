@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
-from apps.api.auth import authenticate, digest
+from apps.api.auth import Actor, authenticate, digest
 from apps.api.db import make_engine, transaction
 from apps.api.main import BodyLimitMiddleware
 from apps.api.services import monitors
@@ -378,17 +378,70 @@ def test_host_status_reads_only_the_bounded_health_and_last_requested_alert_line
     object.__setattr__(h.settings, 'status_directory', str(tmp_path))
     assert h.get('operator', STATUS) == {'health': None, 'alerts': []}
     (tmp_path / 'health.txt').write_bytes(b'ready\n')
-    (tmp_path / 'alerts.log').write_text(''.join(f'alert-{i}\n' for i in range(210)), encoding='utf-8')
-    assert h.get('operator', STATUS + '?lines=2') == {'health': 'ready\n', 'alerts': ['alert-208', 'alert-209']}
-    assert len(h.get('auditor', STATUS)['alerts']) == 50
-    assert len(h.get('auditor', STATUS + '?lines=200')['alerts']) == 200
+    (tmp_path / 'alerts.log').write_bytes(b'up\n' * 208 + b'down\nresolved\n')
+    recent = ['down', 'resolved']
+    assert h.get('operator', STATUS + '?lines=2') == {'health': 'ready', 'alerts': recent}
+    assert h.get('auditor', STATUS)['alerts'] == ['up'] * 48 + recent
+    assert h.get('auditor', STATUS + '?lines=200')['alerts'] == ['up'] * 198 + recent
     for value in ('0', '201', 'nonnumeric'):
         assert h.client('operator').get(STATUS + '?lines=' + value).status_code == 422
     limit = s.MONITOR_LIMITS['status_bytes']
     (tmp_path / 'health.txt').write_bytes(b'x' * (limit + 100))
-    (tmp_path / 'alerts.log').write_bytes(b'partial' + b'x' * limit + b'\nlast-alert\n')
+    (tmp_path / 'alerts.log').write_bytes(b'partial' + b'x' * limit + b'\ndown\n')
     result = h.get('operator', STATUS)
-    assert len(result['health'].encode()) == limit and result['alerts'] == ['last-alert']
+    assert result == {'health': 'unknown', 'alerts': ['down']}
+
+
+def test_host_status_hides_host_text_from_both_operations_roles(h, tmp_path):
+    object.__setattr__(h.settings, 'status_directory', str(tmp_path))
+    (tmp_path / 'health.txt').write_bytes(b'ready\nidentity=synthetic-17\n')
+    (tmp_path / 'alerts.log').write_bytes(
+        b'firing\ndown Bearer synthetic-credential\nsynthetic-17@example.invalid\n'
+        b'an unrelated note\nresolved\n')
+    for role in ('operator', 'auditor'):
+        assert h.get(role, STATUS) == {
+            'health': 'unknown', 'alerts': ['firing', 'unknown', 'unknown', 'unknown', 'resolved']}
+
+
+@pytest.mark.parametrize(('health', 'alerts', 'expected'), [
+    (b'ready\n', b'up\ndown\n', ('ready', ['up', 'down'])),
+    (b'draining\r\n', b'firing\r\nresolved\r\n', ('draining', ['firing', 'resolved'])),
+    (b'unavailable\n', b'', ('unavailable', [])),
+    (b'ready', b'down\nup', ('unknown', ['down', 'unknown'])),
+    (b'ready\n\n', b'up\rdown\n\n', ('unknown', ['unknown', 'unknown'])),
+    (b'ready\xff\n', b'up\x00\n\xff\n', ('unknown', ['unknown', 'unknown'])),
+    (b'ready token=synthetic-only\n', b'up tenant=synthetic-42\nprivate note\n', ('unknown', ['unknown', 'unknown'])),
+])
+def test_status_file_states_require_exact_complete_records(tmp_path, health, alerts, expected):
+    actor = Actor('identity', 'department', 'organisation', 'Synthetic', frozenset({'operator'}), None, 'session')
+    (tmp_path / 'health.txt').write_bytes(health)
+    (tmp_path / 'alerts.log').write_bytes(alerts)
+    assert monitors.status_files(actor, tmp_path, 2) == {'health': expected[0], 'alerts': expected[1]}
+
+
+def test_status_file_byte_limit_cannot_turn_a_fragment_into_a_state(monkeypatch, tmp_path):
+    actor = Actor('identity', 'department', 'organisation', 'Synthetic', frozenset({'auditor'}), None, 'session')
+    monkeypatch.setitem(s.MONITOR_LIMITS, 'status_bytes', 6)
+    (tmp_path / 'health.txt').write_bytes(b'ready\nsynthetic-token\n')
+    (tmp_path / 'alerts.log').write_bytes(b'synthetic-up\nup\n')
+    # The redacted response alone cannot demonstrate that both reads remain bounded.
+    reads = []
+    fdopen = monitors.os.fdopen
+
+    def observe(descriptor, mode):
+        stream = fdopen(descriptor, mode)
+        read = stream.read
+
+        def observed_read(size=-1):
+            reads.append((stream.tell(), size))
+            return read(size)
+
+        monkeypatch.setattr(stream, 'read', observed_read)
+        return stream
+
+    monkeypatch.setattr(monitors.os, 'fdopen', observe)
+    assert monitors.status_files(actor, tmp_path, 2) == {'health': 'unknown', 'alerts': ['up']}
+    assert reads == [(0, 6), (len(b'synthetic-'), 6)]
 
 
 def test_host_status_refuses_a_symlink_even_where_os_symlinks_are_unavailable(h, tmp_path, monkeypatch):

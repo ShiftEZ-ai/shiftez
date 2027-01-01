@@ -13,6 +13,8 @@ from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
 
 OURS = "/api/support-access"
+TICKET = "CASE-SYNTHETIC-3659"
+REDACTED = ("requested_by", "decided_by", "reason", "ticket", "justification")
 
 
 def code(response, status):
@@ -23,7 +25,7 @@ def code(response, status):
 def ask(h, organisation, minutes=30, status=200):
     department = h.get("operator", f"{PATH}/{organisation}/support")["departments"][0]["id"]
     answer = post(h, f"/{organisation}/support", {"department_id": department, "duration_minutes": minutes,
-                                                  "ticket": "CASE-SYNTHETIC-3659", "justification": REASON}, status=status)
+                                                  "ticket": TICKET, "justification": REASON}, status=status)
     return answer["grants"][0] if status == 200 else answer["error"]["code"]
 
 
@@ -77,6 +79,45 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert code(h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 409) == "SUPPORT_STATE"
     assert decide(admin, grant, status=409) == "SUPPORT_STATE"
     assert ask(h, organisation)["state"] == "pending"
+
+
+def test_organisation_support_keeps_the_legacy_list_shape(harbour):
+    _, _, admin = harbour
+    assert admin.get(OURS).json() == {"grants": []}
+
+
+def test_platform_support_projection_redacts_requester_and_free_text(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    approved = decide(admin, grant)
+    shown = h.get("operator", f"{PATH}/{organisation}/support")["grants"][0]
+    assert shown["id"] == grant["id"] and shown["state"] == "active"
+    assert all(row[key] is None for row in (grant, shown) for key in REDACTED)
+    for row in (approved, admin.get(OURS).json()["grants"][0]):
+        assert row["requested_by"] and row["decided_by"]
+        assert row["ticket"] == TICKET and row["reason"] == row["justification"] == REASON
+
+
+def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
+    h, organisation, _ = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Department(organisation_id=organisation, name=f"Synthetic department {number:03d}")
+                   for number in range(1, 52))
+
+    first = h.client("operator").get(f"{PATH}/{organisation}/support", params={"limit": 50})
+    assert first.status_code == 200, first.text
+    first_page = first.json()
+    assert first_page["departments_next_cursor"]
+    assert not any(row["name"] == "Synthetic department 051" for row in first_page["departments"])
+
+    second = h.client("operator").get(f"{PATH}/{organisation}/support", params={
+        "limit": 50, "department_cursor": first_page["departments_next_cursor"]})
+    assert second.status_code == 200, second.text
+    second_page = second.json()
+    target = next(row for row in second_page["departments"] if row["name"] == "Synthetic department 051")
+    requested = post(h, f"/{organisation}/support", {
+        "department_id": target["id"], "duration_minutes": 15, "ticket": TICKET, "justification": REASON})
+    assert requested["grants"][0]["department"] == "Synthetic department 051"
 
 
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
@@ -166,7 +207,7 @@ def test_legacy_or_unsafe_grant_cannot_be_approved_opened_or_used(harbour, inval
     h, organisation, admin = harbour
     grant = ask(h, organisation)
     row = update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
-    valid = {"ticket": grant["ticket"], "duration_minutes": grant["duration_minutes"], "scoped_actions": []}
+    valid = {"ticket": TICKET, "duration_minutes": grant["duration_minutes"], "scoped_actions": []}
     change(h, organisation, row.values(**invalid))
     assert decide(admin, grant, status=409) == error
     change(h, organisation, row.values(**valid))
@@ -178,6 +219,29 @@ def test_legacy_or_unsafe_grant_cannot_be_approved_opened_or_used(harbour, inval
     client = enter(h, organisation, grant)
     change(h, organisation, row.values(**invalid))
     assert code(client.get("/api/me"), 401) == "SUPPORT_ENDED"
+    assert decide(admin, grant, "end")["state"] == "ended"
+
+
+def test_future_approval_never_opens_or_sustains_a_session(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    row = update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+    moment = m.now()
+    future = row.values(decided_at=moment + timedelta(minutes=5), expires_at=moment + timedelta(minutes=20))
+    change(h, organisation, future)
+    path = f"{PATH}/{organisation}/support"
+    assert h.get("operator", path)["grants"][0]["state"] == "invalid"
+    assert admin.get(OURS).json()["grants"][0]["state"] == "invalid"
+    operator = h.client("operator")
+    token = operator.cookies["rota_session"]
+    assert code(operator.post(f"{path}/{grant['id']}/open"), 409) == "SUPPORT_WINDOW"
+    assert operator.cookies["rota_session"] == token and h.get("operator", "/api/me")["support"] is None
+    change(h, organisation, row.values(decided_at=moment))
+    client = enter(h, organisation, grant)
+    change(h, organisation, future)
+    assert code(client.get("/api/me"), 401) == "SUPPORT_ENDED"
+    assert decide(admin, grant, "end")["state"] == "ended"
 
 
 def test_reduced_deployment_limit_applies_to_every_step(harbour):
@@ -239,13 +303,15 @@ def test_another_operator_cannot_open_the_approval(harbour):
     assert next(row for row in admin.get(OURS).json()["grants"] if row["id"] == grant["id"])["state"] == "active"
     ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
     assert ended.status_code == 200, ended.text
-    assert ended.json()["grants"][0]["state"] == "ended"
+    shown = ended.json()["grants"][0]
+    assert all(shown[field] is None for field in REDACTED)
+    assert shown["state"] == "ended"
 
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):
     h, organisation, _ = harbour
     body = {"department_id": h.seed["department_id"], "duration_minutes": 30,
-            "ticket": "CASE-SYNTHETIC-3659", "justification": REASON}
+            "ticket": TICKET, "justification": REASON}
     assert post(h, f"/{organisation}/support", body, status=404)["error"]["code"] == "NOT_FOUND"
     assert post(h, f"/{h.seed['organisation_id']}/support", body, status=409)["error"]["code"] == "OWN_ORGANISATION"
     for minutes in (14, s.SUPPORT_LIMITS["minutes"] + 1):

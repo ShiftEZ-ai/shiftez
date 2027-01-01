@@ -360,6 +360,7 @@ def support_grant(h, there, asker, *, approved=False):
                                reason=REASON, hours=1, duration_minutes=30, ticket='CASE-SYNTHETIC-3659')
         if approved:
             grant.decided_by, grant.decided_at = h.seed['identities']['b_admin'], m.now()
+            grant.created_at = grant.decided_at
             grant.expires_at = grant.decided_at + timedelta(minutes=grant.duration_minutes)
         db.add(grant)
         db.flush()

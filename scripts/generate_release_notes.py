@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -27,42 +27,62 @@ LABEL_PRIORITY: tuple[tuple[str, str], ...] = (
     ("kind:design", "improved"), ("kind:data", "improved"),
 )
 
+sys.path.insert(0, str(ROOT))
+from packages.contracts.release_version import (  # noqa: E402
+    RELEASE_VERSION_PATTERN as _RELEASE_VERSION_PATTERN,
+    is_valid_release_version,
+    release_version_order,
+)
+
+RELEASE_VERSION_RE = re.compile(_RELEASE_VERSION_PATTERN)
+
 try:
-    sys.path.insert(0, str(ROOT))
     from packages.contracts import schemas as _schemas
     RELEASE_LIMITS = dict(_schemas.RELEASE_LIMITS)
-    RELEASE_VERSION_RE = re.compile(_schemas.RELEASE_VERSION_PATTERN)
     RELEASE_ITEM_KINDS: tuple[str, ...] = tuple(_schemas.RELEASE_ITEM_KINDS)
 except Exception:  # pragma: no cover - minimal CI runner without pydantic
     _schemas = None
     RELEASE_LIMITS = {"title": 120, "summary": 1000, "items": 50, "item": 500}
-    RELEASE_VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$")
     RELEASE_ITEM_KINDS = ("new", "improved", "fixed", "security")
 
-_SKIP_CHANGELOG = frozenset({"none", "n/a", "na", "no", "internal", "null", "-", "—", "none."})
+_SKIP_CHANGELOG = frozenset({
+    "none", "n/a", "na", "no", "internal", "internal.",
+    "internal only", "internal only.", "null", "-", "—", "none.",
+})
 _INTERNAL_TITLE_RE = re.compile(r"^(?:(?:ci|test|tests|chore|build|docs|style|refactor)(?:\([^)]*\))?!?:|revert\b|bump\b|merge\b)", re.I)
 _CONVENTIONAL_RE = re.compile(r"^(?P<type>feat|fix|perf|design|security|safety|privacy|data)(?:\([^)]*\))?!?\s*:\s*", re.I)
 _HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@[A-Za-z0-9][A-Za-z0-9_-]*")
 _PR_REF_RE = re.compile(r"\s*\((?:(?:Closes|Fixes|Resolves|Refs)\s+)?#\d+(?:,\s*#\d+)*\)", re.I)
 _INLINE_ISSUE_RE = re.compile(r"\b(?:Closes|Fixes|Resolves|Refs)\s+#\d+\b[.:;]?\s*", re.I)
+_DIGEST_HASH_RE = re.compile(r"\bsha256:[0-9a-fA-F]{12,64}\b")
+_FULL_SHA_RE = re.compile(r"\b[0-9a-fA-F]{40}\b")
+_COMMIT_HASH_RE = re.compile(r"\bcommit\s+[0-9a-fA-F]{7,40}\b", re.I)
+_PAREN_HASH_RE = re.compile(
+    r"\s*\((?:commit\s+)?(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{7,40}\)", re.I
+)
+_CODE_HASH_RE = re.compile(r"`(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{7,40}`")
 _CHANGELOG_INLINE_RE = re.compile(r"(?im)^[ \t]*(?:[-*]\s*)?(?:\*\*changelog\s*:\*\*|\*\*changelog\*\*\s*:|changelog\s*:)\s*(.*)$")
 _CHANGELOG_HEADING_RE = re.compile(r"(?im)^[ \t]*#{1,4}\s+changelog\s*$")
 _NEXT_SECTION_RE = re.compile(r"(?im)^[ \t]*(?:#{1,4}\s+\S|(?:\*\*)?(?:what|why|test|tests|testing|verification|summary|notes|checklist|risk|rollback)(?:\*\*)?\s*:)")
 
 
-def version_order(version: str) -> tuple[int, int, int]:
-    if not RELEASE_VERSION_RE.fullmatch(version):
-        raise ValueError(f"Invalid release version: {version!r}")
-    return tuple(map(int, version.split(".")))  # type: ignore[return-value]
+def version_order(version: str) -> tuple[int, int, int, int, int]:
+    return release_version_order(version)
 
 
 def sanitize_text(text: str, *, max_length: int) -> str:
-    """Strip handles, internal PR/issue refs, markdown bullets, and excess whitespace."""
+    """Strip handles, internal PR/issue refs, hashes, bullets, and extra spaces."""
     lines = [re.sub(r"^\s*(?:[-*•]\s+|\d+\.\s+)", "", line).strip() for line in text.replace("\r\n", "\n").replace("\r", "\n").splitlines()]
     joined = " ".join(part for part in lines if part)
     joined = re.sub(r"\s+\bby\s+@[A-Za-z0-9][A-Za-z0-9_-]*", "", joined, flags=re.I)
     joined = _HANDLE_RE.sub("", joined)
     joined = _INLINE_ISSUE_RE.sub("", _PR_REF_RE.sub("", joined))
+    joined = _DIGEST_HASH_RE.sub("", joined)
+    joined = _COMMIT_HASH_RE.sub("", joined)
+    joined = _PAREN_HASH_RE.sub("", joined)
+    joined = _CODE_HASH_RE.sub("", joined)
+    joined = _FULL_SHA_RE.sub("", joined)
+    joined = re.sub(r"\s*\([\s,;:–—-]*\)", "", joined)
     joined = re.sub(r"\s*\bby\s+in\s+https?://\S+", "", joined, flags=re.I)
     joined = re.sub(r"\s+([,.;:!?])", r"\1", joined)
     joined = re.sub(r"\s{2,}", " ", joined).strip(" \t-–—:")
@@ -139,7 +159,9 @@ def fallback_item_text(title: str) -> str | None:
     return cleaned if cleaned[-1] in ".!?" else cleaned + "."
 
 
-def item_from_pr(pr: dict[str, Any]) -> dict[str, str] | None:
+def item_from_pr(
+    pr: dict[str, Any], *, strict_changelog: bool = False
+) -> dict[str, str] | None:
     labels, author = _labels(pr.get("labels") or ()), _author(pr)
     if (labels & EXCLUDED_LABELS) or author in EXCLUDED_AUTHORS or author.endswith("[bot]"):
         return None
@@ -147,22 +169,33 @@ def item_from_pr(pr: dict[str, Any]) -> dict[str, str] | None:
     found, text = extract_changelog(pr.get("body"))
     if found:
         return {"kind": map_kind(labels, title) or "improved", "text": text} if text else None
+    if strict_changelog:
+        return None
     if _INTERNAL_TITLE_RE.match(title):
         return None
     kind, fallback = map_kind(labels, title), fallback_item_text(title)
     return {"kind": kind, "text": fallback} if kind and fallback else None
 
 
-def validate_entry_dict(entry: dict[str, Any]) -> dict[str, Any]:
-    if _schemas is not None:
+def validate_entry_dict(
+    entry: dict[str, Any], *, allow_empty: bool = False
+) -> dict[str, Any]:
+    if _schemas is not None and not allow_empty:
         return _schemas.BundledReleaseNote.model_validate(entry).model_dump(mode="json")
-    version, title, summary = str(entry.get("version", "")), str(entry.get("title", "")).strip(), str(entry.get("summary", "")).strip()
-    if not RELEASE_VERSION_RE.fullmatch(version) or not title or len(title) > RELEASE_LIMITS["title"] or len(summary) > RELEASE_LIMITS["summary"]:
+    version = str(entry.get("version", ""))
+    title = str(entry.get("title", "")).strip()
+    summary = str(entry.get("summary", "")).strip()
+    if (
+        not is_valid_release_version(version)
+        or not title
+        or len(title) > RELEASE_LIMITS["title"]
+        or len(summary) > RELEASE_LIMITS["summary"]
+    ):
         raise ValueError(f"Invalid release header for {version!r}")
     items = [{"kind": raw.get("kind"), "text": str(raw.get("text", "")).strip()} for raw in (entry.get("items") or ())]
     if len(items) > RELEASE_LIMITS["items"] or any(i["kind"] not in RELEASE_ITEM_KINDS or not i["text"] or len(i["text"]) > RELEASE_LIMITS["item"] for i in items):
         raise ValueError(f"Invalid release items for {version!r}")
-    if not (items or summary):
+    if not allow_empty and not (items or summary):
         raise ValueError(f"Release {version!r} needs a summary or at least one item")
     stamp = str(entry.get("published_at", "")).strip()
     datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -191,24 +224,43 @@ def load_bundle(path: Path = DEFAULT_BUNDLE) -> dict[str, Any]:
     return validate_bundle_data(json.loads(path.read_text(encoding="utf-8")))
 
 
-def entry_from_prs(version: str, prs: Iterable[dict[str, Any]], *, title: str | None = None, summary: str = "", published_at: str | None = None) -> dict[str, Any]:
-    if not RELEASE_VERSION_RE.fullmatch(version):
+def entry_from_prs(
+    version: str,
+    prs: Iterable[dict[str, Any]],
+    *,
+    title: str | None = None,
+    summary: str = "",
+    published_at: str | None = None,
+    strict_changelog: bool = False,
+) -> dict[str, Any]:
+    if not is_valid_release_version(version):
         raise ValueError(f"Invalid release version: {version!r}")
     items, seen = [], set()
     for pr in prs:
-        item = item_from_pr(pr)
+        item = item_from_pr(pr, strict_changelog=strict_changelog)
         if item and item["text"].casefold() not in seen:
             seen.add(item["text"].casefold())
             items.append(item)
     rank = {kind: idx for idx, kind in enumerate(RELEASE_ITEM_KINDS)}
     items = sorted(items, key=lambda i: rank[i["kind"]])[: RELEASE_LIMITS["items"]]
-    clean_summary = sanitize_text(summary, max_length=RELEASE_LIMITS["summary"]) or ("" if items else "Maintenance and reliability updates.")
-    clean_title = sanitize_text(title or f"Version {version}", max_length=RELEASE_LIMITS["title"]) or f"Version {version}"
+    default_summary = (
+        "" if (items or strict_changelog) else "Maintenance and reliability updates."
+    )
+    clean_summary = (
+        sanitize_text(summary, max_length=RELEASE_LIMITS["summary"]) or default_summary
+    )
+    clean_title = (
+        sanitize_text(title or f"Version {version}", max_length=RELEASE_LIMITS["title"])
+        or f"Version {version}"
+    )
     return validate_entry_dict({
-        "version": version, "title": clean_title, "summary": clean_summary,
-        "published_at": published_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "version": version,
+        "title": clean_title,
+        "summary": clean_summary,
+        "published_at": published_at
+        or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "items": items,
-    })
+    }, allow_empty=strict_changelog)
 
 
 def render_markdown(entry: dict[str, Any] | None, *, tag: str, image_ref: str = "", commit_sha: str = "") -> str:
@@ -231,16 +283,31 @@ def render_markdown(entry: dict[str, Any] | None, *, tag: str, image_ref: str = 
     return "\n\n".join(blocks) + "\n"
 
 
-def _previous_tag(tag: str) -> str | None:
-    tags = subprocess.check_output(["git", "tag", "--list", "v*", "--sort=-version:refname"], cwd=ROOT, text=True).splitlines()
-    for candidate in (t.strip() for t in tags if t.strip() and t.strip() != tag and "-" not in t):
-        if subprocess.run(["git", "merge-base", "--is-ancestor", candidate, tag], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+def _previous_tag(ref: str, *, exclude_tag: str | None = None) -> str | None:
+    tags = subprocess.check_output(
+        ["git", "tag", "--list", "v*", "--sort=-version:refname"], cwd=ROOT, text=True
+    ).splitlines()
+    excluded = {ref, exclude_tag} - {None}
+    for candidate in (
+        t.strip() for t in tags if t.strip() and t.strip() not in excluded and "-" not in t
+    ):
+        if (
+            subprocess.run(
+                ["git", "merge-base", "--is-ancestor", candidate, ref],
+                cwd=ROOT,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        ):
             return candidate
     return None
 
 
-def fetch_merged_prs(ref: str, *, prev_tag: str | None = None) -> list[dict[str, Any]]:
-    previous = prev_tag or _previous_tag(ref)
+def fetch_merged_prs(
+    ref: str, *, prev_tag: str | None = None, exclude_tag: str | None = None
+) -> list[dict[str, Any]]:
+    previous = prev_tag or _previous_tag(ref, exclude_tag=exclude_tag)
     rev_range = f"{previous}..{ref}" if previous else ref
     subjects = [s for s in subprocess.check_output(["git", "log", "--format=%s", rev_range], cwd=ROOT, text=True).splitlines() if s.strip()]
     repo, token = os.getenv("GH_REPO") or os.getenv("GITHUB_REPOSITORY") or "", os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN") or ""
@@ -285,16 +352,55 @@ def _cmd_validate_bundle(args: argparse.Namespace) -> int:
 
 def _cmd_render_markdown(args: argparse.Namespace) -> int:
     version = args.tag.removeprefix("v").split("-", 1)[0]
-    entry = next((r for r in load_bundle(args.bundle)["releases"] if r["version"] == version), None) if args.bundle.exists() and RELEASE_VERSION_RE.fullmatch(version) else None
+    valid_version = is_valid_release_version(version)
+    entry = None
+    if not args.strict_changelog and args.bundle.exists() and valid_version:
+        entry = next(
+            (
+                r
+                for r in load_bundle(args.bundle)["releases"]
+                if r["version"] == version
+            ),
+            None,
+        )
     if entry is None:
-        prs = json.loads(args.prs_json.read_text(encoding="utf-8")) if args.prs_json else fetch_merged_prs(args.commit_sha or args.tag, prev_tag=args.prev_tag) if args.fetch_prs else []
-        if prs and RELEASE_VERSION_RE.fullmatch(version):
-            entry = entry_from_prs(version, prs)
+        prs = (
+            json.loads(args.prs_json.read_text(encoding="utf-8"))
+            if args.prs_json
+            else fetch_merged_prs(
+                args.commit_sha or args.tag,
+                prev_tag=args.prev_tag,
+                exclude_tag=args.tag,
+            )
+            if args.fetch_prs
+            else []
+        )
+        if valid_version and (prs or args.strict_changelog or args.json):
+            entry = entry_from_prs(
+                version, prs, title=args.title, summary=args.summary or "",
+                published_at=args.published_at, strict_changelog=args.strict_changelog,
+            )
     markdown = render_markdown(entry, tag=args.tag, image_ref=args.image_ref, commit_sha=args.commit_sha)
-    if args.output:
-        args.output.write_text(markdown, encoding="utf-8")
+    if args.json:
+        now_stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        payload = {
+            **(entry if entry is not None else {
+                "version": version,
+                "title": args.title or f"Version {version}",
+                "summary": args.summary or "",
+                "published_at": args.published_at or now_stamp,
+                "items": [],
+            }),
+            "tag": args.tag,
+            "markdown": markdown,
+        }
+        rendered = json.dumps(payload, indent=2) + "\n"
     else:
-        sys.stdout.write(markdown)
+        rendered = markdown
+    if args.output:
+        args.output.write_text(rendered, encoding="utf-8")
+    else:
+        sys.stdout.write(rendered)
     return 0
 
 
@@ -302,7 +408,10 @@ def _cmd_update_bundle(args: argparse.Namespace) -> int:
     if not args.prs_json and not args.fetch_prs:
         raise SystemExit("update-bundle requires --prs-json or --fetch-prs")
     prs = json.loads(args.prs_json.read_text(encoding="utf-8")) if args.prs_json else fetch_merged_prs(args.ref or f"v{args.version}", prev_tag=args.prev_tag)
-    entry = entry_from_prs(args.version, prs, title=args.title, summary=args.summary or "", published_at=args.published_at)
+    entry = entry_from_prs(
+        args.version, prs, title=args.title, summary=args.summary or "",
+        published_at=args.published_at, strict_changelog=args.strict_changelog,
+    )
     existing = load_bundle(args.bundle)["releases"] if args.bundle.exists() else []
     merged = sorted([r for r in existing if r["version"] != args.version] + [entry], key=lambda r: version_order(r["version"]), reverse=True)
     args.bundle.write_text(_format_bundle_json(validate_bundle_data({"releases": merged})), encoding="utf-8")
@@ -316,16 +425,39 @@ def main(argv: list[str] | None = None) -> int:
     p_val = sub.add_parser("validate-bundle", help="Validate packages/contracts/release_notes.json")
     p_val.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     p_val.set_defaults(func=_cmd_validate_bundle)
-    p_md = sub.add_parser("render-markdown", help="Render GitHub Release markdown for a tag")
-    for flag, kw in (("--tag", {"required": True}), ("--bundle", {"type": Path, "default": DEFAULT_BUNDLE}),
-                     ("--prs-json", {"type": Path}), ("--fetch-prs", {"action": "store_true"}), ("--prev-tag", {}),
-                     ("--image-ref", {"default": ""}), ("--commit-sha", {"default": ""}), ("--output", {"type": Path})):
+    p_md = sub.add_parser(
+        "render-markdown", help="Render GitHub Release markdown (or JSON) for a tag"
+    )
+    for flag, kw in (
+        ("--tag", {"required": True}),
+        ("--bundle", {"type": Path, "default": DEFAULT_BUNDLE}),
+        ("--prs-json", {"type": Path}),
+        ("--fetch-prs", {"action": "store_true"}),
+        ("--prev-tag", {}),
+        ("--strict-changelog", {"action": "store_true"}),
+        ("--json", {"action": "store_true"}),
+        ("--title", {}),
+        ("--summary", {}),
+        ("--published-at", {}),
+        ("--image-ref", {"default": ""}),
+        ("--commit-sha", {"default": ""}),
+        ("--output", {"type": Path}),
+    ):
         p_md.add_argument(flag, **kw)
     p_md.set_defaults(func=_cmd_render_markdown)
     p_upd = sub.add_parser("update-bundle", help="Generate or update one version in the release notes bundle")
-    for flag, kw in (("--version", {"required": True}), ("--bundle", {"type": Path, "default": DEFAULT_BUNDLE}),
-                     ("--prs-json", {"type": Path}), ("--fetch-prs", {"action": "store_true"}), ("--ref", {}),
-                     ("--prev-tag", {}), ("--title", {}), ("--summary", {}), ("--published-at", {})):
+    for flag, kw in (
+        ("--version", {"required": True}),
+        ("--bundle", {"type": Path, "default": DEFAULT_BUNDLE}),
+        ("--prs-json", {"type": Path}),
+        ("--fetch-prs", {"action": "store_true"}),
+        ("--ref", {}),
+        ("--prev-tag", {}),
+        ("--strict-changelog", {"action": "store_true"}),
+        ("--title", {}),
+        ("--summary", {}),
+        ("--published-at", {}),
+    ):
         p_upd.add_argument(flag, **kw)
     p_upd.set_defaults(func=_cmd_update_bundle)
     args = parser.parse_args(argv)

@@ -1,5 +1,7 @@
 """Support access in the browser: ask, approve, read under the bar, leave, and lose it at once."""
 import re
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import pytest
 from playwright.sync_api import expect
@@ -68,8 +70,9 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
         dialog.get_by_label("Justification", exact=True).fill(REASON)
         shot(page, "support-request")
         dialog.get_by_role("button", name="Send request", exact=True).click()
-        expect(support).to_contain_text(ticket)
         expect(support).to_contain_text("Waiting for an answer")
+        expect(support).not_to_contain_text(ticket)
+        expect(support).not_to_contain_text(REASON)
         expect(support.get_by_role("button", name="Open", exact=True)).to_have_count(0)
 
         admin = theirs.new_page()
@@ -130,5 +133,41 @@ def test_a_paused_organisations_sign_in_screen_can_sign_out(harbour, browser, li
         page.reload()
         expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
         expect(page.get_by_text(re.compile("is paused"))).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("department_pages", [1, 2, 3])
+def test_platform_support_follows_cursor_pages(harbour, browser, live_server, department_pages):  # noqa: F811
+    context, page = sign_in(browser, live_server, "operator")
+    requests = []
+    try:
+        def support(route):
+            query = parse_qs(urlsplit(route.request.url).query)
+            requests.append(query)
+            start = 50 if query.get("cursor") == ["next"] else 0
+            department_page = int(query.get("department_cursor", ["1"])[0])
+            grants = [{"id": str(uuid4()), "department": f"Synthetic department {n}", "requested_by": None, "mine": True,
+                       "reason": None, "ticket": None, "justification": None, "duration_minutes": 15,
+                       "scope": "read_only", "scoped_actions": [], "write_enabled": False,
+                       "state": "ended", "created_at": "2026-01-01T00:00:00Z",
+                       "decided_by": None, "decided_at": None, "expires_at": None, "ended_at": "2026-01-01T01:00:00Z"}
+                      for n in range(start + 1, min(start + 50, 51) + 1)]
+            departments = [{"id": str(uuid4()), "name": f"Synthetic department {1 + (department_page - 1) * 50}"}]
+            route.fulfill(json={"departments": departments, "grants": grants, "max_minutes": 17,
+                                "next_cursor": "next" if start == 0 else None,
+                                "departments_next_cursor": str(department_page + 1)
+                                if department_page < department_pages else None})
+
+        page.route(re.compile(r"/api/platform/organisations/.*/support"), support)
+        navigate(page, "console/organisations")
+        page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
+        expect(page.get_by_text("Synthetic department 51", exact=False)).to_be_visible()
+        expect(page.locator(".support-access li")).to_have_count(51)
+        page.get_by_role("button", name="Request access", exact=True).click()
+        expect(page.get_by_label("For", exact=True)).to_have_value("17")
+        options = page.get_by_label("Department", exact=True).locator("option:not([disabled])")
+        expect(options).to_have_text([f"Synthetic department {1 + n * 50}" for n in range(department_pages)])
+        assert len(requests) == max(2, department_pages) and requests[1].get("cursor") == ["next"], requests
     finally:
         context.close()

@@ -1,7 +1,11 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from pydantic import ValidationError
 
 from apps.api import models as m
+from apps.api.auth import support_grant_error
+from apps.api.services.support_access import state
 from apps.api.settings import Settings
 from packages.contracts.schemas import SUPPORT_LIMITS, SUPPORT_MINUTES, SupportRequest
 
@@ -71,3 +75,23 @@ def test_support_audit_rows_are_append_only():
         m.refuse_support_audit_update(None, None, row)
     with pytest.raises(ValueError, match='append-only'):
         m.refuse_support_audit_delete(None, None, row)
+
+
+@pytest.mark.parametrize('created, decided, expires, error, expected_state', [
+    (-1, 0, 15, None, 'active'),
+    (-15, -15, 0, 'SUPPORT_EXPIRED', 'expired'),
+    (-1, 5, 20, 'SUPPORT_WINDOW', 'invalid'),
+    (0, -1, 14, 'SUPPORT_WINDOW', 'invalid'),
+    (-1, 0, 16, 'SUPPORT_DURATION', 'invalid'),
+    (-1, 5, 4, 'SUPPORT_WINDOW', 'invalid'),
+])
+def test_support_approval_window(created, decided, expires, error, expected_state):
+    moment = datetime(2026, 4, 1, tzinfo=UTC)
+    settings = Settings(environment='test')
+    grant = m.SupportGrant(
+        created_at=moment + timedelta(minutes=created), decided_at=moment + timedelta(minutes=decided),
+        expires_at=moment + timedelta(minutes=expires), duration_minutes=15, requested_by='operator',
+        decided_by='admin', ticket='CASE-SYNTHETIC-3659', reason='Synthetic incident investigation',
+        scope='read_only', write_enabled=False, scoped_actions=[])
+    assert support_grant_error(grant, settings, moment) == error
+    assert state(grant, moment, settings) == expected_state

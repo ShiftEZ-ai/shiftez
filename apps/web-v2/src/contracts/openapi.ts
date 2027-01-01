@@ -88,7 +88,7 @@ export type Conditions_Input = { "conditions": Array<Condition | Conditions_Inpu
 export type Conditions_Output = { "conditions": Array<Condition | Conditions_Output>; "count"?: "together" | "each"; "match"?: "all" | "any"; };
 export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_id": string; "code": string; "current"?: { [key: string]: unknown; } | null; "findings"?: Array<{ [key: string]: unknown; }>; "launch"?: { [key: string]: unknown; } | null; "person_ids"?: Array<string>; "removal_indexes": Array<number>; "shift_id": string; };
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
-export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
+export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
 export type ContinuationPreviewInput = { "earlier_revision": number; "later_revision": number; "later_workspace_id": string; "proposal": GenerationApply; };
 export type DateSetEntry = { "first_day": string; "fixed_duration"?: boolean; "id"?: string; "last_day": string; "last_day_of_month"?: boolean; "name": string; "overrides"?: Array<DateSetOverride>; "repeat"?: "once" | "yearly_gregorian" | "yearly_hijri"; "start_year"?: number | null; };
 export type DateSetMarker = { "entry_id": string; "name": string; "set_id": string; "set_name": string; };
@@ -138,7 +138,7 @@ export type FeatureFlagList = { "flags": Array<FeatureFlagEntry>; "offered": Arr
 export type FeatureFlagUpdate = { "enabled": boolean; "note"?: string | null; };
 export type FeatureRolloutEntry = { "description": string; "flag_key": string; "id": string; "name": string; "organisation_ids": Array<string>; "percent": number; "reached": number; "revision": number; "stage": "off" | "gradual" | "everyone"; "updated_at": string; };
 export type FeatureRolloutInput = { "description"?: string; "expected_revision"?: number | null; "name": string; "organisation_ids"?: Array<string>; "percent"?: number; "stage": "off" | "gradual" | "everyone"; };
-export type FeatureRolloutList = { "organisations": Array<RolloutOrganisation>; "rollouts": Array<FeatureRolloutEntry>; };
+export type FeatureRolloutList = { "organisations": Array<RolloutOrganisation>; "organisations_next_cursor"?: string | null; "rollouts": Array<FeatureRolloutEntry>; };
 export type FeedbackCreate = { "app_version"?: string; "build_commit"?: string; "environment"?: "dev" | "production"; "expected"?: string | null; "kind": "problem" | "suggestion" | "confusing" | "question"; "mark"?: FeedbackMark | null; "message": string; "page_title"?: string; "recent_errors"?: Array<FeedbackError>; "recent_routes"?: Array<string>; "request_ids"?: Array<string>; "role_names"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">; "route": string; "screenshot"?: FeedbackScreenshot | null; "theme"?: "light" | "dark" | "system"; "user_agent"?: string; "view_state"?: { [key: string]: unknown; }; "viewport"?: FeedbackViewport; };
 export type FeedbackCreated = { "id": string; "matched_report_id"?: string | null; };
 export type FeedbackError = { "at": string; "message": string; "source": string; };
@@ -301,14 +301,14 @@ export type PlanningRecordReference = { "capability_id"?: string | null; "catego
 export type PlatformDepartmentAdmin = { "display_name": string; "id": string; };
 export type PlatformFirstAdmin = { "display_name": string; "email": string; "username": string; };
 export type PlatformOrganisation = { "created_at": string; "departments": number; "first_admin": PlatformOrganisationAdmin | null; "id": string; "last_sign_in_at": string | null; "name": string; "own": boolean; "paused_at": string | null; "paused_reason": string | null; "sign_ins": number; "timezone": string; "week_start": number; };
-export type PlatformOrganisationAdmin = { "accepted_at": string | null; "display_name": string; "invite_expires_at": string | null; "username": string; };
+export type PlatformOrganisationAdmin = { "accepted_at": string | null; "invite_expires_at": string | null; "reference": string; };
 export type PlatformOrganisationChanged = { "one_time_link"?: string | null; "organisation": PlatformOrganisation; };
 export type PlatformOrganisationCreate = { "department_name": string; "first_admin": PlatformFirstAdmin; "id": string; "name": string; "reason": string; "timezone": string; "week_start": number; };
 export type PlatformOrganisationDetail = { "department_admins": Array<PlatformDepartmentAdmin> | null; "events": Array<PlatformOrganisationEvent>; "organisation": PlatformOrganisation; "pause_billed": boolean; };
-export type PlatformOrganisationEvent = { "action": string; "actor": string; "created_at": string; "id": string; "reason": string; };
-export type PlatformOrganisationList = { "organisations": Array<PlatformOrganisation>; "total": number; };
+export type PlatformOrganisationEvent = { "action": string; "actor": string | null; "created_at": string; "id": string; "reason": string | null; };
+export type PlatformOrganisationList = { "next_cursor"?: string | null; "organisations": Array<PlatformOrganisation>; "total": number; };
 export type PlatformOrganisationPause = { "billed"?: boolean | null; "reason": string; };
-export type PlatformSupport = { "departments": Array<SupportDepartment>; "grants": Array<SupportGrantView>; "max_minutes": number; };
+export type PlatformSupport = { "departments": Array<SupportDepartment>; "departments_next_cursor"?: string | null; "grants": Array<SupportGrantView>; "max_minutes": number; "next_cursor"?: string | null; };
 export type PolicyActivationDecision = { "acknowledge_unresolved"?: boolean; "check_job_ids"?: Array<string>; "note"?: string | null; "reason"?: string; "replaces_ids"?: Array<string>; };
 export type PromoteAdjustmentInput = { "adjustment_id": string; "workspace_id": string; };
 export type PromoteAdjustmentSeed = { "catalogue_id": string; "expected_policy_id": string; "expected_revision": number; "line": RuleLine_Output; "lines": Array<RuleLine_Output>; "relation"?: RuleRelation | null; };
@@ -445,7 +445,7 @@ export type SupervisorOptionsResult = { "can_manage_credentials": boolean; "deci
 export type SupervisorShortfallItem = { "display_name": string; "person_id": string; "shortfall": number; };
 export type SupportDepartment = { "id": string; "name": string; };
 export type SupportGrantList = { "grants": Array<SupportGrantView>; };
-export type SupportGrantView = { "created_at": string; "decided_at": string | null; "decided_by": string | null; "department": string; "duration_minutes": number; "ended_at": string | null; "expires_at": string | null; "id": string; "justification": string; "mine": boolean; "reason": string; "requested_by": string; "scope": "read_only" | "scoped_action"; "scoped_actions": Array<string>; "state": "pending" | "lapsed" | "declined" | "active" | "expired" | "ended"; "ticket": string; "write_enabled": boolean; };
+export type SupportGrantView = { "created_at": string; "decided_at": string | null; "decided_by": string | null; "department": string; "duration_minutes": number; "ended_at": string | null; "expires_at": string | null; "id": string; "justification": string | null; "mine": boolean; "reason": string | null; "requested_by": string | null; "scope": "read_only" | "scoped_action"; "scoped_actions": Array<string>; "state": "pending" | "lapsed" | "declined" | "active" | "invalid" | "expired" | "ended"; "ticket": string | null; "write_enabled": boolean; };
 export type SupportRequest = { "department_id": string; "duration_minutes": number; "justification": string; "ticket": string; };
 export type SwapRequestDuty = { "assignment_id": string; "end": string; "location": string; "overtime"?: boolean | null; "participation"?: string | null; "person"?: string | null; "person_id": string; "publication_id": string; "publication_sequence"?: number | null; "segments"?: Array<ScheduleReadSegment>; "start": string; "type": string; };
 export type SwapRequestItem = { "audience_count"?: number | null; "audience_failed"?: boolean | null; "audience_pending": boolean; "confirmed_at"?: string | null; "counteroffered_assignment": SwapRequestDuty | null; "counteroffered_at"?: string | null; "created_at": string; "decided_at": string | null; "delivery_status"?: string | null; "department_id"?: string | null; "effective_status": string; "expires_at": string; "first_assignment_id"?: string | null; "id": string; "kind": string; "no_eligible_recipients"?: boolean | null; "no_eligible_recipients_reason"?: string | null; "offered_assignment": SwapRequestDuty | null; "open_offer": boolean; "person_id": string; "person_name": string; "proposer_id"?: string | null; "proposer_name": string; "proposer_person_id": string; "publication_id": string; "reason"?: string | null; "recipient_id"?: string | null; "recipient_name": string | null; "recipient_person_id": string | null; "reopened_from_id"?: string | null; "result_publication_id"?: string | null; "revision": number; "second_assignment_id": string | null; "self_approved"?: boolean; "source": "swap"; "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired" | "unresolved"; "status": string; "supervision"?: Array<SwapSupervision>; "type": "swap"; "viewer_turnaround"?: DutyTurnaround | null; "workspace_id"?: string | null; };
@@ -800,7 +800,7 @@ export interface ApiPaths {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/feature-rollouts": {
-    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: FeatureRolloutList; };
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: FeatureRolloutList | HTTPValidationError; };
   };
   "/api/feature-rollouts/{flag_key}": {
     DELETE: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: FeatureRolloutEntry | HTTPValidationError; };
@@ -1032,7 +1032,7 @@ export interface ApiPaths {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/platform/organisations": {
-    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformOrganisationList; };
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformOrganisationList | HTTPValidationError; };
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: PlatformOrganisationCreate; response: PlatformOrganisationChanged | HTTPValidationError; };
   };
   "/api/platform/organisations/{organisation_id}": {

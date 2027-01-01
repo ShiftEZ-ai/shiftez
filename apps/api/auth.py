@@ -310,21 +310,34 @@ def operator_home(db, identity_id, moment):
     return next((binding.department_id for binding, zone in rows if _live_installation_grant(binding, zone, moment)), None)
 
 
-def support_grant_error(grant, settings, *, approved):
-    """Reject incomplete legacy rows, unsafe scope and stale approvals at every entry point."""
+def support_duration(grant, settings):
     minutes = grant.duration_minutes
-    if minutes is None or not SUPPORT_LIMITS['minimum_minutes'] <= minutes <= min(
+    if minutes is not None and SUPPORT_LIMITS['minimum_minutes'] <= minutes <= min(
             settings.support_max_minutes, SUPPORT_LIMITS['minutes']):
+        return timedelta(minutes=minutes)
+    return None
+
+
+def support_grant_error(grant, settings, moment):
+    """Check the complete approval at the same instant used for listing, opening or reading."""
+    if grant.ended_at is not None or grant.expires_at is None:
+        return 'SUPPORT_STATE'
+    expires = aware(grant.expires_at)
+    if moment >= expires:
+        return 'SUPPORT_EXPIRED'
+    duration = support_duration(grant, settings)
+    if duration is None:
         return 'SUPPORT_DURATION'
     if grant.scope != 'read_only' or grant.write_enabled or grant.scoped_actions != []:
         return 'SUPPORT_SCOPE'
-    if len((grant.ticket or '').strip()) < 3 or len(grant.reason.strip()) < 3:
+    if (not grant.decided_by or grant.decided_by == grant.requested_by or not grant.decided_at
+            or len((grant.ticket or '').strip()) < 3 or len(grant.reason.strip()) < 3):
         return 'SUPPORT_EVIDENCE'
-    if approved:
-        if not grant.decided_by or grant.decided_by == grant.requested_by or not grant.decided_at or not grant.expires_at:
-            return 'SUPPORT_EVIDENCE'
-        if aware(grant.expires_at) > aware(grant.decided_at) + timedelta(minutes=minutes):
-            return 'SUPPORT_DURATION'
+    decided = aware(grant.decided_at)
+    if not aware(grant.created_at) <= decided <= moment:
+        return 'SUPPORT_WINDOW'
+    if expires - decided > duration:
+        return 'SUPPORT_DURATION'
     return None
 
 
@@ -336,8 +349,8 @@ def _support_roles(db, session, department, moment, settings):
     grant = db.scalar(select(SupportGrant).where(SupportGrant.id == session.support_grant_id,
         SupportGrant.department_id == department.id, SupportGrant.requested_by == session.identity_id)
         .execution_options(populate_existing=True))
-    require(grant is not None and grant.ended_at is None and support_grant_error(grant, settings, approved=True) is None
-            and aware(grant.expires_at) > moment and operator_home(db, session.identity_id, moment) is not None,
+    require(grant is not None and support_grant_error(grant, settings, moment) is None
+            and operator_home(db, session.identity_id, moment) is not None,
             "SUPPORT_ENDED", SUPPORT_ENDED_MESSAGE, 401)
     return frozenset(SUPPORT_ROLES)
 

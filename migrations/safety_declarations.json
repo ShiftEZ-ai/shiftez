@@ -897,9 +897,14 @@
     "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
     "sha256": "ad8cc59c643f14281ea4f6e0d47daeb3a3ef03c65a9023224c440b9cd059ea6b"
   },
+  "0197_accounting_calendars": {
+    "class": "destructive",
+    "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
+    "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
   "0198_harden_support_grants": {
     "class": "destructive",
-    "sha256": "f3d16e0ee6292ac2c04b07f72d6cd629519e310d7325f604ed9620d2e79b5a6f",
+    "sha256": "07338e490c02113b85df6ea242ab18b6b7e3c0e6cc83385c9010991378f94ce7",
     "review": "Adds nullable or defaulted support grant columns, checks on new fields and an index. Creates an empty immutable support audit table with composite tenant keys, insertion ordering and forced PostgreSQL row security. Existing rows are preserved."
   }
 }

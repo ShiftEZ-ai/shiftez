@@ -14,6 +14,11 @@ from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
+from .release_version import (
+    RELEASE_VERSION_PATTERN,
+    validate_release_version,
+    validate_write_release_version,
+)
 from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
@@ -700,6 +705,8 @@ class Me(Schema):
     production_qualified: bool
     version: str
     release: str
+    deployed_release_id: str | None = None
+    deployed_release_commit: str | None = None
     latest_release_version: str | None = None
     bulk_staged_count: int = Field(ge=0, strict=True,
         description="Active staged changes owned by this identity in the current department that have not expired.")
@@ -5208,8 +5215,16 @@ class FeatureFlagList(Schema):
 # Release notes and rollouts are platform data, written by the Developer role and read across organisations.
 RELEASE_LIMITS = {'title': 120, 'summary': 1000, 'items': 50, 'item': 500, 'feature_name': 80, 'feature_description': 300,
                   'organisations': 1000}
-RELEASE_VERSION_PATTERN = r'^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$'
-ReleaseVersion = Annotated[str, StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN)]
+ReleaseVersion = Annotated[
+    str,
+    StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN),
+    AfterValidator(validate_release_version),
+]
+WritableReleaseVersion = Annotated[
+    str,
+    StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN),
+    AfterValidator(validate_write_release_version),
+]
 ReleaseItemKind = Literal['new', 'improved', 'fixed', 'security']
 RELEASE_ITEM_KINDS: tuple[ReleaseItemKind, ...] = get_args(ReleaseItemKind)
 RolloutStage = Literal['off', 'gradual', 'everyone']
@@ -5316,6 +5331,7 @@ class RolloutOrganisation(Schema):
 class FeatureRolloutList(Schema):
     rollouts: list[FeatureRolloutEntry]
     organisations: list[RolloutOrganisation]
+    organisations_next_cursor: str | None = None
 
 
 # What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.
@@ -9955,7 +9971,7 @@ class AccountInvite(Schema):
     reason: Reason
 
 
-PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
+PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'page': 50, 'max_search': 80, 'events': 100}
 
 
 class PlatformFirstAdmin(Schema):
@@ -9977,9 +9993,8 @@ class PlatformOrganisationCreate(Schema):
 
 
 class PlatformOrganisationAdmin(Schema):
-    """The administrator invited when the organisation was created: the only person the platform page names."""
-    display_name: str
-    username: str
+    """The administrator invited when the organisation was created, without personal identifiers."""
+    reference: str
     accepted_at: AwareDatetime | None
     invite_expires_at: AwareDatetime | None
 
@@ -10003,13 +10018,14 @@ class PlatformOrganisation(Schema):
 class PlatformOrganisationList(Schema):
     organisations: list[PlatformOrganisation]
     total: int
+    next_cursor: str | None = None
 
 
 class PlatformOrganisationEvent(Schema):
     id: ID
     action: str
-    actor: str
-    reason: str
+    actor: str | None
+    reason: str | None
     created_at: AwareDatetime
 
 
@@ -10055,17 +10071,17 @@ class SupportRequest(Schema):
 class SupportGrantView(Schema):
     id: ID
     department: str
-    requested_by: str
+    requested_by: str | None
     # Asked for by the reader: only they can open it.
     mine: bool
-    reason: str
-    justification: str
-    ticket: str
+    reason: str | None
+    justification: str | None
+    ticket: str | None
     duration_minutes: int
     scope: Literal['read_only', 'scoped_action']
     scoped_actions: list[str]
     write_enabled: bool
-    state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
+    state: Literal['pending', 'lapsed', 'declined', 'active', 'invalid', 'expired', 'ended']
     created_at: AwareDatetime
     decided_by: str | None
     decided_at: AwareDatetime | None
@@ -10083,6 +10099,8 @@ class SupportDepartment(Schema):
 
 
 class PlatformSupport(SupportGrantList):
+    next_cursor: str | None = None
+    departments_next_cursor: str | None = None
     max_minutes: int
     departments: list[SupportDepartment]
 
@@ -11507,8 +11525,12 @@ class SolverConflictExplanation(Schema):
     boundary: str
 
 
+SOLVER_STATUSES = ('OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN', 'MODEL_INVALID')
+SolverStatus = Literal[SOLVER_STATUSES]
+
+
 class GenerationOutcome(Schema):
-    status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    status: SolverStatus
     candidate: Literal['valid', 'with_gaps', 'none']
     strict_status: Literal['INFEASIBLE'] | None = None
     optimality_proven: bool = False
@@ -11701,7 +11723,7 @@ class JobResult(BaseModel):
     """Shared job outcome fields; engine-specific proposal and evidence fields are retained."""
     model_config = ConfigDict(extra='allow')
     status: str
-    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'] = 'UNKNOWN'
+    solver_status: SolverStatus = 'UNKNOWN'
     score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     generation_outcome: GenerationOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
     summary: GenerationSummary | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -12055,7 +12077,7 @@ class ContinuationPreviewInput(Schema):
 
 class ContinuationPreview(Schema):
     status: Literal['feasible', 'requirements_conflict', 'inconclusive']
-    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    solver_status: SolverStatus
     earlier_revision: int
     later_revision: int
 

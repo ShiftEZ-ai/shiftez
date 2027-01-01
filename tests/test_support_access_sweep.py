@@ -48,7 +48,7 @@ def into_support(engine, seed):
         approved_at = m.now()
         grant = m.SupportGrant(department_id=seed["department_id"], requested_by=who, reason="Synthetic support", hours=1,
                                duration_minutes=30, ticket="CASE-SYNTHETIC-3659", scope="read_only", scoped_actions=[],
-                               write_enabled=False, decided_by=seed["identities"]["admin"], decided_at=approved_at,
+                               write_enabled=False, decided_by=seed["identities"]["admin"], created_at=approved_at, decided_at=approved_at,
                                expires_at=approved_at + timedelta(minutes=30))
         db.add(grant)
         db.flush()

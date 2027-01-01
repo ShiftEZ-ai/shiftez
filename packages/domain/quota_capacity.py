@@ -6,7 +6,7 @@ from fractions import Fraction
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
-from .assignment_override import has_override_reason, limit_excuse
+from .assignment_override import booking_stays_allowed, has_override_reason, limit_excuse
 from .conditions import EvaluationSnapshot, active_rules, counting_views, reported_rule_id
 from .draft_assignment_rules import LIMIT_CODES
 from .generation_scope import population_allows, selected_session_ids
@@ -216,9 +216,13 @@ class DutyCapacity:
         rule = policy['definition']['rule']
         for shift in self.booked_sessions(policy, pid, a, b):
             sid = shift['id']
-            if (sid, pid) not in self.kept and (not population_allows(self.data, shift, pid)
-                    or not candidate_evidence(self.data, pid, shift)['eligible_and_available']):
-                continue
+            if (sid, pid) not in self.kept:
+                if not population_allows(self.data, shift, pid):
+                    continue
+                report = candidate_evidence(self.data, pid, shift)
+                if (not report['eligible_and_available']
+                        and not booking_stays_allowed(self.data, shift, self.booked[pid][sid], report['exclusions'])):
+                    continue
             if rule['metric'] == 'lead_turns' and not self.can_lead(pid, shift):
                 continue
             credit = self.opportunity(policy, pid, shift, a, b)

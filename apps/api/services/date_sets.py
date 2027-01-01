@@ -127,7 +127,13 @@ def check_write(db, actor, value, row):
         m.OperatingCalendar.department_id == actor.department_id, m.OperatingCalendar.active.is_(True)))
         if any(broken([rule['date_set_id']], rule.get('entry_names') or [])
                for rule in calendar.definition.get('date_set_rules', []))]
-    used = [*(f'Rule: {name}' for name in sorted(rules)), *(f'Fact: {name}' for name in sorted(facts)),
+    duties = ()
+    if stopping or not value.entries:
+        duties = db.scalars(select(m.AssignmentType.name).where(
+            m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True),
+            m.AssignmentType.definition['mandatory_compensation']['date_set_id'].as_string() == row.id))
+    used = [*(f'Duty type: {name}' for name in sorted(duties)),
+            *(f'Rule: {name}' for name in sorted(rules)), *(f'Fact: {name}' for name in sorted(facts)),
             *(f'Calendar: {name}' for name in sorted(calendars))]
     require(not used, 'DATE_SET_IN_USE', 'Update these references before removing the date set or entry names: '
             + '; '.join(used), 409)

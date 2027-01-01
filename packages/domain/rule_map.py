@@ -706,7 +706,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     Assignment closure can use the same reach without building the display projection.
     `masks`: the caller's store of per-person rule masks, `masks(mask_token(data))` -> a dict this call reads and
     fills, so a later call on the same inputs (an assignment edit or its Undo) computes none of them again."""
-    from .rule_lines import bound_policies, catalogue_display_policies, safety_display_key
+    from .rule_lines import bound_policies, catalogue_display_policies
     token = mask_token(data) if masks is not None else None
     person_cache = masks(token) if token is not None else {}
     if not data.get('_catalogue_v2_materialized') and (data.get('source_bindings') or data.get('scheduling_facts')):
@@ -737,12 +737,15 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     span_cache = {}
     range_cache = {}
 
-    def ranges(mask):
-        """Reuse the immutable bit-range decomposition while returning fresh response rows."""
+    def cached_ranges(mask):
+        """Share immutable day ranges until the response rows are built."""
         cached = range_cache.get(mask)
         if cached is None:
             cached = range_cache[mask] = tuple(map(tuple, _ranges(mask)))
-        return [list(pair) for pair in cached]
+        return cached
+
+    def ranges(mask):
+        return [list(pair) for pair in cached_ranges(mask)]
 
     def span(lo, hi):  # the rota days that [lo, hi) touches
         key = (lo, hi)
@@ -1007,6 +1010,8 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             applies_cache[key] = b <= active_ends[pid] and policy_applies(view, copy, pid, shifts[i], a, b)
         return applies_cache[key]
 
+    line_days, first_slots = {}, {}
+
     def mapped(pool, only=None):
         """Per rule id: (sessions, people masks, days mask, {person: sessions where their days over-claim}) over the
         rule copies in `pool` (a template's copies merge)."""
@@ -1018,6 +1023,13 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             window = dated(copy)
             held, view = person_masks(copy, pool)
             held = {pid: m & window for pid, m in held.items() if m & window}
+            # Display the dated line before a leave buffer narrows its assignment reach.
+            if not reach_only and pool is copies and (line := copy.get('template_line')):
+                first_slot = not line.get('id') or first_slots.setdefault(
+                    (copy['id'], line['id']), line['slot']) == line['slot']
+                if first_slot and not line.get('person_id') and held:
+                    spans = {pid: cached_ranges(mask) for pid, mask in held.items()}
+                    line_days.setdefault(copy['id'], []).append((copy, spans))
             rule = copy['definition']['rule']
             buffered = rule['kind'] == 'restriction' and rule.get('leave_buffer_days')
             if buffered:  # only the days within the buffer of each person's own leave
@@ -1075,22 +1087,6 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                            'sessions': sessions, 'people': masks, 'days': _days(mask)}
                           for policy in policies
                           for sessions, masks, mask, _ in (found.get(policy['id'], empty),)]}
-    # Who follows a line that names no person (a programme's or a rank's line), on which rota days: the planner shows
-    # that line's number as theirs. {rule id: {person: [(first day, end day, line index in the rule's per_person)]}}.
-    line_people, first_slots = {}, {}
-    for copy in copies:
-        line = copy.get('template_line') or {}
-        if line.get('id'):
-            first_slots.setdefault((copy['id'], line['id']), line['slot'])
-    for copy in sorted(copies, key=safety_display_key):
-        line = copy.get('template_line')
-        if not line or line.get('person_id') or line.get('id') and line['slot'] != first_slots[(copy['id'], line['id'])]:
-            continue
-        held, _ = person_masks(copy, copies)
-        window = dated(copy)
-        for pid, mask in held.items():
-            if mask & window:
-                line_people.setdefault(copy['id'], {}).setdefault(pid, []).extend((a, b, line['line']) for a, b in ranges(mask & window))
     replaced_by = {}
     for p in policies:
         for target in p['definition'].get('overrides') or []:
@@ -1120,7 +1116,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for p in policies + [originals[i] for i, r in adjustments.items() if r['mode'] == 'off' and i in originals and i not in live]:
         adjusted = shown_adjustment(p['id'])
         if p['definition']['rule']['kind'] == 'catalogue':
-            entry = entries[p['id']] = _catalogue_entry(data, p, [c for c in copies if c['id'] == p['id']], found, line_people, dated, ws, adjusted, p['id'] not in live, originals.get(p['id'], p), bindings)
+            entry = entries[p['id']] = _catalogue_entry(data, p, [c for c in copies if c['id'] == p['id']], found, line_days, dated, ws, adjusted, p['id'] not in live, originals.get(p['id'], p), bindings)
             if unreadable := [ref for ref in unresolved if ref['rule_id'] == p['id']]:
                 entry['adjustable'] = False
                 if any(ref['mandatory'] for ref in unreadable):
@@ -1159,7 +1155,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             'replaced': {pid: ranges(m) for pid, m in gone.items() if m}, 'days': _days(day_mask), 'not_here': not_here or {},
             'lines': [r for r in definition.get('per_person') or [] if dated(r)]}
         shown = {i: k for k, i in enumerate(i for i, r in enumerate(definition.get('per_person') or []) if dated(r))}
-        entry['line_people'] = {pid: [[a, b, shown[n]] for a, b, n in spans if n in shown] for pid, spans in line_people.get(p['id'], {}).items()}
+        entry['line_people'] = _line_people(line_days.get(p['id'], ()), shown)
         rules.append(entry)
 
     markers = []
@@ -1222,7 +1218,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             **({'unresolved_lines': unresolved} if unresolved else {})}
 
 
-def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off, original, bindings):
+def _catalogue_entry(data, p, mine, found, line_days, dated, ws, adjusted, off, original, bindings):
     """A catalogue rule in the rule map: one entry, its lines (dated within the rota) and what each line's copies reach."""
     from packages.contracts.rule_catalogue import catalogue_entry
     rule = p['definition']['rule']
@@ -1244,8 +1240,8 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
     number = rule_number(shown_rule)
     shown = {i: k for k, i in enumerate(i for i, line in enumerate(lines) if dated(line))}
     shown_ids = {lines[index].get('id'): position for index, position in shown.items()}
-    display_index = {template.get('line'): shown_ids[template.get('id')] for copy in mine
-                     if (template := copy.get('template_line')) and template.get('id') in shown_ids}
+    shown.update({template.get('line'): shown_ids[template.get('id')] for copy in mine
+                  if (template := copy.get('template_line')) and template.get('id') in shown_ids})
     return {'id': p['id'], 'name': p['name'], 'kind': 'catalogue', 'catalogue_id': catalogue['id'],
             'rule_version': p.get('revision') if isinstance(p.get('revision'), int) and p.get('revision') >= 1 else None,
             **({'_display_source_ids': p['_display_source_ids']} if p.get('_display_source_ids') else {}),
@@ -1264,8 +1260,24 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
             'session_side': any(c.get('_protected_interval') or session_side(c['definition']) for c in mine),
             'sessions': sorted(sessions), 'people': {pid: _ranges(m) for pid, m in masks.items()}, 'replaced': {},
             'days': _days(day_mask), 'not_here': not_here or {}, 'lines': displayed_lines,
-            'line_people': {pid: [[a, b, display_index.get(n, shown.get(n, n))] for a, b, n in spans
-                                  if n in display_index or n in shown] for pid, spans in line_people.get(p['id'], {}).items()}}
+            'line_people': _line_people(line_days.get(p['id'], ()), shown)}
+
+
+def _line_people(lines, shown):
+    """Show the strictest safety lines first without changing the order used to compute reach."""
+    if not lines:
+        return {}
+    from .rule_lines import safety_display_key
+
+    people = {}
+    for copy, spans in sorted(lines, key=lambda item: safety_display_key(item[0])):
+        index = shown.get(copy['template_line']['line'])
+        for pid, ranges in spans.items():
+            rows = people.setdefault(pid, [])
+            if index is not None:
+                for start, end in ranges:
+                    rows.append([start, end, index])
+    return people
 
 
 def _narrower_markers(data, p, entry, copies, person_masks, dated, marker):

@@ -22,7 +22,7 @@ from apps.api.serialization import record
 from .access import (has_protected_explicit_role, in_department_only, managed_identity_scope, organisation_identities,
                      require_role_change, require_sign_in, require_sign_in_manager, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
-from .audit_log import record_event
+from .audit_log import record_event, server_only_audit
 from .common import expected, history
 from .test_classification import write_classification
 
@@ -364,6 +364,7 @@ def password_problems(password, account=None, *, settings):
     return problems
 
 
+@server_only_audit()
 def audit(db, department_id, identity_id, action, reason, correlation_id, *, link_id=None, sessions_ended=None):
     # The affected sign-in owns this activity, even when a different organisation issued the invitation.
     actor = SimpleNamespace(department_id=department_id, identity_id=identity_id)
@@ -373,7 +374,7 @@ def audit(db, department_id, identity_id, action, reason, correlation_id, *, lin
     if sessions_ended is not None:
         detail["sessions_ended"] = sessions_ended
     record_event(db, actor, action, reason=reason, target_type="identity", target_id=identity_id, detail=detail,
-                 correlation_id=correlation_id, include_client_metadata=False)
+                 correlation_id=correlation_id)
 
 
 def link_password_checks(account, password, settings):
@@ -388,6 +389,7 @@ def check_link_password(db, token, password, settings):
     link_password_checks(find_link(db, token)[2], password, settings)
 
 
+@server_only_audit()
 def accept_link(db, token, password, settings, correlation_id, *, password_hash):
     """password_hash is hash_password(password), made outside this transaction once check_link_password passed."""
     link, identity, account = find_link(db, token, for_update=True)
@@ -410,6 +412,7 @@ def accept_link(db, token, password, settings, correlation_id, *, password_hash)
     return {"accepted": True, "sign_in": "/"}
 
 
+@server_only_audit()
 def change_password(db, actor, value, settings, correlation_id, *, account, password_hash, hash_error=None):
     """password_hash is hash_password(value.new_password), made outside this transaction so access changes queued on
     the account lock never wait for it. It is None when the hash failed (hash_error) or was not made because the checks

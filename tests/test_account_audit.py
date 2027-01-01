@@ -1,6 +1,7 @@
 """Account lifecycle evidence belongs to the affected sign-in, even before it has a session."""
 from dataclasses import replace
 import json
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -10,12 +11,20 @@ from apps.api import models as m, oidc
 from apps.api.auth import digest
 from apps.api.db import transaction
 from apps.api.errors import Problem
+from apps.api.services import accounts, audit_log
 from .test_accounts import PASSWORD, acc, anonymous, invite, sign_in, token_of, users_file  # noqa: F401 (fixture)
+from .test_audit_siem_dev_portal import _seed_agent_call
 from .test_platform_organisations import harbour, owner_engine, platform, runtime  # noqa: F401 (fixtures)
 
 
 PRIVATE = ("ip_address", "user_agent", "request_id", "trace_id", "support_grant_id", "impersonator_id")
 TRACE = "a123456789abcdef" * 2
+
+
+def check_private_transport(row, forbidden):
+    assert row.ip_address is row.user_agent is None
+    stored = [getattr(row, column.key) for column in m.AuditEvent.__table__.columns]
+    assert all(value not in str(stored) for value in forbidden)
 
 
 def check_event(row, identity, department, organisation, correlation, reason, detail, forbidden=()):
@@ -24,10 +33,9 @@ def check_event(row, identity, department, organisation, correlation, reason, de
     assert (row.outcome, row.schema_version) == ("success", 1)
     assert row.request_id == row.trace_id == row.correlation_id == correlation
     assert row.reason == reason and row.detail == detail
-    assert row.ip_address is row.user_agent is row.support_grant_id is row.impersonator_id is None
+    assert row.support_grant_id is row.impersonator_id is None
     assert row.before_summary is row.after_summary is None
-    stored = [getattr(row, column.key) for column in m.AuditEvent.__table__.columns]
-    assert all(value not in str(stored) for value in forbidden)
+    check_private_transport(row, forbidden)
 
 
 def check_readers(h, identity, ids, secrets):
@@ -47,10 +55,23 @@ def check_readers(h, identity, ids, secrets):
     assert h.get("operator", "/api/audit" + query)["events"] == []
 
 
-def test_account_password_events_keep_only_server_correlation_and_safe_references(acc):
+def test_account_password_events_keep_only_server_correlation_and_safe_references(acc, monkeypatch):
     username = "canary.signin"
     invited = invite(acc, username)
     identity = invited["record"]["id"]
+    # Exercise the default recorder inside revocation even when a companion still writes legacy rows.
+    end_sessions = accounts.end_sessions
+    actor = SimpleNamespace(identity_id=identity, department_id=acc.seed["department_id"])
+    probes = []
+
+    def observe_revocation(db, *args, **kwargs):
+        count = end_sessions(db, *args, **kwargs)
+        probe = audit_log.record_event(db, actor, "agent_grant.revoke", reason="Synthetic revocation")
+        db.expunge(probe)
+        probes.append(probe)
+        return count
+
+    monkeypatch.setattr(accounts, "end_sessions", observe_revocation)
     token = token_of(invited)
     public = anonymous(acc)
     headers = {"user-agent": f"browser-canary /invite/{token}", "x-trace-id": token,
@@ -66,6 +87,9 @@ def test_account_password_events_keep_only_server_correlation_and_safe_reference
     link = acc.command("admin", "account.reset_link", {"reason": "Synthetic recovery"}, identity)
     recovery = token_of(link)
     path = f"/api/account-links/{recovery}"
+    grant_id, _ = _seed_agent_call(acc.app.state.engine, organisation_id=acc.seed["organisation_id"],
+                                   department_id=acc.seed["department_id"], identity_id=identity,
+                                   person_id=acc.seed["people"][0])
     saved = acc.users.read_text(encoding="utf-8")
     acc.users.write_text('{"users": {}}', encoding="utf-8")
     failed = public.post(path, json={"password": PASSWORD}, headers=headers)
@@ -75,8 +99,13 @@ def test_account_password_events_keep_only_server_correlation_and_safe_reference
     assert reset.status_code == 200 and client.get("/api/me").status_code == 401
 
     forbidden = (username, PASSWORD, changed_password, "browser-canary", TRACE, token, digest(token), recovery,
-                 digest(recovery), users_file(acc)[username]["password"], "/api/account-links/",
-                 failed.headers["x-correlation-id"])
+                 digest(recovery), users_file(acc)[username]["password"], "/api/account-links/")
+    assert [row.request_id for row in probes] == [
+        response.headers["x-correlation-id"] for response in (accepted, changed, failed, reset)]
+    for probe in probes:
+        assert probe.trace_id == probe.request_id
+        check_private_transport(probe, forbidden)
+    forbidden += (failed.headers["x-correlation-id"],)
     with transaction(acc.app.state.engine) as db:
         links = dict(db.execute(select(m.AccountLink.purpose, m.AccountLink.id).where(
             m.AccountLink.identity_id == identity)).all())
@@ -86,8 +115,13 @@ def test_account_password_events_keep_only_server_correlation_and_safe_reference
             "account.invite", "account.invite_accepted", "account.password_change",
             "account.password_reset", "account.reset_link"]
         revoked = db.scalars(select(m.AuditEvent).where(
-            m.AuditEvent.action == "auth.session_revoke", m.AuditEvent.actor_id == identity)).one()
-        assert revoked.correlation_id == reset.headers["x-correlation-id"]
+            m.AuditEvent.action.in_(["auth.session_revoke", "agent_grant.revoke"]), m.AuditEvent.actor_id == identity)).all()
+        assert sorted(row.action for row in revoked) == ["agent_grant.revoke", "auth.session_revoke"]
+        assert next(row.target_id for row in revoked if row.action == "agent_grant.revoke") == grant_id
+        for row in revoked:
+            assert row.correlation_id == reset.headers["x-correlation-id"]
+            assert row.request_id == row.trace_id == (row.correlation_id if row.schema_version else None)
+            check_private_transport(row, forbidden)
         expected = {
             "account.invite_accepted": (accepted, "Invitation accepted; password set",
                                         {"link_id": links["invite"], "sessions_ended": 0}),
@@ -103,6 +137,18 @@ def test_account_password_events_keep_only_server_correlation_and_safe_reference
                             response.headers["x-correlation-id"], reason, detail, (*forbidden, "New Person (test)"))
                 ids.add(row.id)
     check_readers(acc, identity, ids, forbidden)
+
+
+def test_refused_account_operation_restores_transport_for_unrelated_events(h):
+    actor = SimpleNamespace(identity_id=h.seed["identities"]["admin"], department_id=h.seed["department_id"])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.info.update(request_id="server-request", trace_id=TRACE, user_agent="ordinary-agent", ip_address="192.0.2.19")
+        with pytest.raises(Problem) as refused:
+            accounts.accept_link(db, m.uid(), PASSWORD, h.settings, "server-request", password_hash=None)
+        assert refused.value.code == "LINK_INVALID"
+        event = audit_log.record_event(db, actor, "feature_flag.update", reason="Synthetic change")
+        assert (event.request_id, event.trace_id) == ("server-request", TRACE)
+        assert (event.user_agent, event.ip_address) == ("ordinary-agent", "192.0.2.19")
 
 
 @pytest.mark.parametrize("correlation", ["callback-request", None])

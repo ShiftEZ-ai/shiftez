@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 import secrets
 import time
 import traceback
@@ -230,6 +230,14 @@ V2_CSP = (
     "base-uri 'none'; "
     "object-src 'none'; form-action 'self'"
 )
+
+
+class _CatalogueFragment(NamedTuple):
+    built_at: float
+    stamp: tuple
+    body: str
+    version: str
+    active_count: int
 
 
 def create_app(settings: Settings | None = None, engine=None):
@@ -1782,9 +1790,12 @@ def create_app(settings: Settings | None = None, engine=None):
              "rotations": (m.Rotation, (m.Rotation, m.Mentorship)),
              "tags": (m.Tag, (m.Tag, m.Policy)),  # each tag carries how many rule lines use it
              **{kind: (cls, (cls,)) for kind, cls in DEPARTMENT_LISTS.items()}}
-    list_cache = OrderedDict()  # (department, roles, reader scope, kind) -> (built at, stamp, JSON fragment, version)
+    list_cache = OrderedDict()  # (department, roles, reader scope, kind) -> _CatalogueFragment
     list_cache_lock = Lock()
     list_building = {}  # key -> Event while one request builds it; concurrent readers wait instead of rebuilding
+
+    def active_count(rows):
+        return sum(row.get('active') is not False for row in rows)
 
     def reader_list(db, actor, kind, fragment):
         """Overlay private workspace policies only after reading the shared fragment."""
@@ -1993,7 +2004,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 exception_identities = []
             # Notices can be for particular people: only those who manage them get them here (others read /api/content).
             manages = actor.permits("admin", "coordinator")
-            fragments, versions = {}, {}
+            fragments, versions, count_sources = {}, {}, {}
             from zoneinfo import ZoneInfo
             today = m.now().astimezone(ZoneInfo(timezone)).date()
             from .services.workspace_access import shared_scope
@@ -2031,12 +2042,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_stamp = (*stamp, today) if restricted or kind in {'people', 'rotations'} else stamp
                 if kind == 'department_content':
                     current_stamp = (*current_stamp, content_stamp)
-                def cached():
+                def cached(key=key, current_stamp=current_stamp):
                     with list_cache_lock:
                         hit = list_cache.get(key)
                         if hit is not None:
                             list_cache.move_to_end(key)
-                        fresh = hit and hit[1] == current_stamp and time.monotonic() - hit[0] < 120
+                        fresh = hit and hit.stamp == current_stamp and time.monotonic() - hit.built_at < 120
                         building = None if fresh else list_building.get(key)
                         owner = not fresh and building is None
                         if owner:
@@ -2054,7 +2065,7 @@ def create_app(settings: Settings | None = None, engine=None):
                             if hit is not None:
                                 list_cache.move_to_end(key)
                         if hit is None or (kind in {'people', 'programme_memberships', 'department_content'}
-                                           and hit[1] != current_stamp):
+                                           and hit.stamp != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
@@ -2063,7 +2074,8 @@ def create_app(settings: Settings | None = None, engine=None):
                         with shared_scope(db, actor):
                             entries = build_list(db, actor, kind, manages, today, content_stamp=content_stamp)
                             fragment = json.dumps(entries, default=str, separators=(",", ":"))
-                        hit = (time.monotonic(), current_stamp, fragment, list_version(kind, fragment))
+                        hit = _CatalogueFragment(time.monotonic(), current_stamp, fragment,
+                                                 list_version(kind, fragment), active_count(entries))
                         with list_cache_lock:
                             list_cache[key] = hit
                             list_cache.move_to_end(key)
@@ -2073,9 +2085,11 @@ def create_app(settings: Settings | None = None, engine=None):
                         if owner:
                             with list_cache_lock:
                                 list_building.pop(key).set()
-                fragment = reader_list(db, actor, kind, hit[2])
+                if counts_only:
+                    count_sources[kind] = hit
+                fragment = reader_list(db, actor, kind, hit.body)
                 fragments[kind] = fragment
-                versions[kind] = (hit[3] if fragment == hit[2] else
+                versions[kind] = (hit.version if fragment == hit.body else
                                   hashlib.sha256(f'{kind}:{fragment}'.encode()).hexdigest()[:12])
             # Approval eligibility belongs to this request's actor, never to a department-shared cached fragment.
             inactive_counts = {}
@@ -2121,8 +2135,13 @@ def create_app(settings: Settings | None = None, engine=None):
             if counts_only:
                 # Requested active counts can change independently of the in-force projection.
                 from .services import rule_catalogue
-                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
-                          for kind in requested_lists}
+                counts = {}
+                for kind in requested_lists:
+                    # Reader overlays and filters replace the immutable JSON string. Only reuse its own count.
+                    source = count_sources.get(kind)
+                    fragment = fragments[kind]
+                    counts[kind] = (source.active_count if source is not None and fragment is source.body
+                                    else active_count(json.loads(fragment)))
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
                                     sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),

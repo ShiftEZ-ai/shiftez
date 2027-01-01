@@ -1,5 +1,6 @@
 """The remembered catalogue never hides a change: any edit shows on the next read."""
 from collections import OrderedDict
+import json
 import pytest
 from datetime import date, timedelta
 from inspect import getclosurevars
@@ -46,6 +47,40 @@ def test_conditional_catalogue_etag_reads_creator_stamp_without_building_lists(h
     assert len(warm_sql) == len(cold_sql) == 6
     assert sum('SELECT DISTINCT policy_exceptions.created_by' in sql for sql in warm_sql) == 1
     assert sum('SELECT DISTINCT policy_exceptions.created_by' in sql for sql in cold_sql) == 1
+
+
+def test_setup_counts_reuse_the_list_without_decoding_it_again(h, monkeypatch):
+    from .test_resources_calendars import calendar
+
+    freeze_clock(monkeypatch)
+    calendar(h)
+    calendar(h, name='Retired hours', active=False)
+    client = h.client('coordinator')
+    path = '/api/catalogues?include=operating_calendars'
+    rows = client.get(path).json()['operating_calendars']
+    expected = sum(row['active'] for row in rows)
+    assert 0 < expected < len(rows)
+    loads = json.loads
+    decodes = []
+
+    def track_list(encoded, *args, **kwargs):
+        value = loads(encoded, *args, **kwargs)
+        if value == rows:
+            decodes.append(len(value))
+        return value
+
+    monkeypatch.setattr(json, 'loads', track_list)
+    path += '&counts_only=true'
+    first = client.get(path)
+    assert first.json()['counts'] == {'operating_calendars': expected}
+    headers = {'If-None-Match': first.headers['etag']}
+    assert client.get(path, headers=headers).status_code == 304
+    assert decodes == []
+
+    calendar(h, name='New hours')
+    changed = client.get(path, headers=headers)
+    assert changed.json()['counts'] == {'operating_calendars': expected + 1}
+    assert changed.headers['etag'] != first.headers['etag']
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

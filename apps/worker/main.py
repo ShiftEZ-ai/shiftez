@@ -4055,7 +4055,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if alive and snapshot is not None:
                 state, write_options = snapshot
                 alive = checkpoint_job(db, claim, state, **write_options)
-            controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id'])) if alive else None
+            controls = None
+            if alive and claim['kind'] == 'generation':
+                controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id']))
+            elif alive:
+                # Replace the control read's autoflush before taking the lease timestamp.
+                db.flush()
             return time.monotonic(), alive, dict(controls or {})
         def renew_lease():
             nonlocal lease_deadline, search_controls

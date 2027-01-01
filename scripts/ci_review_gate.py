@@ -110,8 +110,8 @@ CRITICAL_PATHS = (
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITERS = {"admin", "maintain", "write"}
 LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
-ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[^\S\r\n]+#[1-9]\d*\b")
-NO_ISSUE = re.compile(r"(?i)\bno issue:[^\S\r\n]*\S+")
+ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[ \t]+#[1-9][0-9]*\b")
+NO_ISSUE = re.compile(r"(?i)\bno issue:[ \t]*(?!<reason>)\S")
 BOT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
 # The verdict must be a line of its own, so prose that quotes one never counts.
 VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-F]{7,40})\)?[*`]*[^\S\n]*$")
@@ -266,7 +266,7 @@ def check(environment):
         body = ""
     elif not isinstance(body, str):
         raise GateError("GitHub returned malformed pull request body")
-    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
     metadata_missing = []
     if not is_bot:
         if not (ISSUE_REFERENCE.search(body) or NO_ISSUE.search(body)):

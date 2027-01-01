@@ -4993,12 +4993,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 # SW3-D-24: Operations opens the jobs in one state (its failed or cancelled count), newest first.
                 *([job_status == status] if status else [])]
             conditional = not operator_only and reuse_stamp
+            # A run can supersede only runs in its own workspace, even across pages and statuses.
+            history_workspace = workspace.id if workspace and track_supersessions else None
             stamp = job_stamp(db, department_id=actor.department_id, now=now,
                               history=(history_filters, offset, limit) if conditional else None,
-                              include_supersessions=track_supersessions)
+                              include_supersessions=track_supersessions, supersession_workspace_id=history_workspace)
             if conditional:
                 stamp, visibility, run_rotas = stamp
-            tag = revision_etag("jobs-list", actor.department_id, actor.identity_id, actor.person_id,
+            tag = revision_etag("jobs-workspace-history" if history_workspace else "jobs-list",
+                                actor.department_id, actor.identity_id, actor.person_id,
                                 sorted(actor.roles), workspace_id, status, limit, offset,
                                 (workspace.revision, workspace.status) if workspace else None,
                                 (department.revision, organisation.revision, organisation.input_revision,

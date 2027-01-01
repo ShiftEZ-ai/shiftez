@@ -111,6 +111,23 @@ def test_history_revalidates_when_an_off_page_run_gains_its_supersessions(reques
     assert client.get(path + '&status=queued').json() == queued
 
 
+def test_backfill_in_another_workspace_keeps_the_cached_history(h):
+    workspace, (job,) = old_runs(h, 'local', [('succeeded', 'both', None)])
+    with transaction(h.app.state.engine, write=True) as db:
+        assert backfill_supersessions(db) == 1
+    old_runs(h, 'elsewhere', [('succeeded', 'first', None), ('queued', 'second', None)])
+    client = h.client('coordinator')
+    path = '/api/jobs?workspace_id=' + workspace
+    pages = [path, path + '&status=succeeded']
+    before = [client.get(url) for url in pages]
+    with transaction(h.app.state.engine, write=True) as db:
+        assert backfill_supersessions(db) == 2
+    for url, previous in zip(pages, before, strict=True):
+        assert [row['id'] for row in previous.json()['jobs']] == [job]
+        assert client.get(url).json() == previous.json()
+        assert client.get(url, headers={'If-None-Match': previous.headers['etag']}).status_code == 304
+
+
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_the_fill_is_bounded_per_tick_and_the_worker_finishes_it(request, backend):
     h = request.getfixturevalue(backend)

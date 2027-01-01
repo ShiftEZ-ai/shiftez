@@ -23,7 +23,8 @@ SIGNED_BIGINT_MAX = 2 ** 63 - 1
 RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
 
 
-def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None, include_supersessions=True):
+def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None,
+              include_supersessions=True, supersession_workspace_id=None):
     """With `history`, also the ordered page visibility and the rotas of its runs, for a caller that might reuse it."""
     from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
@@ -34,7 +35,10 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
         # A fill changes NULL to a list without a command revision and can affect
         # an older run on another page. Other job kinds stay NULL, so with the
         # total above a null count tracks every fill without inspecting the lists.
-        totals = totals.add_columns(func.count().filter(m.Job.supersedes.is_(None)))
+        pending = m.Job.supersedes.is_(None)
+        if supersession_workspace_id is not None:
+            pending = and_(pending, m.Job.workspace_id == supersession_workspace_id)
+        totals = totals.add_columns(func.count().filter(pending))
     if history is None:
         return tuple(db.execute(totals).one())
     filters, offset, limit = history

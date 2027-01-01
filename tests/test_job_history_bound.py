@@ -74,7 +74,7 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
             func.count().filter(expired_validation(db))).where(
                 m.Job.department_id == h.seed['department_id'])).one()
     me = h.get('coordinator', '/api/me')
-    expected_tag = revision_etag('jobs-list', h.seed['department_id'], h.seed['identities']['coordinator'],
+    expected_tag = revision_etag('jobs-workspace-history', h.seed['department_id'], h.seed['identities']['coordinator'],
         me['person_id'], me['roles'], workspace['id'], None, 100, 0,
         (workspace['revision'], workspace['status']),
         (department.revision, organisation.revision, organisation.input_revision,

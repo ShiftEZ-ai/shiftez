@@ -139,3 +139,57 @@ console.log(JSON.stringify({{
     assert out['sentinel']['text'] == 'Server sentinel binding: at least 99 hours of rest between duties.'
     assert out['sentinel']['why'] == 'Server decided this overlap.'
     assert out['c'] is None and out['none'] is None
+
+
+def test_ticked_session_targets_resolve_the_viewer_once_per_selection_or_refresh(client_modules):
+    """Run the panel's selection code up to the redraw boundary, including fresh OS zone reads."""
+    from tests.test_client_app_fragments import cut, node
+
+    rules = (client_modules / 'planner_rules.js').read_text(encoding='utf-8')
+    selection = cut(rules, r'\n(const session(?:SpanOptions|Target) = .*?\nfunction applyTicked\(\) \{.*?\n\})\n')
+    assert node(f"const dom={json.dumps((client_modules / 'dom.js').as_uri())};" + r"""
+import assert from 'node:assert/strict';
+const {labelOf,formatDutyDays,formatDutySpan,dutySpanFormatter,plural}=await import(dom);
+let resolutions=0,click,draws=0,notice;
+const resolve=Intl.DateTimeFormat.prototype.resolvedOptions;
+Intl.DateTimeFormat.prototype.resolvedOptions=function(){resolutions++;return resolve.call(this);};
+function check(run,expected){
+  resolutions=0;run();
+  assert.equal(resolutions,expected); // One viewer read and two canonicalizations, or none.
+}
+const zone=()=>'US/Eastern',ctxNow={catalogues:{locations:[{id:'a',name:'East'},{id:'b',name:'West'}]}};
+const shifts=Array.from({length:1000},(_,i)=>({id:String(i),type_snapshot:{name:'Duty '+i},location_id:i%2?'a':'b',
+  start:'2026-03-08T06:30Z',end:'2026-03-08T07:30Z'}));
+Object.assign(shifts[0],{start:'2027-01-01T04:00Z',end:'2027-01-01T06:00Z'});
+Object.assign(shifts[1],{start:'2026-11-01T05:30Z',end:'2026-11-01T06:30Z'});
+const dataNow={workspace:{id:'w'},shifts},pinned={workspace:'w',target:{kind:'person'},q:'keep'};
+const pin=(...args)=>{click=args;},drawPanel=()=>{draws++;},markSelection=()=>{},announce=text=>{notice=text;};
+""" + selection + r"""
+process.env.TZ='America/New_York';
+check(()=>selectTicked([]),0);
+assert.equal(draws,0);assert.equal(pinned.target.kind,'person');
+check(()=>selectTicked(['1']),3);
+assert.deepEqual(pinned.sel,[{kind:'session',shift:'1',shifts:['1'],label:'Duty 1 · Sun 1 Nov',sub:'01:30–01:30 · East'}]);
+const ids=shifts.slice(0,200).map(s=>s.id).reverse();
+function expected(suffix){
+  return ids.map(id=>({kind:'session',shift:id,shifts:[id],label:'Duty '+id+' · '+
+    (id==='0'?'Thu 31 Dec 2026 – Fri 1 Jan 2027':id==='1'?'Sun 1 Nov':'Sun 8 Mar'),
+    sub:(id==='0'?'Thu 31 Dec 2026 23:00 – Fri 1 Jan 2027 01:00':id==='1'?'01:30–01:30':'01:30–03:30')+
+      suffix+' · '+(Number(id)%2?'East':'West')}));
+}
+process.env.TZ='UTC';
+check(()=>selectTicked(['gone',...ids]),3);
+assert.deepEqual(pinned.sel,expected(' (US/Eastern)'));
+assert.equal(pinned.target,pinned.sel[0]);assert.equal(notice,'200 sessions selected');
+process.env.TZ='America/New_York';
+check(()=>applyTicked(),3); // mountRules refreshes the same ticked IDs.
+assert.deepEqual(pinned.sel,expected(''));
+assert.equal(pinned.ticked,true);assert.equal(pinned.q,'keep');
+check(()=>selectTicked(['gone']),0);
+assert.deepEqual(pinned.target,{kind:'rota',label:'Rules in this rota'});
+assert.equal(pinned.sel,undefined);assert.equal(pinned.ticked,false);assert.equal(draws,3);
+process.env.TZ='UTC';
+check(()=>selectSession(shifts[0]),3);
+assert.deepEqual(click,[expected(' (US/Eastern)').at(-1),undefined,'',true]);
+console.log(true);
+""") is True

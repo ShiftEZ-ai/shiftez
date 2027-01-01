@@ -4,7 +4,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,toggleClass,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,dutySpanFormatter,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,toggleClass,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -385,11 +385,13 @@ export const sessionSelected=(id:string)=>selectionOf().some(t=>t.kind==='sessio
 /** Whether the rules panel is open on this rota: what is pressed is chosen for it. */
 export const ruleTargetOpen=()=>!!pinned&&!!dataNow&&pinned.workspace===dataNow.workspace.id;
 export const addsToSelection=(e:MouseEvent|KeyboardEvent)=>e.ctrlKey||e.metaKey||e.shiftKey||(selecting&&!!selectionOf().length);
+const sessionSpanOptions={weekday:true,omitSameDayDate:true};
+const sessionTarget=(shift:Row,z=zone(),span=formatDutySpan(shift.start,shift.end,z,sessionSpanOptions)):Target=>{
+  const place=labelOf((ctxNow?.catalogues.locations||[]).find((x:Row)=>x.id===shift.location_id));
+  return {kind:'session',shift:shift.id,shifts:[shift.id],label:`${shift.type_snapshot.name} · ${formatDutyDays(shift.start,shift.end,z)}`,
+    sub:[span,place].filter(Boolean).join(' · ')};};
 /** A session added to (or taken from) the selection: a modifier-click on anything of it in a cell, or a tap in Select
  *  mode. A plain click still opens the session panel, where it is staffed. */
-const sessionTarget=(shift:Row):Target=>{const z=zone(),place=labelOf((ctxNow?.catalogues.locations||[]).find((x:Row)=>x.id===shift.location_id));
-  return {kind:'session',shift:shift.id,shifts:[shift.id],label:`${shift.type_snapshot.name} · ${formatDutyDays(shift.start,shift.end,z)}`,
-    sub:[formatDutySpan(shift.start,shift.end,z,{weekday:true,omitSameDayDate:true}),place].filter(Boolean).join(' · ')};};
 export function selectSession(shift:Row){
   if(!dataNow)return;
   pin(sessionTarget(shift),undefined,'',true);
@@ -406,7 +408,8 @@ export function selectTicked(ids:string[]){
 /** Puts the ticked sessions held now into the open panel's selection; true when the panel must redraw. */
 function applyTicked():boolean{
   if(!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id)return false;
-  const byId=new Map(dataNow.shifts.map(x=>[String(x.id),x])),ts=tickedIds.map(id=>byId.get(id)).filter(x=>x!==undefined).map(sessionTarget);
+  const byId=new Map(dataNow.shifts.map(x=>[String(x.id),x])),z=zone(),span=dutySpanFormatter(z,sessionSpanOptions);
+  const ts=tickedIds.map(id=>byId.get(id)).filter(x=>x!==undefined).map(s=>sessionTarget(s,z,span(s.start,s.end)));
   // None ticked: a panel showing the ticked set goes back to the rota's rules; one showing a clicked selection stays.
   if(!ts.length){if(!pinned.ticked)return false;pinned.target={kind:'rota',label:'Rules in this rota'};pinned.sel=undefined;pinned.ticked=false;return true;}
   pinned.target=ts[0];pinned.sel=ts;pinned.ticked=true;return true;

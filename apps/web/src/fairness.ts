@@ -862,7 +862,14 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     if(need('trends'))Promise.all(['overtime_duties','lead_turns'].map(metric=>read('/api/fairness/distribution?'+query({...common,...work,metric}))))
       .then(([o,l])=>done('trends',()=>trendsSection(o,l,first,last),()=>[o,l].map(d=>[inAll(d),d]).filter(([n])=>n).map(([n,d])=>countUnit(n as number,(d as Row).unit)).join(' · '))).catch(fail('trends'));
     if(need('exposure'))read('/api/fairness/exposure?'+query({rows:tree(view.rows),cols:tree(view.cols),pairing:view.pairing,...work,starts_on:first,ends_on:last}))
-      .then(x=>done('exposure',()=>exposureSection(x,first,last),()=>{const most=Math.max(0,...((x.cells||[]) as number[][]).flat());return most?`Most together: ${plural(most,'session')}`:'';})).catch(fail('exposure'));
+      .then(x=>{
+        let most=0;
+        done('exposure',()=>{
+          const section=exposureSection(x,first,last);
+          most=section.most;
+          return section.children;
+        },()=>most?`Most together: ${plural(most,'session')}`:'');
+      }).catch(fail('exposure'));
     // A goal's figures are asked for once the goals have answered: one on its way for these dates may be this draw's too.
     const aimed='/api/fairness/distribution?'+query(common)+'&goal_id=',mayAim=!!(auto||goalPick);
     for(const answers of [keptAnswers(DRAFT_READS),keptAnswers(PUBLISHED_READS)]){const kept=new Set([...wanted].map(p=>answers.get(p)));
@@ -1222,7 +1229,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   }
 
   // ---- exposure ----
-  function exposureSection(x:Row,first:string,last:string):Child[]{
+  function exposureSection(x:Row,first:string,last:string){
     const conf=(which:'rows'|'cols',text:string)=>{
       const b=el('button',{type:'button',class:'button secondary small',...popup('dialog')},icon('people'),el('span',{class:'label truncate'},`${text}: ${conditionsText(view[which],labelFor)||'everyone'}`));
       b.addEventListener('click',()=>popover(b,(panel,close)=>{const c=conditionBuilder(fields,view[which]||null);panel.classList.add('fx-filter-pop');
@@ -1232,22 +1239,31 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const pairing=select('Together means',[{value:'present',label:'On the same session'},{value:'supervised',label:'Named supervisor'}],view.pairing);
     pairing.input.addEventListener('change',()=>change({pairing:pairing.input.value as View['pairing']}));
     let rows=x.rows as Row[],cols=x.cols as Row[],cells=x.cells as number[][];
-    // A whole department is a 300 × 300 grid (90,000 cells): show the people with the most sessions together and say so.
-    // shortcut: capped in the page; the API still returns the full matrix — add a server limit if its size shows in timings.
-    const CAP=30,allRows=rows.length,allCols=cols.length,totals=cells.map(r=>r.reduce((a,b)=>a+b,0));
-    if(allRows>CAP||allCols>CAP){
-      const colTotals=cols.map((_,j)=>cells.reduce((a,r)=>a+r[j],0));
+    // Rank both axes and answer the folded heading over all pairs. Only the heat scale uses the visible grid.
+    const CAP=30,allRows=rows.length,allCols=cols.length,colTotals=cols.map(()=>0);
+    let most=0;
+    let totals=cells.map(row=>{
+      let total=0;
+      for(let j=0;j<row.length;j++){
+        const value=row[j];
+        total+=value;colTotals[j]+=value;most=Math.max(most,value);
+      }
+      return total;
+    });
+    const capped=allRows>CAP||allCols>CAP;
+    let max=most;
+    if(capped){
       const ri=rows.map((_,i)=>i).sort((a,b)=>totals[b]-totals[a]).slice(0,CAP),cj=cols.map((_,j)=>j).sort((a,b)=>colTotals[b]-colTotals[a]).slice(0,CAP);
-      rows=ri.map(i=>rows[i]);cols=cj.map(j=>cols[j]);cells=ri.map(i=>cj.map(j=>cells[i][j]));totals.splice(0,totals.length,...ri.map(i=>totals[i]));
+      rows=ri.map(i=>rows[i]);cols=cj.map(j=>cols[j]);cells=ri.map(i=>cj.map(j=>cells[i][j]));totals=ri.map(i=>totals[i]);
+      max=0;
+      for(const row of cells)for(const value of row)max=Math.max(max,value);
     }
-    const capped=rows.length<allRows||cols.length<allCols,hasData=!!rows.length&&!!cols.length&&cells.flat().some(Boolean);
     const title=titled('Exposure','About Exposure','Sessions together, rows with columns. Choose a number to see the sessions.');
-    const capNote=capped&&hasData?el('small',{class:'muted fx-cap'},`Most together: ${rows.length} × ${cols.length} of ${allRows} × ${allCols}`):'';
+    const capNote=capped&&max?el('small',{class:'muted fx-cap'},`Most together: ${rows.length} × ${cols.length} of ${allRows} × ${allCols}`):'';
     const h=el('div',{class:'fx-head'},title,capNote,
       el('div',{class:'fx-head-tools'},planner?conf('rows','Rows'):'',conf('cols','Columns'),pairing.wrap));
-    if(!rows.length||!cols.length)return [h,empty('Nobody to compare','',null,'people')];
-    if(!hasData)return [h,empty('No sessions together','',null,'people')];
-    const max=Math.max(...cells.flat()),key=legend();
+    if(!max)return {most,children:[h,empty(!rows.length||!cols.length?'Nobody to compare':'No sessions together','',null,'people')]};
+    const key=legend();
     // A level's sessions: level k holds the values in ((k-1)/5·max, k/5·max].
     const level=(v:number)=>Math.max(1,Math.ceil(v/max*5));
     const levelWords=(k:number)=>{const lo=Math.floor((k-1)*max/5)+1,hi=Math.floor(k*max/5);return lo<hi?`${num(lo)}–${num(hi)} sessions together`:`${plural(hi,'session')} together`;};
@@ -1268,7 +1284,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       if(e.key==='Enter'||e.key===' '){e.preventDefault();open(td);return;}
       const d:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]};if(!d[e.key])return;e.preventDefault();
       const next=cell(+td.dataset.i!+d[e.key][0],+td.dataset.j!+d[e.key][1]);if(next){td.tabIndex=-1;next.tabIndex=0;next.focus();}});
-    return [h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root];
+    return {most,children:[h,el('div',{class:'fx-heat-wrap',tabindex:-1},grid),key.root]};
   }
 
   target.append(sectionHead('Fairness',planner?'Counted from published rotas.':'Counted from published rotas. You see your own numbers.',...(links.scopeControl?[links.scopeControl]:[])),root,footerStatus(footStatus));

@@ -8,6 +8,7 @@
 Budgets are the owner's targets, without an allowance for a slow machine: the nightly report gives the machine's own
 speed beside a failure. A time near its limit is taken five times and the middle one counts. No fixed waits.
 """
+import subprocess
 from contextlib import nullcontext
 from statistics import median
 
@@ -67,7 +68,9 @@ OPEN = r"""([hash, view, selector, limit, visibleDOM]) => {
     await new Promise(done => { if (ready()) return done(); const o = new MutationObserver(() => { if (ready()) { o.disconnect(); done(); } });
       o.observe(document.body, {subtree: true, childList: true, attributeFilter}); });
     if (!visibleDOM) await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    return now() - t0;
+    const end = now();
+    if (visibleDOM && view === 'schedule') window.sample = {start: t0, end};
+    return end - t0;
   })();
   return Promise.race([drawn, new Promise((_, fail) => setTimeout(() => fail(new Error(
     `${hash} not drawn within ${limit} ms: data-loaded-view=${main()?.getAttribute('data-loaded-view')}, ` +
@@ -181,6 +184,67 @@ def test_the_december_sized_planner_is_usable_within_its_budget_on_first_open(br
     within_limit(measure, PLANNER_FIRST_MS, record_property)
 
 
+# Long tasks use the same native timeline as PerformanceMark, including in a Clocked tab.
+WATCH_LONG_TASKS = """(() => {
+  if (!window.PerformanceObserver?.supportedEntryTypes?.includes('longtask')) {
+    window.longTasks = () => ({supported: false});
+    return;
+  }
+  const entries = [];
+  const observer = new PerformanceObserver(list => entries.push(...list.getEntries()));
+  observer.observe({type: 'longtask', buffered: true});
+  window.longTasks = async ({start, end}) => {
+    // The task that made the DOM visible is only recorded once it finishes.
+    await new Promise(done => {
+      const {port1, port2} = new MessageChannel();
+      port1.onmessage = () => { port1.close(); port2.close(); done(); };
+      port2.postMessage(null);
+    });
+    entries.push(...observer.takeRecords());
+    const durations = entries.filter(e =>
+      e.duration > 50 && e.startTime < end && e.startTime + e.duration > start
+    ).map(e => e.duration);
+    return {supported: true, count: durations.length, max_ms: Math.max(0, ...durations),
+            sum_ms: durations.reduce((sum, ms) => sum + ms, 0)};
+  };
+})()"""
+
+
+def record_long_tasks(page, prefix, record_property):
+    for key, value in page.evaluate('() => window.longTasks(window.sample)').items():
+        record_property(f'{prefix}_long_task_{key}', value)
+
+
+def test_long_tasks_include_pending_whole_tasks_overlapping_visible_dom():
+    script = """
+      import assert from 'node:assert/strict';
+      const window = {}, pending = [];
+      let deliver;
+      class PerformanceObserver {
+        static supportedEntryTypes = ['longtask'];
+        constructor(callback) { deliver = entries => callback({getEntries: () => entries}); }
+        observe(options) { assert.deepEqual(options, {type: 'longtask', buffered: true}); }
+        takeRecords() { return pending.splice(0); }
+      }
+      const install = () => """ + WATCH_LONG_TASKS + """;
+      const sample = {start: 100, end: 300};
+      install();
+      assert.deepEqual(window.longTasks(sample), {supported: false});
+      window.PerformanceObserver = PerformanceObserver;
+      install();
+      const task = (startTime, duration) => ({startTime, duration});
+      deliver([task(40, 60), task(100, 50), task(300, 90)]);
+      assert.deepEqual(await window.longTasks(sample), {supported: true, count: 0, max_ms: 0, sum_ms: 0});
+      deliver([task(80, 70), task(155, 65)]);
+      const result = window.longTasks(sample);
+      queueMicrotask(() => pending.push(task(280, 110), task(400, 80)));
+      assert.deepEqual(await result, {supported: true, count: 3, max_ms: 110, sum_ms: 245});
+      assert.deepEqual(await window.longTasks({start: 400, end: 500}),
+                       {supported: true, count: 1, max_ms: 80, sum_ms: 80});
+    """
+    subprocess.run(['node', '--input-type=module', '-e', script], check=True, timeout=10)
+
+
 def visible_open_ms(page, route, selector):
     view = loaded_page(route)
     assert page.locator('#main').get_attribute('data-loaded-view') != view, route
@@ -216,8 +280,11 @@ def test_golden_clinic_warm_navigation(browser, live_server, h, record_property,
             navigate(page, route)
             expect(page.locator('#main ' + selector).first).to_be_visible(timeout=PAGE_LOAD_MS)
             reads_settled(page)
+        page.evaluate(WATCH_LONG_TASKS)
         for name, route, selector in routes:
             record_property(f'warm_{name}_ms', visible_open_ms(page, route, selector))
+            if loaded_page(route) == 'schedule':
+                record_long_tasks(page, f'warm_{name}', record_property)
     finally:
         context.close()
 

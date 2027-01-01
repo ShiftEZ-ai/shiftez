@@ -23,6 +23,7 @@ from .browser_seed import storage_state
 from .synthetic_departments import seed_synthetic
 from .test_browser import PAGE_LOAD_MS, browser, live_server, loaded_page, new_context, open_app, reads_settled, sign_in, wait_until  # noqa: F401
 from .test_browser_frontend_budget import department  # noqa: F401 -- a fixture
+from .test_browser_frontend_budget import WATCH_LONG_TASKS, record_long_tasks
 from .test_browser_rule_catalogue import flag
 from .test_browser_schedule import checked
 
@@ -217,8 +218,11 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
         ('week', f'schedule/week/{edit}', f'{grid} .wk-grid .pchip.gap[data-shift="{targets[0]}"]'),
     ]
     for name, route, content in routes:
-        selector = f'#main[data-loaded-view="{loaded_page(route)}"] {content}'
+        view = loaded_page(route)
+        selector = f'#main[data-loaded-view="{view}"] {content}'
         context = new_context(browser, storage_state=auth, todays_look=False)
+        if view == 'schedule':
+            context.add_init_script(WATCH_LONG_TASKS)
         try:
             context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false)')
             page = open_app(context, live_server, route)
@@ -227,6 +231,8 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
               r.responseEnd <= window.sample.end && new URL(r.name).pathname.endsWith('.js')).length""")
             assert scripts > 0
             record_property(f'cold_{name}_scripts', scripts)
+            if view == 'schedule':
+                record_long_tasks(page, f'cold_{name}', record_property)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             if name == 'week':
                 reads_settled(page)

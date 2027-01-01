@@ -49,8 +49,8 @@ def handover_issue(data, by_id, editable, finding):
         if duty['id'] in editable:
             reason = 'editable'
         elif duty.get('workspace_id') and duty['workspace_id'] != period.get('id'):
-            draft = (data.get('context_draft') or {}).get('id')
-            reason = 'fixed draft context' if duty['workspace_id'] == draft else 'published'
+            from .quotas import linked_draft
+            reason = 'fixed draft context' if linked_draft(data, duty['workspace_id']) else 'published'
         elif period.get('base_publication_id') or period.get('status') == 'published':
             reason = 'published'
         else:

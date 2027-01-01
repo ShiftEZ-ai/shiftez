@@ -1,11 +1,20 @@
 /** How a person is named (SSOT, D75): every screen names people through `personLabel` — the Schedule with its view's
  *  label, every other screen with the effective default (`personName`) — and every name's words come from `nameWords`
  *  (dom.ts) under the department's title and particle rules. The full name is always in the accessible name. */
-import {bidi,button,el,hoverCard,labelOf,nameWords,uniqueCodes,autoCode,departmentToday} from './dom.js';
+import {bidi,button,el,hoverCard,labelOf,nameWords,uniqueCodes,autoCode,departmentToday,dayRange} from './dom.js';
+import {lastIncludedDate} from './date_picker.js';
+import type {TrainingYearPeriod} from './generated.js';
 import {LABEL_PARTS,LABEL_PART_DEFINITIONS,LABEL_SEPARATORS,type PersonLabel} from './generated.js';
 import type {Row} from './types.js';
 
 export type LabelPart=typeof LABEL_PARTS[number];
+/** Membership dates are already visible beside this label. Show narrower periods explicitly. */
+export function trainingYearText(m:Row):string{
+  return ((m.training_years||[]) as TrainingYearPeriod[]).map(p=>{
+    const dates=p.starts_on===m.starts_on&&p.ends_on===m.ends_on?'':' · '+dayRange(p.starts_on,lastIncludedDate(p.ends_on));
+    return `Training year ${p.year}${dates}`;
+  }).join(' · ');
+}
 type Facts={level?:string;code?:string;programme?:string};
 /** Registered once by app.ts: its catalogue lists (people, memberships, ranks), a person by id, and the label a screen
  *  without its own view uses (the person's own choice, else the department's). The facts a label reads (current rank,

@@ -492,7 +492,7 @@ def create_app(settings: Settings | None = None, engine=None):
         fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
                   "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
                   "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
-                  "db_time_ms": round(db_work.ms, 2)}
+                  "db_time_ms": round(db_work.ms, 2), "write_lock_wait_ms": round(db_work.write_lock_wait_ms, 2)}
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})

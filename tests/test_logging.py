@@ -3,7 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import logging
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
+from sqlalchemy import event, text
+
+from apps.api import db
 from apps.api.logging_setup import CallbackSecretsFilter, JsonFormatter, configure_logging
 from packages.web_assets import bundle_directory
 
@@ -48,6 +54,78 @@ def test_request_log_carries_refresh_correlation_without_body_or_cookie(h):
     line = next(line for line in map(json.loads, stream.getvalue().splitlines()) if line.get('route') == '/api/me')
     assert response.status_code == 200 and line['refresh_correlation_id'] == 'refresh-42'
     assert line['response_bytes'] > 0 and line['db_time_ms'] >= 0
+    assert line['write_lock_wait_ms'] == 0
+
+
+def test_logged_write_lock_wait_overlaps_database_time_and_keeps_correlation(h, monkeypatch):
+    client = h.client("coordinator")
+    engine = h.app.state.engine
+    now = 1.0
+    monkeypatch.setattr(db, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def advance(connection, cursor, statement, *_args):
+        nonlocal now
+        if statement == "BEGIN IMMEDIATE":
+            now += 0.125
+        elif statement == "SELECT 1":
+            now += 0.25
+
+    @h.app.get("/api/write-timing")
+    def write_timing():
+        with db.transaction(engine, write=True) as session:
+            return session.scalar(text("SELECT 1"))
+
+    stream, stop = capture()
+    event.listen(engine, "before_cursor_execute", advance)
+    try:
+        response = client.get("/api/write-timing")
+    finally:
+        event.remove(engine, "before_cursor_execute", advance)
+        stop()
+    assert response.status_code == 200
+    line, = (row for row in map(json.loads, stream.getvalue().splitlines()) if row["message"] == "http_request")
+    assert line["correlation_id"] == response.headers["x-correlation-id"]
+    assert (line["write_lock_wait_ms"], line["db_time_ms"]) == (125, 375)
+
+
+def test_request_writer_wait_counts_contended_attempts_once(monkeypatch):
+    """Advance only the database clock, without a live server or real waits."""
+    now = 1.0
+    monkeypatch.setattr(db, "time", SimpleNamespace(monotonic=lambda: now))
+    engine = Mock(_proxied=None)
+    engine.dialect.name = "postgresql"
+    engine.get_execution_options.return_value = {"rota_write_settings": db.Settings(environment="test")}
+    engine.connect.return_value.info = {}
+    session = Mock(info={})
+    monkeypatch.setattr(db, "Session", lambda *args, **kwargs: session)
+    monkeypatch.setattr(db, "_advisory_blockers", lambda *args: [])
+
+    def execute(statement, params):
+        nonlocal now
+        if "pg_try_advisory" in str(statement):
+            return SimpleNamespace(one=lambda: (False, 42))
+        now += 0.125
+        if timeout:
+            raise db.DatabaseWriteTimeout()
+
+    session.execute.side_effect = execute
+    work = db.RequestDatabase(lambda: None)
+    token = db.request_database.set(work)
+    try:
+        timeout = True
+        with pytest.raises(db.DatabaseWriteTimeout):
+            with db.transaction(engine, write=True):
+                pytest.fail("operation ran without the lock")
+        assert work.write_lock_wait_ms == 125
+        timeout = False
+        with pytest.raises(ValueError, match="after acquisition"):
+            with db.transaction(engine, write=True):
+                now += 1
+                raise ValueError("after acquisition")
+        assert work.write_lock_wait_ms == 250
+        assert work.ms == 0
+    finally:
+        db.request_database.reset(token)
 
 
 @pytest.mark.parametrize("message", ["kaboom", "No response returned."])

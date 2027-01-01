@@ -1190,27 +1190,24 @@ button.health-pill:hover{filter:brightness(.97)}
 .setup-aside{position:sticky;top:calc(var(--top-h) + 20px)}
 @media(max-width:1050px){.setup-layout{grid-template-columns:1fr}.setup-aside{position:static}}
 
-.coverage-table th[scope=row]{white-space:normal;padding-block:var(--space-1-5);line-height:1.35;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static}
+.coverage-table th[scope=row]{white-space:normal;padding-block:var(--space-1-5);line-height:1.35;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static;text-align:left;max-width:min(440px,34vw);top:auto}
 .coverage-table thead th:not(:first-child){text-align:center}
 .coverage-table td{padding:calc(var(--space-1-5) - var(--space-px));text-align:center}
 .coverage-table :is(th,td).weekend{background:var(--wkend)}
-/* Rows of one duty read as a group: the hairline only above its first row; the later rows indent under its dot. */
+/* Group the rows for one duty. Only gaps get a fill. */
 .coverage-table tbody tr:has(+tr.cov-again){border-bottom-color:transparent}
-/* A gap is the only filled cell and leads with its words ("1 open"); a covered one is a tick and its count on the page. */
 .cov-cell{display:flex;flex-wrap:wrap;align-items:center;align-content:center;justify-content:center;gap:0 var(--space-1);width:100%;min-width:64px;min-height:36px;padding:var(--space-0-5) var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);background:transparent;font-size:var(--text-xs);line-height:1.25;font-variant-numeric:tabular-nums;color:var(--muted)}
 .cov-cell>strong{flex:1 0 100%;font-weight:700}
-.cov-cell>.icon{width:12px;height:12px;color:var(--ok-text)}
+.cov-cell>.icon,.cov-key.full>.icon{width:12px;height:12px;color:var(--ok-text)}
 .cov-cell.short{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn)}
 .cov-cell.advisory{color:var(--warn-text);border-color:var(--warn-line)}
 .cov-cell.over{color:var(--info-text);border-color:var(--info-line)}
 button.cov-cell:hover{border-color:var(--control-line)}
 button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .cov-key{width:14px;height:10px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);border:1px solid var(--control-line)}
-.cov-key:is(.full,.unchecked){display:inline-flex;align-items:center;width:auto;height:auto;border-color:transparent;font-size:var(--text-2xs);color:var(--muted)}.cov-key.full>.icon{width:12px;height:12px;color:var(--ok-text)}.cov-key.advisory{border-color:var(--warn)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn)}.cov-key.over{background:var(--info-soft);border-color:var(--info)}.cov-key.none{background:var(--subtle)}
-/* A must fix in a cell (a broken rule or a double booking): red outline and the shared issue mark (D78), named in the cell's label */
-.cov-cell.issue{border-color:var(--err);box-shadow:inset 0 0 0 1px var(--err)}  /* its mark follows the count, so it never covers the words */
-/* Row lines run the full width (one border on the row, not on cells that stop short of the first day column) */
-.coverage-table{border-collapse:collapse}.coverage-table tbody tr{border-bottom:1px solid var(--line)}.coverage-table tbody tr>:is(th,td){border-bottom:0}
+.cov-key:is(.full,.unchecked){display:inline-flex;align-items:center;width:auto;height:auto;border-color:transparent;font-size:var(--text-2xs);color:var(--muted)}.cov-key.advisory{border-color:var(--warn)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn)}.cov-key.over{background:var(--info-soft);border-color:var(--info)}.cov-key.none{background:var(--subtle)}
+.cov-cell.issue{border-color:var(--err);box-shadow:inset 0 0 0 1px var(--err)}
+.coverage-table tbody tr{border-bottom:1px solid var(--line)}.coverage-table tbody tr>:is(th,td){border-bottom:0}
 .cov-popover{width:340px;max-width:calc(100vw - 24px)}
 .cov-list{display:flex;flex-direction:column;gap:var(--space-1-5);padding:var(--space-2-5);max-height:60vh;overflow:auto}
 
@@ -2834,12 +2831,18 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar>.actions{margin-inline-start:auto}
 }
 @media(max-width:600px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2)}.ov-stat:last-child:nth-child(odd){grid-column:1/-1}.ov-stat{padding:var(--space-2-5) var(--space-3)}.ov-stat strong{font-size:var(--text-2xl)}.ov-stat small{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);white-space:normal}}
-.coverage-table th[scope=row]{text-align:left;max-width:min(440px,34vw)}  /* a long duty or place name truncates (full in the tooltip); the days stay in view */
 .cov-name{display:flex;align-items:baseline;gap:var(--space-1-5);min-width:0;font-weight:600}.cov-name>.lane-dot{flex:none}
 .cov-sub{font-size:var(--text-2xs);color:var(--muted);font-weight:400;margin-left:var(--space-3-5);font-variant-numeric:tabular-nums}
 .cov-total{text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-2)}
 .cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}.cov-total .ok{color:var(--ink-2)}.cov-total small{display:block;font-size:var(--text-2xs)}
 .cov-sum th,.cov-sum td{border-top:2px solid var(--line);background:var(--subtle)}
+@media screen and (max-width:720px){
+  .cov>.table-scroll{--cov-duty:min(40vw,15rem);scroll-padding-inline-start:var(--cov-duty)}
+  .coverage-table th:first-child:not(.dt-sized){position:sticky;inset-inline-start:0;min-width:var(--cov-duty);max-width:var(--cov-duty);padding-inline:var(--space-2)}
+  .coverage-table thead th:first-child{z-index:2}
+  .coverage-table .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow-wrap:anywhere}
+  .coverage-table td{vertical-align:middle}
+}
 .pg-cell .pg-chip{height:auto;min-height:22px;padding:var(--space-0-5);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;width:100%}
 .pg-chip b{font-size:var(--text-2xs)}.pg-chip-time{font-family:var(--mono);font-size:var(--text-3xs);font-weight:500}
 /* The view's other properties on a duty (place, service, hours, tags): one line each, cut with … (the chip's name says them all). */
@@ -5055,7 +5058,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 .sd-ym-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);margin-bottom:var(--space-1-5)}
 .sd-ym-head h2{margin:0;font-size:var(--text-sm);font-weight:650}
 .sd-yd{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:var(--space-px);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);text-align:center}
-.sd-yd .sd-yday{min-height:28px;padding:var(--space-0-5) 0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--ink-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-0-5);cursor:pointer;font:inherit;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);line-height:1}
+.sd-yd .sd-yday{min-height:var(--year-day,28px);padding:var(--space-0-5) 0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--ink-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-0-5);cursor:pointer;font:inherit;line-height:1}
 .sd-yd .sd-yday .sd-dot{width:7px;height:7px}
 .sd-yd .sd-yday:hover{background:var(--hover)}
 .sd-yd .sd-yday[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--accent);background:var(--accent-soft)}
@@ -5122,7 +5125,10 @@ label.sd-layer:hover{background:var(--accent-soft);outline:2px solid var(--accen
 /* Phones: Year's day summary follows the months in the page, not a sheet fixed over December's last weeks. */
 @media(max-width:720px){.page-planner .sd-cal.is-year>.side-panel{position:static;z-index:auto;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}}
 @media(max-width:720px){
-  .sd-year{grid-template-columns:minmax(0,1fr)}
+  /* Fit seven targets plus the border, allowing a pixel for fractional hit-test edges. */
+  .sd-year{grid-template-columns:minmax(0,1fr);--year-day:calc(var(--target) + var(--space-px));--half:calc(3.5*var(--year-day) + var(--space-px))}
+  .sd-yd{column-gap:0}
+  .sd-ym{margin-inline:clamp(calc(-1*var(--space-4)),50% - var(--half) - var(--space-3),0%);padding-inline:clamp(var(--space-px),50vw - var(--half),var(--space-3))}
   .sd-month .rc-cell{padding:var(--space-1) calc(var(--space-1) - var(--space-px));min-height:58px;align-items:stretch}
   .sd-month .rc-date{justify-content:center}
   .sd-month .rc-date .sd-dot{margin-left:0}
@@ -8145,10 +8151,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .segmented{flex-wrap:wrap;max-width:100%}
   :root .segmented button{flex:1 1 auto;height:auto;max-width:100%;white-space:normal;text-align:center;line-height:1.25;padding:var(--space-1-5) var(--space-2-5)}
   :root :is(.dt-tool:not(.dt-saved),.pv-tab){justify-content:center}
-  /* The Schedule: a day of the Year, a group's heading, a run of empty days and a Coverage cell are 44 px tall. A duty on a
-     person's day is a 44 px square, so the days are wide enough for one and the grid scrolls sideways a little sooner;
-     two duties on a day stack, never sharing a target. */
-  :root :is(.sd-yday,.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
+  :root :is(.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
   :root .ag-gap{align-items:center}
   /* Where is everyone: a stretch keeps its look and takes the row's height (48 px) as its target; a stretch of a few days
      is narrower than 44 px, so its card also lists the ones folded into it. */

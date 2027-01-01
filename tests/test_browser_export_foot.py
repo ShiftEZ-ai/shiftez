@@ -10,7 +10,8 @@ from .test_browser import browser  # noqa: F401
 pytestmark = pytest.mark.browser
 
 ASSETS = Path(__file__).resolve().parents[1] / 'apps/web/public/assets'
-OPEN = """async (rows = 60) => {
+MULTIPAGE_ROWS = 60
+OPEN = """async rows => {
     const {exportDialog} = await import('/schedule_export.js'), {el} = await import('/dom.js'), days = ['2026-10-04', '2026-10-17'];
     const row = (tag, ...words) => el('tr', {}, ...words.map(w => el(tag, {}, w))), shown = [{id: 's1', day: days[0], endDay: days[0]}];
     exportDialog({views: [], days, rota: true, canShare: false, restore() {}, keep() {}, layouts: {people: true, coverage: true}, publishedSheet() {},
@@ -45,7 +46,7 @@ def test_the_line_beside_save_is_one_line_and_repeats_nothing(browser, client_mo
     _serve_export_assets(page, client_modules)
     try:
         page.goto('http://export.test/')
-        page.evaluate(OPEN)
+        page.evaluate(OPEN, MULTIPAGE_ROWS)
         page.evaluate('document.fonts.ready')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         status, foot, action = dialog.get_by_role('status'), dialog.locator('.export-actions'), dialog.locator('.export-actions > .primary')
@@ -69,10 +70,11 @@ def test_multipage_png_defaults_to_all_pages_zip_and_single_page_stays_png(brows
     _serve_export_assets(page, client_modules)
     try:
         page.goto('http://export.test/')
-        page.evaluate(OPEN)
+        page.evaluate(OPEN, MULTIPAGE_ROWS)
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         status = dialog.get_by_role('status')
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        expect(dialog.locator('.export-page').nth(1)).to_be_attached()
         pick = dialog.get_by_label('Page to save', exact=True)
         expect(pick.locator('option').first).to_have_text('All pages (.zip)')
         expect(pick).to_have_value('all')
@@ -89,6 +91,7 @@ def test_multipage_png_defaults_to_all_pages_zip_and_single_page_stays_png(brows
         page.evaluate(OPEN, 3)
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         status = dialog.get_by_role('status')
+        expect(dialog.locator('.export-page')).to_have_count(1)
         expect(dialog.get_by_label('Page to save', exact=True)).to_have_count(0)
         expect(dialog.get_by_role('button', name='Save PNG', exact=True)).to_be_enabled()
         expect(status).to_contain_text('1 page · ')

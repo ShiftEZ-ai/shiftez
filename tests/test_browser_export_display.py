@@ -240,12 +240,14 @@ def test_multipage_png_saves_only_the_chosen_page_and_keeps_dialog(browser, live
         format_as(dialog, 'Image (PNG)')
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[96], exact=True).click()
         expect(dialog.get_by_label('Page to save', exact=True)).to_have_value('all')
-        expect(dialog.get_by_role('status')).to_contain_text('2 pages (.zip) · 1123 × 794 px')
+        # The previous download's confirmation also has role=status while the next page is selected.
+        summary = dialog.locator('.export-actions').get_by_role('status')
+        expect(summary).to_contain_text('2 pages (.zip) · 1123 × 794 px')
         expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
         page.evaluate(RECORD_IMAGE)
         for number in (2, 1):
             dialog.get_by_label('Page to save', exact=True).select_option(str(number))
-            expect(dialog.get_by_role('status')).to_contain_text(f'Page {number} of 2 · 1123 × 794 px')
+            expect(summary).to_contain_text(f'Page {number} of 2 · 1123 × 794 px')
             head = preview.locator('.export-page').nth(number - 1).locator('.export-head').inner_text()
             with page.expect_download() as saved:
                 dialog.get_by_role('button', name='Save PNG', exact=True).click()

@@ -337,18 +337,23 @@ def require_unique_offer(db, department_id, assignment_id, recipient_person_id, 
             "SWAP_DUPLICATE", "This duty is already offered to this colleague", 409)
 
 
+def _approved_cover_seats(department_id, publication_ids):
+    C = m.CoverCall
+    return select(C.assignment_id).where(
+        C.department_id == department_id, C.publication_id.in_(publication_ids),
+        C.status == "approved", C.seat_start > m.now())
+
+
 def _promises(db, department_id, publication_ids, exclude_id=None):
     """Read both kinds of commitment together. A swap can outlive its offer deadline (live_until).
     Approved cover makes the seat unavailable without disclosing the arrangement to staff."""
-    S, C = m.SwapRequest, m.CoverCall
+    S = m.SwapRequest
     query = select(S.first_assignment_id, S.second_assignment_id, literal(False)).where(
         S.department_id == department_id, S.publication_id.in_(publication_ids), S.status.in_(AGREED_STATES),
         live_until_clause() > m.now())
     if exclude_id:
         query = query.where(S.id != exclude_id)
-    covers = select(C.assignment_id, null(), literal(True)).where(
-        C.department_id == department_id, C.publication_id.in_(publication_ids),
-        C.status == "approved", C.seat_start > m.now())
+    covers = _approved_cover_seats(department_id, publication_ids).add_columns(null(), literal(True))
     return {duty: "This duty is no longer available." if covered else DUTY_PROMISED
             for first, second, covered in db.execute(query.union_all(covers)) for duty in (first, second) if duty}
 
@@ -1764,7 +1769,9 @@ def agreed_to_watch(db, organisation_id):
             row_keys = (f"swap:{form.id}:{notice}" for form in (row, *chains[row.id])
                         for notice in ("approval_due", "still_waits"))
             said_by_row[row.id] = {k: all_said[k] for k in row_keys if k in all_said}
+    legacy = [row.id for row in rows if row.id not in waiting]
     cache = {m.Department: depts, m.Publication: pubs, m.Assignment: assigns, "zone": zone,
+             "renewal_conflicts": _renewal_conflicts(db, legacy) if legacy else set(),
              "checking": checking, "waiting": waiting, "lost": lost, "said": said_by_row, "all_current": True}
     return [row.id for row in rows if watched_step(db, row, outdated, lost, cache=cache)]
 
@@ -1777,32 +1784,40 @@ def outdated_changes(db, rows):
     return read_input_status(db, changes)[1] if changes else set()
 
 
+def _renewal_conflicts(db, swap_ids):
+    """A later swap, even if withdrawn, or a live commitment on either seat prevents legacy renewal."""
+    S, other = m.SwapRequest, aliased(m.SwapRequest)
+    duties = (S.first_assignment_id, S.second_assignment_id)
+    covers = _approved_cover_seats(S.department_id, [S.publication_id]).where(m.CoverCall.assignment_id.in_(duties))
+    swaps = select(other.id).where(
+        other.department_id == S.department_id, other.id != S.id,
+        or_(other.first_assignment_id.in_(duties), other.second_assignment_id.in_(duties)),
+        or_(other.created_at > S.confirmed_at, other.confirmed_at > S.confirmed_at, and_(
+            other.status.in_(OPEN_STATES), or_(other.status.in_(AGREED_STATES), other.expires_at > m.now()))))
+    return set(db.scalars(select(S.id).where(S.id.in_(swap_ids), or_(covers.exists(), swaps.exists()))))
+
+
 def renewable(db, row, begins, lead, *, cache=None):
     """Whether a swap agreed before the update, whose offer deadline has passed since, may wait for its approval again.
     Nobody was told that it had ended, so each of these must still hold: both people may take part, both duties stand as
-    they were agreed, no other swap touches one of them since, a change in review is still exactly this swap, and there is
+    they were agreed, neither conflicts with cover or another swap, a change in review is still exactly this swap, and there is
     time left to decide."""
     from .rota_adjustments import lost_adjustments
     if begins <= m.now() + lead:
         return False
     if cache is not None:
-        if row.id in cache["lost"]:
+        if row.id in cache["lost"] or row.id in cache["renewal_conflicts"]:
             return False
-    elif not (staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
-              and staff_identity(db, row.recipient_id, row.recipient_person_id, row.department_id)):
+    elif _renewal_conflicts(db, [row.id]) or not (
+            staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
+            and staff_identity(db, row.recipient_id, row.recipient_person_id, row.department_id)):
         return False
     publication = db.get(m.Publication, row.publication_id)
     duties = [a for a in (row.first_assignment_id, row.second_assignment_id) if a]
     try:
         for duty, person in zip(duties, (row.proposer_person_id, row.recipient_person_id)):
-            assignment(db, publication, duty, person)
+            assignment(db, publication, duty, person, cache=cache)
     except Problem:
-        return False
-    S = m.SwapRequest
-    if db.scalar(select(S.id).where(S.department_id == row.department_id, S.id != row.id,
-            or_(S.first_assignment_id.in_(duties), S.second_assignment_id.in_(duties)),
-            or_(S.created_at > row.confirmed_at, S.confirmed_at > row.confirmed_at, and_(S.status.in_(OPEN_STATES), or_(
-                S.status.in_(AGREED_STATES), S.expires_at > m.now())))).limit(1)):
         return False
     if row.workspace_id is None:
         return True

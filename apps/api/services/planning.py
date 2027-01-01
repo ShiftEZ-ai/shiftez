@@ -3255,7 +3255,8 @@ def target_override(db, actor, command):
     source_rows = [row for row in report.get('rows', []) if row['policy_id'] == policy.id]
     source_targets = [row for row in source_rows if row['comparison'] == 'target']
     require(source_targets or not source_rows,
-            'TARGET_ONLY', 'Only configurable rota targets may be adjusted; mandatory limits remain unchanged')
+            'TARGET_ONLY', 'Only calculated rota targets can be adjusted. Mandatory limits still apply. '
+            'Review the limits in Rules and plan duties within them.')
     targets = [row for row in source_targets if row['person_id'] == value.person_id and row.get('target_calculation') is not None]
     require(targets,
             'TARGET_NOT_APPLICABLE', 'This target does not apply to this employee and rota')

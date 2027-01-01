@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0205_billing_tax_reconciliation": {
+    "class": "destructive",
+    "review": "Adds only the new empty tenant ledger with row security and immutable triggers. Existing records are unchanged. Roll forward retaining adjustments.",
+    "sha256": "45630d68ea7c3f9acfe5558a7124ce2e0951c7155c9fe24b751c0c4a5593666a"
   }
 }

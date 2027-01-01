@@ -40,11 +40,15 @@ export type BaselineRefreshChange = { "catalogue_changes"?: Array<BaselineCatalo
 export type BaselineRefreshFieldChange = { "baseline": unknown; "baseline_known": boolean; "both_limits"?: boolean | null; "department": unknown; "draft": unknown; "field": string; "label": string; };
 export type BaselineRefreshPreview = { "baseline"?: WorkspaceBaselineProjection | null; "baseline_hash"?: string | null; "captured_initial"?: boolean | null; "changes"?: Array<BaselineRefreshChange>; "comparison_hash": string; "conflicts"?: Array<string>; "current_hash"?: string | null; "local_adjustments"?: Array<{ [key: string]: unknown; }>; "manifest"?: WorkspaceBaselineManifest | null; "manifest_state"?: string | null; "ready"?: boolean; "revision"?: number | null; "target_overrides"?: Array<{ [key: string]: unknown; }>; "unknown_omitted_sources"?: Array<string>; "unknown_sources"?: Array<string>; "workspace_id": string; };
 export type BaselineRuleChange = { "baseline": Array<string> | null; "baseline_known": boolean; "department": Array<string> | null; "draft": Array<string> | null; "id": string; "name": string; };
-export type BillingAccount = { "balance_minor": number; "checkout_open": boolean; "currency": string | null; "details": BillingDetails | null; "invoices": Array<Invoice>; "organisation_name": string; "pay_online": "live" | "test" | null; "payments": Array<Payment>; "today": string; };
+export type BillingAccount = { "adjustments": Array<BillingAdjustment>; "balance_minor": number; "checkout_open": boolean; "currency": string | null; "details": BillingDetails | null; "invoices": Array<Invoice>; "organisation_name": string; "pay_online": "live" | "test" | null; "payments": Array<Payment>; "today": string; };
+export type BillingAdjustment = { "amount_minor": number; "currency": string; "id": string; "issued_on": string; "kind": "credit_note" | "adjustment"; "reason": string; "reference": string; };
+export type BillingAdjustmentInput = { "amount_minor": number; "issued_on": string; "kind": "credit_note" | "adjustment"; "reason": string; "reference": string; };
 export type BillingDetails = { "address"?: string; "id": string; "name": string; "revision": number; "tax_number"?: string; };
 export type BillingOverview = { "auto_schedule_runs": number; "plans": Array<BillingPlan>; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "subscription": Subscription | null; "today": string; "trial_available": boolean; "usage": PlanUsages; };
 export type BillingPlan = { "available": boolean; "currency": string; "description"?: string; "id": string; "interval": "month" | "year"; "limits"?: PlanLimitValues; "name": string; "person_price_minor"?: number; "price_minor": number; "revision": number; "trial_days"?: number; };
 export type BillingPlanList = { "plans": Array<BillingPlan>; };
+export type BillingReconciliation = { "adjustments": BillingReconciliationTotals; "balance_minor": number; "costs_minor": number | null; "currency": string | null; "invoices": BillingReconciliationTotals; "organisation_name": string; "payments": BillingReconciliationTotals; "reconciled": boolean; "subscription": Subscription | null; "today": string; };
+export type BillingReconciliationTotals = { "amount_minor": number; "count": number; };
 export type BrandingImage = { "image_id": string; "sha256": string; "url": string; };
 export type BrandingPublic = { "app_name": string; "emblem_alt": string; "emblem_url": string; "institution_name": string; "revision": number; "short_name": string; "wordmark_alt": string; "wordmark_url": string; };
 export type BrandingSettings = { "app_name"?: string; "background_color"?: string; "emblem_alt"?: string; "emblem_image_id"?: string | null; "icon_background"?: string; "icon_fill"?: number; "institution_name"?: string; "maskable_fill"?: number; "short_name"?: string; "theme_color"?: string; "wordmark_alt"?: string; "wordmark_image_id"?: string | null; };
@@ -186,7 +190,7 @@ export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "c
 export type ImportMatches = { "has_more": boolean; "import_id": string; "items": Array<ImportMatch>; "limit": number; "offset": number; "revision": number; "total": number; };
 export type InputChangeActor = { "display_name"?: string | null; "id": string; };
 export type InstantInterval = { "end": string; "start": string; };
-export type Invoice = { "buyer": InvoiceParty; "currency": string; "due_on": string; "id": string; "issued_on": string; "lines": Array<InvoiceLine>; "number": string; "paid_minor": number; "period_ends_on": string; "period_starts_on": string; "seller": InvoiceParty; "status": "open" | "overdue" | "paid" | "credit"; "subtotal_minor": number; "tax_minor": number; "tax_name": string; "taxes": Array<InvoiceTax>; "total_minor": number; };
+export type Invoice = { "billing_address": string; "buyer": InvoiceParty; "currency": string; "due_on": string; "id": string; "issued_on": string; "lines": Array<InvoiceLine>; "number": string; "paid_minor": number; "period_ends_on": string; "period_starts_on": string; "seller": InvoiceParty; "status": "open" | "overdue" | "paid" | "credit"; "subtotal_minor": number; "tax_minor": number; "tax_name": string; "taxes": Array<InvoiceTax>; "total_minor": number; "vat_tax_id": string; };
 export type InvoiceLine = { "amount_minor": number; "description": string; "quantity": number; "tax_rate_bp": number; "unit_minor": number; };
 export type InvoiceParty = { "address"?: string; "name": string; "tax_number"?: string; };
 export type InvoiceSettings = { "address"?: string; "bill_paused": boolean; "due_days": number; "id": string; "name": string; "number_prefix": string; "revision": number; "tax_name": string; "tax_number"?: string; "tax_rate_bp": number; };
@@ -628,6 +632,9 @@ export interface ApiPaths {
   "/api/billing/plans": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingPlanList; };
   };
+  "/api/billing/reconciliation": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingReconciliation; };
+  };
   "/api/billing/settings": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: InvoiceSettingsReply; };
   };
@@ -1045,6 +1052,12 @@ export interface ApiPaths {
   };
   "/api/platform/organisations/{organisation_id}/billing": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingAccount | HTTPValidationError; };
+  };
+  "/api/platform/organisations/{organisation_id}/billing/adjustments": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: BillingAdjustmentInput; response: BillingAccount | HTTPValidationError; };
+  };
+  "/api/platform/organisations/{organisation_id}/billing/reconciliation": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingReconciliation | HTTPValidationError; };
   };
   "/api/platform/organisations/{organisation_id}/invitation": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Decision; response: PlatformOrganisationChanged | HTTPValidationError; };

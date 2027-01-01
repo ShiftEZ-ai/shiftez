@@ -11,7 +11,7 @@ from apps.api.db import transaction
 from apps.api.services import checkouts, payment_providers
 from apps.worker import main as worker
 from .api_command_cases import DATA_KEY_ATTR
-from .test_billing_invoices import REASON, account, run_worker, set_up
+from .test_billing_invoices import REASON, account, credit_note, platform_path, run_worker, set_up
 from .test_billing_plans import SELLER, choose, save_plan
 from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
@@ -281,3 +281,13 @@ def test_the_worker_stops_asking_when_its_time_is_up(h, provider, monkeypatch):
     monkeypatch.setattr(worker, "PAYMENT_LOOKUP_SECONDS", -1)
     run_worker(h)
     assert len(provider.asked) == asked
+
+
+def test_debit_before_first_invoice_does_not_offer_checkout(h, provider):
+    connect(h)
+    choose(h, save_plan(h, price_minor=0, person_price_minor=0))
+    debit = {**credit_note(h), "kind": "adjustment", "amount_minor": 500}
+    result = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=debit).json()
+    assert result["balance_minor"] == 500 and result["pay_online"] is None
+    assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
+    assert provider.asked == []

@@ -7,23 +7,26 @@
 - The days an organisation was paused all day are taken off when it is reactivated, unless that pause is billed: off the
   periods invoiced then, and as a credit for one invoiced before.
 - An invoice is never edited. Payments and credits settle the oldest invoice first, so what is owed is always the sum
-  of the invoices less the sum of the payments.
+  of invoices and signed adjustments less payments (including refunds).
 """
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import String, func, select
 
 from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from packages.contracts import schemas as s
-from .billing import _count, _subscription, period
+from .billing import _count, _subscription, _view, period
 from .common import history
 
 PARTY = tuple(s.InvoiceParty.model_fields)
+PAYMENT = 'organisation.payment.record'
+ADJUSTMENT = 'billing.adjustment.record'
+ADJUSTMENT_TARGET = 'billing_adjustment'
 RECORDED = 'recorded'  # a payment typed in by hand; a provider's payments carry its own name
 
 
@@ -197,9 +200,10 @@ def add_payment(db, organisation_id, source, reference, amount_minor, received_o
     return row, True
 
 
-def settled(invoices, payments, day):
+def settled(invoices, payments, day, adjustments=()):
     """Each invoice with what has been paid of it and its status, oldest first."""
-    left = sum(row.amount_minor for row in payments) - sum(min(0, row.total_minor) for row in invoices)
+    # Negative invoices already reduce the billed total. Only allocate each credit once.
+    left = _funds(payments, adjustments) - sum(min(0, row.total_minor) for row in invoices)
     rows = []
     for row in invoices:
         paid = max(0, min(left, row.total_minor))
@@ -211,11 +215,96 @@ def settled(invoices, payments, day):
     return rows
 
 
+def _funds(payments, adjustments):
+    return sum(row.amount_minor for row in payments) - sum(row.amount_minor for row in adjustments)
+
+
+def _totals(db, organisation_id, model, amount, mismatch):
+    count, total, invalid = db.execute(select(func.count(), func.coalesce(func.sum(amount), 0),
+        func.count().filter(mismatch)).where(model.organisation_id == organisation_id)).one()
+    return s.BillingReconciliationTotals(count=count, amount_minor=int(total)), invalid
+
+
+def _owed(billed, paid, adjusted):
+    return billed - paid + adjusted
+
+
 def balance(db, organisation_id):
-    billed, paid = (db.scalar(select(func.coalesce(func.sum(amount), 0)).where(owner == organisation_id)) for amount, owner in (
-        (m.BillingInvoice.total_minor, m.BillingInvoice.organisation_id),
-        (m.BillingPayment.amount_minor, m.BillingPayment.organisation_id)))
-    return int(billed - paid)
+    def total(model, amount):
+        return select(func.coalesce(func.sum(amount), 0)).where(model.organisation_id == organisation_id).scalar_subquery()
+
+    owed = _owed(total(m.BillingInvoice, m.BillingInvoice.total_minor), total(m.BillingPayment, m.BillingPayment.amount_minor),
+                 total(m.BillingAdjustment, m.BillingAdjustment.amount_minor))
+    return int(db.scalar(select(owed)))
+
+
+def ledger_currency(db, organisation_id):
+    """The first invoice or adjustment fixes the currency, even when the balance later reaches zero."""
+    for model in (m.BillingInvoice, m.BillingAdjustment):
+        currency = db.scalar(select(model.currency).where(model.organisation_id == organisation_id).limit(1))
+        if currency is not None:
+            return currency
+    return None
+
+
+def add_adjustment(db, organisation_id, value):
+    # Plan choices, invoice issuance and concurrent retries all take the same subscription lock.
+    subscription = _subscription(db, organisation_id, lock=True)
+    require(subscription is not None, 'NO_BILLING_CURRENCY', 'The organisation has no billing currency yet', 409)
+    currency = subscription.terms['currency']
+    require(ledger_currency(db, organisation_id) in {None, currency}, 'PLAN_CURRENCY',
+            'The subscription and account currencies differ', 409)
+    existing = db.scalar(select(m.BillingAdjustment.id).where(
+        m.BillingAdjustment.organisation_id == organisation_id, m.BillingAdjustment.reference == value.reference))
+    require(existing is None, 'BILLING_ADJUSTMENT_RECORDED', 'This adjustment reference is already recorded', 409)
+    row = m.BillingAdjustment(organisation_id=organisation_id, currency=currency, **value.model_dump())
+    db.add(row)
+    db.flush()
+    return row
+
+
+def reconciliation(db, actor):
+    require_permission(actor, 'billing.manage')
+    return reconciliation_of(db, db.get(m.Organisation, actor.organisation_id))
+
+
+def _audit_matches(db, organisation_id, payments, adjustments):
+    """Legacy payment events identify only the organisation. Each adjustment must have its own exact receipt."""
+    event, entry = m.AuditEvent, m.BillingAdjustment
+    scoped = event.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id))
+    recorded = db.scalar(select(func.count()).select_from(event).where(
+        scoped, event.action == PAYMENT, event.target_id == organisation_id,
+        event.outcome.is_(None) | (event.outcome == 'success')))
+    receipts, matched = db.execute(select(func.count(), func.count(entry.id.distinct())).select_from(event)
+        .outerjoin(entry, (entry.organisation_id == organisation_id) & (entry.id == event.target_id)
+                   & (entry.kind == event.detail['kind'].as_string()))
+        .where(scoped, event.organisation_id == organisation_id, event.action == ADJUSTMENT,
+               event.outcome == 'success', event.target_type == ADJUSTMENT_TARGET)).one()
+    return recorded == payments.count and receipts == matched == adjustments.count
+
+
+def reconciliation_of(db, organisation):
+    """Aggregate in the caller's single tenant snapshot, without fetching documents or private reasons."""
+    owner, today = organisation.id, _day(organisation)
+    subscription = _subscription(db, owner)
+    currency = subscription.terms['currency'] if subscription is not None else ledger_currency(db, owner)
+    invoice, payment, entry = m.BillingInvoice, m.BillingPayment, m.BillingAdjustment
+    # Compare per invoice so opposite discrepancies cannot cancel.
+    invoices, invalid = _totals(db, owner, invoice, invoice.total_minor,
+        (invoice.total_minor != invoice.subtotal_minor + invoice.tax_minor) | (invoice.currency != currency))
+    # Manual payments have an exact, independently retained history snapshot. Online receipts only have an event.
+    history = m.DefinitionHistory
+    confirmed = select(history.id).where(
+        history.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == owner)),
+        history.kind == 'billing_payment', history.object_id == payment.id, history.object_revision == payment.revision,
+        history.snapshot['amount_minor'].as_string().cast(String) == payment.amount_minor.cast(String)).exists()
+    payments, missing = _totals(db, owner, payment, payment.amount_minor, (payment.source == RECORDED) & ~confirmed)
+    adjustments, mixed = _totals(db, owner, entry, entry.amount_minor, entry.currency != currency)
+    return s.BillingReconciliation(
+        organisation_name=organisation.name, today=today, currency=currency, subscription=_view(subscription, today),
+        invoices=invoices, payments=payments, adjustments=adjustments,
+        costs_minor=None, balance_minor=_owed(invoices.amount_minor, payments.amount_minor, adjustments.amount_minor),
+        reconciled=not (invalid or missing or mixed) and _audit_matches(db, owner, payments, adjustments))
 
 
 def account(db, actor):
@@ -230,15 +319,19 @@ def account_of(db, organisation):
     invoices, details = _invoices(db, organisation_id), _details(db, organisation_id)
     payments = list(db.scalars(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation_id).order_by(
         m.BillingPayment.received_on.desc(), m.BillingPayment.created_at.desc(), m.BillingPayment.id)))
-    row, owed, provider = _subscription(db, organisation_id), balance(db, organisation_id), provider_view(db)
+    adjustments = list(db.scalars(select(m.BillingAdjustment).where(m.BillingAdjustment.organisation_id == organisation_id)
+        .order_by(m.BillingAdjustment.issued_on.desc(), m.BillingAdjustment.created_at.desc(), m.BillingAdjustment.id)))
+    row, provider = _subscription(db, organisation_id), provider_view(db)
+    owed = sum(invoice.total_minor for invoice in invoices) - _funds(payments, adjustments)
     return {'organisation_name': organisation.name, 'today': day,
             'currency': invoices[-1].currency if invoices else row.terms['currency'] if row is not None else None,
-            'balance_minor': owed, 'pay_online': None if owed <= 0 or provider is None or not provider['enabled']
+            'balance_minor': owed, 'pay_online': None if not invoices or owed <= 0 or not provider or not provider['enabled']
                 else 'live' if provider['live'] else 'test',
             'checkout_open': bool(open_checkouts(db, organisation_id)),
             'details': _values(details, s.BillingDetails) if details is not None else None,
-            'invoices': settled(invoices, payments, day)[::-1],
-            'payments': [_values(row, s.Payment) for row in payments]}
+            'invoices': settled(invoices, payments, day, adjustments)[::-1],
+            'payments': [_values(row, s.Payment) for row in payments],
+            'adjustments': [_values(row, s.BillingAdjustment) for row in adjustments]}
 
 
 def settings_view(db, actor, settings):

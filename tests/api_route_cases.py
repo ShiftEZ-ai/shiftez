@@ -390,13 +390,15 @@ def _(h, method, path):
     return Send('admin', {'reason': REASON}, path={'grant_id': support_grant(h, h.seed, 'b_admin')['grant_id'], 'decision': 'approve'})
 
 
-@route('POST /api/platform/organisations/{organisation_id}/payments')
+@route('POST /api/platform/organisations/{organisation_id}/payments',
+       'POST /api/platform/organisations/{organisation_id}/billing/adjustments')
 def _(h, method, path):
-    from .test_billing_invoices import payment, set_up
+    from .test_billing_invoices import credit_note, payment, set_up
     from .test_billing_plans import choose, save_plan
     set_up(h)
     choose(h, save_plan(h))
-    return Send('operator', payment(h, 57500), path={'organisation_id': h.seed['organisation_id']})
+    body = credit_note(h) if path.endswith('/adjustments') else payment(h, 57500)
+    return Send('operator', body, path={'organisation_id': h.seed['organisation_id']})
 
 
 @route('PUT /api/system/monitor-integration')

@@ -5692,8 +5692,14 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/billing/account", response_model=s.BillingAccount)
     def billing_account(request: Request):
         from .services import invoices
-        with transaction(engine) as db:
+        with transaction(engine, snapshot=True) as db:
             return invoices.account(db, actor_for(request, db))
+
+    @app.get("/api/billing/reconciliation", response_model=s.BillingReconciliation)
+    def billing_reconciliation(request: Request):
+        from .services import invoices
+        with transaction(engine, snapshot=True) as db:
+            return invoices.reconciliation(db, actor_for(request, db))
 
     @app.get("/api/billing/settings", response_model=s.InvoiceSettingsReply)
     def invoice_settings(request: Request):
@@ -5949,6 +5955,19 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_billing_account(organisation_id: s.ID, request: Request):
         from .services import platform_organisations
         return platform_organisations.billing_account(engine, lambda db: actor_for(request, db), organisation_id)
+
+    @app.get("/api/platform/organisations/{organisation_id}/billing/reconciliation",
+             response_model=s.BillingReconciliation)
+    def platform_billing_reconciliation(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.billing_reconciliation(engine, lambda db: actor_for(request, db), organisation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/billing/adjustments",
+              response_model=s.BillingAccount)
+    def record_platform_billing_adjustment(organisation_id: s.ID, data: s.BillingAdjustmentInput, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.record_adjustment(engine, platform_writer(request), organisation_id, data,
+                                                        request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/payments", response_model=s.BillingAccount)
     def record_platform_payment(organisation_id: s.ID, data: s.PaymentInput, request: Request):

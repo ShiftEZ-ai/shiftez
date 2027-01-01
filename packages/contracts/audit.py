@@ -36,6 +36,7 @@ _KINDS = {
     'billing.settings': ('invoice setting', 'invoice settings', 'system', 'warn', 'save'),
     'billing.details': ('billing detail', 'billing details', 'organisation', 'warn', 'save'),
     'organisation.payment': ('payment', 'payments', 'organisation', 'warn', 'record'),
+    'billing.adjustment': ('billing adjustment', 'billing adjustments', 'organisation', 'warn', 'record'),
     'billing.provider': ('payment provider', 'payment providers', 'system', 'warn', 'save'),
     'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),

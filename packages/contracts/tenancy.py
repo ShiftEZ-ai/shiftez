@@ -127,6 +127,7 @@ TABLES = {
     "billing_details": Table(DIRECT),
     "billing_invoices": Table(DIRECT, "lines taxes seller buyer"),
     "billing_payments": Table(DIRECT),
+    "billing_adjustments": Table(DIRECT),
     "billing_plans": Table(platform("Plans every organisation can choose from"), "limits"),
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),

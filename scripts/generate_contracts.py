@@ -95,6 +95,7 @@ CLASSES += [s.SupportRequest, s.SupportGrantView, s.SupportGrantList, s.Platform
 CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview,
             s.UsageMetric, s.OrganisationUsage,
             s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
+            s.BillingAdjustmentInput, s.BillingAdjustment, s.BillingReconciliation,
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]

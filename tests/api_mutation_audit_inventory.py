@@ -45,6 +45,7 @@ _COMMON_WRITER = (
            "/api/platform/organisations/{organisation_id}/pause",
            "/api/platform/organisations/{organisation_id}/reactivate",
            "/api/platform/organisations/{organisation_id}/payments",
+           "/api/platform/organisations/{organisation_id}/billing/adjustments",
            "/api/platform/organisations/{organisation_id}/invitation",
            "/api/platform/organisations/{organisation_id}/support",
            "/api/platform/organisations/{organisation_id}/support/{grant_id}/end",

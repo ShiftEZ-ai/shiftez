@@ -7,6 +7,7 @@ import logging
 import re
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from unicodedata import normalize
 from uuid import uuid4
 from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, WrapValidator, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -48,6 +49,7 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/billing"),
     ("GET", "/api/billing/usage"),
     ("GET", "/api/billing/account"),
+    ("GET", "/api/billing/reconciliation"),
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
     ("GET", "/api/me"),
@@ -5569,6 +5571,9 @@ class Invoice(Schema):
     total_minor: int
     seller: InvoiceParty
     buyer: InvoiceParty
+    # Read-only aliases of the buyer on the issued invoice, including legacy invoices.
+    billing_address: str
+    vat_tax_id: str
     # Payments and credits settle the oldest invoice first.
     paid_minor: int
     status: InvoiceStatus
@@ -5598,6 +5603,59 @@ class Payment(Schema):
     reference: str
 
 
+class BillingAdjustmentInput(Schema):
+    """A signed correction. One reference identifies one entry across both kinds within the organisation."""
+    kind: Literal['credit_note', 'adjustment']
+    amount_minor: Money
+    issued_on: date
+    reference: str = Field(min_length=1, max_length=INVOICE_LIMITS['reference'])
+    reason: Reason
+
+    @field_validator('reference', mode='before')
+    @classmethod
+    def clean_reference(cls, value):
+        if not isinstance(value, str):
+            raise ValueError('Enter a reference')
+        reference = normalize('NFKC', value).strip()
+        if not reference.isprintable():
+            raise ValueError('Enter a printable reference')
+        return reference
+
+    @model_validator(mode='after')
+    def signed_amount(self):
+        if self.amount_minor == 0:
+            raise ValueError('Enter an amount')
+        if self.kind == 'credit_note' and self.amount_minor > 0:
+            raise ValueError('A credit note amount must be negative')
+        return self
+
+
+class BillingAdjustment(BillingAdjustmentInput):
+    id: ID
+    currency: str
+
+
+class BillingReconciliationTotals(Schema):
+    count: int = Field(ge=0)
+    amount_minor: int
+
+
+class BillingReconciliation(Schema):
+    """Internal evidence check against invoice components, payment event counts and adjustment targets.
+    This does not certify external bank settlement or the cost of providing service.
+    """
+    organisation_name: str
+    today: date
+    currency: str | None
+    subscription: Subscription | None
+    invoices: BillingReconciliationTotals
+    payments: BillingReconciliationTotals
+    adjustments: BillingReconciliationTotals
+    costs_minor: int | None
+    balance_minor: int
+    reconciled: bool
+
+
 class BillingAccount(Schema):
     organisation_name: str
     today: date
@@ -5607,6 +5665,7 @@ class BillingAccount(Schema):
     details: BillingDetails | None
     invoices: list[Invoice]
     payments: list[Payment]
+    adjustments: list[BillingAdjustment]
     # How the balance can be paid online, null when it cannot.
     pay_online: Literal['live', 'test'] | None
     # A payment page was opened and has not reported back yet.

@@ -537,7 +537,15 @@ def browser(chromium,request,schedule_look):
     # Cyclic GC therefore runs only here, on Playwright's own thread, after the test's contexts are closed.
     gc_was_enabled=gc.isenabled()
     gc.disable()
-    request.addfinalizer(lambda:(gc.collect(),gc_was_enabled and gc.enable()))
+    def collect():
+        gc.collect()
+        if not chromium.settled:
+            # The app's modules are loaded by now and stay until the worker ends: later collections need not walk them.
+            gc.freeze()
+            chromium.settled=True
+        if gc_was_enabled:
+            gc.enable()
+    request.addfinalizer(collect)
     coverage=None
     if coverage_folder:=os.getenv("UI_COVERAGE_DIR"):
         from .ui_coverage import UICoverage

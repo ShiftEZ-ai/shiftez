@@ -733,6 +733,7 @@ class BrowserSession:
         self._start,self._launch,self.playwright,self.browser=start,launch,None,None
         self.whole=False  # whether the whole desktop browser is open, for a test marked full_browser
         self.last_test=None  # the test that last took the browser: named when the next one finds it dead
+        self.settled=False  # whether the objects that live as long as the worker are out of the collector's way
 
     def alive(self):
         # shortcut: Playwright has no public probe for a dead driver connection (playwright 1.64.1 sync API: its dispatcher

@@ -95,6 +95,7 @@ class Table:
     logical_key: bool = False
     # Export artifacts never contain credential material, even when the owning row is otherwise exportable.
     secret_columns: tuple[str, ...] = ()
+    # Children inherit this exclusion when all ownership paths are excluded, including logical keys.
     exclude_from_closure_export: bool = False
 
 
@@ -257,7 +258,8 @@ TABLES = {
     "services": Table(DEPARTMENT),
     # The activity store can be attached separately. Its primary key is a logical reference.
     "session_activity": Table(via("session_id", "sessions"), logical_key=True),
-    "sessions": Table(DEPARTMENT, secret_columns=("token_hash", "csrf_hash", "oidc_id_token")),
+    "sessions": Table(DEPARTMENT, secret_columns=("token_hash", "csrf_hash", "oidc_id_token"),
+                      exclude_from_closure_export=True),
     "shift_services": Table(via("shift_id", "shifts")),
     "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped closure_source_absences"),
     "source_mappings": Table(DEPARTMENT),

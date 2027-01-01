@@ -264,7 +264,7 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, 
                         'integration_credentials', 'contact_types', 'person_contacts')
         tenant_tables = organisation_closure._tenant_tables
         monkeypatch.setattr(organisation_closure, '_tenant_tables',
-                            lambda db: [t for t in tenant_tables(db) if t.name in scoped_names])
+                            lambda db, **kwargs: [t for t in tenant_tables(db, **kwargs) if t.name in scoped_names])
         monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
 
         payload, _ = organisation_closure.export(db, actor)

@@ -178,24 +178,37 @@ def _hold_metadata(name):
     return 'legalhold' in name.lower().replace('_', '').replace('-', '')
 
 
-def _tenant_tables(db):
+def _excluded_from_closure_export(policy):
+    if policy.exclude_from_closure_export:
+        return True
+    return not policy.owner.scope and all(
+        _excluded_from_closure_export(TENANCY_TABLES[parent]) for _, parent in policy.owner.parents)
+
+
+def _tenant_tables(db, *, for_export=False):
     # Process children first, including logical links such as the separately stored session activity.
     for table in reversed(list(m.Base.metadata.tables.values())):
         if (_hold_metadata(table.name) or table.name in _CLOSURE_EVIDENCE_TABLES
                 or TENANCY_TABLES[table.name].owner.kind != 'organisation'):
             continue
+        if for_export and _excluded_from_closure_export(TENANCY_TABLES[table.name]):
+            continue
         yield session_activity.table(db.connection()) if table is m.SessionActivity else table
 
 
-def _predicate(table, organisation_id):
+def _predicate(table, organisation_id, *, for_export=False):
     """Only declared ownership paths confer scope. References to a shared principal never do."""
     owner = TENANCY_TABLES[table.name].owner
     if owner.scope:
         return table.c[owner.scope] == organisation_id
     paths = []
     for key, name in owner.parents:
+        # Mixed ownership can still be proved without reading an excluded parent in a subquery.
+        if for_export and _excluded_from_closure_export(TENANCY_TABLES[name]):
+            continue
         parent = m.Base.metadata.tables[name]
-        paths.append(table.c[key].in_(select(parent.c.id).where(_predicate(parent, organisation_id))))
+        predicate = _predicate(parent, organisation_id, for_export=for_export)
+        paths.append(table.c[key].in_(select(parent.c.id).where(predicate)))
     return or_(*paths)
 
 
@@ -223,12 +236,11 @@ def _export_value(value):
 
 def _snapshot(db, organisation_id, moment):
     tables = {}
-    for table in _tenant_tables(db):
+    for table in _tenant_tables(db, for_export=True):
         policy = TENANCY_TABLES[table.name]
-        if policy.exclude_from_closure_export:
-            continue
         columns = [col for col in table.c if col.name not in policy.secret_columns and not _hold_metadata(col.name)]
-        query = select(*columns).where(_predicate(table, organisation_id)).order_by(*table.primary_key)
+        predicate = _predicate(table, organisation_id, for_export=True)
+        query = select(*columns).where(predicate).order_by(*table.primary_key)
         records = [{k: _export_value(v) for k, v in row.items()} for row in db.execute(query).mappings()]
         if records:
             tables[table.name] = records

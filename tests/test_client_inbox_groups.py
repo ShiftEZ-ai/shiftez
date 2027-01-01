@@ -29,7 +29,8 @@ const rows=[31,30,29,28,27,26,26,25,24].map((day,i)=>({id:String(i),created_at:'
 const get=async path=>{
   const offset=Number(new URL(path,'https://example.test').searchParams.get('offset')),limit=6;
   return {notifications:structuredClone(rows.slice(offset,offset+limit)),limit,total:9,unread_total:9,has_more:offset===0};
-},background=get;
+};
+let background=get;
 const noteItem=(n,after,tag,days)=>{
   made.push(n.id);
   const b=el('button',{class:'note-main'},n.kind==='rule'?policy:n.replace_action&&replace?'Replace':n.title);
@@ -96,6 +97,30 @@ tz='UTC';table.setFilter('day',['Yesterday']);frame();
 assert.deepEqual(headings(),['Yesterday']);assert.deepEqual(items().map(b=>b.textContent),['Message 0']);
 tz='Europe/London';table.refresh();frame();
 assert.deepEqual(headings(),[]);assert.deepEqual(items(),[]);
+""")
+
+
+def test_saved_inbox_day_filter_while_the_all_count_is_pending(client_modules):
+    run_groups(client_modules, r"""
+const {setTableAccount}=await at('table_view.js');
+setTableAccount('staff','department');inboxDefaulted=me.identity_id;
+const filters={day:['Yesterday'],read:['Unread']},definition={filters,group:'day',layout:'cards',hidden:[],sort:['day','desc'],q:''};
+localStorage.setItem('rota.table.staff.department.inbox',JSON.stringify({...definition,viewId:'saved',chosen:true}));
+const all=Promise.withResolvers(),saved=Promise.withResolvers();
+background=()=>all.promise;globalThis.fetch=()=>saved.promise;
+await inboxPage(target);await settle();
+const toggle=target.querySelector('.dt-saved');
+assert.ok(toggle.disabled);assert.equal(items().length,0);
+saved.resolve(json({views:[{id:'saved',name:'Earlier',revision:1,definition}]}));await settle();frame();
+assert.ok(!toggle.disabled);assert.deepEqual(tableFilters('inbox'),filters);
+assert.deepEqual(headings(),['Yesterday']);assert.deepEqual(items().map(n=>n.textContent),['Message 1']);
+// The menu counts matching loaded rows until the server's All count arrives.
+assert.equal(spec.views()[0].count,undefined);toggle.click();await settle();
+const menu=()=>document.body.querySelector('.dt-saved-menu').textContent;
+assert.match(menu(),/All notifications\s*1/);
+all.resolve({total:9});await settle();assert.match(menu(),/All notifications\s*9/);
+now='2027-01-01T00:30:00Z';table.refresh();
+assert.deepEqual(headings(),['Yesterday']);assert.deepEqual(items().map(n=>n.textContent),['Message 0']);
 """)
 
 

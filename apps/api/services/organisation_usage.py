@@ -55,11 +55,15 @@ def _queue_seconds(row) -> float | None:
 
 
 def _receipts(model, organisation, starts, ends, *columns):
+    admitted = model.error_code.is_(None) | ~model.error_code.startswith('ENTITLEMENT_', autoescape=True)
+    if model is m.Job:
+        # Requeue can clear started_at. A later refusal leaves the granted lease count intact.
+        admitted |= model.attempts > 0
     return select(*columns).select_from(model).join(m.Department, m.Department.id == model.department_id).where(
         m.Department.organisation_id == organisation.id,
         model.created_at >= local_midnight(starts, organisation.timezone),
         model.created_at < local_midnight(ends, organisation.timezone),
-        model.error_code.is_(None) | ~model.error_code.startswith('ENTITLEMENT_', autoescape=True))
+        admitted)
 
 
 def organisation_usage(db, organisation_id: str, *, starts: date | None = None, ends: date | None = None,

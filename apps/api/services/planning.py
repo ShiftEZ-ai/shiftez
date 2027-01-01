@@ -4080,10 +4080,7 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
         db, workspace, own_shifts=own_shifts,
         include_objectives=False, include_fairness=False, include_manifest=False,
     )
-    candidates = automatic_closure_candidates(snap, start, end)
-    if shift_ids is not None:
-        allowed = set(shift_ids)
-        candidates = [c for c in candidates if c['shift_id'] in allowed]
+    candidates = automatic_closure_candidates(snap, start, end, shift_ids=shift_ids)
     if not candidates:
         return []
     rows = {

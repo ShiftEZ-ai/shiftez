@@ -609,3 +609,33 @@ def test_distinction_between_closures_coverage_gaps_covered_usual_absences_and_c
     assert by_id[closed_id][status_col] == 'Cancelled'
     assert by_id[gap_id][status_col] == 'Unassigned'
     assert by_id[wed_shift['id']][coverage_col] == 'Covered usual absence'
+
+
+def test_supervised_auto_closure_preview_reconcile_and_generation_agree(h):
+    from tests.test_apply_keeps_typed_reason import supervised
+
+    _, usual, backup, typ = supervised(h, minimum=1)
+    away_all_week(h, usual)
+    session = _series_with_type(h, 'Supervised Monday', 0, [usual], 0, type_id=typ,
+                                usual_assignees_fixed=False)
+    w = materialise(h, session, h.workspace())
+    _absence_policy(h, auto_close=True)
+    url = f"/api/workspaces/{w['id']}/closure-proposal?starts_on=2026-10-05&ends_on=2026-10-06"
+    before = changes(h, w)
+    [kept] = h.get('coordinator', url)['sessions']
+    assert not kept['auto_close_eligible'] and kept['auto_close_blocker'] == 'alternate_supervisor'
+    result = h.command('coordinator', 'workspace.reconcile_closures', {'workspace_id': w['id']},
+                       target=w['id'], revision=w['revision'])
+    assert result['closed_shift_ids'] == [] and changes(h, w) == before
+
+    away_all_week(h, backup)
+    h.policy({'kind': 'minimum_cover', 'minimum': 1},
+             scope={'category_ids': [h.seed['trainee_category']], 'service_ids': [h.seed['services'][0]]})
+    [ready] = h.get('coordinator', url)['sessions']
+    assert ready['auto_close_eligible'] and ready['shift_id'] == kept['shift_id']
+    assert changes(h, w) == before
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])
+    assert job['auto_closed_shift_ids'] == [ready['shift_id']]
+    [closed] = h.detail(w)['shifts']
+    assert closed['auto_closed'] and closed['cancelled'] and not closed['participants']

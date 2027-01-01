@@ -465,16 +465,21 @@ def _cover_index(data, policies, start, end):
 def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, cuts_for, presence, away=(),
                            all_mandatory=False):
     from . import leadership
-    from .conditions import reported_rule_id
+    from .conditions import implies, reported_rule_id
     from .validation import (chosen_role, duty_requirements, effective_type_definition, is_open_extra_cover, is_trainee,
                              required_supervisors, rule_coverage_people, staffing_applies, staffing_counts,
                              staffing_peers, trainee_cap)
 
     lines = {}
+    blocks = False
 
-    def add(kind, name, minimum, policy=None, pooled=False, key=None, affected_shift_ids=()):
+    def add(kind, name, minimum, policy=None, pooled=False, key=None, affected_shift_ids=(), *, local=False):
+        nonlocal blocks
         if minimum <= 0:
             return
+        # Check every binding before collapsing duplicate display lines. A surviving
+        # obligation on either the live or the captured scope is enough to block.
+        blocks |= all_mandatory or not local
         rule_id = reported_rule_id(policy) if policy else None
         line = (policy.get('template_line') or {}).get('line') if policy else None
         key = kind, rule_id, line, key
@@ -501,7 +506,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
     for a, b in zip(own_bounds, own_bounds[1:]):
         for req in duty_requirements(definition, start, end, a, b):
             if not is_open_extra_cover(definition):
-                add('staffing', 'Session staffing', req['minimum'])
+                add('staffing', 'Session staffing', req['minimum'], local=True)
             if not empty_extra:
                 for clause in req['capabilities']:
                     ident = clause['capability_id']
@@ -527,6 +532,12 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
     for policy, scope in rules(shift, start, end):
         rule = policy['definition']['rule']
         pooled = rule.get('aggregation') == 'service_group'
+        # An assignment floor for this duty's trainee ranks expires with the session.
+        # Require positive scope proof: even an unpooled minimum can protect independent
+        # service cover. Each other duty keeps its own assignment floor.
+        supervision = definition.get('supervision')
+        local = bool(not pooled and supervision and supervision['trainee_category_ids']
+                     and implies(policy['definition']['scope'], {'category_ids': supervision['trainee_category_ids']}))
         # Pooled rules already resolve every overlapping peer here. Closing this shift must not
         # rewrite a peer's participants, because peer duties remain open and unchanged.
         peers = staffing_peers(data, policy, start, end, shifts=overlapping_shifts) if pooled else [shift]
@@ -541,11 +552,156 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
             for detail in staffing_counts(data, policy, post_shift, a, b, peers=active_peers,
                                           presence=post_presence, include_credit=False):
                 add('cover', policy.get('name') or 'Cover rule', detail['required'], policy, pooled,
-                    affected_shift_ids=tuple(peer['id'] for peer in active_peers) if pooled else ())
-    return list(lines.values())
+                    affected_shift_ids=tuple(peer['id'] for peer in active_peers) if pooled else (), local=local)
+    return list(lines.values()), blocks
 
 
-def closure_proposal(data, start, end):
+def _absence_needs_review(data, pid, a, b):
+    from .request_leave_provenance import row_is_operational, row_is_unresolved
+    from .validation import person_rows
+
+    return any(overlaps(a, b, aware(row['start']), aware(row['end']))
+               and (not row_is_operational(row, a) or row_is_unresolved(row, a))
+               for row in person_rows(data, 'availability', pid))
+
+
+def _automatic_blocker(data, shift, policy, away, blocks):
+    from .assignment_override import has_override_reason
+    from .generation_scope import protects_existing
+
+    workspace = data.get('workspace') or {}
+    if not policy or not policy['auto_close']:
+        return 'policy'
+    if (workspace.get('status') != 'draft' or workspace.get('archived_at') is not None
+            or workspace.get('base_publication_id') or shift.get('workspace_id') != workspace.get('id')
+            or shift.get('series_state_frozen') or shift.get('series_modified')):
+        return 'protected_session'
+    absent = {person['person_id'] for person in away}
+    # A template's fixed usual seats are restored on reopen. A planner's
+    # protected seat, even for somebody away, must never be hidden by automation.
+    if any(p['person_id'] not in absent or (p.get('fixed') and p.get('source') != 'recurring')
+           or has_override_reason(p)
+           or protects_existing(data, shift, p) for p in shift['participants']):
+        return 'protected_participants'
+    if blocks and policy['block_when_mandatory_cover_affected']:
+        return 'mandatory_cover'
+    a, b = aware(shift['start']), aware(shift['end'])
+    if any(_absence_needs_review(data, pid, a, b) for pid in absent):
+        return 'absence_unproven'
+    return None
+
+
+def _supervisor_pools(data, shifts):
+    """Only an empty, fully checked pool proves no alternate. A joint trial is
+    evidence for staying open, never authority to write an assignment or to
+    close a session that lost a competition for the same person.
+    """
+    from .candidate_evidence import candidate_eligible
+    from .generation_scope import population_allows
+    from .validation import authority_intervals, draft_type_safety_key, effective_type_definition, qualified_supervisor
+
+    pools, holds = {}, {}
+    for sid, shift in shifts.items():
+        definition = effective_type_definition(data, shift)
+        rule = definition.get('supervision')
+        if not rule:
+            continue
+        safety = (data.get('_draft_type_safety') or {}).get(draft_type_safety_key(shift))
+        if ((safety and safety[1])
+                or rule['capability_id'] not in data.get('_duty_capabilities', data['capabilities'])):
+            holds[sid] = 'supervision_unproven'
+            continue
+        a, b = aware(shift['start']), aware(shift['end'])
+        intervals = authority_intervals(data, a, b)
+        usual = usual_assignee_ids(shift)
+        pool = []
+        for pid in data['people']:
+            if pid in usual or not population_allows(data, shift, pid):
+                continue
+            if not all(qualified_supervisor(data, shift, {'person_id': pid}, lo, hi, definition=definition)
+                       for lo, hi in intervals):
+                continue
+            if candidate_eligible(data, pid, shift):
+                pool.append(pid)
+            elif _absence_needs_review(data, pid, a, b):
+                holds[sid] = 'supervision_unproven'
+        if pool:
+            pools[sid] = sorted(pool)
+    return pools, holds
+
+
+def _supervision_trial(data, shifts, pools):
+    from .validation import distinct_matches, effective_type_definition
+
+    # Match simultaneous starts together, reserving each person through the
+    # end of their duty. A failed matching need not imply infeasibility.
+    starts = defaultdict(list)
+    for sid in pools:
+        starts[aware(shifts[sid]['start'])].append(sid)
+    reserved, trial = {}, {}
+    for start, ids in sorted(starts.items()):
+        matches = distinct_matches({sid: [pid for pid in pools[sid] if reserved.get(pid, start) <= start]
+                                    for sid in ids})
+        if len(matches) != len(ids):
+            return None
+        for pid, sid in matches.items():
+            shift = shifts[sid]
+            reserved[pid] = aware(shift['end'])
+            seat = {'id': f'{sid}-{pid}', 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                    'participation': 'supervisor', 'source': 'auto_schedule', 'fixed': False,
+                    'overtime': bool(effective_type_definition(data, shift).get('extra_cover'))}
+            trial[sid] = {**shift, 'participants': [seat]}
+
+    return trial
+
+
+def _closure_batch_blockers(data, candidates):
+    """Test the actual closure batch before trying any hypothetical replacements."""
+    if not candidates:
+        return {}
+    from .proposal_reconciliation import comparison
+    from .validation import evaluate
+
+    pools, holds = _supervisor_pools(data, candidates)
+    closing = candidates.keys() - pools.keys() - holds.keys()
+    if not closing and not pools:
+        return holds
+
+    # Never credit an unassigned substitute to meet a surviving obligation.
+    # Compare once per batch, keeping unrelated pre-existing gaps out of the decision.
+    original = evaluate(data, explain_findings=False)
+    remaining, checked = data, original
+    if closing:
+        projected = [{**row, 'cancelled': True, 'auto_closed': True} if row['id'] in closing else row
+                     for row in data['shifts']]
+        projected_data = {**data, 'shifts': projected}
+        result = evaluate(projected_data, explain_findings=False)
+        if comparison(original, result, aggregate_coverage=False)['no_new_problems']:
+            remaining, checked = projected_data, result
+        else:
+            holds.update(dict.fromkeys(closing, 'cover_unproven'))
+
+    if pools:
+        trial = _supervision_trial(remaining, candidates, pools)
+        # Rest, hours and other shared limits can bind even across disjoint duties.
+        proven = False
+        if trial:
+            roster = [trial.get(row['id'], row) for row in remaining['shifts']]
+            result = evaluate({**remaining, 'shifts': roster}, explain_findings=False)
+            proven = comparison(checked, result, aggregate_coverage=False)['no_new_problems']
+        holds.update(dict.fromkeys(pools, 'alternate_supervisor' if proven else 'supervision_unproven'))
+    return holds
+
+
+_CLOSURE_REVIEW = {
+    'alternate_supervisor': 'Check the available alternate supervisor before closing.',
+    'supervision_unproven': 'Check supervision across these sessions before closing.',
+    'cover_unproven': 'Check remaining cover before closing these sessions.',
+    'absence_unproven': 'Verify the recorded absence before closing.',
+}
+
+
+def closure_proposal(data, start, end, *, shift_ids=None):
     """Offer editable sessions whose usual people are away for the entire duty."""
     from . import leadership
     from .conditions import DRAFT_PROOF_AUTHORITY_KEYS, active_rules
@@ -553,7 +709,10 @@ def closure_proposal(data, start, end):
     from .validation import (TrialPresence, coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                              index_person_rows, supervision_commitments)
 
+    # Limit edits, never the validation horizon or the remaining duties.
     focus = set(data['focus_ids'])
+    if shift_ids is not None:
+        focus.intersection_update(shift_ids)
     candidates = [row for row in data['shifts'] if row['id'] in focus
                   and not inactive(row) and not row.get('locked') and start <= aware(row['start']) < end
                   and usual_assignee_ids(row)]
@@ -561,7 +720,14 @@ def closure_proposal(data, start, end):
         return []
     # Prepared callers may carry mutable evaluation caches. This read owns its own.
     context = {key: value for key, value in data.items() if not key.startswith('_')
-               or key in (*DRAFT_PROOF_AUTHORITY_KEYS, '_catalogue_v2_materialized')}
+               or key in (*DRAFT_PROOF_AUTHORITY_KEYS, '_catalogue_v2_materialized', '_group_witness_population')}
+    # A partial read can still explain the recorded absence, but an omitted
+    # qualification list is not evidence that nobody can supervise.
+    evidence = ('grants', 'memberships', 'eligibilities', 'availability', 'rotations')
+    complete = (bool(context.get('people')) and not data.get('_partial')
+                and all(key in context for key in evidence))
+    for key in evidence:
+        context.setdefault(key, ())
     finish = max(aware(row['end']) for row in candidates)
     zone = ZoneInfo(context['organisation']['timezone'])
     days = start.astimezone(zone).date(), (finish - timedelta(microseconds=1)).astimezone(zone).date()
@@ -591,40 +757,41 @@ def closure_proposal(data, start, end):
         return bounds[row['id']]
 
     closure_policies = active_absence_closure_policies(context)
-    proposal = []
+    proposal, eligible = [], {}
     for shift in sorted(candidates, key=lambda row: (aware(row['start']), row['id'])):
         a, b = aware(shift['start']), aware(shift['end'])
         away, source_absences = _proposal_away(shift, absences, a, b)
         if away:
             policy = absence_closure_policy_for(context, shift, policies=closure_policies)
-            lines = _proposal_requirements(context, shift, a, b, rules, [row for _, _, row in lookup(a, b)],
-                                           boundaries, presence, away,
-                                           policy is not None and policy['mandatory_cover_block_scope'] == 'all_mandatory')
+            lines, blocks = _proposal_requirements(
+                context, shift, a, b, rules, [row for _, _, row in lookup(a, b)], boundaries, presence, away,
+                all_mandatory=policy is not None and policy['mandatory_cover_block_scope'] == 'all_mandatory')
             closure_allowed = True if policy is None else policy['allow_closure']
-            away_ids = {person['person_id'] for person in away}
-            remaining_participants = [person for person in shift['participants']
-                                      if person['person_id'] not in away_ids]
-            blocking_lines = (lines if remaining_participants or (
-                policy is not None and policy['mandatory_cover_block_scope'] == 'all_mandatory')
-                              else [line for line in lines if line['kind'] != 'staffing'])
-            auto_close_eligible = bool(
-                policy is not None and policy['allow_closure'] and policy['auto_close']
-                and not remaining_participants
-                and (not policy['block_when_mandatory_cover_affected'] or not blocking_lines)
-            )
+            blocker = _automatic_blocker(context, shift, policy, away, blocks)
+            if blocker is None:
+                eligible[shift['id']] = shift
             proposal.append({'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
                              'service_ids': list(shift['service_ids']), 'location_id': shift['location_id'],
                              'assignment_type_id': shift['assignment_type_id'], 'away': away,
                              'source_absences': source_absences,
                              'required_by': lines, 'selected': not lines and closure_allowed,
                              'closure_allowed': closure_allowed,
-                             'auto_close_eligible': auto_close_eligible,
+                             'auto_close_blocker': blocker,
                              'closure_policy_id': policy['policy_id'] if policy is not None else None,
                              'closure_policy_name': policy['policy_name'] if policy is not None else None})
+    blockers = (_closure_batch_blockers(context, eligible) if complete
+                else dict.fromkeys(eligible, 'supervision_unproven'))
+    for row in proposal:
+        if row['shift_id'] in blockers:
+            row['auto_close_blocker'] = blockers[row['shift_id']]
+        if review := _CLOSURE_REVIEW.get(row['auto_close_blocker']):
+            row['auto_close_review'] = review
+            row['selected'] = False
+        row['auto_close_eligible'] = row['auto_close_blocker'] is None
     return proposal
 
 
-def automatic_closure_candidates(data, start=None, end=None):
+def automatic_closure_candidates(data, start=None, end=None, *, shift_ids=None):
     """Identify unlocked draft sessions eligible for policy-gated automatic closure."""
     workspace = data.get('workspace') or {}
     if workspace.get('status') and workspace['status'] != 'draft':
@@ -645,7 +812,7 @@ def automatic_closure_candidates(data, start=None, end=None):
         start = start or min(aware(row['start']) for row in shifts)
         end = end or max(aware(row['end']) for row in shifts)
     candidates = []
-    for session in closure_proposal(data, start, end):
+    for session in closure_proposal(data, start, end, shift_ids=shift_ids):
         if not session['auto_close_eligible']:
             continue
         policy_name = session.get('closure_policy_name') or 'Absence closure policy'

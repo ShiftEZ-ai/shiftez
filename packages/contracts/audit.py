@@ -176,6 +176,14 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'noun': 'Refused changes', 'plural': 'Refused changes',
     'group': 'access', 'colour': 'err', 'verb': 'was refused a change',
 }
+AUDIT_ACTION_CATALOGUE['installation.bootstrap'] = {
+    'noun': 'first administrator account', 'plural': 'first administrator accounts',
+    'group': 'access', 'colour': 'neutral', 'verb': 'set up',
+}
+AUDIT_ACTION_CATALOGUE['installation.seed'] = {
+    'noun': 'department configuration', 'plural': 'department configurations',
+    'group': 'system', 'colour': 'neutral', 'verb': 'applied',
+}
 # One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
 for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP

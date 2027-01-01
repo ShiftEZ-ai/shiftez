@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+from types import SimpleNamespace
 from urllib.parse import parse_qsl
 from urllib.request import url2pathname
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -544,6 +545,7 @@ def reissue_first_admin(settings, reason, output):
     from apps.api.auth import Actor
     from apps.api.schema import require_current_schema
     from apps.api.services.accounts import issue_link, store
+    from apps.api.services.audit_log import record_event
 
     engine = None
     try:
@@ -561,9 +563,8 @@ def reissue_first_admin(settings, reason, output):
                     actor = Actor(maintenance.id, department.id, department.organisation_id, maintenance.display_name,
                                   frozenset(PERMISSIONS["access.system_roles"]), None, "maintenance")
                     link = issue_link(db, actor, target_id, "invite", settings)
-                    db.add(m.AuditEvent(department_id=department.id, actor_id=maintenance.id, action="account.resend",
-                        target_id=target_id, reason=reason, detail={"link_id": link["id"], "maintenance": True},
-                        correlation_id=m.uid()))
+                    record_event(db, actor, "account.resend", target_id=target_id, reason=reason,
+                                 detail={"link_id": link["id"], "maintenance": True}, correlation_id=m.uid())
                     db.flush()
                     return db.info.pop("one_time_link")
 
@@ -585,6 +586,7 @@ def _audit_seeded_roles(db, department_id, actor_id, source, reason, correlation
 
 
 def init_institution(settings, args, invite, confirmed):
+    from apps.api.services.audit_log import record_event
     from scripts.system_command import apply, maintenance_identity
 
     engine = None
@@ -607,9 +609,10 @@ def init_institution(settings, args, invite, confirmed):
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],
                                   correlation_id, settings)
                 _audit_seeded_roles(db, dept.id, actor.id, "setup", invite.reason, correlation_id)
-                db.add(m.AuditEvent(department_id=dept.id, actor_id=actor.id, action=BOOTSTRAP_AUDIT_ACTION,
-                    target_id=receipt["record"]["id"], reason=invite.reason, correlation_id=correlation_id,
-                    detail={"receipt_id": receipt["receipt_id"], "link_id": receipt["link"]["id"], "maintenance": True}))
+                setup = SimpleNamespace(identity_id=actor.id, department_id=dept.id, organisation_id=dept.organisation_id)
+                record_event(db, setup, BOOTSTRAP_AUDIT_ACTION, target_type="account", target_id=receipt["record"]["id"],
+                             reason=invite.reason, correlation_id=correlation_id,
+                             detail={"receipt_id": receipt["receipt_id"], "link_id": receipt["link"]["id"], "maintenance": True})
                 # Flush bootstrap evidence before publishing the setup file.
                 db.flush()
                 write_link(lambda: receipt["one_time_link"])

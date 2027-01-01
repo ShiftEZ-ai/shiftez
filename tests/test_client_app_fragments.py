@@ -1564,12 +1564,16 @@ console.log(JSON.stringify([during,[!!deferredPulse,heldUntold],asked]));
     assert got == [[True, True], [False, False], []]
 
 
+def health_listener(source):
+    return cut(source, r"\n(window.addEventListener\('server-health', e => \{\n    const now = .*?\n\}\);)\n")
+
+
 def connection_footer(client_modules, body):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     show = cut(source, r'\n(function showConnection\(ok, error\) \{.*?\n\})\n')
     paint = cut(source, r'\n(function paintConnection\(\) \{.*?\n\})\n')
     save = cut(source, r'\n(function paintSave\(\) \{.*?\n\})\n')
-    health = cut(source, r"\n(window.addEventListener\('server-health', e => \{\n    const now = .*?\n\}\);)\n")
+    health = health_listener(source)
     offline = cut(source, r"\n(window.addEventListener\('offline', .*?\}\);)\n")
     flush = cut(source, r'\n(function flushPulse\(\) \{.*?void onPulse\(pulse\); \})')
     return reconnect_pulse(client_modules, DOM_GLOBALS + f"""
@@ -1585,6 +1589,7 @@ window.setInterval=(fn,ms)=>{liveTick=()=>{now+=ms;fn();};};
 const resuming=()=>false,listen=()=>{stream={close(){}};};
 document.querySelector=s=>s==='#connection'?connection:s==='#save-state'?save:null;
 let serverDown=false,wasDown=false,probing=false,pageFailed=false,health='ok',stale=false;
+const askReceipts=()=>{};
 const serverHealth=()=>health,showStale=(on,error)=>{if(error&&!(error instanceof ApiError))throw error;stale=on;};
 const confirmingNow=()=>false,ownSavingNow=()=>false,savingWords=()=>'',icon=()=>new N('svg');
 const saveError='Review the form values.',saveUnconfirmed=false;

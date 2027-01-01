@@ -4,6 +4,7 @@
  *  Where a value was not kept the row says "changed"; it never guesses. Undo and Restore are the ones each setting
  *  already has. */
 import {alive,announce,avatar,button,confirmAction,departmentTimeZone,departmentToday,duration,el,emptyLine,formatDay,formatTime,formButton,iconButton,moreWords,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
+import {replacementWords} from './replacement_words.js';
 import {skeleton} from './loading.js';
 import {addDays} from './planner_logic.js';
 import {command,get,onSessionReset,request,sessionChanged} from './api.js';
@@ -237,6 +238,7 @@ export async function openAuditDetail(events:Row[],summary:string,group?:string)
   const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];
   dockPanel({key:'audit-entry:'+e.id,title:'Audit entry',width:460,build:({body})=>{
     body.append(el('p',{class:'audit-said'},summary),
+      e.detail?.worked_duty_ids?.length?el('p',{},replacementWords().corrections(e.detail.worked_duty_ids.length)):'',
       said.length?el('dl',{class:'sh-list audit-changes','aria-label':'What changed'},...said.flatMap(c=>line(c.setting,step(c)))):'',
       el('dl',{class:'sh-list'},...line(events.length>1?`When (${events.length})`:'When',...events.map(x=>el('div',{},at(x)))),
         ...(e.department?line('Department',e.department):[]),...(e.reason?line('Reason',e.reason):[]),

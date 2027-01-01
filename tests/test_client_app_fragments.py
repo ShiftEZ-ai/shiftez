@@ -54,6 +54,7 @@ def test_audit_feed_renders_rule_names_and_versions(client_modules):
     feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
+const {{replacementWords}}=await import({json.dumps((client_modules/'replacement_words.js').as_uri())});
 const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
@@ -63,8 +64,9 @@ const auditReference = () => '';
     shown = node(DOM_GLOBALS + setup + words + feed + r"""
 const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
   actor_display_name:'Approver',created_at:'2028-01-03T10:10:00Z',detail:{}};
+const approved={...event,kind:'workspace',action:'workspace.approve',target_label:'Published rota'};
 const history=auditFeed([event,event,{...event,kind:'rule',action:'rule.propose',actor_display_name:'Administrator'},
-  {...event,target_label:null}]);
+  {...event,target_label:null},{...approved,detail:{worked_duty_ids:['one','two']}},{...approved,detail:{worked_duty_ids:['three']}}]);
 const changes=history.children.filter(child=>child.className==='audit-row').map(row=>row.children[2]);
 console.log(JSON.stringify(changes.map(change=>[change.textContent,change.querySelectorAll('bdi').map(n=>n.textContent)])));
 """)
@@ -73,6 +75,8 @@ console.log(JSON.stringify(changes.map(change=>[change.textContent,change.queryS
         ['Approver activated Workload limit v3', ['Workload limit v3']],
         ['Administrator proposed Workload limit v3', ['Workload limit v3']],
         ['Approver activated a rule', []],
+        ['Approver approved a rota “Published rota”2 worked duties', []],
+        ['Approver approved a rota “Published rota”1 worked duty', []],
     ]
 
 

@@ -1,5 +1,5 @@
 import type {QuotaReport} from './quotas.js';
-import type { ApprovalWarning, TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
+import type { ApprovalWarning, PublicationReviewChange, TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
 /** A named date on a day (date_set_markers of the schedule and calendar reads). */
 export type {DateSetMarker};
 
@@ -55,7 +55,11 @@ export interface Finding {code: string; message: string; severity: string; shift
   outside_rota?: boolean; window?: {start: string; end: string}; reach?: 'before' | 'after'}
 export interface Evaluation {valid: boolean; error_count: number; warning_count: number; findings: Finding[]; coverage: Row[]; fingerprint?: string; quota_report?: QuotaReport}
 export type PlannerSession = ScheduleSession & {context?: boolean; approvedLeaveFor?: string; leave_status_unknown?: boolean; saving?: 'saving' | 'unconfirmed'};
-export interface WorkspaceData {/** For paper from a check that is out of date: what it counted is not said, what it found open is (schedule_facts.ts). */ old_check?:boolean;/** An edit's reply named newer scheduling inputs than this copy was read with: they are not drawn until it is read again (edit_delta.ts). */ inputs_behind?: boolean; /** A pending edit was compared with a newer check than the one this copy's findings come from (edit_delta.ts). */ check_behind?: boolean; /** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; /** The rota's compact health from a window or a newer check or edit. */ health?: {fresh?: boolean; summary?: Row}; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; review_items?: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean;
+/** A missing side means the session was added or removed. `worked` marks an archived day,
+ *  independent of an explicit correction of who worked a particular duty. */
+export type ChangeDiff={base_publication_id?:string|null;first_changed_date?:string|null;review_week_start?:string|null;
+  sessions?:{before?:Row|null;after?:Row|null;changes?:PublicationReviewChange[];worked?:boolean}[]};
+export interface WorkspaceData {change_diff?:ChangeDiff|null; /** For paper from a check that is out of date: what it counted is not said, what it found open is (schedule_facts.ts). */ old_check?:boolean;/** An edit's reply named newer scheduling inputs than this copy was read with: they are not drawn until it is read again (edit_delta.ts). */ inputs_behind?: boolean; /** A pending edit was compared with a newer check than the one this copy's findings come from (edit_delta.ts). */ check_behind?: boolean; /** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; /** The rota's compact health from a window or a newer check or edit. */ health?: {fresh?: boolean; summary?: Row}; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; review_items?: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean;
     approval_warning?:ApprovalWarning;
     can_decide?:boolean;can_decide_as_self?:boolean;decision_delegations?:{id:string;expires_at:string}[];decision_reason?:string|null};
   /** Schedule: a draft drawn inside the published layer. Days outside the draft are read-only context; sessions with

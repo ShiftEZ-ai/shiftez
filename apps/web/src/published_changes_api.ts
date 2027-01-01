@@ -5,7 +5,9 @@ import {ApiError,command,get,pageReadSignal,request} from './api.js';
 import {notify,toLocal} from './dom.js';
 import type {Context} from './forms.js';
 import {fillOptions} from './candidates.js';
-import type {Row} from './types.js';
+import type {ChangeDiff,Row} from './types.js';
+import type {PublicationReviewChange,StagedPublicationChange,WorkedDutyEvidence} from './generated.js';
+import {replacementWords} from './replacement_words.js';
 import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,ABSENCE_OPEN_POINT_KINDS,type AbsenceReportInput,type DutyHandover,type PublicationChangeReach,type ApprovalWarning} from './generated.js';
 
 export type AbsenceOpenPointKind=typeof ABSENCE_OPEN_POINT_KINDS[number];
@@ -15,13 +17,13 @@ export interface AbsenceOpenPoint{id:string;point_kind:AbsenceOpenPointKind;labe
   start?:string|null;end?:string|null;rule_id?:string|null;rule_name?:string|null;
   duty_label?:string|null;evidence_hash:string;finding_key:string;}
 
-export type ChangeKind='replace'|'swap'|'absence'|'cancel'|'move'|'add'|'supervise';
-export type ChangeStatus='draft'|'submitted'|'approved'|'published'|'withdrawn';
+export type ChangeKind=StagedPublicationChange['kind'];
+export type ChangeStatus=StagedPublicationChange['status'];
 export type Urgency='urgent'|'routine';
 /** One change of a publication's list. The changed sessions (and the changed people's other duties) are what is checked,
  *  never the whole published rota (D11). */
-export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assignment_id?:string|null;person_id?:string|null;
-  target_shift_id?:string|null;target_assignment_id?:string|null;records_absence?:boolean;absence_reason?:string;reason?:string;handover?:DutyHandover|null;status:ChangeStatus;workspace_id:string;created_at:string;
+export interface PublishedChange extends StagedPublicationChange{
+  target_shift_id?:string|null;target_assignment_id?:string|null;reason?:string;handover?:DutyHandover|null;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
   /** The new person's role on the duty, decided by the server from their rank and skills; null when nobody comes to it. */
@@ -45,9 +47,26 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   returned?:{by_name?:string|null;at:string;reason:string}|null;
   /** Another change of this rota was published first: this one goes on, on the session as it is now (`session_changed`), had
    *  been sent and must be sent again (`send_again`), or ended (`ended`: why, and its sessions as they are now). */
-  session_changed?:boolean;send_again?:boolean;
+  send_again?:boolean;
   ended?:{code:string;message:string;at:string;dismissed?:boolean;sessions:{id:string;start:string;end:string;person_ids:string[]}[]};
   reach?:PublicationChangeReach}
+export const isWorkedDuty=(c:PublicationReviewChange)=>c.correction_kind==='worked_duty';
+
+/** Count every correction in the submitted revision, even those past Show all. Only a tick on
+ *  a rendered duty can confirm it. A rejection returns the rota without confirming history. */
+export function workedDutyReview(diff?:ChangeDiff|null){
+  const ids=(diff?.sessions||[]).flatMap(s=>(s.changes||[]).filter(isWorkedDuty).map(c=>c.id));
+  const expected=new Set(ids.filter((id):id is string=>!!id)),confirmed=new Set<string>();
+  const pending=()=>expected.size!==ids.length?replacementWords().unavailable:
+    confirmed.size===ids.length?'':replacementWords().pending(confirmed.size,ids.length);
+  return {pending,confirm(id:string,checked:boolean){if(checked&&expected.has(id))confirmed.add(id);else confirmed.delete(id);},
+    payload(rejected:number):WorkedDutyEvidence{
+      if(rejected||!ids.length)return {};
+      const missing=pending();if(missing)throw new Error(missing);
+      return {worked_duty_ids:[...expected]};
+    }};
+}
+
 /** Whether an urgent approval route is configured (D5): Urgent is offered only when `active`. */
 export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */

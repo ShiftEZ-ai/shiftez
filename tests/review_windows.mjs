@@ -14,11 +14,11 @@ export const me={identity_id:'i1',person_id:'p1',roles:['coordinator','approver'
 const stubs={me,view:'schedule',rotaInView:()=>'w1',checkAccessEpoch:0,checkGeneration:()=>1,checkObserved:()=>false,manualRequests:new Map(),refuseStep:(w,words)=>said.push(words),stepBlockAction:()=>undefined,
   readRotaReview:async()=>state.read,rotaOutdated:()=>false,knowRevision(){},checkSuperseded:()=>false,manualAllowed:()=>true,refresh:async()=>{},redraw:async()=>{went.push('compare');},ctx:()=>ctx,
   zone:()=>'Etc/UTC',permits:()=>true,may:()=>true,name:(k,id)=>k+' '+id,find:()=>undefined,openIssues:()=>went.push('fix list'),shiftForm:()=>went.push('add session'),proposalNote:()=>null,openNotice:()=>went.push('notice'),
-  fixHooks:()=>({}),closedSessionReview:()=>[],submittedFacts:()=>[],rotaMeta:async()=>({workspace:state.w}),applyOverlap:async(w,v)=>{sent.push(['fit',v]);},command:async(kind,payload)=>{sent.push([kind,payload]);return {workspace:{status:'approved'}};},
+  fixHooks:()=>({}),closedSessionReview:()=>[],rotaMeta:async()=>({workspace:state.w}),applyOverlap:async(w,v)=>{sent.push(['fit',v]);},command:async(kind,payload)=>{sent.push([kind,payload]);return {workspace:{status:'approved'}};},
   compareId:'',layerMode:'',readJobs:async()=>{},area:dom.area,notify:t=>said.push(t)};
 export const ctx={me,catalogues:{},permits:()=>true,refresh:async()=>{},ready:async()=>{},navigate(){}};
 const scope=new Proxy({},{has:(_,k)=>typeof k==='string'&&(k in stubs||k in imported||!(k in globalThis)),get:(_,k)=>{if(k===Symbol.unscopables)return undefined;if(k in stubs)return stubs[k];if(k in imported)return imported[k];throw new Error('app.js needs '+String(k));},set:(_,k,v)=>{stubs[k]=v;return true;}});
-export const app=new Function('scope',`with(scope){${fn('rotaReviewSummary')}${fn('publishDialog')}return {rotaReviewSummary,publishDialog};}`)(scope);
+export const app=new Function('scope',`with(scope){${fn('submittedFacts')}${fn('rotaReviewSummary')}${fn('publishDialog')}return {rotaReviewSummary,publishDialog};}`)(scope);
 const cause=(id,o={})=>({id,evidence_hash:'e1',level:'must',sentence:'Gap '+id,acknowledgeable:true,safety:false,checks:1,rule_lines:[],person_ids:[],shift_ids:[],evidence:[],...o});
 /** One situation: what the server says now. */
 export function now(o={}){const {id='w1',revision=4,check='c1',gaps=[['a','e1'],['b','e1']],published=['pub1'],conflict=false,drafts=[],status='draft',items=[]}=o;

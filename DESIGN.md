@@ -1596,9 +1596,12 @@ and a desktop window narrowed below it gets the same rule at once.
   first, followed by workbook row numbers, duty, place, time, Before and After. Recorded and unchanged rows start folded.
 - Nothing starts selected. A row and its linked rows move together across pages. **Select all** covers every eligible
   page. Above the change list limit, **Select page and linked rows** keeps each group whole or leaves the selection
-  unchanged. The footer counts off-page selections. **Next decision** takes focus to a missing absence choice.
-  Replace requires a category or **Not absent**, Absent always requires a category. Keep reasons out of Excel.
-- **Stage selected** checks future cover together and saves it to the unsent change list. A conflict rechecks the
+  unchanged. The footer counts off-page selections. **Next decision** takes focus to the next missing answer.
+- **What happened** shows the scheduled and reported people for completed replacements. Only a whole duty cleared
+  by the server offers a checkbox confirming who worked it. Each requires its own confirmation, even in a linked
+  group. It records no absence. **Upcoming** replacements require a category or **Not absent**, and Absent always
+  requires a category. Keep reasons out of Excel.
+- **Stage selected** checks confirmed duties and upcoming cover together and saves them to the unsent change list. A conflict rechecks the
   file and clears the selection. The result separates staged rows from those left out. **Review changes or undo**
   opens the confirmed publication's change list on the first staged day, independent of the grid filters.
   Sending for approval remains a separate action.

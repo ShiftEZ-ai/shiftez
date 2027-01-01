@@ -1,5 +1,5 @@
 /** One selection for the entire preview. Only the current page needs controls. */
-import {bidi,button,check,el,plural,select} from './dom.js';
+import {bidi,button,check,el,isolate,plural,select} from './dom.js';
 import {ABSENCE_CATEGORIES,PUBLICATION_CHANGE_LIMIT,type ContinuityChoice,type ContinuityRow} from './generated.js';
 import {replacementWords} from './replacement_words.js';
 import {renderPager} from './table_view.js';
@@ -7,13 +7,20 @@ import {renderPager} from './table_view.js';
 export const EXCEL_PAGE_SIZE=20;
 type Decision=NonNullable<ContinuityChoice['decision']>;
 type Render=(row:ContinuityRow,zone:string)=>HTMLLIElement;
+type Controls={box:HTMLInputElement;decision?:HTMLInputElement|HTMLSelectElement};
+
+function available(r:ContinuityRow|undefined){
+  if(r?.status!=='ready')return false;
+  if(r.timing==='ended')return r.action==='replace'&&r.correction_kind==='worked_duty'&&
+    r.required_decision==='worked_duty'&&!!r.after?.trim();
+  return r.timing==='future'&&r.correction_kind==null&&r.required_decision!=='worked_duty';
+}
 
 export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage:(choices:ContinuityChoice[])=>Promise<void>){
   const words=replacementWords(),categories=ABSENCE_CATEGORIES.map(value=>({value,label:words.categories[value]}));
   const byRow=new Map(rows.map(r=>[r.row,r]));
   const selected=new Set<number>(),decisions=new Map<number,Decision>();
   const group=(r:ContinuityRow)=>new Set([r.row,...r.related_rows]);
-  const available=(r:ContinuityRow|undefined)=>r?.status==='ready'&&r.timing==='future';
   const eligible=rows.filter(r=>{
     const linked=group(r);
     return linked.size<=PUBLICATION_CHANGE_LIMIT&&[...linked].every(n=>available(byRow.get(n)));
@@ -21,7 +28,7 @@ export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage
   const ready=new Set(eligible.map(r=>r.row));
   const list=el('ul',{class:'excel-rows'}),pager=el('div');
   const count=el('strong',{role:'status',dir:'auto'}),warning=el('div',{role:'alert',dir:'auto'});
-  const fields=new Map<number,{box:HTMLInputElement;decision?:HTMLSelectElement}>();
+  const fields=new Map<number,Controls>();
   let start=0;
   const page=()=>rows.slice(start,start+EXCEL_PAGE_SIZE);
   const missing=()=>[...selected].filter(n=>byRow.get(n)?.required_decision&&!decisions.has(n));
@@ -44,7 +51,11 @@ export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage
   function refresh(){
     for(const [n,{box,decision}] of fields){
       box.checked=selected.has(n);
-      if(decision)decision.disabled=!box.checked;
+      if(decision){
+        decision.disabled=!box.checked;
+        if(decision instanceof HTMLInputElement)decision.checked=decisions.get(n)==='worked_duty';
+        else if(!box.checked)decision.value='';
+      }
     }
     const left=missing().length,away=selected.size-page().filter(r=>selected.has(r.row)).length;
     count.textContent=[`${selected.size} of ${rows.length} selected`,away?`${away} off page`:'',
@@ -58,18 +69,14 @@ export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage
       warning.textContent=`Select up to ${PUBLICATION_CHANGE_LIMIT} rows. Clear some rows first. Linked rows stay together.`;
     }else for(const n of numbers){
       if(on)selected.add(n);
-      else{
-        selected.delete(n);decisions.delete(n);
-        const field=fields.get(n)?.decision;
-        if(field)field.value='';
-      }
+      else{selected.delete(n);decisions.delete(n);}
     }
     refresh();
   }
   function item(r:ContinuityRow){
     const li=change(r,zone);
     if(!ready.has(r.row)){
-      li.append(el('strong',{},r.timing!=='future'?'Only future duties can be staged here.':group(r).size>PUBLICATION_CHANGE_LIMIT?
+      li.append(el('strong',{},group(r).size>PUBLICATION_CHANGE_LIMIT?
         `This linked group exceeds the limit of ${PUBLICATION_CHANGE_LIMIT} rows.`:'Check this duty and all linked rows before staging.'));
       return li;
     }
@@ -77,8 +84,18 @@ export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage
     const box=check(label);
     box.input.addEventListener('change',()=>toggle(linked,box.input.checked));
     li.append(box.wrap);
-    const controls:{box:HTMLInputElement;decision?:HTMLSelectElement}={box:box.input};
-    if(r.required_decision){
+    const controls:Controls={box:box.input};
+    if(r.required_decision==='worked_duty'){
+      const field=check(words.confirmWorked(r.row,isolate(r.after!)));
+      field.input.autocomplete='off';
+      field.input.addEventListener('change',()=>{
+        if(selected.has(r.row)&&field.input.checked)decisions.set(r.row,'worked_duty');
+        else decisions.delete(r.row);
+        refresh();
+      });
+      controls.decision=field.input;
+      li.append(field.wrap);
+    }else if(r.required_decision){
       const options=r.required_decision==='absence_or_not_absent'?[{value:'not_absent' as const,label:words.none},...categories]:categories;
       const field=select(`Absence · Row ${r.row}`,options,decisions.get(r.row),true,'',false);
       field.input.addEventListener('change',()=>{

@@ -340,7 +340,8 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         expect(load).to_have_text('16')
         person.click()
         window = page.get_by_role('dialog')
-        expect(window.locator('.ld-of')).to_contain_text('2 duties'); expect(window.locator('.ld-top > b')).to_have_text('16')
+        expect(window.locator('.ld-of')).to_contain_text('2 duties')
+        expect(window.locator('.ld-top > b')).to_have_text('16')
         assert window.locator('.up span > b').all_inner_texts() == ['Missed duty', 'Kept duty', 'Duty 0']
         expect(window.locator('.up.gone')).to_contain_text('Absent on this duty')
         page.keyboard.press('Escape')

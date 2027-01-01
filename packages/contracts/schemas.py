@@ -5442,13 +5442,18 @@ class UsageMetric(Schema):
     estimated_total: float | None
 
 
-class OrganisationUsage(Schema):
+class UsageSummary(Schema):
     jobs: int
     by_kind_status: dict[str, dict[str, int]]
     retries: int
     queue_seconds: UsageMetric
     preparation_seconds: UsageMetric
     search_seconds: UsageMetric
+
+
+class OrganisationUsage(UsageSummary):
+    """The top-level summary covers only the requested page of the period."""
+    period_totals: UsageSummary
     period: dict[str, str]
     pagination: dict[str, int | bool]
 

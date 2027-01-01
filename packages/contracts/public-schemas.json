@@ -136088,9 +136088,52 @@
         ],
         "title": "UsageMetric",
         "type": "object"
+      },
+      "UsageSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs": {
+            "title": "Jobs",
+            "type": "integer"
+          },
+          "by_kind_status": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "By Kind Status",
+            "type": "object"
+          },
+          "retries": {
+            "title": "Retries",
+            "type": "integer"
+          },
+          "queue_seconds": {
+            "$ref": "#/$defs/UsageMetric"
+          },
+          "preparation_seconds": {
+            "$ref": "#/$defs/UsageMetric"
+          },
+          "search_seconds": {
+            "$ref": "#/$defs/UsageMetric"
+          }
+        },
+        "required": [
+          "jobs",
+          "by_kind_status",
+          "retries",
+          "queue_seconds",
+          "preparation_seconds",
+          "search_seconds"
+        ],
+        "title": "UsageSummary",
+        "type": "object"
       }
     },
     "additionalProperties": false,
+    "description": "The top-level summary covers only the requested page of the period.",
     "properties": {
       "jobs": {
         "title": "Jobs",
@@ -136118,6 +136161,9 @@
       },
       "search_seconds": {
         "$ref": "#/$defs/UsageMetric"
+      },
+      "period_totals": {
+        "$ref": "#/$defs/UsageSummary"
       },
       "period": {
         "additionalProperties": {
@@ -136148,6 +136194,7 @@
       "queue_seconds",
       "preparation_seconds",
       "search_seconds",
+      "period_totals",
       "period",
       "pagination"
     ],

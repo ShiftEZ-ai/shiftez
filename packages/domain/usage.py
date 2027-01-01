@@ -29,6 +29,58 @@ def measured_seconds(value) -> float | None:
     return float(value) if math.isfinite(value) and value >= 0 else None
 
 
+@dataclass
+class _Seconds:
+    count: int = 0
+    total: float = 0.0
+    correction: float = 0.0
+
+    def add(self, value: float) -> None:
+        # Compensated summation keeps short measurements alongside large ones
+        # without retaining a list of every sample for math.fsum.
+        combined = self.total + value
+        self.correction += math.fsum((self.total, value, -combined))
+        self.total = combined
+        self.count += 1
+
+    def value(self) -> float | None:
+        return self.total + self.correction if self.count else None
+
+
+class UsageTotals:
+    """Accumulate one canonical receipt per job, keeping only aggregate state."""
+
+    def __init__(self):
+        self.jobs = self.retries = 0
+        self.by_kind_status: dict[str, dict[str, int]] = {}
+        self.measured = {name: _Seconds() for name in DURATIONS}
+        self.estimated = {name: _Seconds() for name in DURATIONS}
+
+    def add(self, job: JobUsage) -> None:
+        self.jobs += 1
+        self.retries += max(0, job.attempts - 1)
+        by_status = self.by_kind_status.setdefault(job.kind, {})
+        by_status[job.status] = by_status.get(job.status, 0) + 1
+        estimate = measured_seconds(job.estimated_seconds)
+        for name in DURATIONS:
+            value = measured_seconds(getattr(job, name))
+            if value is not None:
+                self.measured[name].add(value)
+            elif estimate is not None:
+                self.estimated[name].add(estimate)
+
+    def summary(self) -> dict:
+        durations = {}
+        for name in DURATIONS:
+            measured, estimated = self.measured[name], self.estimated[name]
+            durations[name] = {
+                "measured": measured.count, "estimated": estimated.count,
+                "missing": self.jobs - measured.count - estimated.count,
+                "total": measured.value(), "estimated_total": estimated.value(),
+            }
+        return {"jobs": self.jobs, "by_kind_status": self.by_kind_status, "retries": self.retries, **durations}
+
+
 def _prefer(candidate: JobUsage, current: JobUsage) -> bool:
     candidate_key = (candidate.attempts, candidate.status in TERMINAL,
                      candidate.recorded_at or datetime.min, candidate.receipt_id or "")
@@ -53,25 +105,7 @@ def summarise_usage(jobs: Iterable[JobUsage]) -> dict:
         if previous is None or _prefer(job, previous):
             latest[job.job_id] = job
 
-    counts: dict[str, dict[str, int]] = {}
+    totals = UsageTotals()
     for job in latest.values():
-        by_status = counts.setdefault(job.kind, {})
-        by_status[job.status] = by_status.get(job.status, 0) + 1
-    durations = {}
-    for name in DURATIONS:
-        measured, estimated = [], []
-        for job in latest.values():
-            value = measured_seconds(getattr(job, name))
-            estimate = measured_seconds(job.estimated_seconds) if value is None else None
-            if value is not None:
-                measured.append(value)
-            elif estimate is not None:
-                estimated.append(estimate)
-        missing = len(latest) - len(measured) - len(estimated)
-        durations[name] = {
-            "measured": len(measured), "estimated": len(estimated), "missing": missing,
-            "total": math.fsum(measured) if measured else None,
-            "estimated_total": math.fsum(estimated) if estimated else None,
-        }
-    return {"jobs": len(latest), "by_kind_status": counts,
-            "retries": sum(max(0, job.attempts - 1) for job in latest.values()), **durations}
+        totals.add(job)
+    return totals.summary()

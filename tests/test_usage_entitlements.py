@@ -1,4 +1,5 @@
-from datetime import date
+from contextlib import nullcontext
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,48 @@ def test_usage_receipts_are_idempotent_and_missing_measurements_are_explicit():
     assert summary['queue_seconds'] == {
         'measured': 1, 'estimated': 1, 'missing': 0, 'total': 3.0, 'estimated_total': 8.0,
     }
+
+
+def test_usage_keeps_zero_and_short_measurements_separate_from_estimates():
+    jobs = [JobUsage(str(i), 'generation', 'succeeded', search_seconds=seconds, estimated_seconds=2)
+            for i, seconds in enumerate((1e16, 1, 1, 0, None))]
+    summary = summarise_usage(jobs)
+    assert summary['search_seconds'] == {
+        'measured': 4, 'estimated': 1, 'missing': 0, 'total': 1e16 + 2, 'estimated_total': 2,
+    }
+
+
+def test_usage_page_and_period_share_one_stream_of_job_measurements(monkeypatch):
+    from sqlalchemy.dialects import postgresql
+    from apps.api.services import organisation_usage
+    from packages.contracts.schemas import OrganisationUsage
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    queries = []
+
+    class FakeDB:
+        def get_bind(self):
+            return SimpleNamespace(dialect=postgresql.dialect())
+
+        def execute(self, query):
+            queries.append(query)
+            return nullcontext(SimpleNamespace(
+                id=str(i), ai=False, kind='generation', status='failed', attempts=2, created_at=now,
+                history=[{'attempt': 1, 'started_at': (now + timedelta(seconds=1)).isoformat()}],
+                preparation=0, search=i) for i in range(205))
+
+    monkeypatch.setattr(organisation_usage, '_organisation', lambda db, org: SimpleNamespace(id=org, timezone='UTC'))
+    monkeypatch.setattr(organisation_usage.billing, '_subscription', lambda db, org: None)
+    reply = organisation_usage.organisation_usage(FakeDB(), 'org', starts=now.date(), limit=10, offset=200)
+    usage = OrganisationUsage.model_validate(reply)
+    query, = queries
+    assert 0 < query.get_execution_options()['yield_per'] < 205
+    assert usage.jobs == usage.retries == 5
+    assert usage.search_seconds.total == sum(range(200, 205))
+    totals = usage.period_totals
+    assert totals.jobs == totals.retries == usage.pagination['total'] == 205
+    assert totals.search_seconds.total == sum(range(205))
+    assert totals.queue_seconds.total == 205 and totals.preparation_seconds.total == 0
 
 
 @pytest.mark.parametrize(('used', 'limit', 'allowed', 'code'), [

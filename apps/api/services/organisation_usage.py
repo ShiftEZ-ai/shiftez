@@ -7,11 +7,12 @@ from sqlalchemy import func, literal, null, select
 
 from packages.domain.entitlements import JOB_RESOURCES, evaluate_admission, quota_value, resource_for_job
 from packages.domain.time import aware, local_midnight
-from packages.domain.usage import JobUsage, summarise_usage
+from packages.domain.usage import JobUsage, UsageTotals
 
 from .. import models as m
 from ..db import bind_organisation
 from . import billing
+from .job_reads import seconds_column
 
 
 def _organisation(db, organisation_id: str, *, lock=False):
@@ -46,7 +47,7 @@ def _queue_seconds(row) -> float | None:
             if isinstance(entry, Mapping) and entry.get('attempt') == 1 and entry.get('started_at'):
                 started = entry['started_at']
                 break
-    if started is None:
+    if not isinstance(started, (str, datetime)):
         return None
     try:
         return max(0.0, (aware(started) - aware(row.created_at)).total_seconds())
@@ -74,21 +75,28 @@ def organisation_usage(db, organisation_id: str, *, starts: date | None = None, 
     regular = _receipts(job, organisation, starts, ends,
         job.id, job.kind, job.status, job.attempts, job.created_at, job.started_at,
         job.read_metadata['attempt_history'].label('history'),
-        job.result[('phase_timings', 'request_preparation_seconds')].label('preparation'),
-        job.result['search_elapsed_seconds'].label('search'), literal(False).label('ai'))
+        seconds_column(db, job.result, ('phase_timings', 'request_preparation_seconds')).label('preparation'),
+        seconds_column(db, job.result, ('search_elapsed_seconds',)).label('search'), literal(False).label('ai'))
     readings = _receipts(ai, organisation, starts, ends,
         ai.id, literal('score_check'), ai.state, literal(1), ai.created_at, ai.started_at,
         null(), null(), null(), literal(True))
     receipts = regular.union_all(readings).subquery()
-    total = db.scalar(select(func.count()).select_from(receipts))
-    rows = db.execute(select(receipts).order_by(
-        receipts.c.created_at, receipts.c.id, receipts.c.ai).offset(offset).limit(limit))
-    summary = summarise_usage(
-        JobUsage(job_id=f'{row.ai}:{row.id}', kind=row.kind, status=row.status, attempts=row.attempts,
-                 queue_seconds=_queue_seconds(row), preparation_seconds=row.preparation, search_seconds=row.search,
-                 recorded_at=row.created_at) for row in rows)
-    return {**summary, 'period': {'starts_on': starts.isoformat(), 'ends_on': ends.isoformat()},
-            'pagination': {'limit': limit, 'offset': offset, 'total': total, 'has_more': offset + limit < total}}
+    # Each source joins one department per primary key. Stream those unique jobs once
+    # so even under READ COMMITTED the page and both totals see the same attempts.
+    query = select(receipts).order_by(receipts.c.created_at, receipts.c.id, receipts.c.ai)
+    period, page = UsageTotals(), UsageTotals()
+    with db.execute(query.execution_options(yield_per=100)) as rows:
+        for index, row in enumerate(rows):
+            usage = JobUsage(job_id=f'{row.ai}:{row.id}', kind=row.kind, status=row.status, attempts=row.attempts,
+                             queue_seconds=_queue_seconds(row), preparation_seconds=row.preparation,
+                             search_seconds=row.search)
+            period.add(usage)
+            if offset <= index < offset + limit:
+                page.add(usage)
+    return {**page.summary(), 'period_totals': period.summary(),
+            'period': {'starts_on': starts.isoformat(), 'ends_on': ends.isoformat()},
+            'pagination': {'limit': limit, 'offset': offset, 'total': period.jobs,
+                           'has_more': offset + limit < period.jobs}}
 
 
 def _job_count(db, organisation, resource, starts, ends, *, exclude_job_id=None) -> int:

@@ -53,14 +53,17 @@ def test_each_organisation_reads_only_its_own_jobs(tenants):
     first_claim = {"attempt": 1, "started_at": (CREATED + timedelta(seconds=7)).isoformat()}
     with transaction(owner, write=True) as db:
         add_job(db, h.seed["department_id"], admin, "succeeded", 1, started=3, result=receipt)
-        add_job(db, sibling["id"], admin, "failed", 3, started=900, history=[first_claim])
-        add_job(db, sibling["id"], admin, "failed", 2, started=900)  # first claim no longer recorded
+        add_job(db, sibling["id"], admin, "failed", 3, started=900, history=[first_claim, first_claim])
+        # The first claim is missing and booleans are not measured seconds.
+        add_job(db, sibling["id"], admin, "failed", 2, started=900, result={"search_elapsed_seconds": True})
         add_job(db, h.seed["department_id"], admin, "queued", 0, kind="validation")
         add_job(db, other["department_id"], their_admin, "succeeded", 1, started=11,
                 result={"search_elapsed_seconds": 5})
 
     with transaction(owner) as db:
         usage = organisation_usage(db, mine, starts=CREATED.date(), ends=CREATED.date() + timedelta(days=30))
+        pages = [organisation_usage(db, mine, starts=CREATED.date(), ends=CREATED.date() + timedelta(days=30),
+                                    offset=offset, limit=2) for offset in (0, 2, 4)]
     with transaction(owner) as db:
         other_usage = organisation_usage(db, theirs, starts=CREATED.date(), ends=CREATED.date() + timedelta(days=30))
 
@@ -73,7 +76,17 @@ def test_each_organisation_reads_only_its_own_jobs(tenants):
     assert other_usage["jobs"] == 1 and other_usage["retries"] == 0
     assert other_usage["queue_seconds"]["total"] == 11.0 and other_usage["search_seconds"]["total"] == 5.0
     assert other_usage["preparation_seconds"]["total"] is None
-    assert SECRET not in json.dumps([usage, other_usage])
+    for full in (usage, other_usage):
+        assert full["period_totals"] == {key: value for key, value in full.items()
+                                         if key not in {"period_totals", "pagination", "period"}}
+    assert [page["jobs"] for page in pages] == [2, 2, 0]
+    assert [page["pagination"]["has_more"] for page in pages] == [True, False, False]
+    for page in pages:
+        assert page["period_totals"] == usage["period_totals"]
+        assert page["pagination"]["total"] == page["period_totals"]["jobs"] == 4
+    assert sum(page["retries"] for page in pages) == 3
+    assert pages[-1]["by_kind_status"] == {} and pages[-1]["queue_seconds"]["total"] is None
+    assert SECRET not in json.dumps([usage, other_usage, pages])
 
 
 def test_terminal_entitlement_rejections_do_not_consume_usage_or_quota(tenants):
@@ -89,6 +102,7 @@ def test_terminal_entitlement_rejections_do_not_consume_usage_or_quota(tenants):
                                    ends=CREATED.date() + timedelta(days=30))
     assert usage["jobs"] == 1
     assert usage["pagination"]["total"] == 1
+    assert usage["period_totals"]["by_kind_status"] == {"generation": {"succeeded": 1}}
 
 
 def test_usage_period_uses_organisation_midnight_across_dst(tenants):
@@ -109,6 +123,7 @@ def test_usage_period_uses_organisation_midnight_across_dst(tenants):
         usage = organisation_usage(db, organisation_id, starts=datetime(2026, 3, 29, tzinfo=UTC).date(),
                                    ends=datetime(2026, 4, 2, tzinfo=UTC).date())
     assert usage["jobs"] == 2
+    assert usage["period_totals"]["jobs"] == 2
 
 
 def test_job_admission_separates_resources_and_rechecks_at_claim(h):
@@ -138,6 +153,7 @@ def test_job_admission_separates_resources_and_rechecks_at_claim(h):
         assert (stopped.status, stopped.error_code) == ("failed", "ENTITLEMENT_INVALID")
     usage = h.get("billing", "/api/billing/usage")
     assert "generation" not in usage["by_kind_status"]
+    assert usage["period_totals"] == summarise_usage([])
     assert h.get("staff", "/api/billing/usage", status=403)["error"]["code"] == "FORBIDDEN"
 
 
@@ -148,10 +164,10 @@ def test_usage_pages_and_quotas_separate_job_kinds(h, monkeypatch):
 
     now = freeze_clock(monkeypatch, CREATED)
     choose(h, save_plan(h, limits={"api_jobs": 1, "solver_jobs": 1, "ai_jobs": 1}), trial=True)
+    department, admin = h.seed["department_id"], h.seed["identities"]["admin"]
     with transaction(h.app.state.engine, write=True) as db:
         def add(kind, delta):
-            add_job(db, h.seed["department_id"], h.seed["identities"]["admin"], "succeeded", 1,
-                    kind=kind, created_at=now + timedelta(microseconds=delta))
+            add_job(db, department, admin, "succeeded", 1, kind=kind, created_at=now + timedelta(microseconds=delta))
         add("generation", 0)
         org = h.seed["organisation_id"]
         assert admit_job(db, org, "validation", when=now).allowed
@@ -159,8 +175,30 @@ def test_usage_pages_and_quotas_separate_job_kinds(h, monkeypatch):
         add("validation", 1)
         assert not admit_job(db, org, "feasibility", when=now).allowed
         assert admit_job(db, org, "score_check", when=now).allowed
+        profile = m.AiProviderProfile(department_id=department, created_by=admin, kind="openai_chat",
+                                      name=SECRET, model=SECRET, base_url="https://example.invalid")
+        db.add(profile)
+        db.flush()
+        for error in (None, "ENTITLEMENT_QUOTA_EXCEEDED"):
+            db.add(m.ScoreCheckExtractionJob(department_id=department, requested_by=admin, profile_id=profile.id,
+                                             kind="test", state="failed" if error else "completed", error_code=error,
+                                             created_at=now + timedelta(seconds=1), started_at=now + timedelta(seconds=6),
+                                             result={"note": SECRET}))
+        used = {kind: admit_job(db, org, kind, when=now).used for kind in ("generation", "validation", "score_check")}
     page = h.get("billing", "/api/billing/usage?limit=1&offset=1")
-    assert page["pagination"] == {"limit": 1, "offset": 1, "total": 2, "has_more": False}
+    assert page["pagination"] == {"limit": 1, "offset": 1, "total": 3, "has_more": True}
     assert page["by_kind_status"] == {"validation": {"succeeded": 1}}
+    last = h.get("billing", "/api/billing/usage?limit=1&offset=2")
+    assert last["pagination"] == {"limit": 1, "offset": 2, "total": 3, "has_more": False}
+    assert last["by_kind_status"] == {"score_check": {"completed": 1}}
+    assert last["queue_seconds"]["total"] == 5 and page["queue_seconds"]["total"] is None
+    totals = page["period_totals"]
+    assert totals == last["period_totals"]
+    assert totals["by_kind_status"] == {"generation": {"succeeded": 1}, "validation": {"succeeded": 1},
+                                        "score_check": {"completed": 1}}
+    assert {kind: sum(counts.values()) for kind, counts in totals["by_kind_status"].items()} == used
+    assert totals["jobs"] == sum(used.values()) == 3
+    assert totals["queue_seconds"] == {"measured": 1, "estimated": 0, "missing": 2, "total": 5, "estimated_total": None}
+    assert SECRET not in json.dumps([page, last])
     assert h.get("billing", "/api/billing/usage?from=2026-01-01&to=2025-12-31",
                  status=422)["error"]["code"] == "USAGE_PERIOD_INVALID"

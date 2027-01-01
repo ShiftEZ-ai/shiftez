@@ -17,7 +17,7 @@ from packages.domain import cp_sat
 from packages.domain.solver_control import Cancelled
 from packages.domain.time import aware
 from . import test_catalogue_proof_jobs_rc12 as proof, test_generation_sequence as sequence, test_score_check_ai as reading
-from .background_readers import READERS, guard_published_rotas, opens_the_database, watched
+from .background_readers import READERS, checked_worker_engine, guard_published_rotas, opens_the_database, watched
 from .clock_support import freeze_clock
 from .governance_support import transition
 from .test_current_label_in_answers import start_job
@@ -156,17 +156,40 @@ def test_an_orderly_stop_names_its_organisation_first(h, runtime, monkeypatch): 
 
 @pytest.mark.postgres
 def test_reading_a_file_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Department, h.seed['department_id']).score_check_enabled = True
-    reading.queued_file(h)
+    owner, engine = h.app.state.engine, checked_worker_engine(runtime)
+    department, actor = h.seed['department_id'], h.seed['identities']['coordinator']
+    with transaction(owner, write=True) as db:
+        db.get(m.Department, department).score_check_enabled = True
+    configured, batch_id, source_id, job_id = reading.queued_file(h)
+    reservations = []
 
-    def extract(profile, prompt, files, schema, *, settings, audit, validate):
-        audit({'attempt': 1, 'result': 'started', 'kind': 'extraction', 'model': 'synthetic-model'})
-        raise score_check.provider.ProviderError('SCORE_PROVIDER_REFUSED')
-    monkeypatch.setattr(score_check.provider, 'extract', extract)
-    with watched(runtime.worker_engine) as seen:
-        assert score_check.process_one(runtime.worker_engine, h.settings)
+    def refuse(*_args, **_kwargs):
+        # Leave preparation and both audit events to extract. Observe the commit before any network I/O.
+        with transaction(owner) as db:
+            call = db.scalars(select(m.AiCall)).one()
+            reservations.append((call.id, call.result, call.completed_at))
+        raise score_check.provider.ProviderError('SCORE_PROVIDER_HTTP')
+
+    monkeypatch.setattr(score_check.provider, '_send', refuse)
+    with watched(engine) as seen:
+        assert score_check.process_one(engine, h.settings)
+        assert not score_check.process_one(engine, h.settings)
     seen.check('file reading')
+    with transaction(owner) as db:
+        job = db.get(m.ScoreCheckExtractionJob, job_id)
+        source = db.get(m.ImportSource, source_id)
+        profile = db.get(m.AiProviderProfile, configured['id'])
+        call = db.scalars(select(m.AiCall)).one()
+        assert reservations == [(call.id, 'pending', None)]
+        assert (job.department_id, job.requested_by, job.profile_id, job.source_id) == (department, actor, profile.id, source_id)
+        assert (job.state, job.error_code, job.result) == ('failed', 'SCORE_PROVIDER_HTTP', {})
+        assert job.completed_at is not None and job.lease_expires_at is None
+        assert (source.status, source.error_code) == ('failed', 'SCORE_PROVIDER_HTTP')
+        assert db.get(m.ScoreCheckImportBatch, batch_id).status == 'failed'
+        assert (call.department_id, call.actor_id, call.profile_id, call.job_id) == (department, actor, profile.id, job_id)
+        assert (call.attempt, call.kind, call.model, call.file_sha256) == (1, profile.kind, profile.model, source.sha256)
+        assert (call.result, call.error_code) == ('error', 'SCORE_PROVIDER_HTTP')
+        assert call.completed_at is not None and call.duration_ms is not None
 
 
 @pytest.mark.postgres

@@ -120,6 +120,18 @@ WITHIN = {
 }
 
 
+def checked_worker_engine(runtime):
+    """Verify the worker's own login and privileges on the connection used for processing."""
+    with runtime.worker_engine.connect() as db:
+        role, login, privileged = db.execute(text(
+            "SELECT current_user, session_user, rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb "
+            "FROM pg_roles WHERE rolname = current_user"
+        )).one()
+    assert role == login == runtime.worker_role != runtime.api_role
+    assert not privileged
+    return runtime.worker_engine
+
+
 def guard_published_rotas(owner):
     """Switch on row security for published rotas as a later migration will. Their tables are then guarded ones too."""
     with owner.begin() as db:

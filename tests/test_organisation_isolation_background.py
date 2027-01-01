@@ -25,6 +25,7 @@ from apps.worker import cover_alerts, email_delivery as email, main as worker, o
 from apps.worker.main import dispatch_batch, dispatch_pending
 from packages.contracts import schemas as s
 from .api_command_cases import DATA_KEY_ATTR
+from .background_readers import checked_worker_engine
 from .conftest import TEST_PASSWORD
 from .test_browser import live_server  # noqa: F401
 from .test_organisation_isolation import OTHER, READS, body, digest, second_organisation, tenants  # noqa: F401
@@ -430,10 +431,20 @@ def test_a_mailbox_connected_in_one_organisation_cannot_send_for_the_other(tenan
     assert used == ["synthetic-refresh"]
 
 
-def test_sibling_files_and_reservations_are_unchanged_by_reading_recovery(tenants, monkeypatch):
+READING_CONNECTIONS = pytest.mark.parametrize("tenants,as_worker", [
+    pytest.param("sqlite", False, id="sqlite"),
+    pytest.param("postgres", False, id="postgres", marks=pytest.mark.postgres),
+    pytest.param("postgres", True, id="postgres-worker", marks=pytest.mark.postgres),
+], indirect=["tenants"])
+
+
+@READING_CONNECTIONS
+def test_sibling_files_and_reservations_are_unchanged_by_reading_recovery(tenants, as_worker, monkeypatch):
     h, owner, _, sibling = tenants
+    engine = checked_worker_engine(h) if as_worker else owner
     here, there, org = h.seed["department_id"], sibling["id"], h.seed["organisation_id"]
     me = h.seed["identities"]["coordinator"]
+    monkeypatch.setattr(provider, "test_connection", lambda *_a, **_k: pytest.fail("No connection test was queued"))
     monkeypatch.setattr(provider, "extract", lambda *_a, **_k: pytest.fail("No reading may be replayed"))
     with transaction(owner, write=True) as db:
         department = db.get(m.Department, here)
@@ -463,27 +474,33 @@ def test_sibling_files_and_reservations_are_unchanged_by_reading_recovery(tenant
         current_id, wrong_id, batch_id, own_id = current.id, wrong.id, batch.id, own.id
 
     before = digest(owner, org, [there])
-    engine = organisation_engine(owner, org)
+    scoped = organisation_engine(engine, org)
     for outcome, code in (("started", "SCORE_PROVIDER_INTERRUPTED"), ("valid", "SCORE_PROVIDER_AUDIT")):
         with pytest.raises(Problem) as refused:
-            reading._audit(engine, claim, {**event, "result": outcome})
+            reading._audit(scoped, claim, {**event, "result": outcome})
         assert refused.value.code == code
-    with transaction(engine, write=True) as db:
+    with transaction(owner, write=True) as db:
         db.get(m.ScoreCheckExtractionJob, current_id).lease_expires_at = m.now() - timedelta(seconds=1)
-    assert reading.process_one(owner, h.settings)
-    assert not reading.process_one(owner, h.settings)
+    assert reading.process_one(engine, h.settings)
+    assert not reading.process_one(engine, h.settings)
     assert digest(owner, org, [there]) == before
     with transaction(owner) as db:
         for ident, code in ((current_id, "SCORE_PROVIDER_INTERRUPTED"), (wrong_id, "SCORE_SOURCE_CHANGED")):
             job = db.get(m.ScoreCheckExtractionJob, ident)
             assert (job.department_id, job.requested_by, job.state, job.error_code) == (here, me, "failed", code)
-        assert db.get(m.ImportSource, own_id).status == "failed"
+            assert job.result == {} and job.completed_at is not None and job.lease_expires_at is None
+        source = db.get(m.ImportSource, own_id)
+        assert (source.status, source.error_code) == ("failed", "SCORE_PROVIDER_INTERRUPTED")
         assert db.get(m.ScoreCheckImportBatch, batch_id).status == "failed"
-        assert list(db.scalars(select(m.AiCall.result))) == ["pending"]
+        call = db.scalars(select(m.AiCall)).one()
+        assert (call.department_id, call.job_id, call.actor_id, call.profile_id) == (there, current_id, me, event["profile_id"])
+        assert (call.result, call.error_code, call.completed_at) == ("pending", None, None)
 
 
-def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monkeypatch):
+@READING_CONNECTIONS
+def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, as_worker, monkeypatch):
     h, owner, other, _ = tenants
+    engine = checked_worker_engine(h) if as_worker else owner
     settings = Settings(environment="test", database_url=h.settings.database_url, **{DATA_KEY_ATTR: "17" * 32})
     monkeypatch.setattr(provider, "test_connection", lambda *_a, **_k: pytest.fail("No call may leave for a foreign key"))
     monkeypatch.setattr(provider, "extract", lambda *_a, **_k: pytest.fail("No file may leave for a foreign key"))
@@ -516,11 +533,16 @@ def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monke
         ids = [job.id for job in jobs]
     before = digest(owner, h.seed["organisation_id"], [here])
     for _ in ids:
-        assert reading.process_one(owner, settings)
+        assert reading.process_one(engine, settings)
+    assert not reading.process_one(engine, settings)
     assert digest(owner, h.seed["organisation_id"], [here]) == before
     with transaction(owner) as db:
-        assert [(db.get(m.ScoreCheckExtractionJob, ident).state, db.get(m.ScoreCheckExtractionJob, ident).error_code) for ident in ids] == [
-            ("failed", "SCORE_PROVIDER_DISABLED"), ("failed", "SCORE_SOURCE_CHANGED")]
+        test, extraction = (db.get(m.ScoreCheckExtractionJob, ident) for ident in ids)
+        for job, code in ((test, "SCORE_PROVIDER_DISABLED"), (extraction, "SCORE_SOURCE_CHANGED")):
+            assert (job.department_id, job.requested_by, job.state, job.error_code) == (there, me, "failed", code)
+            assert job.completed_at is not None and job.lease_expires_at is None
+        assert test.result == {"ok": False, "message": "Connection test failed. Check the provider settings."}
+        assert extraction.result == {}
         assert db.scalar(select(m.AiCall.id)) is None
 
 

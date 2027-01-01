@@ -103,6 +103,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'PUSH_STORAGE_NOT_CONFIGURED': 'definite',
     'RULE_CATALOGUE_BUSY': 'definite',
     'SCORE_ISOLATION_UNAVAILABLE': 'definite',
+    'SIGNUP_DISABLED': 'definite',
     'SIGNUP_PROVISION_INCOMPLETE': 'definite',
     'SIGN_IN_SERVICE_UNAVAILABLE': 'unknown',
     'STATUS_UNAVAILABLE': 'definite',
@@ -10020,7 +10021,6 @@ class OrganisationSignupAccepted(Schema):
     signup_id: ID
     status: Literal['pending', 'already_pending']
     expires_at: AwareDatetime
-    verification_token: str | None = None
 
 
 class OrganisationSignupVerificationInput(Schema):

@@ -137318,18 +137318,6 @@
         "format": "date-time",
         "title": "Expires At",
         "type": "string"
-      },
-      "verification_token": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Verification Token"
       }
     },
     "required": [

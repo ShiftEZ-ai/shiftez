@@ -2,16 +2,19 @@
 import secrets
 from datetime import timedelta
 
+from pydantic import ValidationError
 from sqlalchemy import delete, select, text
 
 from apps.api import models as m
 from apps.api.auth import Actor, digest, login_digest
-from apps.api.errors import require
+from apps.api.db import bind_organisation
+from apps.api.errors import Problem, require
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 from . import accounts
 from .common import history
+from .independence import today
 from .organisations import provision
 
 INVALID_SIGNUP_LINK = "The signup link is invalid or has expired"
@@ -57,7 +60,7 @@ def request(db, value, settings, correlation_id):
         display_name=value.display_name.strip(), timezone=value.timezone, week_start=value.week_start,
         terms_version=value.terms_version, privacy_version=value.privacy_version, consented_at=moment,
         token_hash=digest(token),
-        token_expires_at=moment + timedelta(hours=getattr(settings, "signup_verification_hours", 24)))
+        token_expires_at=moment + timedelta(hours=settings.signup_verification_hours))
     db.add(signup)
     db.flush()
     _audit(db, signup, "requested", correlation_id, settings,
@@ -78,7 +81,6 @@ def _bootstrap_admin(db, signup, department, settings):
     # Only the provisioning operation may issue a protected invite. Never grant operator to the account.
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   frozenset({"operator"}), None, "signup")
-    from .independence import today
     day = today(db, department.id)
     for role in ("admin", s.INSTALLATION_ADMIN_ROLE):
         binding = m.RoleBinding(department_id=department.id, identity_id=identity.id, role=role, starts_on=day)
@@ -90,47 +92,42 @@ def _bootstrap_admin(db, signup, department, settings):
     return link
 
 
-def _ensure_trial_subscription(db, organisation, department):
-    """Attach one bounded trial using the first configured trial plan, with a safe platform default if none exists."""
-    subscription = db.scalar(select(m.OrganisationSubscription).where(
-        m.OrganisationSubscription.organisation_id == organisation.id).with_for_update())
-    if subscription is not None:
-        return subscription
-    plan = db.scalar(select(m.BillingPlan).where(m.BillingPlan.available.is_(True),
-                                                 m.BillingPlan.trial_days > 0)
-                     .order_by(m.BillingPlan.price_minor, m.BillingPlan.created_at, m.BillingPlan.id).limit(1)
-                     .with_for_update())
-    if plan is None:
-        plan = m.BillingPlan(name="Self-serve trial", description="Default trial for public organisation signup",
-                             currency="USD", interval="month", price_minor=0, person_price_minor=0,
-                             trial_days=14, limits={"people": 50, "departments": 5}, available=True)
-        db.add(plan)
-        db.flush()
-    terms = s.PlanTerms.model_validate({key: getattr(plan, key) for key in s.PlanTerms.model_fields}).model_dump(mode="json")
-    from .independence import today
-    day = today(db, department.id)
-    subscription = m.OrganisationSubscription(organisation_id=organisation.id, plan_id=plan.id, terms=terms,
-                                              started_on=day, trial_ends_on=day + timedelta(days=plan.trial_days))
-    db.add(subscription)
-    db.flush()
-    return subscription
+def _trial_plan(db):
+    """Lock the configured offer and validate its snapshot before provisioning anything."""
+    plan = db.scalar(select(m.BillingPlan).where(
+        m.BillingPlan.available.is_(True),
+        m.BillingPlan.trial_days.between(1, s.PLAN_FIELD_LIMITS["trial_days"]))
+        .order_by(m.BillingPlan.price_minor, m.BillingPlan.created_at, m.BillingPlan.id)
+        .limit(1).with_for_update().execution_options(populate_existing=True))
+    unavailable = "No trial plan is available for signup"
+    require(plan is not None, "TRIAL_UNAVAILABLE", unavailable, 409)
+    try:
+        terms = s.PlanTerms.model_validate(plan, from_attributes=True)
+    except ValidationError as error:
+        raise Problem(409, "TRIAL_UNAVAILABLE", unavailable) from error
+    return plan.id, terms
 
 
 def promote(db, signup, settings, correlation_id):
     """Provision exactly once. Retries return the original organisation and department."""
     if signup.organisation_id:
+        bind_organisation(db, signup.organisation_id)
         department = db.scalar(select(m.Department).where(m.Department.organisation_id == signup.organisation_id)
                                .order_by(m.Department.created_at, m.Department.id).limit(1))
         require(department is not None, "SIGNUP_PROVISION_INCOMPLETE", "Signup provisioning is incomplete", 503)
-        _ensure_trial_subscription(db, db.get(m.Organisation, signup.organisation_id), department)
         return {"organisation_id": signup.organisation_id, "department_id": department.id, "status": "promoted",
                 "admin_invite_link": None}
+    plan_id, terms = _trial_plan(db)
     organisation, department = provision(db, name=signup.organisation_name, timezone=signup.timezone,
                                          week_start=signup.week_start, department_name=signup.department_name)
-    _ensure_trial_subscription(db, organisation, department)
+    day = today(db, department.id)
+    db.add(m.OrganisationSubscription(organisation_id=organisation.id, plan_id=plan_id,
+                                      terms=terms.model_dump(mode="json"), started_on=day,
+                                      trial_ends_on=day + timedelta(days=terms.trial_days)))
+    db.flush()
     admin_invite_link = _bootstrap_admin(db, signup, department, settings)
-    moment = m.now()
-    signup.organisation_id, signup.status, signup.verified_at = organisation.id, "promoted", moment
+    signup.organisation_id, signup.status = organisation.id, "promoted"
+    signup.verified_at = signup.token_used_at = m.now()
     signup.revision += 1
     _audit(db, signup, "promoted", correlation_id, settings, organisation_id=organisation.id)
     return {"organisation_id": organisation.id, "department_id": department.id, "status": "promoted",
@@ -140,7 +137,7 @@ def promote(db, signup, settings, correlation_id):
 def verify(db, token, settings, correlation_id):
     token_hash = digest(token)
     signup = db.scalar(select(m.OrganisationSignup).where(m.OrganisationSignup.token_hash == token_hash)
-                       .with_for_update())
+                       .with_for_update().execution_options(populate_existing=True))
     require(signup is not None, "SIGNUP_TOKEN_INVALID", INVALID_SIGNUP_LINK, 404)
     if signup.status == "promoted" or signup.token_used_at is not None:
         require(False, "SIGNUP_TOKEN_USED", "This signup link has already been used", 409)
@@ -148,7 +145,6 @@ def verify(db, token, settings, correlation_id):
         signup.status, signup.revision = "expired", signup.revision + 1
         _audit(db, signup, "expired", correlation_id, settings)
         require(False, "SIGNUP_TOKEN_EXPIRED", INVALID_SIGNUP_LINK, 404)
-    signup.token_used_at, signup.revision = m.now(), signup.revision + 1
     return promote(db, signup, settings, correlation_id)
 
 

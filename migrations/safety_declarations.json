@@ -909,7 +909,7 @@
   },
   "0202_organisation_signups": {
     "class": "additive",
-    "sha256": "d19673412cf5f835e877449ea05235b172cd6585adccce2713dc6a09e4c4e980",
+    "sha256": "7c1addcd3ce314a80d734ce9d6e7491bcce0885a389586fb9b1c601583a0322b",
     "review": "Creates empty platform-owned signup and audit tables with one pending signup per normalized email. No existing rows or tables change."
   }
 }

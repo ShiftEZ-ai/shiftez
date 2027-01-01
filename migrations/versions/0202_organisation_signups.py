@@ -29,7 +29,7 @@ def upgrade():
         sa.Column("token_used_at", sa.DateTime(timezone=True)),
         sa.Column("status", sa.String(16), nullable=False, server_default="pending"),
         sa.Column("verified_at", sa.DateTime(timezone=True)),
-        sa.Column("organisation_id", sa.String(36), sa.ForeignKey("organisations.id"), unique=True),
+        sa.Column("organisation_id", sa.String(36), unique=True),
         sa.CheckConstraint("status IN ('pending','expired','promoted')", name="ck_organisation_signups_status"),
         sa.CheckConstraint("week_start BETWEEN 0 AND 6", name="ck_organisation_signups_week_start"),
     )
@@ -53,7 +53,7 @@ def upgrade():
         sa.Column("signup_id", sa.String(36), nullable=False),
         sa.Column("action", sa.String(32), nullable=False),
         sa.Column("email_hash", sa.String(64), nullable=False),
-        sa.Column("organisation_id", sa.String(36), sa.ForeignKey("organisations.id")),
+        sa.Column("organisation_id", sa.String(36)),
         sa.Column("correlation_id", sa.String(64)),
         sa.Column("detail", sa.JSON(), nullable=False, server_default="{}"),
     )

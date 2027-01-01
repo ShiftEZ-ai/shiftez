@@ -31,7 +31,6 @@ _COMMON_WRITER = (
     *_keys("POST", "/api/admin/branding/images", "/auth/refresh", "/auth/logout",
            "/api/account-links/{token}", "/api/account/password", "/auth/oidc/department",
            "/auth/oidc/cancel", "/api/score-imports", "/api/score-imports/{import_id}/sources",
-           "/api/signup", "/api/signup/verify",
            "/api/billing/checkout", "/api/billing/checkout/refresh",
            "/api/billing/notices/{organisation_id}/{token}", "/api/organisation/compliance-floors",
            "/api/organisation/compliance-floors/{floor_id}/activate",
@@ -82,6 +81,7 @@ _COMMAND_RECEIPT = (
 # These routes are explicitly documented because they may update rate limits, caches, or
 # protocol state but do not change business data.
 _NON_BUSINESS = (
+    *_keys("POST", "/api/signup", "/api/signup/verify"),
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
            "/api/ui-preference",
            "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
@@ -114,6 +114,8 @@ _NON_BUSINESS_REASON = {
 
 def _reason(key: RouteKey) -> str:
     _method, path = key
+    if path in {"/api/signup", "/api/signup/verify"}:
+        return "Public signup is disabled before any service or writer is invoked."
     if path in {"/auth/identify", "/auth/login", "/api/admin/auth-config/test-connection"}:
         return _NON_BUSINESS_REASON["auth"]
     if path == "/api/system/monitor-events":

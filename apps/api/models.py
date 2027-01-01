@@ -627,7 +627,8 @@ class OrganisationSignup(Record, Base):
     token_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    organisation_id: Mapped[str | None] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    # Platform records keep only the opaque ID. Replay binds this organisation before reading tenant rows.
+    organisation_id: Mapped[str | None] = mapped_column(String(36), unique=True)
     __table_args__ = (
         CheckConstraint("status IN ('pending','expired','promoted')", name="ck_organisation_signups_status"),
         CheckConstraint("week_start BETWEEN 0 AND 6", name="ck_organisation_signups_week_start"),
@@ -644,7 +645,7 @@ class OrganisationSignupAudit(Record, Base):
     signup_id: Mapped[str] = mapped_column(String(36), index=True)
     action: Mapped[str] = mapped_column(String(32))
     email_hash: Mapped[str] = mapped_column(String(64))
-    organisation_id: Mapped[str | None] = mapped_column(ForeignKey("organisations.id"))
+    organisation_id: Mapped[str | None] = mapped_column(String(36))
     correlation_id: Mapped[str | None] = mapped_column(String(64))
     detail: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 

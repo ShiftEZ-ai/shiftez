@@ -15,7 +15,9 @@ from apps.api.services import organisation_signup
 from apps.api.services.organisation_signup import request as request_signup
 from packages.contracts import schemas as s
 from .api_command_cases import DATA_KEY_ATTR
+from .api_security_support import db_digest
 from .test_accounts import PASSWORD, anonymous, users_file, with_users_file
+from .test_billing_plans import PLAN
 
 
 def value(**changes):
@@ -81,14 +83,54 @@ def test_only_one_pending_request_per_normalized_email(h):
         assert row.status == "expired" and different.status == "pending"
 
 
-def test_public_signup_never_returns_verification_token(h):
+def test_both_public_routes_are_disabled_even_for_valid_requests(h, tmp_path):
+    with_users_file(h, tmp_path)
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        db.add(m.BillingPlan(**PLAN))
+        pending = request_signup(db, value(), h.settings, "pending")
+    before = db_digest(engine)
     client = anonymous(h)
-    response = client.post(
-        "/api/signup",
-        json=value(email="public-founder@example.test").model_dump(mode="json"),
-    )
-    assert response.status_code == 200, response.text
-    assert response.json().get("verification_token") in (None, "")
+    for path, payload in (
+        ("/api/signup", value(email="public-founder@example.test").model_dump(mode="json")),
+        ("/api/signup/verify", {"token": pending["verification_token"]}),
+    ):
+        response = client.post(path, json=payload)
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "SIGNUP_DISABLED"
+        assert "verification_token" not in response.text and pending["verification_token"] not in response.text
+        assert "admin_invite_link" not in response.text
+    assert db_digest(engine) == before
+    assert users_file(h) == {}
+
+
+@pytest.mark.parametrize("changes", [
+    None, {"available": False}, {"trial_days": 0},
+    {"trial_days": s.PLAN_FIELD_LIMITS["trial_days"] + 1}, {"limits": {"people": 0}},
+], ids=["empty", "disabled", "no-trial", "over-limit", "invalid-terms"])
+def test_no_eligible_trial_leaves_token_and_all_provisioning_state_untouched(h, tmp_path, changes):
+    with_users_file(h, tmp_path)
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        if changes is not None:
+            db.add(m.BillingPlan(**{**PLAN, **changes}))
+        pending = request_signup(db, value(), h.settings, "pending")
+    before = db_digest(engine)
+    with transaction(engine, write=True) as db:
+        # Catch inside the transaction so rollback cannot mask a partial write.
+        with pytest.raises(Problem) as error:
+            organisation_signup.verify(db, pending["verification_token"], h.settings, "no-trial")
+        assert (error.value.status, error.value.code) == (409, "TRIAL_UNAVAILABLE")
+        row = db.get(m.OrganisationSignup, pending["signup_id"])
+        assert row.status == "pending" and row.token_used_at is None and row.organisation_id is None
+        assert "one_time_link" not in db.info
+    assert db_digest(engine) == before
+    assert users_file(h) == {}
+    if changes is None:
+        with transaction(engine, write=True) as db:
+            db.add(m.BillingPlan(**PLAN))
+            result = organisation_signup.verify(db, pending["verification_token"], h.settings, "restored")
+            assert result["status"] == "promoted"
 
 
 def test_promotion_is_idempotent_and_records_consents(h, tmp_path):
@@ -98,6 +140,14 @@ def test_promotion_is_idempotent_and_records_consents(h, tmp_path):
             db, value(email="second-founder@example.test"), h.settings, "promotion-test"
         )
         row = db.get(m.OrganisationSignup, signup["signup_id"])
+        days = s.PLAN_FIELD_LIMITS["trial_days"]
+        chosen = m.BillingPlan(**{**PLAN, "trial_days": days})
+        db.add_all([m.BillingPlan(**{**PLAN, "price_minor": 0, "available": False}),
+                    m.BillingPlan(**{**PLAN, "price_minor": 1, "trial_days": 0}),
+                    m.BillingPlan(**{**PLAN, "price_minor": PLAN["price_minor"] + 1}), chosen])
+        db.flush()
+        catalogue = select(m.BillingPlan.__table__).order_by(m.BillingPlan.id)
+        before = db.execute(catalogue).all()
         first = organisation_signup.promote(db, row, h.settings, "promotion-test")
         second = organisation_signup.promote(db, row, h.settings, "promotion-retry")
         assert first["status"] == "promoted" and first["admin_invite_link"]
@@ -105,32 +155,60 @@ def test_promotion_is_idempotent_and_records_consents(h, tmp_path):
         assert len(users_file(h)) == 1
         assert first["organisation_id"] == row.organisation_id
         assert row.terms_version == "terms-v1" and row.privacy_version == "privacy-v1"
-        subscription = db.scalar(
+        subscription = db.scalars(
             select(m.OrganisationSubscription).where(
                 m.OrganisationSubscription.organisation_id == row.organisation_id
             )
-        )
-        assert (
-            subscription is not None
-            and subscription.trial_ends_on > subscription.started_on
-        )
+        ).one()
+        assert subscription.plan_id == chosen.id and subscription.activated_on is None
+        assert subscription.trial_ends_on == subscription.started_on + timedelta(days=days)
+        assert subscription.terms["limits"] == PLAN["limits"] and subscription.terms["trial_days"] == days
+        assert db.execute(catalogue).all() == before
 
 
-def test_public_verification_bootstraps_only_first_admin_and_one_time_invite(h, tmp_path):
+def test_promoted_signup_without_a_subscription_never_gets_a_new_trial(h):
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        db.add(m.BillingPlan(**PLAN))
+        pending = request_signup(db, value(), h.settings, "existing")
+        row = db.get(m.OrganisationSignup, pending["signup_id"])
+        row.status, row.organisation_id = "promoted", h.seed["organisation_id"]
+    before = db_digest(engine)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.OrganisationSignup, pending["signup_id"])
+        result = organisation_signup.promote(db, row, h.settings, "replay")
+        assert result["organisation_id"] == h.seed["organisation_id"] and result["admin_invite_link"] is None
+        assert db.scalar(select(m.OrganisationSubscription.id).where(
+            m.OrganisationSubscription.organisation_id == row.organisation_id)) is None
+    assert db_digest(engine) == before
+
+
+def test_replay_cannot_fall_back_to_another_organisations_department(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        pending = request_signup(db, value(), h.settings, "existing")
+        row = db.get(m.OrganisationSignup, pending["signup_id"])
+        row.status, row.organisation_id = "promoted", m.uid()
+        with pytest.raises(Problem) as error:
+            organisation_signup.promote(db, row, h.settings, "missing")
+        assert (error.value.status, error.value.code) == (503, "SIGNUP_PROVISION_INCOMPLETE")
+
+
+def test_verification_bootstraps_only_first_admin_and_one_time_invite(h, tmp_path):
     with_users_file(h, tmp_path)
     with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.BillingPlan(**PLAN))
         signup = request_signup(db, value(), h.settings, "verify-test")
-    client = anonymous(h)
-    payload = {"token": signup["verification_token"]}
-    response = client.post("/api/signup/verify", json=payload)
-    assert response.status_code == 200, response.text
-    result = response.json()
+    with transaction(h.app.state.engine, write=True) as db:
+        result = organisation_signup.verify(db, signup["verification_token"], h.settings, "verify-test")
     assert result["status"] == "promoted"
     link = result["admin_invite_link"]
     assert link.startswith(h.settings.public_origin + "/invite/")
     token = link.rsplit("/", 1)[1]
-    replay = client.post("/api/signup/verify", json=payload)
-    assert replay.status_code == 409 and replay.json()["error"]["code"] == "SIGNUP_TOKEN_USED"
+    with transaction(h.app.state.engine, write=True) as db:
+        with pytest.raises(Problem) as replay:
+            organisation_signup.verify(db, signup["verification_token"], h.settings, "verify-replay")
+        assert (replay.value.status, replay.value.code) == (409, "SIGNUP_TOKEN_USED")
+        assert db.get(m.OrganisationSignup, signup["signup_id"]).token_used_at is not None
     with transaction(h.app.state.engine) as db:
         account = db.scalars(select(m.Account).where(m.Account.email == value().email)).one()
         username = account.username
@@ -140,6 +218,7 @@ def test_public_verification_bootstraps_only_first_admin_and_one_time_invite(h, 
         invite = db.scalars(select(m.AccountLink).where(m.AccountLink.identity_id == account.identity_id)).one()
         assert invite.purpose == "invite" and invite.token_hash == digest(token)
     assert users_file(h)[username]["disabled"] is True
+    client = anonymous(h)
     path = f"/api/account-links/{token}"
     assert client.post(path, json={"password": PASSWORD}).status_code == 200
     assert users_file(h)[username]["disabled"] is False

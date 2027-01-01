@@ -368,8 +368,6 @@ class Settings:
     # Abuse ceilings far above normal use; 0 disables one. Commands/exports per identity per minute, feeds per hour.
     rate_commands_per_minute: int = 120
     signup_verification_hours: int = 24
-    signup_address_limit: int = 10
-    signup_window_seconds: int = 3600
     agent_access_enabled: bool = False
     agent_clients_file: str = ""
     agent_client_hosts: str = ""
@@ -494,7 +492,7 @@ class Settings:
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
-                            "signup_verification_hours", "signup_address_limit", "signup_window_seconds",
+                            "signup_verification_hours",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
                             "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow", "db_max_waiting_writers",

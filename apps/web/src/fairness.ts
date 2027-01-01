@@ -31,7 +31,8 @@ export interface FairnessLinks {publication?:(id:string)=>void;  // absent: the 
   /** R-3: the rota in focus (the one the Schedule last opened), for the goals' default month. */focus?:()=>Row|null;
   /** Shared Insights Version scope control lifted into the top bar across Fairness, Workload and Exports. */scopeControl?:Child;
   /** The published rota that control shows: a rota it does not show is named beside its figures. */version?:()=>Row|undefined;
-  /** Called when Fairness changes the active Insights month or period so Workload/Exports follow it. */onPeriodChange?:()=>void;}
+  /** Opening a default view syncs the period without overriding a version chosen on another Insights tab. */
+  onPeriodChange?:(source?:'opening')=>void;}
 type Section='score'|'goals'|'distribution'|'people'|'trends'|'exposure';
 type Period='last_3_months'|'last_6_months'|'last_12_months'|'this_year'|'next_3_months'|'custom';
 // Count only one kind of session (the ledger keeps one filter per key): duty types, clinics or locations. `within`: a
@@ -695,16 +696,20 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   const audience=()=>view.who??(view.metric==='supervision'?supervisors():null);
   const savedOutcome=saved===null?await readViews<Saved>('fairness'):{status:saved.length?'loaded':'empty',data:saved} as const;
   let viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null;
+  const openDefault=(open:SavedView<Saved>|null)=>{
+    viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};
+    links.onPeriodChange?.('opening');
+  };
   if(savedOutcome.status!=='unavailable'){
     saved=savedOutcome.data;
-    const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
+    const open=openingView('fairness',saved);if(open!==undefined)openDefault(open);
   }
   const retrySavedViews=()=>{void readViews<Saved>('fairness',saved||undefined).then(outcome=>{
     if(!alive(root))return;
     if(outcome.status==='unavailable'){viewsError=outcome.error;bar?.sync();return;}
     viewsError=null;saved=outcome.data;
     const open=openingView('fairness',saved);
-    if(open!==undefined&&((open?.id||'')!==viewId||!open&&!!preset)){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';draw();return;}
+    if(open!==undefined&&((open?.id||'')!==viewId||!open&&!!preset)){openDefault(open);draw();return;}
     bar?.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
 
@@ -811,8 +816,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           root.dataset.renderMs=String(Math.round(renderMs));root.dataset.ready='true';return;
         }
         if(planner&&workspace.starts_on>today){
-          const showUpcoming=()=>{rotaMonth=workspace.starts_on.slice(0,7);links.onPeriodChange?.();
-            change({period:'custom',starts_on:workspace.starts_on,ends_on:workspace.ends_on});};
+          const showUpcoming=()=>{rotaMonth=workspace.starts_on.slice(0,7);
+            changePeriod('custom',workspace.starts_on,workspace.ends_on);};
           // Change the visible period before showing the upcoming rota's figures.
           if(implicitPeriod&&!chosenMonth&&view.period===DEFAULT.period){showUpcoming();return;}
           action=button('Show upcoming published rota',showUpcoming,'secondary small');
@@ -869,6 +874,10 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       for(const [path,a] of answers)if(!a.done&&!kept.has(a)&&!(mayAim&&path.startsWith(aimed))){a.stop.abort();answers.delete(path);}}
   };
   const change=(patch:Partial<View>)=>{view={...view,...patch};draw();};
+  // The Version control reads insightsPeriod synchronously, and the redraw uses the version it picks.
+  const changePeriod=(period:Period,starts_on:string|null,ends_on:string|null,keepToolbar=false)=>{
+    view={...view,period,starts_on,ends_on};links.onPeriodChange?.();draw(keepToolbar);
+  };
   const drillFor=(person:Row,extra:{metric?:string;other_person_id?:string;other_name?:string;pairing?:string;workspace_id?:string;goal_id?:string}={},first?:string,last?:string)=>{
     const [a,b]=periodDates(view,today),metric=extra.metric||view.metric;
     return drill({person_id:person.person_id,metric,other_person_id:extra.other_person_id,pairing:extra.pairing,starts_on:first||a,ends_on:last||b,
@@ -879,8 +888,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // ---- toolbar: the shared collection toolbar. Saved view → period (month, period, dates) → context (Measure) → Search → Filter → Group → Sort → View settings ----
   function toolbar(first:string,last:string){
     const period=select('Period',PERIODS,view.period);
-    period.input.addEventListener('change',()=>{const p=period.input.value as Period;periodChosen=true;rotaMonth='';links.onPeriodChange?.();
-      change(p==='custom'?{period:p,starts_on:first,ends_on:last}:{period:p,starts_on:null,ends_on:null});});
+    period.input.addEventListener('change',()=>{const p=period.input.value as Period;periodChosen=true;rotaMonth='';
+      changePeriod(p,p==='custom'?first:null,p==='custom'?last:null);});
     const from=field('From','date',first,{required:true}),until=field('Until (included)','date',last,{required:true});lastDayIncluded(until.input);
     const dates=dateRange('Dates',from,until);dates.classList.add('labelled');  // dates need their words in view
     const checkDates=inlineCheck(until,()=>{const a=dayOf(from.input),b=dayOf(until.input);
@@ -900,7 +909,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     };
     const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;checkDates();const a=dateValue(from.input),b=dateValue(until.input);
       if(a&&b&&a>=b){showInvalidRange(a);return;}
-      if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';links.onPeriodChange?.();view={...view,starts_on:a,ends_on:b};draw(true);}};
+      if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';changePeriod('custom',a,b,true);}};
     for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{if(f===from)checkDates();clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}
     const measure=select('Measure',MEASURES,view.metric);measure.input.addEventListener('change',()=>{goalPick=null;measureChosen=true;change({metric:measure.input.value});});
     const shownMonth=monthInView();

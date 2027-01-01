@@ -38,6 +38,38 @@ def source(page):
     return page.locator('.topbar').get_by_label('Version', exact=True)
 
 
+@pytest.mark.parametrize('pin_november', [False, True])
+def test_fairness_default_respects_a_pinned_version_until_a_period_is_chosen(browser, live_server, h, pin_november):
+    versions = {p['starts_on']: p['id'] for p in two_versions(h)}
+    october, november = versions['2026-10-04'], versions['2026-11-01']
+    view = h.command('coordinator', 'table_view.create', {
+        'table_key': 'fairness', 'name': 'October', 'scope': 'personal',
+        'definition': {'fairness': {'period': 'custom', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}},
+    })['view']
+    h.command('coordinator', 'table_view.set_default', {
+        'table_key': 'fairness', 'scope': 'personal', 'view_id': view['id'],
+    })
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.clock.set_fixed_time('2026-10-05T12:00:00Z' if pin_november else '2026-11-03T12:00:00Z')
+        navigate(page, 'insights/workload')
+        expect(source(page)).to_have_value(october if pin_november else november)
+        if pin_november:
+            source(page).select_option(november)
+        navigate(page, 'insights/fairness')
+        period = page.get_by_label('Period', exact=True)
+        expect(period).to_have_value('custom')
+        expect(source(page)).to_have_value(november if pin_november else october)
+        if pin_november:
+            expect(page.locator('.fx-toolbar .wk-nav strong')).to_have_text('November 2026')
+        period.select_option('next_3_months')
+        expect(source(page)).to_have_value(october if pin_november else november)
+        navigate(page, 'insights/exports')
+        expect(source(page)).to_have_value(october if pin_november else november)
+    finally:
+        context.close()
+
+
 @seeded
 def publication_selector_versions(h):
     """Different published people/clinics, then renamed inactive current-directory records."""

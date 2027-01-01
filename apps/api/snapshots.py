@@ -3750,7 +3750,8 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=N
     return value
 
 
-def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
+def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None,
+                            _change_list_revision_out=None, **kwargs):
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
@@ -3780,6 +3781,9 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
         if cached and cached[0] == key and resolved:
             # Recurring occurrences follow the clock; a prepared graph is current only if they still match.
             resolved = prepared_event_currency_matches(db, cached[2])
+        if _change_list_revision_out is not None and resolved and 'change_list_revision' in stamp:
+            # Only the current pass's relational read, never a field on the detached graph.
+            _change_list_revision_out[workspace.base_publication_id] = stamp['change_list_revision']
         if state['kind'] == 'job.create':
             state['generation_snapshot_key'] = key if resolved or not state['replay'] else 'unresolved'
         # A graph is deserialized or serialized only while the request has time left (its transaction's deadline).

@@ -444,8 +444,14 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     if store:
         require_batch_written(db)
     db.flush()
+    preparation = db.info.get('_planning_preparation')
+    # A staged published edit has flushed the change-list UPDATE in this pass. Its row stays
+    # locked through this read-only snapshot acquisition and the scope lookup below.
+    edit = final_compute and preparation and preparation.get('kind') == 'publication.change'
+    change_list_revisions = {} if edit else None
     data = acquired_data if acquired_data is not None else domain_snapshot(
-        db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
+        db, workspace, _change_list_revision_out=change_list_revisions,
+        external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
         current_mandatory=current_mandatory, current_openings=current_openings,
         current_place_capacity=current_place_capacity, edit_sources=edit_sources,
         _known_own_shifts=known_own_shifts)
@@ -483,15 +489,16 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     data = dict(data)
     original_focus = set(data["focus_ids"])
     from .published_changes import validation_scope as published_scope
-    preparation = db.info.get('_planning_preparation')
     amendment_scope = False if whole_rota_audit else None
     scope_cache_key = None
     if (not whole_rota_audit and preparation is not None and getattr(workspace, 'base_publication_id', None)
             and not db.info.get('_cold_publication_workspace')):
         pub_row = db.get(m.Publication, workspace.base_publication_id)
         if pub_row is not None:
-            cl_rev = db.scalar(select(m.PublicationChangeList.revision).where(
-                m.PublicationChangeList.publication_id == pub_row.id))
+            cl_rev = change_list_revisions.get(pub_row.id) if change_list_revisions else None
+            if cl_rev is None:
+                cl_rev = db.scalar(select(m.PublicationChangeList.revision).where(
+                    m.PublicationChangeList.publication_id == pub_row.id))
             org_data = data.get('organisation') or {}
             scope_cache_key = (workspace.id, workspace.revision, workspace.content_revision,
                                data['fingerprint'], pub_row.id, pub_row.effective_until, cl_rev,

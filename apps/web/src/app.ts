@@ -7075,35 +7075,39 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
   const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
   // Build only for undated groups. Preserve first duty order, then active rows without a duty in catalogue order.
-  let duties:Map<string,string[]>|undefined;
+  let duties:Map<string,Set<string>>|undefined;
   function dutiesByPerson(){
     if(duties)return duties;
-    duties=new Map<string,string[]>();
+    duties=new Map<string,Set<string>>();
     for(const s of live)for(const {person_id:p} of s.participants)if(everyone.has(p)){
-      let own=duties.get(p);if(!own)duties.set(p,own=[]);
-      own.push(s.id);
+      let own=duties.get(p);if(!own)duties.set(p,own=new Set());
+      own.add(s.id);
     }
-    if(days.length)for(const p of everyone)if(active.has(p)&&!duties.has(p))duties.set(p,[]);
+    if(days.length){
+      const idle=new Set<string>();
+      for(const p of everyone)if(active.has(p)&&!duties.has(p))duties.set(p,idle);
+    }
     return duties;
   }
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
+      let byPerson:ReturnType<typeof dutiesByPerson>|undefined;
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
       else if(v&&live.length&&tree){
         const t=sessionTest(tree),leaves=leavesOf(tree);
         if(leaves.every(c=>UNDATED_PERSON_FIELDS.has(c.field))){
           // Neither field reads the day. A live participant can match even when the requested day list is empty.
-          for(const [p,ids] of dutiesByPerson())if(t.holdsOn(p,days[0]??'')){
-            members.add(p);
-            for(const sid of ids)kept.add(sid+'|'+p);
-          }
+          // All static views share this draw's visible duties. Only membership varies between views.
+          byPerson=dutiesByPerson();
+          for(const p of byPerson.keys())if(t.holdsOn(p,days[0]??''))members.add(p);
         }else{
           for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
           if(leaves.every(c=>PEOPLE_ONLY.has(c.field)))for(const p of everyone)if(!members.has(p)&&active.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);
         }
       }
-      memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
+      // Keep the lookup outside the evaluator's scope so cached groups don't retain its catalogue maps.
+      memo.set(id,{members,keeps:(s,p)=>byPerson?members.has(p)&&!!byPerson.get(p)?.has(s):!tree||kept.has(s+'|'+p)});}
     return memo.get(id)!;}};
 }
 /** Whether /api/availability gives this reader colleagues' leave: the server's rule (anyone else gets only their own). */

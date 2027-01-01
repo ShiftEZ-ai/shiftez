@@ -106,8 +106,11 @@ def test_export_group_members_and_duty_decisions_use_visible_rows_once_per_stati
 const {{joinFilter,holdsForSomeone:evaluate}}=await import({json.dumps((client_modules/'table_view.js').as_uri())});
 const {{activeOn}}=await import({json.dumps((client_modules/'dated_facts.js').as_uri())});
 const {{toLocal}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+let writes=0;
+class Set extends globalThis.Set {{add(value){{writes++;return super.add(value);}}}}
 """ + model + r"""
 import assert from 'node:assert/strict';
+import {queryObjects} from 'node:v8';
 let checks=0;
 const holdsForSomeone=(...args)=>{checks++;return evaluate(...args);};
 const zone=()=>'UTC',rows=kind=>catalogues[kind]||[];
@@ -124,7 +127,7 @@ for(const p of catalogues.people)Object.defineProperty(p,'display_name',{get(){a
 const duty=(id,day,...ids)=>({id,start:day+'T08:00:00Z',service_ids:[id],participants:ids.map(person_id=>({person_id}))});
 const sessions=[duty('first',days[0],'b','a','hidden','b','unknown'),duty('second',days[1],'c','b','a'),
   {...duty('off',days[1],'expired','idle','c'),cancelled:true}];
-const visible=new Set(['a','b','c','unknown','idle','expired']);
+const visible=new globalThis.Set(['a','b','c','unknown','idle','expired']);
 const view=(id,filters,conditions)=>({id,definition:{planner:{filters},conditions}});
 const red={tags:['red']};
 const views=[view('tag',red),view('nested',{}, {match:'any',conditions:[
@@ -170,6 +173,28 @@ assert.deepEqual(inputs,before);
 plannerMemo={views:[view('tag',{person_ids:['a','hidden']})]};
 expect(exportGroups([duty('first',days[0],'hidden','a')],days,new Set(['a'])),'tag',['a'],[['first','a']]);
 expect(g,'tag',['b','c','idle'],[['first','b'],['second','b'],['second','c']]);
+
+// After indexing one view, overlapping static views should store members only, regardless of duty count.
+class SavedTags extends Array {}
+function extraWrites(n){
+  const sessions=Array.from({length:n},(_,i)=>duty('shift'+i,days[i%2],'a','b','hidden','a'));
+  plannerMemo={views:[view('prime',{person_ids:['a','b']}),view('second',{tags:['blue']})]};
+  const groups=exportGroups(sessions,days,visible);
+  groups.of('prime');
+  catalogues.people[1].tags=new SavedTags('Blue');
+  const before=writes,second=groups.of('second'),added=writes-before;
+  catalogues.people[1].tags=['Blue'];
+  assert.equal(queryObjects(SavedTags),0,'cached group retained the old tag catalogue');
+  assert.deepEqual([...second.members],['a']);
+  for(const s of sessions){
+    assert(second.keeps(s.id,'a'));
+    assert(!second.keeps(s.id,'b'));
+    assert(!second.keeps(s.id,'hidden'));
+    assert(!second.keeps('absent','a'));
+  }
+  return added;
+}
+assert.equal(extraWrites(28),extraWrites(1));
 console.log(JSON.stringify({staticChecks}));
 """)
     assert result == {'staticChecks': 15}  # Five visible candidates × three static views, including picker re-reads.

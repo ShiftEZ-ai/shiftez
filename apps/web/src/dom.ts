@@ -1,6 +1,6 @@
 import './signin_cover.js';  // first: every part of the app uses this file, so its listeners are heard before any other
 import {TERMS,UNLINKED_STAFF} from './terms.js';
-import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
+import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,selectKeywords,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
@@ -3572,15 +3572,18 @@ export function select(label: string, choices: Choice[], value = '', required = 
   if(required&&!value&&autoSelectSingle&&open.length===1)value=open[0].value;
   if(required&&!value&&!choices.some(c=>c.value===''))input.append(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
   const groups=new Map<string,HTMLElement>();
+  let keywords:WeakMap<HTMLOptionElement,string>|undefined;
   for(const c of choices){
     // A group with a configured place (a person's rank) is carried on the option, never a section: one flat list.
     const placed=c.group&&c.groupOrder!==undefined;
     const option=el('option',{value:c.value,selected:c.value===value,disabled:!!c.disabled,...(c.hint?{'data-hint':c.hint}:{}),...(c.divider?{'data-divider':''}:{}),
       ...(placed?{'data-group':c.group!,'data-group-order':String(c.groupOrder)}:{})},c.label);
+    if(c.keywords)(keywords??=new WeakMap()).set(option,c.keywords);
     if(!c.group||placed){input.append(option);continue;}
     if(!groups.has(c.group)){const g=el('optgroup',{label:c.group});groups.set(c.group,g);input.append(g);}
     groups.get(c.group)!.append(option);
   }
+  if(keywords)selectKeywords(input,option=>keywords.get(option));
   if(value)input.value=value;
   return {wrap:el('div',{class:'field'},el('label',{for:id},label),input),input};
 }

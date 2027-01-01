@@ -3,7 +3,7 @@ part of the page is painted within 2.5 s of loading its address, and the first p
 the browser's own figures (largest-contentful-paint, event timing), taken five times; the middle one counts. There is no
 allowance for a slow machine: the nightly report gives the machine's own speed beside a failure.
 
-Golden clinics also report single-sample navigation and assignment times to visible DOM at three sizes.
+Golden clinics also report single-sample navigation, assignment and Why times to visible DOM at three sizes.
 These observations have no pass/fail time budget."""
 import json
 from statistics import median
@@ -327,5 +327,71 @@ def test_golden_clinic_week_save_with_worker(browser, h, request, record_propert
                                      timeout=PAGE_LOAD_MS)
         record_property('click_to_validation_message_observed_ms', round(page.evaluate(since_click), 1))
         expect(page.locator(chip).first).to_have_attribute('data-assignment', assignment)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('size', ['s', 'm', 'l'])
+def test_golden_clinic_week_why(browser, live_server, h, record_property, size):  # noqa: F811
+    """First Why read and same-panel reveal of its retained answer. Week and the People tray are already open."""
+    draft, sessions = golden_clinic(h, size, record_property)
+    shift = sessions['clinic-0-mid', day(3)]['id']
+    route = f"schedule/week/{day(3)}?edit={draft['id']}&look=new"
+    context, page = sign_in(browser, live_server, 'coordinator', route=route, todays_look=False)
+    try:
+        requests = []
+
+        def capture(request):
+            if request.url.partition('?')[0].endswith('/api/planner/why'):
+                requests.append(request)
+
+        page.on('request', capture)
+        grid = page.locator('#schedule-view.wb-schedule:not([data-reading]) .wk-grid')
+        grid.locator(f'button.pchip.gap[data-shift="{shift}"]').first.click(timeout=PAGE_LOAD_MS)
+        expect(page.locator(PUT).first).to_be_visible(timeout=PAGE_LOAD_MS)
+        page.locator('.wg-bench button.wg-name[aria-label$="Open the session"]').click()
+        panel = page.locator('.wk-panel')
+        session = panel.get_by_role('tab', name='Session', exact=True)
+        why = panel.get_by_role('tab', name='Why', exact=True)
+        # The tab keeps its rows mounted while hidden. Only an exposed explanation ends either sample.
+        answer = ('.wk-panel [role=tabpanel]:not([hidden]) .why-group[aria-label^="Could work here ("] '
+                  '.why-row > .why-text:not(:empty)')
+
+        def open_why(name, expected_requests):
+            expect(session).to_have_attribute('aria-selected', 'true')
+            reads_settled(page)
+            expect(page.locator(answer)).to_have_count(0)
+            before = len(requests)
+            page.evaluate(WATCH_DOM, answer)
+            why.click()
+            record_property(f'why_{name}_ms', visible_ms(page, answer))
+            reads_settled(page)
+            count = len(requests) - before
+            record_property(f'why_{name}_requests', count)
+            assert count == expected_requests
+            expect(why).to_have_attribute('aria-selected', 'true')
+            return panel.locator('.why-list').inner_text()
+
+        first = open_why('first', 1)
+        request, = requests
+        assert request.method == 'POST'
+        assert request.post_data_json == {'workspace_id': draft['id'], 'expected_revision': draft['revision'],
+                                          'shift_ids': [shift]}
+        response = request.response()
+        assert response.ok
+        result = response.json()
+        assert (result['workspace_id'], result['workspace_revision']) == (draft['id'], draft['revision'])
+        explained, = result['sessions']
+        assert explained['shift_id'] == shift
+        rows = explained['rows']
+        free = [r['display_name'] for r in rows if r['group'] == 'free']
+        assert free
+        expect(panel.get_by_role('button', name=f'All {len(rows)}', exact=True)).to_have_attribute('aria-pressed', 'true')
+        group = panel.get_by_role('region', name=f'Could work here ({len(free)})', exact=True)
+        expect(group.locator('.why-row strong').first).to_have_text(free[0])
+        expect(page.locator(answer).first).to_contain_text('h this week')
+        session.click()
+        repeat = open_why('repeat', 0)
+        assert len(requests) == 1 and repeat == first
     finally:
         context.close()

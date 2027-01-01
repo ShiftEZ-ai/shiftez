@@ -418,6 +418,8 @@ const open=()=>m.publishedSession({panel,body:root,setHead(){},clean(){}},duty,'
 const runs=selector=>root.querySelector(selector).querySelectorAll('bdi').map(n=>n.textContent).filter(text=>Object.values(names).includes(text));
 open();
 assert.deepEqual(runs('.notice'),[names.A]);
+assert.equal(root.querySelector('.notice').getAttribute('role'),'note');
+assert.equal(root.querySelector('.notice').textContent,names.A+' reported absent · needs cover');
 root.querySelectorAll('button').find(b=>b.textContent==='Replace '+names.A+'…').click();
 const assign=()=>root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign '+names.C);
 await until(assign);assign().click();await until(()=>root.querySelector('.pc-told'));

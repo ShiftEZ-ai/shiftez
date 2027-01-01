@@ -160,7 +160,7 @@ const awayOn=(s:Row)=>new Map([...((s.absence_reports||[]) as Row[]).map(r=>[Str
   ...((s.double_booking_conflicts||[]) as Row[]).filter(c=>c.code==='UNAVAILABLE'||c.code==='EXTERNAL_ROTATION').map(c=>[String(c.person_id),String(c.label||'')] as const)]);
 /** G-02: who reported they can't make this session (staff "Can't make it", BE absence_reports), in words. */
 const reportedOn=(s:Row,name:(id:string)=>string,changed:Set<unknown>)=>((s.absence_reports||[]) as Row[]).filter(r=>!changed.has(String(r.assignment_id))).map(r=>
-  `${isolate(name(String(r.person_id)))} reported absent · ${r.status==='approved'?'needs cover':'waiting for approval'}`);
+  el('div',{class:'notice warning',role:'note'},bidi(name(String(r.person_id))),` reported absent · ${r.status==='approved'?'needs cover':'waiting for approval'}`));
 /** SX-18: the reason an away person is replaced for, from what was recorded (never asked again). */
 const recordedReason=(label:string):AbsenceCategory=>REASONS.find(c=>c===label.trim().toLowerCase())??(/sick/i.test(label)?'sick':/leave|annual/i.test(label)?'leave':'other');
 /** A change's absence reason as the server disclosed it to this reader, " · sick", or nothing (no dangling "·"). */
@@ -371,7 +371,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     // SW-06: a returned change is taken back to edit (it becomes unsent: Undo and the ⋯ changes come back).
     if(back.length)return show(...state,summary(menu),el('footer',{class:'form-footer pc-foot'},el('span',{class:'grow'}),
       button('Edit the changes',()=>withdraw(back.map(c=>c.id),'Taken back to edit after it was returned'),'primary small')));
-    const reported=closing?[]:reportedOn(s,hooks.name,changed).map(t=>note(t,'warning'));
+    const reported=closing?[]:reportedOn(s,hooks.name,changed);
     const cur=sets.get(pub);
     const staleNotice=cur?.status==='unavailable'?[unavailableNote('published changes',cur.error,{retry:()=>{void reread(pub).then(()=>{if(alive(body))session();hooks.redraw();}).catch(e=>{if(!sessionChanged(e))throw e;});},what:'published changes',stale:cur.last!==undefined,compact:true,after:cur.last!==undefined?'Showing the last confirmed changes.':undefined})]:[];
     show(...staleNotice,...reported,...openNotice,...state,summary(menu),el('footer',{class:'form-footer pc-foot'},...(sent.length

@@ -124064,6 +124064,368 @@
     "title": "SupervisorOptionsResult",
     "type": "object"
   },
+  "ContinuityPreview": {
+    "$defs": {
+      "ContinuityIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "code",
+          "message"
+        ],
+        "title": "ContinuityIssue",
+        "type": "object"
+      },
+      "ContinuityRow": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "title": "Row",
+            "type": "integer"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "replace",
+              "absent",
+              "extra"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "hold",
+              "correction",
+              "recorded",
+              "pending",
+              "duplicate",
+              "decision",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "required_decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "absence_or_not_absent",
+                  "absence_category"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Decision"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "future",
+                  "in_progress",
+                  "ended"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "duty": {
+            "title": "Duty",
+            "type": "string"
+          },
+          "location": {
+            "title": "Location",
+            "type": "string"
+          },
+          "services": {
+            "title": "Services",
+            "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "changed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "related_rows": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Related Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "row",
+          "reference",
+          "action",
+          "status",
+          "required_decision",
+          "code",
+          "message",
+          "timing",
+          "date",
+          "start",
+          "end",
+          "duty",
+          "location",
+          "services",
+          "before",
+          "after",
+          "changed",
+          "related_rows"
+        ],
+        "title": "ContinuityRow",
+        "type": "object"
+      },
+      "ScheduleExportPublished": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "published",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 1,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "in_force_until": {
+            "format": "date",
+            "title": "In Force Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "sequence",
+          "current",
+          "in_force_until"
+        ],
+        "title": "ScheduleExportPublished",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "$ref": "#/$defs/ScheduleExportPublished"
+      },
+      "source_name": {
+        "title": "Source Name",
+        "type": "string"
+      },
+      "starts_on": {
+        "format": "date",
+        "title": "Starts On",
+        "type": "string"
+      },
+      "ends_on": {
+        "format": "date",
+        "title": "Ends On",
+        "type": "string"
+      },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScheduleExportPublished"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "timezone": {
+        "title": "Timezone",
+        "type": "string"
+      },
+      "unchanged": {
+        "minimum": 0,
+        "title": "Unchanged",
+        "type": "integer"
+      },
+      "fingerprint": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Fingerprint",
+        "type": "string"
+      },
+      "stage_blocker": {
+        "anyOf": [
+          {
+            "enum": [
+              "no_current_publication",
+              "pending_review",
+              "unsent_changes"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Stage Blocker"
+      },
+      "changed": {
+        "items": {
+          "$ref": "#/$defs/ContinuityRow"
+        },
+        "title": "Changed",
+        "type": "array"
+      },
+      "recorded": {
+        "items": {
+          "$ref": "#/$defs/ContinuityRow"
+        },
+        "title": "Recorded",
+        "type": "array"
+      },
+      "held": {
+        "items": {
+          "$ref": "#/$defs/ContinuityRow"
+        },
+        "title": "Held",
+        "type": "array"
+      },
+      "issues": {
+        "items": {
+          "$ref": "#/$defs/ContinuityIssue"
+        },
+        "title": "Issues",
+        "type": "array"
+      }
+    },
+    "required": [
+      "source",
+      "source_name",
+      "starts_on",
+      "ends_on",
+      "target",
+      "timezone",
+      "unchanged",
+      "fingerprint",
+      "stage_blocker",
+      "changed",
+      "recorded",
+      "held",
+      "issues"
+    ],
+    "title": "ContinuityPreview",
+    "type": "object"
+  },
+  "ContinuityUpload": {
+    "additionalProperties": false,
+    "properties": {
+      "file": {
+        "format": "binary",
+        "maxLength": 10485760,
+        "minLength": 1,
+        "title": "File",
+        "type": "string"
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "ContinuityUpload",
+    "type": "object"
+  },
   "CalendarResponse": {
     "$defs": {
       "CalendarAvailability": {

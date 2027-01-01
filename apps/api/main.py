@@ -152,7 +152,7 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
-            elif path == "/api/bulk/leave-file":
+            elif path in ("/api/bulk/leave-file", s.CONTINUITY_PREVIEW_PATH):
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
@@ -1521,6 +1521,40 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(status_code=304, headers={"ETag": tag})
         from .serialization import fast_json_response
         return fast_json_response(body, headers={"ETag": tag})
+
+    @app.post(s.CONTINUITY_DOWNLOAD_PATH, response_class=Response, responses={200: {"content": {
+        XLSX_MEDIA: {"schema": {"type": "string", "format": "binary"}}
+    }}})
+    def continuity_download(request: Request, value: s.ScheduleExportPublished):
+        from .services import continuity
+        limit_exports(request)
+        admit_before_writer(request, csrf=True)
+        require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+        reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        with transaction(reader, write=True, serialize=False) as db:
+            return continuity.download(db, actor_for(request, db, write=True), value, request.state.correlation_id)
+
+    @app.post(s.CONTINUITY_PREVIEW_PATH, response_model=s.ContinuityPreview,
+              openapi_extra={"requestBody": {"required": True, "content": {
+                  "multipart/form-data": {"schema": s.ContinuityUpload.model_json_schema()}}}})
+    async def continuity_preview(request: Request):
+        from .services import continuity
+
+        def authorize():
+            limit_exports(request)
+            with transaction(engine) as db:
+                require_permission(actor_for(request, db, write=True), "planning.draft")
+
+        def preview(data):
+            prepared = continuity.prepare(data)
+            with duty_reader() as db:
+                actor = actor_for(request, db, write=True)
+                return continuity.review(db, actor, prepared, now=m.now()).preview
+
+        await run_in_threadpool(authorize)
+        require(not request.query_params, "SCHEMA_INVALID", "Upload only the workbook")
+        data = await continuity.upload(request)
+        return await run_in_threadpool(preview, data)
 
     @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)

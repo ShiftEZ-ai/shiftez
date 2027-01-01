@@ -1,12 +1,13 @@
 """Pure signup boundary tests. All deployment data and transport calls are synthetic."""
+import os
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
 from apps.api.errors import Problem
-from apps.api.identity_store import IdentityStoreUnavailable
 from apps.api.services import organisation_signup, signup_delivery
 from apps.api.settings import Settings
 from apps.worker import email_delivery
@@ -33,12 +34,14 @@ def configured(settings, **changes):
 
 
 @pytest.fixture
-def platform(monkeypatch):
+def platform(monkeypatch, tmp_path):
     monkeypatch.setattr(signup_delivery, "env_alias", lambda key: "relay.example.test")
     monkeypatch.setattr(signup_delivery, "int_env_alias", lambda key, default: default)
     monkeypatch.setattr(signup_delivery, "secret_from_env_alias", lambda key: "")
-    monkeypatch.setattr(signup_delivery, "store_for", lambda settings: SimpleNamespace(get=lambda name: None))
-    return configured(Settings(environment="test", public_origin="https://app.example.test"))
+    users = tmp_path / "users.yml"
+    users.write_bytes(b'{"users": {}}')
+    return configured(Settings(environment="test", public_origin="https://app.example.test",
+                               identity_users_file=str(users)))
 
 
 @pytest.mark.parametrize("changes", [
@@ -60,16 +63,65 @@ def test_incomplete_policy_is_closed_and_exposes_no_settings(platform, changes):
 
 
 def test_missing_identity_or_relay_and_invalid_store_are_closed(platform, monkeypatch):
-    def unavailable(name):
-        raise IdentityStoreUnavailable("synthetic diagnostic")
+    assert not organisation_signup.policy(None, replace(platform, identity_users_file="")).available
+    with monkeypatch.context() as patch:
+        patch.setattr(signup_delivery, "env_alias", lambda key: "")
+        assert not organisation_signup.policy(None, platform).available
+    Path(platform.identity_users_file).write_bytes(b'{}')
+    assert not organisation_signup.policy(None, platform).available
 
-    monkeypatch.setattr(signup_delivery, "store_for", lambda settings: SimpleNamespace(get=unavailable))
-    assert not organisation_signup.policy(None, platform).available
-    monkeypatch.setattr(signup_delivery, "store_for", lambda settings: None)
-    assert not organisation_signup.policy(None, platform).available
-    monkeypatch.setattr(signup_delivery, "store_for", lambda settings: SimpleNamespace(get=lambda name: None))
-    monkeypatch.setattr(signup_delivery, "env_alias", lambda key: "")
-    assert not organisation_signup.policy(None, platform).available
+
+def assert_store_closed(platform):
+    assert Path(platform.identity_users_file).read_bytes() == b'{"users": {}}'
+    with pytest.raises(Problem) as error:
+        signup_delivery.configuration(platform)
+    assert (error.value.status, error.value.code) == (503, "SIGNUP_DISABLED")
+    assert error.value.message == "Organisation signup is unavailable"
+    assert organisation_signup.policy(None, platform).model_dump(exclude_none=True) == {"available": False}
+
+
+@pytest.mark.parametrize(("target", "mask"), [
+    ("directory", os.W_OK), ("directory", os.X_OK), ("lock", os.R_OK), ("lock", os.W_OK),
+])
+def test_readable_but_unwritable_store_closes_signup(platform, monkeypatch, target, mask):
+    users = Path(platform.identity_users_file)
+    denied = users.parent if target == "directory" else users.with_name("users.yml.lock")
+    if target == "lock":
+        denied.touch()
+    access = os.access
+
+    def limited_access(path, mode, **kwargs):
+        return False if path == denied and mode & mask else access(path, mode, **kwargs)
+
+    monkeypatch.setattr(os, "access", limited_access)
+    assert_store_closed(platform)
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_read_only_or_unknown_mount_closes_signup(platform, monkeypatch, unavailable):
+    def mount_info(path):
+        if unavailable:
+            raise OSError("synthetic mount diagnostic")
+        return SimpleNamespace(f_flag=os.ST_RDONLY)
+
+    monkeypatch.setattr(os, "ST_RDONLY", getattr(os, "ST_RDONLY", 1), raising=False)
+    monkeypatch.setattr(os, "statvfs", mount_info, raising=False)
+    assert_store_closed(platform)
+
+
+@pytest.mark.parametrize("existing_lock", [False, True])
+def test_readiness_does_not_write_or_need_in_place_file_edits(platform, monkeypatch, existing_lock):
+    users = Path(platform.identity_users_file)
+    if existing_lock:
+        users.with_name("users.yml.lock").touch()
+    access = os.access
+    monkeypatch.setattr(os, "access", lambda path, mode: False if path == users and mode & os.W_OK else access(path, mode))
+    before = set(users.parent.iterdir())
+    original = users.stat()
+    assert signup_delivery.configuration(platform)[0].model_dump() == PUBLISHED
+    assert set(users.parent.iterdir()) == before
+    assert users.stat().st_ino == original.st_ino and users.stat().st_mtime_ns == original.st_mtime_ns
+    assert users.read_bytes() == b'{"users": {}}'
 
 
 def test_public_signup_receipt_only_accepts_a_neutral_status():

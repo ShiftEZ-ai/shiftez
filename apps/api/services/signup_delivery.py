@@ -37,7 +37,7 @@ def configuration(settings):
                 or not all(valid_http_url(url) for url in (policy.terms_url, policy.privacy_url))
                 or (mail.smtp_username and not secret_from_env_alias("SMTP_PASSWORD"))):
             raise ValueError
-        identity.get("")  # Validate the managed store even when it has no accounts yet.
+        identity.check_writable()
         return policy, mail
     except (ValueError, RuntimeError):
         raise Problem(503, "SIGNUP_DISABLED", "Organisation signup is unavailable") from None

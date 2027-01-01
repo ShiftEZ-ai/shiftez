@@ -90,6 +90,21 @@ def test_public_policy_is_available_only_with_a_trial_and_complete_configuration
     assert not h.mail
 
 
+def test_unusable_identity_lock_blocks_signup_before_reservation_or_mail(h, signup):
+    client = signup()
+    add_plan(h)
+    lock = h.users.with_name(h.users.name + ".lock")
+    assert client.get(POLICY).json() == PUBLISHED
+    assert not lock.exists()
+    lock.mkdir()  # Cannot be opened as the writer's a+b lock, even by root.
+    assert client.get(POLICY).json() == {"available": False}
+    refused = client.post(REQUEST, json=SIGNUP)
+    assert refused.status_code == 503 and refused.json()["error"]["code"] == "SIGNUP_DISABLED"
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.OrganisationSignup.id)) is None
+    assert not h.mail and users_file(h) == {}
+
+
 def test_accepted_only_after_send_no_secret_and_no_second_invite(h, signup, caplog):
     client = signup()
     add_plan(h)

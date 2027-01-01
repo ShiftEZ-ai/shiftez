@@ -174,7 +174,9 @@ Signup defaults off. Keep it off until the client serves `/verify-email` and can
 fragment before submitting its token in the verification POST body. Use the same settings
 on all API replicas. Set `ROTA_SIGNUP_ENABLED=true` only with these prerequisites in place.
 
-- Configure `PUBLIC_ORIGIN` and a writable managed identity store.
+- Configure `PUBLIC_ORIGIN` and a writable managed identity store. Mount the users directory
+  read-write so the API can create a temporary file and atomically replace the users file.
+  The API also needs read and write access to any existing sibling `.lock` file.
 - Set `ROTA_SIGNUP_TRIAL_PLAN_ID` to the UUID of an available plan with a positive trial.
   Leave it unset only when exactly one plan qualifies. A blank or malformed ID fails startup validation.
   A missing, unavailable, ambiguous or invalid offer blocks signup before reservation or mail.

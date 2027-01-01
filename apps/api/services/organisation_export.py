@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import Date, DateTime, LargeBinary, bindparam, inspect, literal, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from apps.api import models as m
 from apps.api.auth import require_role
@@ -26,6 +26,9 @@ from packages.domain.time import now
 from .audit_log import record_event
 
 EXPORT_FORMAT = 1
+# The authenticated envelope version distinguishes redacted rows from genuine
+# pre-hold rows, even for a legacy reader which has never seen the hold column.
+_REDACTED_PEOPLE_FORMAT = 2
 _canonical = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode
 
 # Keep empty inventory entries for credentials, deliveries and receipts (which may contain older exports).
@@ -122,9 +125,12 @@ def _inventory():
             continue
         secrets = set(getattr(tenancy.TABLES[name], "secret_columns", ()))
         secrets.update(c.name for c in table.c if _credential_column(c.name))
+        if not secrets:
+            continue
+        projected = {c.name for c in _archive_columns(table)}
         reset = _DISCONNECTED.get(name, {})
         for key in secrets:
-            if key not in reset or reset[key] is not None:
+            if key not in table.c or (key in projected and (key not in reset or reset[key] is not None)):
                 raise OrganisationExportError(f"Unhandled credential column {name}.{key}")
     return owned
 
@@ -132,6 +138,17 @@ def _inventory():
 def _archive_columns(table):
     # A hold is neither portable nor visible to the administrator opening the archive.
     return [c for c in table.c if not (table.name == "people" and c.name == "legal_hold")]
+
+
+def _verify_people_schema(db, table):
+    # During a rolling upgrade an older model may omit a live hold column.
+    # Empty or partial reflection cannot establish a pre-hold schema.
+    try:
+        names = [c["name"] for c in inspect(db.connection()).get_columns(table.name)]
+    except (SQLAlchemyError, NotImplementedError, KeyError, TypeError) as exc:
+        raise OrganisationExportError("Cannot inspect people schema") from exc
+    if len(names) != len(table.c) or set(names) != {c.name for c in table.c}:
+        raise OrganisationExportError("Inconsistent people schema requires independent legal hold verification")
 
 
 def _contains_hold(value):
@@ -317,7 +334,12 @@ def create_export_artifact(db, actor, settings, *, files=(), expires_in=timedelt
     content = _snapshot(db, source, files)
     tables = _inventory()
     _dependencies(tables, _validated_rows(content, tables))
-    metadata = {"format": EXPORT_FORMAT, "artifact_id": m.uid(), "organisation_id": source,
+    version = EXPORT_FORMAT
+    if content["tables"]["people"]["count"]:
+        _verify_people_schema(db, tables["people"])
+        if "legal_hold" in tables["people"].c:
+            version = _REDACTED_PEOPLE_FORMAT
+    metadata = {"format": version, "artifact_id": m.uid(), "organisation_id": source,
                 "created_at": created.isoformat(), "expires_at": (created + expires_in).isoformat(),
                 "content_sha256": _digest(content)}
     envelope = encrypt_secret(_canonical(content), "organisation-export:" + _canonical(metadata), settings)
@@ -341,7 +363,8 @@ def _open(actor, settings, artifact):
         expires = datetime.fromisoformat(metadata["expires_at"])
     except (TypeError, ValueError, RuntimeError, OverflowError) as exc:
         raise OrganisationExportError("Cannot authenticate export artifact") from exc
-    if metadata["format"] != EXPORT_FORMAT or content["organisation_id"] != metadata["organisation_id"]:
+    if (type(metadata["format"]) is not int or metadata["format"] not in (EXPORT_FORMAT, _REDACTED_PEOPLE_FORMAT)
+            or content["organisation_id"] != metadata["organisation_id"]):
         raise OrganisationExportError("Unsupported or inconsistent export")
     if expires <= now():
         raise OrganisationExportError("Export artifact has expired")
@@ -382,13 +405,16 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
     target = source if target_organisation_id is None else target_organisation_id
     if target != source:
         require_role(actor, *SYSTEM_ROLES)
-    require_organisation_id(target)
-    # An archive predating a hold cannot attest to present clearance. During a
-    # rolling upgrade the database can already default an omitted hold to false
-    # even while this process still uses the earlier model.
-    if rows["people"] and ("legal_hold" in tables["people"].c or any(
-            c["name"] == "legal_hold" for c in inspect(db.connection()).get_columns("people"))):
+    # Neither a redacted source nor a legacy archive predating a new hold
+    # establishes current clearance, regardless of the destination model.
+    if rows["people"] and (artifact["format"] != EXPORT_FORMAT or "legal_hold" in tables["people"].c):
         raise OrganisationExportError("People recovery requires independent legal hold verification")
+    bind_organisation(db, target)
+    if rows["people"]:
+        # Hold the relation open through insert so a concurrent migration
+        # cannot add a defaulted hold between reflection and recovery.
+        db.execute(select(tables["people"].c.id).limit(0))
+        _verify_people_schema(db, tables["people"])
     if target != source:
         # Baselines, job inputs and other stored snapshots may bind the source
         # in hashed evidence. Refuse these archives before inserting any rows.
@@ -397,7 +423,6 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
             if any(source in _canonical(row[key]) for row in content["tables"][name]["rows"] for key in stored):
                 raise OrganisationExportError(f"Cannot remap stored organisation reference in {name}")
             _retarget(name, data, source, target)
-    bind_organisation(db, target)
     if db.scalar(select(m.Organisation.id).where(m.Organisation.id == target)):
         raise OrganisationExportError("Restore target already exists")
     staged = {target + path[len(source):]: data for path, data in files}

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import JSON, Boolean, Column, Integer, LargeBinary, MetaData, String, Table, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
@@ -375,20 +376,25 @@ def test_new_credential_columns_must_be_excluded_or_cleared():
     for name, table in recovery._inventory().items():
         if name in recovery._NON_PORTABLE:
             continue
-        for column in table.c:
-            declared = getattr(tenancy.TABLES[name], "secret_columns", ())
+        declared = getattr(tenancy.TABLES[name], "secret_columns", ())
+        for column in recovery._archive_columns(table):
             if (column.name in declared or column.name.endswith(("_ciphertext", "_token", "_token_hash", "_secret", "_password"))
                     or column.name.startswith(("encrypted_", "secret_"))
                     or column.name in {"token", "token_hash", "password_hash", "recovery_hashes"}):
                 assert recovery._DISCONNECTED.get(name, {}).get(column.name, "unhandled") is None, str(column)
 
 
-def _extend_people(monkeypatch, column):
+def _extend_people(monkeypatch, *columns):
     metadata = MetaData()
     m.Organisation.__table__.to_metadata(metadata)
     people = m.Person.__table__.to_metadata(metadata)
-    if column.name not in people.c:
-        people.append_column(column)
+    for column in columns:
+        if column.name not in people.c:
+            people.append_column(column)
+    if "legal_hold" in people.c:
+        item = tenancy.TABLES["people"]
+        monkeypatch.setitem(tenancy.TABLES, "people", SimpleNamespace(
+            owner=item.owner, stored=item.stored, secret_columns=("legal_hold",)))
     monkeypatch.setattr(m.Base.metadata, "tables", {**m.Base.metadata.tables, "people": people})
 
 
@@ -399,6 +405,14 @@ def _extend_people(monkeypatch, column):
 def test_unhandled_credential_fails_before_capture(monkeypatch, field):
     _extend_people(monkeypatch, Column(field, JSON if field == "recovery_hashes" else String))
     with pytest.raises(recovery.OrganisationExportError, match=f"people.{field}"):
+        recovery._snapshot(None, m.uid(), ())
+
+
+def test_omitted_declared_hold_does_not_exempt_other_people_secrets(monkeypatch):
+    _extend_people(monkeypatch, Column("legal_hold", Boolean))
+    assert "legal_hold" in recovery._inventory()["people"].c
+    _extend_people(monkeypatch, Column("legal_hold", Boolean), Column("secret_hash", String))
+    with pytest.raises(recovery.OrganisationExportError, match="people.secret_hash"):
         recovery._snapshot(None, m.uid(), ())
 
 
@@ -451,12 +465,18 @@ def recovery_contracts(monkeypatch):
     ("organisation_closures", {"state": "cancelled", "export_artifact": recovery._encode(b"nested")}),
     ("subscription_dunning_schedules", {"enabled": True, "target_state": "suspended"}),
     ("subscription_dunning_schedules", {"enabled": 0, "target_state": "suspended"}),
+    ("subscription_dunning_outbox", {"state": "queued", "payload": {"audience_cursor": [m.uid(), m.uid(), True]}}),
+    ("outbox", {"kind": "subscription_dunning", "state": "queued", "payload": {"recipient_ids": [m.uid()]}}),
+    ("outbox", {"kind": "email", "state": "retry", "payload": {"event_id": "subscription_dunning"}}),
+    ("email_deliveries", {"state": "queued", "source_outbox_id": m.uid(), "outbox_id": m.uid()}),
     *(("subscription_dunning_outbox", {"state": state, "payload": {"channel": "email"}})
       for state in ("queued", "failed", "processing")),
 ])
 def test_signed_replay_refused_before_access_or_insert(recovery_contracts, settings, name, fields):
     actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
-    artifact = _sealed(settings, actor.organisation_id, **{name: {"organisation_id": actor.organisation_id, **fields}})
+    scope = ({"department_id": actor.department_id} if tenancy.TABLES[name].owner == tenancy.DEPARTMENT
+             else {"organisation_id": actor.organisation_id})
+    artifact = _sealed(settings, actor.organisation_id, **{name: {**scope, **fields}})
     with pytest.raises(recovery.OrganisationExportError, match=f"Non-portable data in {name}"):
         recovery.open_export_artifact(None, actor, settings, artifact)
     for target in (actor.organisation_id, m.uid()):
@@ -519,6 +539,68 @@ def test_pre_hold_people_cannot_restore_into_hold_schema(monkeypatch, settings):
             recovery.restore_organisation(None, actor, settings, artifact, target_organisation_id=target)
 
 
+def test_authenticated_redaction_cannot_downgrade_to_legacy_people(monkeypatch, settings):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    source = actor.organisation_id
+    admin = replace(actor, roles=frozenset({INSTALLATION_ADMIN_ROLE}))
+    records = {"organisations": {"id": source}, "people": {"id": m.uid(), "organisation_id": source}}
+
+    def execute(statement):
+        table, = statement.get_final_froms()
+        if table.name in records:
+            return [[records[table.name].get(c.name) for c in statement.selected_columns]]
+        return []
+
+    def get_columns(name):
+        return [{"name": c.name} for c in m.Base.metadata.tables[name].c]
+
+    connection = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    events = []
+    db = SimpleNamespace(connection=lambda: connection, info={}, in_nested_transaction=lambda: False,
+                         execute=execute, add=events.append, flush=lambda: None)
+    monkeypatch.setattr(recovery, "inspect", lambda _: SimpleNamespace(get_columns=get_columns))
+    legacy = recovery.create_export_artifact(db, admin, settings)
+    assert legacy["format"] == 1
+    with monkeypatch.context() as expanded:
+        _extend_people(expanded, Column("legal_hold", Boolean))
+        records["people"]["legal_hold"] = True
+        artifact = recovery.create_export_artifact(db, admin, settings)
+        assert artifact["format"] == 2
+        assert artifact["content_sha256"] == legacy["content_sha256"]
+        assert "legal_hold" not in repr(recovery.open_export_artifact(db, admin, settings, artifact))
+    assert [event.action for event in events] == ["organisation.export", "organisation.export", "organisation.export.read"]
+    content, _, rows, _ = recovery._verified_artifact(actor, settings, artifact)
+    assert "legal_hold" not in rows["people"][0]
+    assert recovery._digest(content) == artifact["content_sha256"]
+    for target in (source, m.uid()):
+        with pytest.raises(recovery.OrganisationExportError, match="independent legal hold"):
+            recovery.restore_organisation(None, actor, settings, artifact, target_organisation_id=target)
+        with pytest.raises(recovery.OrganisationExportError, match="authenticate"):
+            recovery.restore_organisation(None, actor, settings, {**artifact, "format": 1}, target_organisation_id=target)
+
+
+@pytest.mark.parametrize("failure", ["unavailable", "empty", "partial", "duplicate", "expanded"])
+def test_ambiguous_people_schema_cannot_establish_legacy_restore(monkeypatch, settings, failure):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    artifact = _sealed(settings, actor.organisation_id, people={"id": m.uid(), "organisation_id": actor.organisation_id})
+    columns = [{"name": col.name} for col in m.Person.__table__.c]
+
+    def get_columns(name):
+        assert name == "people"
+        if failure == "unavailable":
+            raise SQLAlchemyError("unavailable")
+        return {"empty": [], "partial": columns[:-1], "duplicate": columns + columns[:1],
+                "expanded": [*columns, {"name": "legal_hold"}]}[failure]
+
+    monkeypatch.setattr(recovery, "inspect", lambda _: SimpleNamespace(get_columns=get_columns))
+    connection = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    db = SimpleNamespace(connection=lambda: connection, info={}, in_nested_transaction=lambda: False, execute=lambda _: ())
+    for target in (actor.organisation_id, m.uid()):
+        db.info.clear()
+        with pytest.raises(recovery.OrganisationExportError, match="people schema"):
+            recovery.restore_organisation(db, actor, settings, artifact, target_organisation_id=target)
+
+
 @pytest.fixture
 def recovery_connection(h, recovery_contracts):
     # Keep the contract projections local to this connection, even after the real tables land.
@@ -559,8 +641,27 @@ def test_recovery_keeps_evidence_without_purge_or_dunning_work(h, settings, reco
         schedule = dict(id=m.uid(), organisation_id=source, enabled=True, target_state="suspended")
         db.execute(schedules.insert().values(**schedule))
         item = dict(id=m.uid(), organisation_id=source, schedule_id=schedule["id"], dedupe_key=m.uid(),
-                    attempts=2, state="failed", payload={"channel": "email"}, last_error="private")
+                    attempts=2, state="queued", last_error=None,
+                    payload={"channel": "email", "audience_cursor": [actor.department_id, actor.identity_id, True]})
         db.execute(outbox.insert().values(**item))
+        sent = {**item, "id": m.uid(), "dedupe_key": m.uid(), "state": "sent", "payload": {"channel": "email"}}
+        db.execute(outbox.insert().values(**sent))
+        # The subscription item has handed off to a department. Its email child
+        # has a separate retry lifecycle and a durable delivery address.
+        parent, child, note = m.uid(), m.uid(), m.uid()
+        parent_key = f"subscription-dunning:{sent['id']}:{actor.department_id}:{actor.identity_id}"
+        child_key = f"notification-email:{note}"
+        db.add(m.Outbox(id=parent, department_id=actor.department_id, event_key=parent_key,
+                        kind="subscription_dunning", state="queued",
+                        payload={"recipient_ids": [actor.identity_id], "dedupe_key": sent["dedupe_key"], "channel": "email"}))
+        db.add(m.Outbox(id=child, department_id=actor.department_id, event_key=child_key,
+                        kind="email", state="retry", last_error="delivery failure",
+                        payload={"notification_id": note, "event_id": "subscription_dunning"}))
+        db.flush()
+        db.add(m.EmailDelivery(department_id=actor.department_id, identity_id=actor.identity_id,
+                               outbox_id=child, source_outbox_id=parent, sender_mode="smtp",
+                               address="synthetic@example.invalid", state="queued"))
+        db.flush()
         artifact = recovery.create_export_artifact(db, actor, settings)
         content = recovery.open_export_artifact(db, actor, settings, artifact)
         assert recovery._digest(content) == artifact["content_sha256"]
@@ -568,16 +669,25 @@ def test_recovery_keeps_evidence_without_purge_or_dunning_work(h, settings, reco
         assert content["tables"][events.name]["rows"] == [event]
         assert content["tables"][schedules.name]["rows"] == [{**schedule, "enabled": False}]
         inert = {**item, "state": "superseded", "payload": {}, "last_error": None}
-        assert content["tables"][outbox.name]["rows"] == [inert]
+        assert {r["id"]: r for r in content["tables"][outbox.name]["rows"]} == {item["id"]: inert, sent["id"]: sent}
+        assert {r["id"]: (r["event_key"], r["state"], r["payload"], r["last_error"])
+                for r in content["tables"]["outbox"]["rows"]} == {
+            parent: (parent_key, "superseded", {}, None), child: (child_key, "superseded", {}, None)}
+        assert content["tables"]["email_deliveries"]["rows"] == []
+        assert "synthetic@example.invalid" not in repr(content)
         assert db.scalar(select(schedules.c.enabled).where(schedules.c.id == schedule["id"])) is True
-        assert db.scalar(select(outbox.c.state).where(outbox.c.id == item["id"])) == "failed"
+        assert db.scalar(select(outbox.c.state).where(outbox.c.id == item["id"])) == "queued"
     with Session(engine) as db, db.begin():
         result = recovery.restore_organisation(db, actor, settings, artifact, target_organisation_id=target)
         assert result["readback_content_sha256"] == artifact["content_sha256"]
         assert db.scalar(select(closures.c.id).where(closures.c.organisation_id == target)) is None
-        for table, expected in ((schedules, {**schedule, "enabled": False}), (outbox, inert), (events, event)):
-            restored = db.execute(select(table).where(table.c.organisation_id == target)).mappings().one()
+        for table, expected in ((schedules, {**schedule, "enabled": False}), (outbox, inert), (outbox, sent), (events, event)):
+            restored = db.execute(select(table).where(table.c.id == expected["id"])).mappings().one()
             assert restored == {**expected, "organisation_id": target}
+        assert db.scalar(select(m.EmailDelivery.id).where(m.EmailDelivery.source_outbox_id == parent)) is None
+        for key, event_key in ((parent, parent_key), (child, child_key)):
+            row = db.get(m.Outbox, key)
+            assert (row.event_key, row.state, row.payload, row.last_error) == (event_key, "superseded", {}, None)
         assert set(db.scalars(select(m.AuditEvent.action).filter_by(department_id=actor.department_id))) == {
             "department.settings", "organisation.pause", "organisation.restore"}
     assert _neighbour(engine, neighbour) == before
@@ -589,18 +699,22 @@ def test_hold_added_after_authentic_export_blocks_both_destinations(h, settings,
     with Session(engine) as db, db.begin():
         artifact = recovery.create_export_artifact(db, actor, settings)
         content = recovery.open_export_artifact(db, actor, settings, artifact)
+        assert artifact["format"] == 1
         person = content["tables"]["people"]["rows"][0]["id"]
     with engine.begin() as connection:
         # Simulate an expanded database before every running process has the new model.
         connection.execute(text("ALTER TABLE people ADD COLUMN legal_hold BOOLEAN DEFAULT FALSE"))
         connection.execute(text("UPDATE people SET legal_hold = TRUE WHERE id = :id"), {"id": person})
     target = m.uid()
+    with Session(engine) as db, pytest.raises(recovery.OrganisationExportError, match="people schema"):
+        recovery.create_export_artifact(db, actor, settings)
     for principal, destination in ((actor, actor.organisation_id), (operator, target)):
         with Session(engine) as db, pytest.raises(recovery.OrganisationExportError, match="independent legal hold"):
             recovery.restore_organisation(db, principal, settings, artifact, target_organisation_id=destination)
     _extend_people(monkeypatch, Column("legal_hold", Boolean))
     with Session(engine) as db:
         fresh = recovery.create_export_artifact(db, actor, settings)
+        assert fresh["format"] == 2
         plaintext = recovery.open_export_artifact(db, actor, settings, fresh)
         assert recovery._digest(plaintext) == fresh["content_sha256"]
         assert plaintext["tables"]["people"] == content["tables"]["people"]

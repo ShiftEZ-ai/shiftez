@@ -316,8 +316,8 @@ def _cached_events_current(db, workspace, *, cached_at, event_window, has_recurr
     return occurrences_unchanged_since(db, workspace, cached_at, event_window)
 
 
-def _staffing_index_key(db, actor, workspace, *, allow_read_only_in_write_tx=False):
-    """Complete tenant/department/input currency key for process-local staffing index reuse (1 batched SQL)."""
+def _staffing_index_key(db, actor, workspace, *, allow_read_only_in_write_tx=False, sync_fill=False):
+    """Build the staffing index key and separate, request-only inputs for a cold read."""
     if not hasattr(db, 'get_bind') or db.info.get('_planning_preparation') is not None:
         return None, None
     if allow_read_only_in_write_tx:
@@ -473,6 +473,7 @@ def _staffing_index_key(db, actor, workspace, *, allow_read_only_in_write_tx=Fal
         baseline_hint,
         any_recurring_event,
         change_list_stamp is not None,
+        _fill_context_reader(db, actor, workspace, ctx_hint) if sync_fill and workspace.context_draft_id else None,
     )
     return key, meta
 
@@ -541,12 +542,35 @@ def _checkout_staffing_index(base_index, *, target_shift=None, share_ro_caches=F
     return checked_out
 
 
+def _fill_context_reader(db, actor, workspace, hint):
+    """The index key's unscoped history belongs only to this authorised response snapshot."""
+    connection = db.connection()
+    options = connection.get_execution_options()
+    tx = db.get_transaction()
+    if (tx is None or connection.dialect.name != 'postgresql'
+            or db.info.get('workspace_shared_only')
+            or options.get('isolation_level') != 'REPEATABLE READ'
+            or options.get('postgresql_readonly') is not True):
+        return None
+
+    def current(session, draft):
+        if (session is db and draft is workspace and session.get_transaction() is tx
+                and session.info.get('rota_organisation_id') == actor.organisation_id
+                and session.info.get('workspace_actor') is actor and draft.department_id == actor.department_id
+                and not session.info.get('workspace_shared_only') and not _in_write_transaction(session)):
+            return hint
+        return None
+
+    return current
+
+
 def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_builder=None,
-                         allow_read_only_in_write_tx=False):
+                         allow_read_only_in_write_tx=False, sync_fill=False):
     """Return cached immutable draft snapshot + prebuilt people_index for consecutive staffing clicks."""
     key, event_meta = (precomputed_key if precomputed_key is not None
                        else _staffing_index_key(db, actor, workspace,
-                                                allow_read_only_in_write_tx=allow_read_only_in_write_tx))
+                                                allow_read_only_in_write_tx=allow_read_only_in_write_tx,
+                                                sync_fill=sync_fill))
     can_cache = key is not None
     if can_cache:
         with _STAFFING_INDEX_LOCK:
@@ -563,6 +587,9 @@ def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_bu
 
     cached_at = m.now() if can_cache else None
     snapshot_kwargs = {'cache_preview_base': True} if can_cache else {}
+    context_reader = event_meta[5] if can_cache and sync_fill else None
+    if context_reader is not None:
+        snapshot_kwargs['_preview_context'] = context_reader
     source = domain_snapshot(db, workspace, include_manifest_sources=False, **snapshot_kwargs)
     focus_ids = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
     from .published_changes import validation_scope
@@ -610,7 +637,9 @@ def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_bu
     )
     from .read_projections import input_stamp as _input_stamp
     has_recurring_blockers = False if (event_meta is not None and not any_recurring_event) else None
-    stamp_token = _input_stamp(db, workspace) if can_cache and not workspace.base_publication_id else None
+    stamp_token = None
+    if can_cache and not workspace.base_publication_id:
+        stamp_token = _input_stamp(db, workspace, context_hint=context_reader(db, workspace) if context_reader else None)
     weight_bytes = _estimate_snapshot_bytes(source, with_index=True) if can_cache else 0
     entry = {
         'source': source,
@@ -1112,7 +1141,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     assigning still goes through draft save admission.
     """
     workspace = fill_options_workspace(db, actor, value)
-    bundle = _get_staffing_bundle(db, actor, workspace)
+    bundle = _get_staffing_bundle(db, actor, workspace, sync_fill=(
+        expected_source is None and progress is None and cancelled is None and snapshot_read is None))
     # Candidate trials only need their exact findings. Aggregate lead rejection
     # diagnostics are returned by the complete rota check and would repeat the
     # same boundary work for every candidate here.

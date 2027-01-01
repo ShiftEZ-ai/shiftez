@@ -2017,7 +2017,7 @@ def hint_with_event_local_date(db, workspace, hint, organisation):
     return {**hint, **({'event_local_date': value} if value is not None else {})}
 
 
-def currency_hint(db, workspace, *, mandatory_rules=True):
+def currency_hint(db, workspace, *, mandatory_rules=True, context_hint=None):
     """Return the compact source currency stored with a feasibility receipt.
 
     Activation admission only needs to prove that the receipt was built from
@@ -2035,7 +2035,7 @@ def currency_hint(db, workspace, *, mandatory_rules=True):
         'content_revision': workspace.content_revision,
         'baseline': _baseline_hint(db, workspace),
         **(draft_policy_hint(workspace) if mandatory_rules else {}),
-        **context_draft_hint(db, workspace),
+        **(context_draft_hint(db, workspace) if context_hint is None else context_hint),
     }, organisation)
     return current
 
@@ -3189,7 +3189,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     _event_currency=None, _edit_sources=None,
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
                     keep_override_adjustments: bool = False, explain_rules: bool = False,
-                    include_external: bool = True, cache_preview_base: bool = False,
+                    include_external: bool = True, cache_preview_base: bool = False, _preview_context=None,
                     published_qualifications: bool = False, published_lists=None, preview_date_set_id=None) -> dict:
     current_scheduling = current_scheduling or current_goals
     if preview_date_set_id is not None and (not operational or current_scheduling or _edit_sources is not None):
@@ -3533,6 +3533,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                    snapshot_hash(ext_context) if ext_context else None)
         _store_preview_edit_base_from_snapshot(
             db, workspace, result, raw_own_for_cache,
+            _preview_context=_preview_context,
             shared_inputs=shared_inputs if _edit_sources is None else _edit_sources.get('shared_inputs'),
             base_read_quality=base_read_quality,
             events=list(preview_events or ()),
@@ -3693,7 +3694,7 @@ def _preview_edit_base_key(db, workspace, stamp, *, prefix=None):
 
 def _store_preview_edit_base_from_snapshot(db, workspace, snapshot, raw_shifts, *, shared_inputs,
                                            base_read_quality, events, window_derived, applied_population,
-                                           empty_external_key=None, manifest_components=None):
+                                           empty_external_key=None, manifest_components=None, _preview_context=None):
     from apps.api.db import overtime_offer_organisations, require_compatible_formats
     from apps.api.errors import Problem
     from apps.api.services.planner_tools import clock_projected_inputs
@@ -3703,7 +3704,7 @@ def _store_preview_edit_base_from_snapshot(db, workspace, snapshot, raw_shifts, 
         require_compatible_formats(raw_shifts)
     except Problem:
         return
-    stamp = preparation_stamp(db, workspace)
+    stamp = preparation_stamp(db, workspace, _preview_context=_preview_context)
     key = _preview_edit_base_key(db, workspace, stamp)
     if key is None:
         return
@@ -3899,7 +3900,7 @@ def _same_inputs(prepared, current):
     return comparable(prepared) == comparable(current)
 
 
-def preparation_stamp(db, workspace):
+def preparation_stamp(db, workspace, *, _preview_context=None):
     """Complete bounded source currency, checked again under the serialized writer."""
     from .services.planning import validation_stamp
     from packages.domain.input_manifest import digest, toolchain
@@ -3910,7 +3911,11 @@ def preparation_stamp(db, workspace):
     revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
                     .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
     db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
-    stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
+    # The quota view can omit ancestors or unresolved links. Only reuse the
+    # full hint while the staffing reader can still prove its original scope.
+    context_hint = _preview_context(db, workspace) if _preview_context else None
+    stamp = {**currency_hint(db, workspace, context_hint=context_hint),
+             'validation_stamp': validation_stamp(db, workspace, context_hint=context_hint),
              'department_revisions': [list(row) for row in revisions],
              'toolchain': digest(toolchain(quota_policy_limit()))}
     if workspace.base_publication_id:

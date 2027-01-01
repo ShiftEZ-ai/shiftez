@@ -2,16 +2,18 @@
 from collections import defaultdict
 from dataclasses import replace
 from datetime import timedelta
+from itertools import batched, groupby
 import logging
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, literal, select, update
+from sqlalchemy import func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.services import published_cover_alerts as cover, schedule
+from apps.api.services.common import sql_in_read_chunk_size
 from packages.contracts.schemas import COVER_ALERT_LEAD_TIMES
 from packages.domain.time import aware, local_midnight
 from . import organisation_faults
@@ -36,41 +38,65 @@ def _first_issued(pub):
     ).correlate(S).scalar_subquery()
 
 
+def _unchecked_shifts(pub, now, hours):
+    """The same search for one publication or correlated against a batch of publications."""
+    S = m.Shift
+    # A cloned duty keeps its lineage across amendments. Keep the check even if no alert is sent.
+    key = f'{cover.KIND}:' + pub.department_id + ':' + cover.duty_lineage(S) + f':{hours}'
+    checked = select(m.Outbox.id).where(m.Outbox.event_key == key).correlate_except(m.Outbox).exists()
+    return select(S.id, S.start, key).where(
+        S.workspace_id == pub.workspace_id, S.cancelled.is_(False),
+        S.start > now, S.start <= now + timedelta(hours=hours), ~checked)
+
+
+def _possible_publications(db, departments, now, limit):
+    P, W = m.Publication, m.Workspace
+    # Only combine neighbours: the limit must still take the same prefix in department order.
+    size = min(max(1, limit), sql_in_read_chunk_size(db))
+    for (leads, zone), group in groupby(departments, key=lambda row: (row.cover_alert_lead_hours, row.timezone)):
+        tz = ZoneInfo(zone)
+        first = now.astimezone(tz).date()
+        last = (now + timedelta(hours=max(leads))).astimezone(tz).date() + schedule.DAY
+        for batch in batched(group, size):
+            order = {row.id: i for i, row in enumerate(batch)}
+            query = schedule.current_publications(db, order, first, last, light=True, as_query=True)
+            query = query.where(W.department_id == P.department_id, W.status == 'published')
+            if len(batch) == 1:
+                # No round trips to share, including when only one check is wanted.
+                publications = db.scalars(query)
+            else:
+                # A negative match rules out the whole publication. Local dates and first issue still decide below.
+                query = query.where(or_(*(_unchecked_shifts(P, now, hours).exists() for hours in leads)))
+                # Stable sort keeps current_publications' order within each department.
+                publications = sorted(db.scalars(query), key=lambda pub: order[pub.department_id])
+            for pub in publications:
+                yield pub, leads, tz
+
+
 def due_checks(db, organisation_id, now, limit):
     """One organisation's due checks. Its rotas are read, so the transaction names it."""
     checks = []
     D, O, S = m.Department, m.Organisation, m.Shift
     departments = db.execute(select(D.id, D.cover_alert_lead_hours, O.timezone)
         .join(O, O.id == D.organisation_id).where(O.id == organisation_id, O.paused_at.is_(None)).order_by(D.id)).all()
-    for department_id, lead_hours, zone in departments:
-        tz = ZoneInfo(zone)
-        first = now.astimezone(tz).date()
-        last = (now + timedelta(hours=max(lead_hours))).astimezone(tz).date() + schedule.DAY
-        publications = schedule.current_publications(db, [department_id], first, last, light=True, as_query=True)
-        publications = publications.where(m.Workspace.department_id == department_id, m.Workspace.status == 'published')
-        for pub in db.scalars(publications):
-            pub_start = local_midnight(pub.starts_on, zone)
-            pub_end = local_midnight(schedule.until(pub), zone)
-            first_issued = _first_issued(pub) if pub.supersedes_id else literal(aware(pub.created_at))
-            for hours in lead_hours:
-                lead = timedelta(hours=hours)
-                # A cloned duty keeps its lineage across amendments. Keep the check even if no alert is sent.
-                key = literal(f'{cover.KIND}:{department_id}:') + cover.duty_lineage(S) + literal(f':{hours}')
-                already_checked = select(m.Outbox.id).where(m.Outbox.event_key == key).exists()
-                query = select(S.id, S.start, key, first_issued).where(
-                    S.workspace_id == pub.workspace_id, S.cancelled.is_(False),
-                    S.start > now, S.start <= now + lead, S.start >= pub_start,
-                    S.start < pub_end, ~already_checked).order_by(S.start, S.id)
-                with db.execute(query.execution_options(yield_per=limit)) as rows:
-                    for shift_id, start, event_key, issued_at in rows:
-                        start = aware(start)
-                        if start < aware(issued_at) + lead:
-                            continue
-                        checks.append({'department_id': department_id, 'event_key': event_key, 'next_attempt_at': now,
-                            'publication_id': pub.id, 'shift_id': shift_id, 'lead_hours': hours,
-                            'duty_start': start.isoformat(), 'duty_date': start.astimezone(tz).date().isoformat()})
-                        if len(checks) >= limit:
-                            return checks
+    for pub, lead_hours, tz in _possible_publications(db, departments, now, limit):
+        pub_start = local_midnight(pub.starts_on, tz)
+        pub_end = local_midnight(schedule.until(pub), tz)
+        first_issued = _first_issued(pub) if pub.supersedes_id else literal(aware(pub.created_at))
+        for hours in lead_hours:
+            lead = timedelta(hours=hours)
+            query = _unchecked_shifts(pub, now, hours).add_columns(first_issued).where(
+                S.start >= pub_start, S.start < pub_end).order_by(S.start, S.id)
+            with db.execute(query.execution_options(yield_per=limit)) as rows:
+                for shift_id, start, event_key, issued_at in rows:
+                    start = aware(start)
+                    if start < aware(issued_at) + lead:
+                        continue
+                    checks.append({'department_id': pub.department_id, 'event_key': event_key, 'next_attempt_at': now,
+                        'publication_id': pub.id, 'shift_id': shift_id, 'lead_hours': hours,
+                        'duty_start': start.isoformat(), 'duty_date': start.astimezone(tz).date().isoformat()})
+                    if len(checks) >= limit:
+                        return checks
     return checks
 
 

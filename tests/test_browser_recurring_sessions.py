@@ -170,6 +170,7 @@ def test_clinic_week_grid_at_department_scale(department_scale_recurring_grid):
     # On a narrow desktop, folding the next grid leaves the reader's weekday in place.
     page.set_viewport_size({'width': 800, 'height': 900})
     weeks = table.locator('.sw-scroll')
+    weeks.first.locator('thead .dt-resize').nth(1).press('ArrowRight')
     left = weeks.first.evaluate('e=>{e.scrollLeft=60;return e.scrollLeft}')
     assert left > 0
     toggle = table.locator('.dt-group-toggle').nth(1)
@@ -180,6 +181,12 @@ def test_clinic_week_grid_at_department_scale(department_scale_recurring_grid):
         expect(weeks).to_have_count(count)
         expect(weeks.first).to_have_js_property('scrollLeft', left)
     expect(weeks.nth(1).locator('.dt-resize').first).to_have_attribute('aria-valuenow', re.compile(r'[1-9]\d*'))
+    # A second grid must keep the first day's width when saving another day's width.
+    weeks.last.locator('thead .dt-resize').nth(2).press('ArrowRight')
+    toggle.press('Enter')
+    toggle.press('Enter')
+    for week in (weeks.first, weeks.nth(1), weeks.last):
+        expect(week.locator('thead th.dt-sized')).to_have_count(2)
     page.set_viewport_size({'width': 1440, 'height': 900})
     # The flat table: one row per series type, the shared description said once (not on every row).
     page.get_by_role('button', name='Group: Duty type', exact=True).click()

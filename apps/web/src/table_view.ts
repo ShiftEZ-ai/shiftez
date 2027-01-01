@@ -2126,6 +2126,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     body.setAttribute('aria-busy',String(searched||!!pendingRead));  // a search answered by a later redraw is busy until then
     if(searched&&body.firstElementChild){bar.sync();return;}
     const {layout,groupKey}=layoutNow();
+    if(spec.calendar)body.classList.toggle('dt-calendar-groups',layout==='calendar'&&!!groupKey);
     const rows=matches(),per=size(),pages=Math.max(1,Math.ceil(rows.length/per));v.page=Math.min(v.page,pages-1);
     // A changed result set starts at the top. Selection, expansion, wrapping and data refresh keep the reader's place.
     const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then,v.preset||'']),keepTop=!resetScroll&&scope===v.scroll?.scope;

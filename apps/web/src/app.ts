@@ -172,7 +172,7 @@ import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover 
 import {type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor} from './draft_kinds.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {REQUEST_STAGES,type RequestStage,TERMS,organisationTerms,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
+import {REQUEST_STAGES,type RequestStage,TERMS,organisationTerms,serviceTerms,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
@@ -10334,7 +10334,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         reason=>({kind:action.kind,payload:{reason},target_id:r.id,expected_revision:r.revision}),
         async result=>{impactNotice(`${named(r[key])} withdrawn.`,result);await refresh();},confirm);};
     // A skill can be limited to one clinic; the clinic is part of what it says.
-    const scope=(r:Row)=>kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
+    const scope=(r:Row)=>kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):serviceTerms(me).all):'';
     // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).
     const datesCommand=['memberships','eligibilities','grants'].includes(kind)?`${kind==='memberships'?'membership':kind==='eligibilities'?'eligibility':'grant'}.update_dates`:'';
     const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;

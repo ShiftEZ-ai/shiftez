@@ -124,12 +124,18 @@ WHEN_CHANGED = {'operating_calendar_id', 'swap_review_route_id', 'share_people_b
                 'offline_duties_ttl_hours', 'bulk_settings', 'older_problems_stop', 'absence_can_publish_uncovered'}
 
 
-def run_section(client_modules, kind, body, *, organisation=True, may=True, department=None, sessions=None):
+def run_section(client_modules, kind, body, *, organisation=True, may=True, department=None, sessions=None, terminology=None):
     """Draws one section into `target` with a synthetic department; `commands` are what it sent."""
     url = lambda name: json.dumps((client_modules / name).as_uri())
     script = DEPT_DOM + f"""
 for (const k of ['Element', 'HTMLElement', 'HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement', 'HTMLButtonElement', 'HTMLFormElement', 'HTMLDialogElement', 'HTMLLabelElement'])
   if (!globalThis[k]) globalThis[k] = N;
+// Segmented controls read the value back from the browser's dataset.
+const setAttribute = N.prototype.setAttribute;
+N.prototype.setAttribute = function (key, value) {{
+  setAttribute.call(this, key, value);
+  if (key === 'data-value') this.dataset.value = String(value);
+}};
 // A rule across fields makes its field invalid, as in a browser.
 N.prototype.setCustomValidity = function (m) {{ this._problem = m; }};
 const _valid = N.prototype.checkValidity;
@@ -142,10 +148,12 @@ let me = {{
   department: {{id: 'dept-1', name: 'Clinical Unit', revision: 7, weekend_days: [4, 5], leave_reason_display: 'type',
     event_horizon_days: 365, event_receipt_window_days: 14, policy_retire_approvals_required: 1, display_settings: {{}}, ...{json.dumps(department or {})}}},
 }};
+const {{NEUTRAL_TERMINOLOGY}} = await import({url('generated.js')});
+const terms = {json.dumps(terminology)} ?? NEUTRAL_TERMINOLOGY;
 const commands = [], reads = [], failing = new Set();
 const reply = (body, status = 200) => new Response(JSON.stringify(body), {{status, headers: {{'Content-Type': 'application/json'}}}});
 globalThis.fetch = async (url, opts) => {{
-  const path = String(url).replace(/^https?:\/\/[^/]+/, '');
+  const path = String(url).replace(/^https?:\\/\\/[^/]+/, '');
   if (path.startsWith('/api/commands')) {{
     const sent = JSON.parse(opts.body); commands.push(sent);
     return reply({{department: {{...me.department, revision: me.department.revision + 1}},
@@ -156,7 +164,7 @@ globalThis.fetch = async (url, opts) => {{
   if (path === '/api/access') return reply({{sessions: {json.dumps(sessions or SESSIONS)}}});
   if (path.startsWith('/api/review-routes')) return reply({{routes: [], has_more: false}});
   if (path === '/api/bulk/settings') return reply({{settings: {json.dumps(BULK)}}});
-  if (path === '/api/organisation') return reply({{settings: {{invitation_days: 3, password_reset_hours: 24, invitation_email_domains: [], clear_leaver_absence_notes: true}},
+  if (path === '/api/organisation') return reply({{settings: {{...terms, invitation_days: 3, password_reset_hours: 24, invitation_email_domains: [], clear_leaver_absence_notes: true}},
     departments: [{{id: 'dept-1', name: 'Clinical Unit', people: 4, admins: ['Synthetic admin']}}, {{id: 'dept-2', name: 'Front desk', people: 0, admins: []}}]}});
   if (path === '/api/organisation/members') return reply({{members: [{{id: 'i-1', name: 'Synthetic member', disabled: false,
     roles: [{{id: 'b-1', revision: 1, department_id: 'dept-2', role: 'coordinator', starts_on: '2020-01-01', ends_on: null}}]}}]}});
@@ -349,6 +357,40 @@ out.sent = commands;
     assert command['payload'] == {'week_start': 1, 'reason': 'A synthetic reason', 'settings': {
         'invitation_days': 7, 'invitation_email_domains': ['Example.org', 'clinic.example.org'],
         'clear_leaver_absence_notes': False}}
+
+
+def test_older_servers_can_still_save_unrelated_organisation_settings(client_modules):
+    out = run_section(client_modules, 'organisation', """
+out.fields = !!rowOf('term_service');
+out.presets = target.querySelectorAll('button').some(b => b.textContent === 'Clinical' && b.getAttribute('role') === 'radio');
+put('invitation_days', 5);
+await save('Update invitation duration');
+out.sent = commands.map(c => c.payload);
+""", terminology={})
+    assert out == {'fields': False, 'presets': False,
+                   'sent': [{'settings': {'invitation_days': 5}, 'reason': 'Update invitation duration'}]}
+
+
+def test_presets_stage_only_changed_labels_and_keep_manual_edits(client_modules):
+    out = run_section(client_modules, 'organisation', """
+const preset = name => target.querySelectorAll('button').find(b => b.textContent === name && b.getAttribute('role') === 'radio');
+out.initial = [preset('Neutral').getAttribute('aria-checked'), leave()];
+preset('Clinical').click();
+out.staged = [control('term_services').value, control('term_rank').value, control('term_trainee').value, leave(), commands.length];
+preset('Neutral').click();
+out.reverted = leave();
+preset('Clinical').click();
+put('term_rank', 'Grade');
+out.custom = [preset('Neutral'), preset('Clinical')].map(b => b.getAttribute('aria-checked'));
+await save('Use our wording');
+out.sent = commands.map(c => c.payload);
+""")
+    assert out['initial'] == ['true', False]
+    assert out['staged'] == ['Clinics', 'Rank', 'Trainee', True, 0]
+    assert out['reverted'] is False
+    assert out['custom'] == ['false', 'false']
+    assert out['sent'] == [{'settings': {'term_services': 'Clinics', 'term_rank': 'Grade', 'term_trainee': 'Trainee'},
+                            'reason': 'Use our wording'}]
 
 
 def test_the_removal_dialog_says_what_the_organisation_setting_does(client_modules):

@@ -1,5 +1,5 @@
 import {grants,CAPABILITY,plural} from './dom.js';
-import {ORGANISATION_SETTING_DEFAULTS as ORG,type OrganisationTerminology,ABSENCE_REPORT_LABEL,REQUEST_STAGE_LABELS,type REQUEST_KINDS} from './generated.js';
+import {ORGANISATION_SETTING_DEFAULTS as ORG,NEUTRAL_TERMINOLOGY,type OrganisationTerminology,ABSENCE_REPORT_LABEL,REQUEST_STAGE_LABELS,type REQUEST_KINDS} from './generated.js';
 import type {Me,Row} from './types.js';
 /** A long wait's words (DL-045): kept in loading.ts, which imports nothing (api.ts loads it before any page module). */
 export {WAIT_WORDS,timedOutWords} from './loading.js';
@@ -11,6 +11,17 @@ export const assignedOn=(s:Row)=>s.participants||s.colleagues?new Set([...((s.pa
  *  user guides. API and field names are unchanged (a rota is still a `workspace` there). */
 /** Read from the current session, never a shared mutable label table. Older servers have the legacy wording. */
 export const organisationTerms=(me?:Me|null):Required<OrganisationTerminology>=>me?.terminology??ORG;
+
+/** Legacy forms use "clinic" for a choice and "service" for its catalogue. Only that original pair
+ *  gets the combined heading. A custom label is never pluralised by guessing its ending. */
+export function serviceTerms(me?:Me|null){
+  const {term_service:service,term_services:label}=organisationTerms(me);
+  const legacy=service===ORG.term_service&&label===ORG.term_services;
+  const singular=legacy?'Clinic':service,catalogue=legacy?NEUTRAL_TERMINOLOGY.term_services:label;
+  const one=singular.toLowerCase(),many=label.toLowerCase(),services=catalogue.toLowerCase();
+  return {label,singular,catalogue,one,many,service:service.toLowerCase(),services,
+    series:legacy?`${label} and ${services}`:label,all:`All ${many}`,required:`Choose at least one ${one}`};
+}
 
 /** How a person takes part in a session (participation), in words. */
 export const PARTICIPATION: Record<string, string> = {staff: 'Staff member', trainee: ORG.term_trainee, supervisor: ORG.term_supervisor};

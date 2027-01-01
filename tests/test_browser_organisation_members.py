@@ -65,3 +65,49 @@ def test_organisation_words_reach_people_and_undo_restores_the_previous_labels(b
         expect(section(panel, 'Clinics')).to_be_visible()
     finally:
         context.close()
+
+
+def test_terminology_presets_edit_only_labels_and_undo_restores_custom_words(browser, live_server, h):
+    from .test_organisation_settings import save
+
+    grant_branding_editor(h)
+    save(h, settings={'term_service': 'Work area', 'term_services': 'Work areas', 'term_rank': 'Grade'})
+    context, page = sign_in(browser, live_server, 'admin', route='configuration/organisation')
+    try:
+        preset = page.get_by_role('radiogroup', name='Terminology preset')
+        clinical = preset.get_by_role('radio', name='Clinical')
+        neutral = preset.get_by_role('radio', name='Neutral')
+        service = page.get_by_label('Service', exact=True)
+        services = page.get_by_label('Services', exact=True)
+        level = page.get_by_label('Level', exact=True)
+        expect(service).to_have_value('Work area')
+        expect(services).to_have_value('Work areas')
+        expect(level).to_have_value('Grade')
+        expect(clinical).not_to_be_checked()
+        expect(neutral).not_to_be_checked()
+        neutral.click()
+        expect(service).to_have_value('Service')
+        expect(services).to_have_value('Services')
+        expect(level).to_have_value('Level')
+        expect(page.get_by_label('Learner', exact=True)).to_have_value('Learner')
+        expect(neutral).to_be_checked()
+        level.fill('Band')
+        expect(neutral).not_to_be_checked()
+        clinical.click()
+        expect(level).to_have_value('Rank')
+        expect(services).to_have_value('Clinics')
+        expect(page.get_by_label('Learner', exact=True)).to_have_value('Trainee')
+        assert h.get('staff', '/api/me')['terminology']['term_services'] == 'Work areas'
+        page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save settings').click()
+        dialog = page.get_by_role('dialog', name='Save organisation settings')
+        dialog.get_by_label('Reason', exact=True).fill('Restore clinical terminology')
+        save_dialog(dialog, 'Save settings')
+        expect(clinical).to_be_checked()
+        assert h.get('staff', '/api/me')['terminology']['term_services'] == 'Clinics'
+        page.locator('.toast').filter(has_text='Organisation settings saved.').get_by_role('button', name='Undo').click()
+        expect(level).to_have_value('Grade')
+        expect(services).to_have_value('Work areas')
+        expect(service).to_have_value('Work area')
+        expect(clinical).not_to_be_checked()
+    finally:
+        context.close()

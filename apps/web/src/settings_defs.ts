@@ -23,6 +23,7 @@ const run=(f:{title:string;help:string},group:string,tab:string,words:string,mor
 /** Auto-schedule's three decisions; everything else is a number behind them. */
 export const AUTO_GROUPS={most:'What matters most',change:'What it may change',time:'How long it may take',stop:'When a run stops',places:'Places and overtime',score:'How the score is measured',search:'Search effort',wishes:'Wish points',catchup:'Declined wishes'} as const;
 const G=AUTO_GROUPS;
+export const TERMINOLOGY_GROUP='Terminology';
 
 /** Settings by Configuration section, in page order, keyed by the name the command sends. */
 export const SETTINGS={
@@ -39,7 +40,7 @@ export const SETTINGS={
     invitation_email_domains:{label:'Invite only these email domains',group:'People and sign-in',words:'allowed restrict invitation member company address',fallback:ORG.invitation_email_domains.join(', '),
       line:'Empty allows any address.',more:'Several are separated by a comma or a space. Each is matched exactly, so list subdomains too. People who already joined keep their access; an open invitation elsewhere cannot be sent again.'},
     ...Object.fromEntries(Object.entries(NEUTRAL_TERMINOLOGY).map(([key,label])=>[key,{
-      label,group:'Terminology',words:'word label '+ORG[key as keyof typeof NEUTRAL_TERMINOLOGY],
+      label,group:TERMINOLOGY_GROUP,words:'word label '+ORG[key as keyof typeof NEUTRAL_TERMINOLOGY],
     }])),
     clear_leaver_absence_notes:{label:'Clear absence notes with personal details',group:'When people leave',words:'leaver former staff remove privacy document reference certificate absence report keep retention',fallback:ORG.clear_leaver_absence_notes,
       line:'Off keeps leavers’ notes and document references.',more:'When an admin removes the personal details of someone who left, the notes and document references on their absence reports are cleared too. Off, both are kept. The dates and kinds of absence stay either way. A change applies to later removals.'},

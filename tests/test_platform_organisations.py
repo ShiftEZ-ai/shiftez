@@ -539,3 +539,8 @@ def test_new_and_upgraded_organisations_keep_independent_terminology(harbour, ow
     assert h.get("staff", "/api/me")["terminology"] == legacy
     assert save(changed["previous"]["settings"])["terminology"] == neutral
     assert client.get("/api/me").json()["terminology"] == neutral
+    clinical = save({key: label for key, label in legacy.items() if neutral[key] != label})
+    assert client.get("/api/me").json()["terminology"] == legacy
+    assert clinical["previous"]["settings"] == s.NEUTRAL_TERMINOLOGY.model_dump(exclude_defaults=True)
+    assert save(clinical["previous"]["settings"])["terminology"] == neutral
+    assert h.get("staff", "/api/me")["terminology"] == legacy

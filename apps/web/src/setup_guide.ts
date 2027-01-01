@@ -1,7 +1,7 @@
 import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,weekOrder,weekdayNames,WEEKDAYS,WEEKEND_DAYS,helpButton} from './dom.js';import {openOnce} from './table_view.js';
 import {askFirst,closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
-import {TERMS} from './terms.js';
+import {TERMS,serviceTerms} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
 import type {OperatingCalendarDefinition} from './generated.js';
 import type {Context} from './forms.js';
@@ -68,6 +68,7 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   const cat=(kind:string,permission:Permission='catalogue.create')=>({kind,why:purposeOf(kind),go:canCap(ctx,open,permission,kind)?()=>open.catalogue(kind):undefined});
   const page=(view:string,permission:Permission,kind?:string)=>canCap(ctx,open,permission,kind)?()=>open.page(view):undefined;
   // Opening hours are done when every service in use has them, not when one calendar exists (the Data health count).
+  const words=serviceTerms(ctx.me);
   const noHours=(ctx.catalogues.services||[]).filter(r=>r.active!==false&&!r.calendar_id).length;
   // With calendars in place, what is left is giving those services one: Services, filtered to them.
   const hoursNeedService=!!(noHours&&n('operating_calendars'));
@@ -79,13 +80,13 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   return [
     {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',kind:'operating_calendars',why:purposeOf('operating_calendars'),go:hoursGo,goLabel:'Set opening hours',
       ...(open.weekend&&!n('operating_calendars')?{ask:()=>weekendAsk(open.weekend!)}:{}),
-      ...(noHours?{missing:`${noHours} ${noHours===1?'service':'services'} without opening hours`}:{})},
+      ...(noHours?{missing:`${noHours} ${noHours===1?words.service:words.services} without opening hours`}:{})},
     {id:'location_types',title:'Location types',icon:'grid',count:n('location_types'),unit:'location types',...cat('location_types'),goLabel:'Add location types'},
     {id:'locations',title:'Locations',icon:'grid',count:n('locations'),unit:'locations',...cat('locations'),goLabel:'Add locations'},
-    {id:'services',title:'Services',icon:'layers',count:n('services'),unit:'services',...cat('services'),goLabel:'Add services'},
+    {id:'services',title:words.catalogue,icon:'layers',count:n('services'),unit:words.services,...cat('services'),goLabel:`Add ${words.services}`},
     {id:'roles',title:'Ranks & skills',icon:'shield',count:n('categories'),unit:'ranks',...cat('categories'),goLabel:'Add ranks'},
     {id:'types',title:'Duty types',icon:'calendar',count:n('assignment_types'),unit:'duty types',...cat('assignment_types'),goLabel:'Add a duty type'},
-    {id:'people',kind:'people',title:'People & eligibility',why:'Add each person, give them a current rank (department membership), and authorise their clinics before scheduling them.',icon:'people',count:n('people'),unit:'people',go:page('people','catalogue.department','people'),goLabel:'Manage people',...deptOwner},
+    {id:'people',kind:'people',title:'People & eligibility',why:`Add each person, give them a current rank (department membership), and authorise their ${words.many} before scheduling them.`,icon:'people',count:n('people'),unit:'people',go:page('people','catalogue.department','people'),goLabel:'Manage people',...deptOwner},
     {id:'rules',kind:'policies',title:'Rules',why:'Rest periods, maximum hours and fair share that every rota must respect.',icon:'rules',count:n('policies'),unit:'rules',go:page('rules','rule.propose','policies'),goLabel:'Add rules',...(unlimited?{missing:unlimited.replace(/^./,c=>c.toLowerCase()),calm:true}:{}),...deptOwner},
     {id:'rota',title:'Create your first rota',why:'Plan a period, then let auto-schedule fill it using your rules.',icon:'sparkle',count:workspaces??0,unit:'rotas',optional:workspaces===null,go:page('planner','planning.draft'),goLabel:'Open the schedule',ownerNote:'A coordinator sets this up.',doneOwnerNote:'A coordinator manages this'},
     // SW3-D-10: counted as Configuration's nav and list count them (series grouped), never a second number.

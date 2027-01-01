@@ -127,3 +127,39 @@ for(const rows of [twice,undefined]){
   form.remove();
 }
 """)
+
+
+def test_service_choices_and_validation_follow_the_current_organisation(client_modules):
+    run(client_modules, r"""
+const {catalogueForm}=await mod('forms.js');
+const {NEUTRAL_TERMINOLOGY}=await mod('generated.js');
+const {LONG_LIST}=await mod('picker.js');
+const {missingSetup}=await mod('setup_guide.js');
+N.prototype.setCustomValidity=function(text){this.said=text;};
+globalThis.fetch=async()=>json({conflicts:[]});
+const services=Array.from({length:LONG_LIST+1},(_,i)=>({id:'s'+i,name:'Site '+i,active:true}));
+const assignment_types=[{id:'day',name:'Day',active:true,revision:1,definition:{purpose:'staffed'}}];
+const team={...NEUTRAL_TERMINOLOGY,term_service:'Work area',term_services:'Work areas'};
+for(const [terminology,heading,all,required,empty] of [
+  [team,'Work areas','All work areas','Choose at least one work area','No work areas yet.'],
+  [NEUTRAL_TERMINOLOGY,'Services','All services','Choose at least one service','No services yet.'],
+  [undefined,'Clinics and services','All clinics','Choose at least one clinic','No services yet.'],
+]){
+  const local={...ctx,me:{...ctx.me,terminology},catalogues:{...ctx.catalogues,assignment_types,services,
+    locations:[{id:'l1',name:'Room 1',active:true}]}};
+  catalogueForm(local,'mentorships');
+  const mentor=document.querySelector('dialog');
+  assert.ok(mentor.querySelectorAll('button').some(b=>b.getAttribute('aria-label')===(terminology?.term_services??'Clinics')+': '+all));
+  mentor.remove();
+  catalogueForm({...local,catalogues:{...local.catalogues,services:services.slice(0,2)}},'recurring_series');
+  const series=document.querySelector('dialog');
+  const field=series.querySelectorAll('fieldset').find(f=>f.getAttribute('name')===heading);
+  change(named(series,'Duty type'),'day');
+  const box=field.querySelector('input');
+  assert.equal(box.said,required);
+  assert.equal(box.value,'s0');
+  series.remove();
+  const blank={...local,catalogues:{...local.catalogues,services:[]},setup:{can:()=>true,catalogue(){},page(){}}};
+  assert.ok(missingSetup(blank,'services').textContent.startsWith(empty));
+}
+""")

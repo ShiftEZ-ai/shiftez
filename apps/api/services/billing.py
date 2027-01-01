@@ -170,33 +170,58 @@ def _save_plan(db, actor, command):
     return {'record': _plan(row), 'previous': previous}
 
 
-def _choose(db, actor, command, row, day):
+def _choice_terms(db, actor, row, day, plan_id, plan_revision, subscription_revision, *, trial):
+    """Check consent and eligibility identically for a quote and a choice."""
     from . import invoices
-    value = s.PlanChoiceInput.model_validate(command.payload)
-    plan = db.get(m.BillingPlan, command.target_id) if command.target_id else None
+    plan = db.get(m.BillingPlan, plan_id) if plan_id else None
     require(plan is not None and plan.available, 'PLAN_UNAVAILABLE', 'This plan can no longer be chosen', 409)
-    expected(plan, command.expected_revision)
-    require((row.revision if row is not None else None) == value.subscription_revision, 'STALE_REVISION',
+    expected(plan, plan_revision)
+    require((row.revision if row is not None else None) == subscription_revision, 'STALE_REVISION',
             'Another session changed the plan; reload and choose again', 409)
     now = status(row, day)
     terms = s.PlanTerms.model_validate({key: getattr(plan, key) for key in s.PlanTerms.model_fields}).model_dump(mode='json')
-    if value.trial:
+    if trial:
         # One trial for each organisation; while it runs, another plan with a trial can be tried until the same day.
         require(now in {'none', 'trial'} and plan.trial_days > 0, 'TRIAL_UNAVAILABLE',
                 'This organisation has already had its trial' if now not in {'none', 'trial'} else 'This plan has no trial', 409)
-    require(now not in CURRENT or row.plan_id != plan.id or row.terms != terms or (now == 'trial') != value.trial,
+    require(now not in CURRENT or row.plan_id != plan.id or row.terms != terms or (now == 'trial') != trial,
             'PLAN_UNCHANGED', 'The organisation is already on this plan', 409)
     priced = [old for old in (terms, row.terms if row is not None and row.activated_on is not None else {})
               if old.get('price_minor') or old.get('person_price_minor')]
-    require(value.trial or not priced or invoices.ready(db), 'INVOICES_NOT_SET_UP',
+    tax_rate = invoices.tax_rate(db) if priced and not trial else None
+    require(trial or not priced or tax_rate is not None, 'INVOICES_NOT_SET_UP',
             'A plan with a price can be chosen once a Developer has saved the invoice settings', 409)
     billed = db.scalar(select(m.BillingInvoice.currency).where(m.BillingInvoice.organisation_id == actor.organisation_id).limit(1))
     require(billed in {None, plan.currency}, 'PLAN_CURRENCY',
             f"This organisation's invoices are in {billed}, so it cannot move to a plan in {plan.currency}", 409)
+    usage = {key: _count(db, actor.organisation_id, key, day) for key in s.PLAN_LIMITS}
     for key, label in s.PLAN_LIMITS.items():
-        limit, used = terms['limits'][key], _count(db, actor.organisation_id, key, day)
+        limit, used = terms['limits'][key], usage[key]
         require(limit is None or used <= limit, 'PLAN_TOO_SMALL',
                 f"{plan.name} allows {limit} {label.lower()} and the organisation has {used}", 409)
+    return plan, terms, usage['people'], tax_rate
+
+
+def quote(db, actor, plan_id, plan_revision, subscription_id, subscription_revision):
+    from . import invoices
+    require_permission(actor, 'billing.manage')
+    quoted_at = m.now()
+    day = local_today(db, actor.department_id, moment=quoted_at)
+    row = _subscription(db, actor.organisation_id)
+    require(row is not None and row.id == subscription_id, 'NOT_FOUND', 'Subscription not found', 404)
+    plan, terms, people, tax_rate = _choice_terms(
+        db, actor, row, day, plan_id, plan_revision, subscription_revision, trial=False)
+    ends = period(day, terms['interval'], day)[1]
+    amounts = invoices.quote_amounts(db, row, terms, people, day, ends, tax_rate)
+    return s.BillingPlanQuote(
+        plan_id=plan.id, plan_revision=plan.revision, subscription_id=row.id, subscription_revision=row.revision,
+        quoted_at=quoted_at, period_starts_on=day, period_ends_on=ends, currency=terms['currency'], **amounts)
+
+
+def _choose(db, actor, command, row, day):
+    value = s.PlanChoiceInput.model_validate(command.payload)
+    plan, terms, _, _ = _choice_terms(db, actor, row, day, command.target_id, command.expected_revision,
+                                     value.subscription_revision, trial=value.trial)
     if row is None:
         row = m.OrganisationSubscription(organisation_id=actor.organisation_id, started_on=day,
             trial_ends_on=day + timedelta(days=plan.trial_days) if value.trial else None)

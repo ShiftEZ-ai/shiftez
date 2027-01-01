@@ -953,6 +953,21 @@ export type BillingPlanList = {
   "plans": Array<BillingPlan>;
 };
 
+export type BillingPlanQuote = {
+  "plan_id": string;
+  "plan_revision": number;
+  "subscription_id": string;
+  "subscription_revision": number;
+  "quoted_at": string;
+  "period_starts_on": string;
+  "period_ends_on": string;
+  "currency": string;
+  "charges_minor": number;
+  "unused_credit_minor": number;
+  "tax_minor": number;
+  "amount_minor": number;
+};
+
 export type BlockQuota = {
   "kind": "block_quota";
   "starts_on": string;

@@ -402,7 +402,8 @@ def create_app(settings: Settings | None = None, engine=None):
         foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
-            '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
+            '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview',
+            s.BILLING_PLAN_QUOTE}
         outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
@@ -5688,6 +5689,17 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import billing
         with transaction(engine) as db:
             return billing.catalogue(db, actor_for(request, db))
+
+    @app.get(s.BILLING_PLAN_QUOTE, response_model=s.BillingPlanQuote)
+    def billing_plan_quote(request: Request, plan_id: s.ID, subscription_id: s.ID,
+                           plan_revision: Annotated[int, Query(ge=1, le=s.MAX_DB_INT)],
+                           subscription_revision: Annotated[int, Query(ge=1, le=s.MAX_DB_INT)]):
+        from .services import billing
+        with transaction(engine, snapshot=True) as db:
+            actor = actor_for(request, db)
+            # All three parameters are required above. Reject duplicates and extra inputs such as prices.
+            require(len(request.query_params.multi_items()) == 3, 'SCHEMA_INVALID', 'Unexpected quote parameters')
+            return billing.quote(db, actor, plan_id, plan_revision, subscription_id, subscription_revision)
 
     @app.get("/api/billing/account", response_model=s.BillingAccount)
     def billing_account(request: Request):

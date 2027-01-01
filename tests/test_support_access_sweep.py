@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 from apps.api import models as m
 from apps.api.services import checkouts
 from apps.api.db import transaction
+from packages.contracts import schemas as s
 from .api_refusal_sweep import ATTEMPT_RECORDS, RECEIPTS, changed, headers, prepared, stored, worlds  # noqa: F401
 from .api_route_cases import ROUTES
 from .api_security_support import END, LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, START, enumerate_routes, seed_security_world, text_body
@@ -178,16 +179,23 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
     event(h, event_type(h, name=PRIVATE_TYPE, rsvp=True, blocks_duties=True), **PRIVATE, audience={"person_ids": [h.seed["people"][0]]})
     typed = type_reasons(h, owner, h.seed["people"][1])
     billed(h, owner)
+    world.ids.update(plan_id=save_plan(h, name="Synthetic alternative")["id"],
+                     subscription_id=h.get("billing", "/api/billing")["subscription"]["id"])
     auditor, support = h.client("auditor"), h.client(OPERATOR)
     into_support(owner, h.seed)
     assert support.get("/api/me").json()["department"]["leave_reason_display"] == "none"
     listed = {row["data"]["heading"]: row for row in support.get("/api/events/occurrences", params={"starts_on": START, "ends_on": END}).json()["occurrences"]}
     hidden = listed["Private event"]
     assert set(listed) == {"Private event", "Synthetic meeting"} and hidden["start"] and hidden["end"] and hidden["audience_summary"] != "Everyone"
-    bills = {path.format(organisation_id=h.seed["organisation_id"]) for method, path, _ in enumerate_routes(h.app)
-             if method == "GET" and "billing" in path}
-    assert bills >= {"/api/billing", "/api/billing/account", "/api/billing/plans", "/api/billing/settings", platform_path(h) + "/billing"}
-    problems, told = [f"{path} opens to support" for path in sorted(bills) if support.get(path).status_code != 403], set()
+    bills = {path for method, path, _ in enumerate_routes(h.app) if method == "GET" and "billing" in path}
+    assert bills >= {s.BILLING_PLAN_QUOTE, "/api/billing", "/api/billing/account", "/api/billing/plans", "/api/billing/settings",
+                     "/api/platform/organisations/{organisation_id}/billing"}
+    problems, told = [], set()
+    for path in sorted(bills):
+        spec = GET_EXPECTATIONS[path]
+        params = {**spec.params, **_dynamic_params(world, path)}
+        if support.get(_resolve_path(path, world, spec), params=params).status_code != 403:
+            problems.append(f"{path} opens to support")
     for path in sorted(path for method, path, _ in enumerate_routes(h.app) if method == "GET" and ("GET", path) not in PUBLIC_ROUTES):
         spec = GET_EXPECTATIONS[path]
         if spec.expected_status("auditor") != 200:

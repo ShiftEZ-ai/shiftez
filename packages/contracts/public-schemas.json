@@ -135546,6 +135546,88 @@
     "title": "BillingPlanList",
     "type": "object"
   },
+  "BillingPlanQuote": {
+    "additionalProperties": false,
+    "description": "First period of a non-trial plan change at quoted_at. The end date is exclusive.\nIn minor units, amount = full charges - unused credit + signed tax. A negative amount is a credit.\nExcludes the account's existing balance. A quote never reserves a price or an invoice number.",
+    "properties": {
+      "plan_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Plan Id",
+        "type": "string"
+      },
+      "plan_revision": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Plan Revision",
+        "type": "integer"
+      },
+      "subscription_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Subscription Id",
+        "type": "string"
+      },
+      "subscription_revision": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Subscription Revision",
+        "type": "integer"
+      },
+      "quoted_at": {
+        "format": "date-time",
+        "title": "Quoted At",
+        "type": "string"
+      },
+      "period_starts_on": {
+        "format": "date",
+        "title": "Period Starts On",
+        "type": "string"
+      },
+      "period_ends_on": {
+        "format": "date",
+        "title": "Period Ends On",
+        "type": "string"
+      },
+      "currency": {
+        "pattern": "^[A-Z]{3}$",
+        "title": "Currency",
+        "type": "string"
+      },
+      "charges_minor": {
+        "minimum": 0,
+        "title": "Charges Minor",
+        "type": "integer"
+      },
+      "unused_credit_minor": {
+        "minimum": 0,
+        "title": "Unused Credit Minor",
+        "type": "integer"
+      },
+      "tax_minor": {
+        "title": "Tax Minor",
+        "type": "integer"
+      },
+      "amount_minor": {
+        "title": "Amount Minor",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "plan_id",
+      "plan_revision",
+      "subscription_id",
+      "subscription_revision",
+      "quoted_at",
+      "period_starts_on",
+      "period_ends_on",
+      "currency",
+      "charges_minor",
+      "unused_credit_minor",
+      "tax_minor",
+      "amount_minor"
+    ],
+    "title": "BillingPlanQuote",
+    "type": "object"
+  },
   "PlanChoiceInput": {
     "additionalProperties": false,
     "description": "Choose the target plan at the revision that was shown, so nobody agrees to a price they did not see.",

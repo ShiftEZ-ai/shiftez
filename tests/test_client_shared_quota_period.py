@@ -174,7 +174,8 @@ SCREENS = """
     const totals=people.peopleTimeline(ctx,data,shifts.filter(s=>days.includes(s.start.slice(0,10))),hooks,false,days).querySelectorAll('[data-total]').filter(n=>['duties','hours'].includes(n.dataset.total));
     const load=bench.peopleBench({data,ctx,days,hooks,key:{mark(){}},dayOf:s=>s.start.slice(0,10),time:()=>'08:00',hour:()=>8,session(){},fill(){},grid:document.createElement('div')},0).querySelector('.wg-load');
     const text=n=>[...n.childNodes].map(c=>typeof c==='string'?c:c.textContent).join('').replace(/\\s+/g,' ').trim();
-    return {schedule:[row.textContent.trim(),over(row)],tips:[row.dataset.tip,...totals.map(n=>n.getAttribute('title')||'')],people:totals.map(n=>[n.textContent.trim(),over(n)]),bench:[load.textContent.trim(),over(load),load.dataset.tip]};});
+    const says=row.querySelectorAll('.wg-tot');
+    return {schedule:[says.map(text).join(' · '),over(row)],tips:[says.map(n=>n.getAttribute('aria-label').replace('Staff Example, ','')).join(' · '),...totals.map(n=>n.getAttribute('title')||'')],people:totals.map(n=>[n.textContent.trim(),over(n)]),bench:[load.textContent.trim(),over(load),load.dataset.tip]};});
   console.log(JSON.stringify(out));
 """
 
@@ -218,9 +219,9 @@ def test_a_total_names_the_other_number_that_the_same_work_breaks(client_modules
     for metric, unit in (('duties', 1), ('scheduled_hours', 8)):
         got += screens(client_modules, [rule(*beside(metric, 3 * unit, 2 * unit))])
     assert [(x['schedule'], x['tips'], x['bench'][2]) for x in got] == [
-        (['4 / 2 · 32 h', True], ['Duties: 4 of 2, also over 3 · over target · Hours: 32 h', 'Duties: 4 of 2, also over 3 · over target', ''],
+        (['4 / 2 · 32 h', True], ['Duties: 4 of 2 · 2 over · also over 3 · Hours: 32 h', 'Duties: 4 of 2, also over 3 · over target', ''],
          '4 / 2 duties, also over 3 · 32 h on these days · over their limit'),
-        (['4 · 32 / 16 h', True], ['Duties: 4 · Hours: 32 h of 16, also over 24 · over target', '', 'Hours: 32 h of 16, also over 24 · over target'],
+        (['4 · 32 / 16 h', True], ['Duties: 4 · Hours: 32 h of 16 · 16 h over · also over 24', '', 'Hours: 32 h of 16, also over 24 · over target'],
          '4 duties · 32 / 16 h, also over 24 on these days · over their limit')]
 
 

@@ -90,6 +90,7 @@ const OVER_ENTRY=/^k\d+:over$/,overEntry=new WeakMap<HTMLElement,string>(),HOURS
  *  the key lists it (the redraw at Done keys every mark). */
 export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined,period='',also:readonly number[]=[]){
   const amount=h.dataset.target?Number(h.dataset.target):undefined,of=Number(h.dataset.of)||1,over=q?quotaOver(q,now):h.classList.contains('over');
+  const redraw=(grid as LiveHost).hours;if(redraw){redraw(h,now);h.classList.toggle('over',over);return;}
   const text=h.querySelector(':scope>span:not(.pg-bar)');if(text)text.textContent=totalText('hours',now,amount);
   h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));
   const label=totalLabel(HOURS,'hours',now,amount,over,period,also);
@@ -247,7 +248,8 @@ export type LiveGrid={
 /** A grid the live view animates: `live` (the codes/counts grid's map), `stamp` (Week and People × Days: draws a chip
  *  through the grid's own key; `s` null: an open place). */
 export type LiveHost=HTMLElement&{live?:LiveGrid;stamp?:(node:Element,s:string|null,p:string)=>void;
-  /** The same indexed quota and period used to draw each People total. */quotaOf?:ReturnType<typeof indexQuotas>};
+  /** The same indexed quota and period used to draw each People total. */quotaOf?:ReturnType<typeof indexQuotas>;
+  /** Draws a person's hours anew where the grid has its own look for them. */hours?:(cell:HTMLElement,n:number)=>void};
 const pairsOf=(op:Op):[[string,string][],[string,string][]]=>op.t==='fill'?[[],[[op.s,op.p]]]:op.t==='leave'?[[[op.s,op.p]],[]]
   :op.t==='shift'?[[[op.from,op.p]],[[op.to,op.p]]]:op.t==='person'?[[[op.s,op.from]],[[op.s,op.to]]]:[[[op.s1,op.a],[op.s2,op.b]],[[op.s1,op.b],[op.s2,op.a]]];
 

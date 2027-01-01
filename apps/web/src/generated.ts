@@ -7509,6 +7509,8 @@ export type ScheduleLook = {
   "monthShow"?: "names" | "diff" | "marks" | "rows" | null;
   "teamRows"?: number | null;
   "yearShow"?: "fix" | "fill" | "away" | null;
+  "totalForm"?: "both" | "bar" | "number" | null;
+  "totalNumber"?: "of" | "total" | "left" | null;
 };
 
 export type ScheduleParticipant = {

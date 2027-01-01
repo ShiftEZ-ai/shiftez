@@ -1491,7 +1491,8 @@ and a desktop window narrowed below it gets the same rule at once.
   contract's `VIEW_ITEM_SHOWN_BY_DEFAULT`. Staffing numbers is one switch per view (`PlannerViewSettings.staffing`),
   also in the export. People's Totals (`PlannerViewSettings.totals`) are kept as Properties are (order, show or hide, add from
   measures, times of day and duty types); a person quota over the view's days shows n / target with a 4px bar, over
-  target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The List's columns are saved with the view, and the export's key repeats on every page. A
+  target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The new Schedule draws each as
+  the exported page does (`person_load.ts`, `ScheduleLook.totalForm` and `totalNumber`). The List's columns are saved with the view, and the export's key repeats on every page. A
   setting is offered only where it is drawn.
   People × Days Row height (`PlannerViewSettings.row_height`, saved with the view): Fit content (default) or Same
   for every row, where each cell is one line, its marks side by side and never stacked, and a day's further duties
@@ -1718,13 +1719,17 @@ and a desktop window narrowed below it gets the same rule at once.
     Alt and the arrows. The first move takes the rows out of their sort, as they stand.
   - The figures of the bar and the last column of *People* are chosen. Two kinds of duty (*Clinics* and *Shifts*, both names the reader's to
     change) are told apart by the first's name, or by ticking its duties; nothing in the product says what a clinic is.
+  - What somebody works is one bar, here and at the end of a person's row in the Schedule (`load_bar.ts`, `load_bar.css`): pieces in their
+    duties' colours, a line at the target, hatched where it is past it. It is a button: on hover a card says how much of what, what is left or
+    over, and each duty; a press keeps the card and leads to the person. The head of the column chooses what is counted, bar, number or both,
+    and what the number says. A target the check lowered says from how much and for how many days (`targetNote`), never why.
   - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
   - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
   - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
     written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.
   - With a place open, *Coverage* counts filled places only: one more than needed on another session never hides it. Hours are of the days shown, or of the rota beside a target.
   - One file with no address in it: its data, one program allowed by its hash, its styles
-  on the app's tokens (`schedule_page.css`, `raised_marks.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
+  on the app's tokens (`schedule_page.css`, `raised_marks.css`, `load_bar.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
   functions the sheets use, wherever the page says something of a person; its CSV has the date each stretch ends on.
   - *In the page* says what goes in. What says most of a person (leave, tags, programme, rotations, targets) is off
     until it is ticked, and a part a role may not see is not offered. `page_data.ts` copies field by field, so what is off is

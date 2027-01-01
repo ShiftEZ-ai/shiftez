@@ -450,7 +450,7 @@ def test_people_by_rank_names_each_duty_and_everybody(browser, live_server, h):
         page.keyboard.press('Escape')
         # A row ends in the view's own totals; a name opens that person, and is selected with the modifier.
         row = grid.locator('[data-row-person]').filter(has=page.locator('.pg-chip')).first
-        expect(row.locator('.pg-hours')).to_contain_text(re.compile(r'^\d+ · \d+.* h'))
+        expect(row.locator('.pg-hours .wg-tot')).to_have_text([re.compile(r'^\d+$'), re.compile(r'^\d+.* h$')])
         name = row.locator('.pg-name strong').inner_text().split('(')[0].strip()
         row.locator('.pg-name strong').click()
         opened = page.get_by_role('region', name=re.compile('^' + re.escape(name)))

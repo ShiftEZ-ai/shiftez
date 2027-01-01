@@ -1,4 +1,5 @@
 import {byValue,dutyTime,personTags,priorityTag,type Dim,DIMENSIONS} from './schedule_dimensions.js';
+import type {LoadForm,LoadNumber} from './load_bar.js';
 import type {LiveHost} from './autoschedule_live.js';
 import type {BenchHost} from './wb_bench.js';
 import {dutyRole,onlyRotaCoordinator,TERMS} from './terms.js';
@@ -234,6 +235,7 @@ export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,session
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
   /** A day's heading, for what the view adds to it. */day?:(head:HTMLElement,day:string)=>void;
   /** The grid of codes and counts (schedule_grid.ts), dressed. */table?:TableLook;
+  /** How a person's totals are drawn (person_load.ts), and the way to change it. */load?:{form:LoadForm;number:LoadNumber;open?:()=>void};
   /** The List's columns and how the open view arranges its table. */list?:(columns:Column<Row>[],sessions:Row[])=>Pick<TableSpec<Row>,'columns'|'arrange'>;
   /** A group was opened or closed by hand. */folded?:()=>void;
   summary:(cell:SummaryCell)=>HTMLElement[];

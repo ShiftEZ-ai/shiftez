@@ -11,7 +11,7 @@ import {STATUS_OF_PERSON} from './wb_dim_defs.js';
 import {PageView,type PageState} from './wb_page.js';
 import {filteredStrip,viewTabs,viewTools} from './wb_tabs.js';
 export {showAll} from './wb_tabs.js';
-import {settingsPanel,type SettingsHost} from './wb_settings.js';
+import {openSettings,settingsPanel,type SettingsHost} from './wb_settings.js';
 import {scheduleStore} from './wb_store.js';
 import {wbIcon} from './wb_icons.js';
 import {dayNumber,weekdayName} from './schedule_layout.js';
@@ -86,6 +86,7 @@ const gridLook=(b:Board|null):GridLook=>{
       // Read beside the page: a failed read is said once, by the people panel's own leave.
       void away?.then(n=>{const count=n.get(day);if(count)top.append(el('span',{class:'wg-away',role:'img','aria-label':`${count} away`,'data-tip':`${count} away`},wbIcon('palmtree',12),String(count)));},()=>{});},
     tint:b?(s,p)=>b.dims.tint(s,p):undefined,
+    load:b?{form:b.view.totalForm,number:b.view.totalNumber,...(page?{open:()=>{if(page)openSettings(page.store,'totals');}}:{})}:undefined,
     table:b?{band,
       everyone:()=>(!b.view.hideEmpty||!!b.view.search)&&!b.view.filter?.conditions.length&&!b.view.status.length,leave:()=>b.view.layers.leave,
       day:(head,day,n,narrow)=>{

@@ -10,7 +10,8 @@ import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson
 import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
 import {tag,addsToSelection,ruleTargetOpen} from './planner_rules.js';
 import {openDetails} from './details.js';
-import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel,alsoPast} from './planner_totals.js';
+import {totalsOf,totalName,totalCount,indexQuotas} from './planner_totals.js';
+import {loadButton,loadHead,personLoad} from './person_load.js';
 import {timesOfDay} from './times_of_day.js';
 import {isClosed,staffingTally,staffingWords,placesNumber,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck,paperCounts} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column} from './schedule_dimensions.js';
@@ -115,28 +116,27 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // The new Schedule's people rows end in the view's own totals (as People's do), each against the person's quota.
   const src={times:timesOfDay(ctx.me.department),types:ctx.catalogues.assignment_types||[]};
   const totals=table&&lastHead==='Hours'?totalsOf(weekView.totals).filter(t=>t.on&&totalName(t.key,src)):null;
+  // Hours against a target are the widest words of a total; a count takes half of that.
+  if(totals){grid.classList.add('wg-loads');grid.style.setProperty('--wg-loads',(totals.length<2?96:totals.reduce((a,t)=>a+(t.key==='hours'?80:46),0))+'px');}
   const quotaOf=totals?indexQuotas(data.workspace.validation?.quota_report?.rows||[],days,data.workspace):null,breaches=table&&axes.rows==='person'?personBreaches(data.workspace):null;
   /** Draws a person's totals. `n`: what each counts. A row that is one part of the person's duties (a group of sessions)
    *  is not set against their quotas. */
-  const drawTotals=(cell:HTMLElement,pid:string,n:Record<string,number>)=>{
-    let most=-1,anyOver=false;const said:string[]=[];
-    cell.replaceChildren(...totals!.flatMap((t,i)=>{
-      const match=group&&!personDim(group)?undefined:quotaOf!(pid,t.key),q=match?.row,over=!!match?.over||quotaOver(q,match?.period?undefined:n[t.key]),own=q&&!match!.period?q.amount:undefined;
-      if(over)anyOver=true;if(own!==undefined)most=Math.max(most,Math.min(1,n[t.key]/Math.max(1e-9,own)));
-      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over,q?'':match?.period,match?.also));
-      if(q&&match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q.actual,q.amount)}${alsoPast(q.actual,match.also)}`);
-      return [...(i?[' · ']:[]),el('span',{class:'wg-tot'+(over?' over':'')},totalText(t.key,n[t.key],own))];}));
-    if(most>=0){const bar=el('span',{class:'pg-bar'+(anyOver?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(most));cell.append(bar);}
-    if(anyOver)cell.prepend(icon('alert'));cell.classList.toggle('over',anyOver);
-    nameByShown(cell,said.join(', '));cell.dataset.tip=said.join(' · ');};
-  const totalsAt=new WeakMap<HTMLElement,{pid:string;n:Record<string,number>}>();
+  const drawTotals=(cell:HTMLElement,pid:string,n:Record<string,number>,duties:{shift:Row;p:Row}[])=>{
+    const who=named(people.get(pid)),loads=totals!.map(t=>({key:t.key,...personLoad(t.key,n[t.key],duties,{zone,src,services:ctx.catalogues.services||[],match:group&&!personDim(group)?undefined:quotaOf!(pid,t.key)})}));
+    cell.replaceChildren(...loads.map(x=>loadButton(x,mostOf(x.key),who,()=>openDetails({kind:'person',id:pid}))));
+    cell.classList.toggle('over',loads.some(x=>x.over));};
+  /** A total's largest of anyone shown. */
+  const largest=new Map<string,number>(),mostOf=(key:string)=>{let m=largest.get(key);if(m===undefined){m=0;
+    for(const subs of tree.values())for(const map of subs.values())for(const line of map.values())if(line.pid)m=Math.max(m,totalCount(key,dutiesOf(line),zone,src.times));largest.set(key,m);}return m;};
+  const dutiesOf=(line:Line)=>line.units.map(u=>({shift:u.s,p:(u.s.participants as Row[]).find(x=>x.person_id===u.pid)||u.s}));
+  const totalsAt=new WeakMap<HTMLElement,{pid:string;n:Record<string,number>;duties:{shift:Row;p:Row}[]}>();
   const dayCell=(c:Bucket)=>shade(el('div',{class:'pg-day'+ctxCls(c)+(time?'':' sg-cat-head'),role:'columnheader','aria-label':c.label},time?el('small',{},c.head):null,el('span',{class:time?'':'truncate',title:time?undefined:c.label},time?c.sub:bidi(c.head))),c);
   grid.append(el('div',{class:'pg-row pg-head'+(dressed?' wk-head':''),role:'row'},el('div',{class:'pg-name',role:'columnheader'},[group&&dimWord(group),sub&&dimWord(sub),rowsWord.label].filter(Boolean).join(' · ')),
     ...columns.map(c=>{
       if(!dressed)return dayCell(c);
       const n=shade(el('div',{class:'pg-day wk-day'+ctxCls(c),role:'columnheader','aria-label':c.label}),c),own=shown.filter(s=>!s.context&&dayOf(s)===c.key),t=fill(own);
       table!.day(n,c.key,checked&&own.length&&weekView.staffing?{have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,fix:own.filter(s=>broken.has(s.id)).length,waiting:waiting(own,key)}:null,days.length>7);return n;}),
-    el('div',{class:'pg-hours',role:'columnheader'},totals?totals.map((t,i)=>i?totalName(t.key,src).toLowerCase():totalName(t.key,src)).join(' · '):lastHead)));
+    el('div',{class:'pg-hours',role:'columnheader'},totals?loadHead(totals.map(t=>({key:t.key,name:totalName(t.key,src)}))):lastHead)));
   scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:time?'date':'cell'});
   // A count cell is the drawn mark of what it counts (dom.ts legend `mark`).
   const counted=(n:HTMLElement)=>byPerson?key.mark(n,'duties',el('b',{class:'lg-mark','aria-hidden':'true'},'2'),'Duties',0)
@@ -323,10 +323,9 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     else if(byPerson)last.dataset.duties=String(line.units.length);
     else if(own)tally(last,own);
     if(totals&&line.pid){
-      const duties=line.units.map(u=>({shift:u.s,p:(u.s.participants as Row[]).find(x=>x.person_id===u.pid)||u.s})),n:Record<string,number>={};
+      const duties=dutiesOf(line),n:Record<string,number>={};
       for(const t of totals)n[t.key]=totalCount(t.key,duties,zone,src.times);
-      totalsAt.set(last,{pid:line.pid,n});drawTotals(last,line.pid,n);
-      if(!duties.length&&!last.querySelector('.pg-bar'))last.textContent='0';}
+      totalsAt.set(last,{pid:line.pid,n,duties});drawTotals(last,line.pid,n,duties);}
     const row=el('div',{class:'pg-row'+(table&&line.pid?' person-group':''),role:'row','data-group':id,...(line.pid?{'data-row-person':line.pid}:{})},asPerson(line,el('div',{class:'pg-name'+(line.colour?' duty-'+line.colour:''),role:'rowheader',...(line.colour?{'data-lg-self':true}:{})},line.pid?describePerson(el('strong',{class:'truncate'},bidi(line.name)),line.pid,fullNameOf(people.get(line.pid))):el('strong',{class:'truncate',title:line.name},bidi(line.name)))),
       ...columns.map(b=>cell(by.get(b.key)||[],`${line.name}, ${b.label}`,b,line.pid)),last);
     // The room the row takes until it is drawn: its name's lines (tags and a breach wrap to a second), else its fullest day.
@@ -352,7 +351,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   (grid as LiveHost).live={ready:()=>drawNext(jobs.length),cover:id=>checked?cover.get(id):undefined,more:moreKey,
     ...(openCells.size?{open:(id:string,n:number)=>{const s=sessions.get(id);if(s){openOf.set(id,n);drawOpen(dayOf(s));}}}:{}),
     ...(totals?{totals:(cell:HTMLElement,duties:number,hours:number)=>{const at=totalsAt.get(cell);if(!at)return;
-      if('duties' in at.n)at.n.duties+=duties;if('hours' in at.n)at.n.hours+=hours;drawTotals(cell,at.pid,at.n);
+      if('duties' in at.n)at.n.duties+=duties;if('hours' in at.n)at.n.hours+=hours;drawTotals(cell,at.pid,at.n,at.duties);
       const id=cell.closest<HTMLElement>('.pg-row')?.dataset.group||'';
       for(const h of new Set([heads.get(id),heads.get(id.split(' › ')[0])]))if(h?.hours){h.hours.sum+=hours;h.hours.at.textContent=hoursWords(h.hours.sum);}}}:{}),
     name:(id,cell,n,chip)=>{const s=sessions.get(id),label=cellLabel.get(cell)||'';if(!s)return label;

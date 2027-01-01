@@ -29,4 +29,4 @@ export function loadStyle(file:string):Promise<void>{
   return hit;
 }
 /** The stylesheets every layout of the new Schedule needs. */
-export const scheduleStyles=()=>Promise.all([loadStyle('workbench.css'),loadStyle('raised_marks.css'),loadStyle('wb_schedule.css')]).then(()=>{});
+export const scheduleStyles=()=>Promise.all([loadStyle('workbench.css'),loadStyle('raised_marks.css'),loadStyle('load_bar.css'),loadStyle('wb_schedule.css')]).then(()=>{});

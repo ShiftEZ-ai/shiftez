@@ -299,3 +299,71 @@ def test_overtime_has_ready_views_and_leaves_out_whoever_works_none(browser, liv
         expect(pills.locator('.wk-tag.lead')).to_have_count(1)
     finally:
         context.close()
+
+
+def test_a_persons_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, live_server, h):  # noqa: F811
+    """Each total is a button: its card on hover, the same kept by a press, and the head opens how it is counted and drawn."""
+    import json
+    from .test_browser import route_fetch
+    from .test_browser_planner_totals import quota
+    a, b, _ = h.seed['people']
+    at = {'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
+    w = h.shift(h.workspace('Fictional totals rota'), at['start'], at['end'], people=[{'person_id': a, **at}, {'person_id': b, **at}])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    days = []
+    lowered = {'configured_amount': 48, 'amount': 36, 'working_days': 18, 'full_working_days': 24, 'starts_on': w['starts_on'], 'ends_on': w['ends_on'], 'calendar_id': None}
+
+    def report(route):
+        reply = route_fetch(route)
+        try:
+            body = reply.json() if route.request.method == 'GET' and reply.ok else None
+        except ValueError:
+            body = None
+        check = body.get('workspace', {}).get('validation') if isinstance(body, dict) and isinstance(body.get('workspace'), dict) else None
+        if not check or not days:
+            route.fulfill(response=reply)
+            return
+        check['quota_report'] = {'metric_version': '1', 'timezone': 'UTC', 'basis': 'rota', 'complete': True, 'rows': [
+            quota(a, days, metric='scheduled_hours', comparison='target', amount=36, actual=4, status='below_target', proration=lowered),
+            quota(b, days, metric='scheduled_hours', amount=2, actual=4, status='above_maximum')]}
+        route.fulfill(response=reply, body=json.dumps(body))
+
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    page.route(re.compile(rf"/api/workspaces/{w['id']}"), report)
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={w['id']}&look=new")
+        tab(page, 'People by rank')
+        grid = page.locator('#schedule-view .people-grid')
+        expect(grid.locator('.wg-tot').first).to_be_visible()
+        labels = grid.locator('.pg-head > .pg-day').evaluate_all('n => n.map(x => x.getAttribute("aria-label"))')
+        # The quotas are of the days shown, which the department's own first day of the week decides.
+        days[:] = [str(date(2026, 10, int(re.search(r'\d+', labels[0])[0]))), str(date(2026, 10, int(re.search(r'\d+', labels[-1])[0])) + timedelta(days=1))]
+        page.reload()
+        row = grid.locator(f'[data-row-person="{a}"]')
+        hours = row.locator('.wg-tot').last
+        expect(hours).to_have_text('4 / 36 h')
+        expect(page.locator(f'#schedule-view .people-grid [data-row-person="{b}"] .wg-tot.over')).to_have_text('4 / 2 h')
+        hours.hover()
+        card = page.locator('.ld-tip .ld')
+        expect(card.locator('em')).to_have_text('32 h left')
+        expect(card.locator('p')).to_have_text('Reduced from 48 · 18 of 24 days')
+        hours.click()
+        panel = page.locator('.ld-panel')
+        expect(panel.locator('.ld-key')).to_contain_text('4 h')
+        panel.get_by_role('button', name='Column', exact=True).click()
+        window = page.get_by_role('dialog', name='Totals for each person', exact=True)
+        # The days still fit beside the two totals.
+        assert page.locator('#schedule-view .week-scroller').first.evaluate('n => n.scrollWidth <= n.clientWidth + 1')
+        window.get_by_role('radio', name='Left', exact=True).click()
+        expect(hours).to_have_text('32 h left')
+        window.get_by_role('radio', name='Bar', exact=True).click()
+        expect(hours).to_have_text('')
+        expect(hours.locator('.mix')).to_be_visible()
+        window.get_by_role('radio', name='Number', exact=True).click()
+        expect(hours.locator('.mix')).to_have_count(0)
+        # Rows of duties end in the same totals.
+        page.evaluate(CHANGE, {'cells': 'names', 'totalForm': 'both', 'totalNumber': 'of'})
+        expect(row.locator('.wg-tot').last).to_have_text('4 / 36 h')
+        expect(row.locator('.wg-tot .mix').last).to_be_visible()
+    finally:
+        context.close()

@@ -9,6 +9,7 @@ import type {SchedRange} from './schedule.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,PLANNER_PERSON_DISPLAY_DEFAULT,type Conditions,type PersonLabel,type PlannerTotal,type PlannerViewSettings,type SearchOptions,type TableViewDefinition,type ViewProperty} from './generated.js';
 import {isWbIcon,type WbIcon} from './wb_icons.js';
 import {readyViews} from './ready_views.js';
+import type {LoadForm,LoadNumber} from './load_bar.js';
 
 export const HUES=['teal','sky','violet','amber','slate','indigo','pink','green','brown','magenta'] as const;
 /** A tint a view may give a value: the class duty-<hue>. Coral is left out, because it means a problem. */
@@ -46,7 +47,7 @@ export interface ScheduleView{
   layers:{draft:boolean;leave:boolean;wishes:boolean;rotations:boolean;mine:boolean;mode:'edit'|'side'|'overlay';/** Two drafts: only the days and duties that differ. */onlyDiff:boolean};
   /** The axes each other layout was left with: going back to one finds them again. */axes:Partial<Record<ScheduleView['layout'],Axes>>;
   monthShow:'names'|'diff'|'marks'|'rows';yearShow:'fix'|'fill'|'away';
-  staffing:boolean;/** Trainees a team shows before "+N"; 0: the supervisor and how many. */teamRows:number;totals:PlannerTotal[]|null;columnsShown:TableColumns;
+  staffing:boolean;/** Trainees a team shows before "+N"; 0: the supervisor and how many. */teamRows:number;totals:PlannerTotal[]|null;/** A person's totals: as a bar, a number or both, and what the number says (load_bar.ts). */totalForm:LoadForm;totalNumber:LoadNumber;columnsShown:TableColumns;
 }
 export interface RulesView{
   layout:'ladder'|'table'|'week';mode:'rules'|'attention'|'acknowledged';
@@ -72,7 +73,7 @@ export const scheduleDefaults=():ScheduleView=>({layout:'grid',range:'week',days
   colour:'type',colourTags:[],colourRules:[],palette:{},size:{density:'cosy',text:null,column:null,head:null,row:'fit'},
   bench:{on:'always',pos:'bottom',height:40,width:360,sort:'few',group:'rank',show:'all',follow:true},
   weekdays:null,weekStart:null,window:null,shadeWeekends:true,layers:{draft:true,leave:true,wishes:true,rotations:true,mine:false,mode:'edit',onlyDiff:true},
-  axes:{},monthShow:'names',yearShow:'fix',staffing:true,teamRows:PLANNER_TEAM_ROWS_DEFAULT,totals:null,columnsShown:noColumns()});
+  axes:{},monthShow:'names',yearShow:'fix',staffing:true,teamRows:PLANNER_TEAM_ROWS_DEFAULT,totals:null,totalForm:'both',totalNumber:'of',columnsShown:noColumns()});
 export const rulesDefaults=():RulesView=>({layout:'ladder',mode:'rules',search:'',searchOptions:null,filter:null,quick:[],sort:[],
   group:'topic',ownOrder:[],hiddenGroups:[],shut:[],open:[],show:{reach:true,when:true,strength:true,replaces:true,note:false,question:false,where:true},
   nav:{width:224,icon:true,count:true,warn:true},side:{on:true,width:312},size:{density:'cosy',text:null},columnsShown:noColumns()});

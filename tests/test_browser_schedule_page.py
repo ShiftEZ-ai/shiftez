@@ -155,7 +155,7 @@ def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, li
 
 # ---- The page alone: a file made from made-up sessions by the app's own writer, opened from disk ----
 ASSETS = Path(__file__).resolve().parents[1] / 'apps/web/public/assets'
-STYLE = '\n'.join((ASSETS / name).read_text(encoding='utf-8') for name in ('raised_marks.css', 'schedule_page.css'))  # as page_file.ts joins them
+STYLE = '\n'.join((ASSETS / name).read_text(encoding='utf-8') for name in ('raised_marks.css', 'load_bar.css', 'schedule_page.css'))  # as page_file.ts joins them
 WRITE = """const page = pageData({...input.src, name: pageNames(input.src.schedule)}, input.parts || PAGE_PARTS, true);
     return pageFile(page, 'Schedule', {css: input.css, tokens: '', font: '', program: input.program}, 'organisation department').then(file => ({file, store: file.match(/"store":"([^"]+)"/)[1]}));"""
 
@@ -191,7 +191,7 @@ def view_as(page, view, span='Week'):
 
 # The page of the one window each choice is on; a list of its own is a page further.
 AT = {'Period': 'Layout', 'Layout': 'Layout', 'Columns': 'Layout', 'Size': 'Layout', 'Long text': 'Layout', 'Two in a day': 'Layout', 'Names': 'Show', 'Start times': 'Show', 'Names in a session': 'Show',
-      'Group by': 'Group', 'Then by': 'Group', 'Order': 'Group', 'Colour by': 'Colour', 'Last column': 'Figures'}
+      'Group by': 'Group', 'Then by': 'Group', 'Order': 'Group', 'Colour by': 'Colour', 'Count': 'Figures/Last column', 'Show as': 'Figures/Last column', 'Number': 'Figures/Last column'}
 
 
 def settings(page, *path):
@@ -220,9 +220,12 @@ def chosen(page, **choices):
     settings(page)
     for name, value in choices.items():
         name = name.replace('_', ' ')
-        line(page, AT[name]).click()
+        steps = AT[name].split('/')
+        for step in steps:
+            line(page, step).click()
         choose_in(page, name, value)
-        page.get_by_role('button', name='Back', exact=True).click()
+        for _ in steps:
+            page.get_by_role('button', name='Back', exact=True).click()
     page.keyboard.press('Escape')
 
 
@@ -796,6 +799,8 @@ def test_groups_and_sorts_stand_one_in_another_and_an_order_by_hand_is_kept(brow
         sorted_by(page, 'Hours')
         assert names_in(page)[0] == 'Person 021 Sample' and len(names_in(page)) == 4
         page.locator('.h.c9 .sorter').click()
+        line(page, 'Fewest first').click()
+        page.keyboard.press('Escape')
         assert names_in(page)[-1] == 'Person 021 Sample'
         # By hand: with the keys, with the handle's own window, and by dragging.
         sorted_by(page)
@@ -844,13 +849,57 @@ def test_the_last_column_counts_what_is_asked(browser, client_modules, tmp_path)
     try:
         view_as(page, 'People', 'Month')
         assert last_of(page, 'Person 018') == str(31 * 4 + 20 * 4)
-        chosen(page, Last_column='Clinics and shifts')
+        chosen(page, Count='Clinics and shifts')
         expect(page.locator('.h.c9')).to_have_text('ClinicsShifts')
         assert (last_of(page, 'Person 018'), last_of(page, 'Person 019')) == ('51 0', '31 11')
-        chosen(page, Last_column='Nights and days')
+        chosen(page, Count='Nights and days')
         assert last_of(page, 'Person 019') == '11 31'
-        chosen(page, Last_column='None')
+        chosen(page, Count='None')
         expect(page.locator('.h.c9')).to_have_count(0)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_the_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, client_modules, tmp_path):
+    """Its card on hover and kept by a press: how much of the target, what is left or over, each duty, and what lowered it."""
+    data, _ = halved()
+    who = sorted({p['person_id'] for x in data['sessions'] for p in x['participants']})
+    targets = [{'person_id': who[0], 'have': 30, 'amount': 36, 'period': '1–31 Dec 2026', 'full': 48, 'note': 'Reduced from 48 · 18 of 24 days'},
+               {'person_id': who[1], 'have': 50, 'amount': 40, 'period': '1–31 Dec 2026'}]
+    url, _ = made(client_modules, tmp_path, data, targets=targets)
+    context, page = read_page(browser, url)
+    try:
+        view_as(page, 'People', 'Month')
+        bars = page.locator('.g.staff > .load')
+        under, over = bars.filter(has_text='30 / 36'), bars.filter(has_text='50 / 40')
+        expect(under).to_have_count(1)
+        expect(over.locator('b.over svg')).to_have_count(1)
+        under.hover()
+        card = page.get_by_role('tooltip')
+        expect(card.locator('.ld-top')).to_have_text('30of 36 h6 h left')
+        expect(card.locator('p')).to_have_text('Reduced from 48 · 18 of 24 days')
+        expect(card.locator('.ld-key > span').first).to_be_visible()
+        # What was taken off is hatched after the target.
+        expect(card.locator('.mix > s:not(.past)')).to_have_count(1)
+        under.get_by_role('button').click()
+        window = page.get_by_role('dialog')
+        expect(window.locator('.ld-top')).to_have_text('30of 36 h6 h left')
+        window.get_by_role('button', name=re.compile('^Open Person')).click()
+        expect(window.locator('.cal')).to_be_visible()
+        expect(window.locator('.ld p')).to_have_text('Reduced from 48 · 18 of 24 days')
+        page.keyboard.press('Escape')
+        # The head opens all there is to choose of the column.
+        page.locator('.h.c9 .sorter').click()
+        choose_in(page, 'Number', 'Left')
+        page.keyboard.press('Escape')
+        assert sorted(x for x in bars.all_inner_texts() if 'left' in x or 'over' in x) == ['10 over', '6 left']
+        chosen(page, Show_as='Bar')
+        assert set(bars.all_inner_texts()) <= {'', '0'} and bars.locator('.mix').count() > 1
+        chosen(page, Show_as='Number')
+        expect(bars.locator('.mix')).to_have_count(0)
+        page.reload()
+        expect(bars.locator('.mix')).to_have_count(0)
     finally:
         context.close()
     assert page.faults == []

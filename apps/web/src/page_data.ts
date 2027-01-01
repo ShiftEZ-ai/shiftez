@@ -29,7 +29,7 @@ export interface PageSource{
   name:(personId:string)=>string;
   /** Read with their own permission; absent where this reader has none. Away says that alone, never why. */
   away?:ReadonlyMap<string,ReadonlySet<string>>;rotations?:readonly {person_id:string;first:string;last:string;name:string;hue:string}[];
-  targets?:readonly {person_id:string;have:number;amount:number;period:string}[];
+  targets?:readonly {person_id:string;have:number;amount:number;period:string;/** The amount before the check lowered it, and by what (load_bar.ts targetNote). */full?:number;note?:string}[];
   /** Every rank in the department's own order; only those of people on the page go in. */ranks?:readonly string[];
   /** Said on the page: what was asked for and could not be read whole. */
   note?:string;
@@ -49,7 +49,7 @@ export interface PageData{v:1;marks?:Record<string,[string,string,string?]>;stor
   /** The draft's own name, and what the check of a draft or of published cover is worth where that is not current. */plan?:string;check?:string;
   /** The ranks on the page in the department's own order; where its afternoon begins, when that is not 12:00. */ranks?:string[];noon?:string;
   zone:string;days:string[];weekend:number[];week:number;kinds:PageKind[];services:{n:string;h:string}[];places:string[];people:PagePerson[];sessions:PageSession[];
-  away?:[number,number,number][];rot?:[number,number,number,string,string][];goal?:[number,number,number,string][]}
+  away?:[number,number,number][];rot?:[number,number,number,string,string][];goal?:[number,number,number,string,string?,number?][]}
 
 /** The parts that go in: those chosen, less what this reader is never offered. */
 export function pageParts(chosen:Iterable<PagePart>,team:boolean):Set<PagePart>{
@@ -120,7 +120,7 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   const away:NonNullable<PageData['away']>=[],rot:NonNullable<PageData['rot']>=[],goal:NonNullable<PageData['goal']>=[];
   if(has('away'))for(const [id,n] of people.at)for(const [a,b] of runs(src.away?.get(id)||new Set()))away.push([n,a,b]);
   if(has('rotations'))for(const r of src.rotations||[]){const n=people.at.get(r.person_id),days=data.days.flatMap((d,i)=>d>=r.first&&d<=r.last?[i]:[]);if(n!==undefined&&days.length)rot.push([n,days[0],days.at(-1)!,r.name,r.hue]);}
-  if(has('targets'))for(const t of src.targets||[]){const n=people.at.get(t.person_id);if(n!==undefined)goal.push([n,t.have,t.amount,t.period]);}
+  if(has('targets'))for(const t of src.targets||[]){const n=people.at.get(t.person_id);if(n!==undefined)goal.push(!t.note?[n,t.have,t.amount,t.period]:t.full?[n,t.have,t.amount,t.period,t.note,t.full]:[n,t.have,t.amount,t.period,t.note]);}
   // The page draws every session kept and who is on it, whatever rows the view on screen has; its days are its headings.
   const left=filteredWords([{filters:src.filters||[],left:src.left,schedule:data,layout:{kind:'grid',rows:'person',columns:'day',closed:true,coverage:has('places')}}],[...on]);
   const used=new Set(sessions.flatMap(s=>(s.w||[]).flatMap(w=>[...(w.m||'')]))),drawn=[...Object.entries(MARKS).map(([k,key])=>[k,legendMark(key)] as const),['E',EXTERNAL_MARK] as const].filter(([k])=>used.has(k)).map(([k,m]):[string,[string,string,string]]=>[k,[m.short,m.label,m.colour]]);

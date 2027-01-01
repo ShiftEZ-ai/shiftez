@@ -14246,6 +14246,9 @@ class ScheduleLook(Schema):
     monthShow: Literal["names", "diff", "marks", "rows"] | None = None
     teamRows: Annotated[int, Field(ge=0, le=PLANNER_TEAM_ROWS_LIMIT, strict=True)] | None = None  # 0: the supervisor and how many
     yearShow: Literal["fix", "fill", "away"] | None = None
+    # A person's totals: as a bar, a number or both, and what the number says.
+    totalForm: Literal["both", "bar", "number"] | None = None
+    totalNumber: Literal["of", "total", "left"] | None = None
 
 
 class RulesShown(Schema):

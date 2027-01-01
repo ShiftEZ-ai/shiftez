@@ -60259,6 +60259,68 @@
         "title": "CollectionConditions",
         "type": "object"
       },
+      "DraftGridChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "covering_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covering Id"
+          }
+        },
+        "required": [
+          "reference",
+          "covering_id"
+        ],
+        "title": "DraftGridChoice",
+        "type": "object"
+      },
+      "DraftGridMerge": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/$defs/ScheduleExportDraft"
+          },
+          "range": {
+            "$ref": "#/$defs/ScheduleExportRange"
+          },
+          "snapshot": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Snapshot",
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/$defs/DraftGridChoice"
+            },
+            "maxItems": 25000,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "range",
+          "snapshot",
+          "edits"
+        ],
+        "title": "DraftGridMerge",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -60346,6 +60408,54 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
         "type": "object"
       },
       "SearchOptions": {
@@ -60438,6 +60548,18 @@
         ],
         "default": null,
         "title": "Overlap Acknowledgement"
+      },
+      "draft_grid": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DraftGridMerge"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Reviewed assignment edits only. Rebuild the corresponding session updates under the writer."
       },
       "item_kind": {
         "anyOf": [
@@ -60752,6 +60874,18 @@
             ],
             "default": null,
             "title": "Overlap Acknowledgement"
+          },
+          "draft_grid": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DraftGridMerge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed assignment edits only. Rebuild the corresponding session updates under the writer."
           },
           "item_kind": {
             "anyOf": [
@@ -63015,6 +63149,68 @@
         "title": "DraftEditQuotas",
         "type": "object"
       },
+      "DraftGridChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "covering_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covering Id"
+          }
+        },
+        "required": [
+          "reference",
+          "covering_id"
+        ],
+        "title": "DraftGridChoice",
+        "type": "object"
+      },
+      "DraftGridMerge": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/$defs/ScheduleExportDraft"
+          },
+          "range": {
+            "$ref": "#/$defs/ScheduleExportRange"
+          },
+          "snapshot": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Snapshot",
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/$defs/DraftGridChoice"
+            },
+            "maxItems": 25000,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "range",
+          "snapshot",
+          "edits"
+        ],
+        "title": "DraftGridMerge",
+        "type": "object"
+      },
       "FindingRecitation": {
         "additionalProperties": false,
         "description": "The same obligation outcome now cites another rule/line; line numbers are one-based.\n\nNull line fields identify a whole-rule citation. finding_key is the substance\ndigest, independent of either citation; recitations never add or clear checks.",
@@ -63440,6 +63636,54 @@
           "level"
         ],
         "title": "RuleNumberAfter",
+        "type": "object"
+      },
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
         "type": "object"
       },
       "SearchOptions": {
@@ -67421,6 +67665,18 @@
             "default": null,
             "title": "Overlap Acknowledgement"
           },
+          "draft_grid": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DraftGridMerge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed assignment edits only. Rebuild the corresponding session updates under the writer."
+          },
           "item_kind": {
             "anyOf": [
               {
@@ -68578,6 +68834,68 @@
         "title": "CollectionConditions",
         "type": "object"
       },
+      "DraftGridChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "covering_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covering Id"
+          }
+        },
+        "required": [
+          "reference",
+          "covering_id"
+        ],
+        "title": "DraftGridChoice",
+        "type": "object"
+      },
+      "DraftGridMerge": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/$defs/ScheduleExportDraft"
+          },
+          "range": {
+            "$ref": "#/$defs/ScheduleExportRange"
+          },
+          "snapshot": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Snapshot",
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/$defs/DraftGridChoice"
+            },
+            "maxItems": 25000,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "range",
+          "snapshot",
+          "edits"
+        ],
+        "title": "DraftGridMerge",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -68665,6 +68983,54 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
         "type": "object"
       },
       "SearchOptions": {
@@ -68842,6 +69208,18 @@
             "default": null,
             "title": "Overlap Acknowledgement"
           },
+          "draft_grid": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DraftGridMerge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed assignment edits only. Rebuild the corresponding session updates under the writer."
+          },
           "item_kind": {
             "anyOf": [
               {
@@ -69999,6 +70377,68 @@
         "title": "CollectionConditions",
         "type": "object"
       },
+      "DraftGridChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "covering_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covering Id"
+          }
+        },
+        "required": [
+          "reference",
+          "covering_id"
+        ],
+        "title": "DraftGridChoice",
+        "type": "object"
+      },
+      "DraftGridMerge": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/$defs/ScheduleExportDraft"
+          },
+          "range": {
+            "$ref": "#/$defs/ScheduleExportRange"
+          },
+          "snapshot": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Snapshot",
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/$defs/DraftGridChoice"
+            },
+            "maxItems": 25000,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "range",
+          "snapshot",
+          "edits"
+        ],
+        "title": "DraftGridMerge",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -70086,6 +70526,54 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
         "type": "object"
       },
       "SearchOptions": {
@@ -70329,6 +70817,18 @@
             ],
             "default": null,
             "title": "Overlap Acknowledgement"
+          },
+          "draft_grid": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DraftGridMerge"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed assignment edits only. Rebuild the corresponding session updates under the writer."
           },
           "item_kind": {
             "anyOf": [
@@ -71581,6 +72081,68 @@
         "title": "CollectionConditions",
         "type": "object"
       },
+      "DraftGridChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "covering_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covering Id"
+          }
+        },
+        "required": [
+          "reference",
+          "covering_id"
+        ],
+        "title": "DraftGridChoice",
+        "type": "object"
+      },
+      "DraftGridMerge": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/$defs/ScheduleExportDraft"
+          },
+          "range": {
+            "$ref": "#/$defs/ScheduleExportRange"
+          },
+          "snapshot": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Snapshot",
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/$defs/DraftGridChoice"
+            },
+            "maxItems": 25000,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "range",
+          "snapshot",
+          "edits"
+        ],
+        "title": "DraftGridMerge",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -71668,6 +72230,54 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
         "type": "object"
       },
       "SearchOptions": {
@@ -124062,6 +124672,378 @@
       "can_manage_credentials"
     ],
     "title": "SupervisorOptionsResult",
+    "type": "object"
+  },
+  "DraftGridInput": {
+    "$defs": {
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "$ref": "#/$defs/ScheduleExportDraft"
+      },
+      "range": {
+        "$ref": "#/$defs/ScheduleExportRange"
+      }
+    },
+    "required": [
+      "source",
+      "range"
+    ],
+    "title": "DraftGridInput",
+    "type": "object"
+  },
+  "DraftGridPreview": {
+    "$defs": {
+      "Command": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_fingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^(?:assign:)?[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Fingerprint"
+          },
+          "preview_job_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Preview Job Id"
+          },
+          "kind": {
+            "maxLength": 80,
+            "minLength": 3,
+            "title": "Kind",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Id"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "Command",
+        "type": "object"
+      },
+      "DraftGridChange": {
+        "additionalProperties": false,
+        "properties": {
+          "cell_ref": {
+            "title": "Cell Ref",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "add",
+              "replace",
+              "remove"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "duty": {
+            "title": "Duty",
+            "type": "string"
+          },
+          "location": {
+            "title": "Location",
+            "type": "string"
+          },
+          "services": {
+            "title": "Services",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "item_index": {
+            "title": "Item Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cell_ref",
+          "reference",
+          "action",
+          "date",
+          "duty",
+          "location",
+          "services",
+          "hours",
+          "before",
+          "after",
+          "item_index"
+        ],
+        "title": "DraftGridChange",
+        "type": "object"
+      },
+      "DraftGridIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "cell_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell Ref"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "cell_ref"
+        ],
+        "title": "DraftGridIssue",
+        "type": "object"
+      },
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "$ref": "#/$defs/ScheduleExportDraft"
+      },
+      "range": {
+        "$ref": "#/$defs/ScheduleExportRange"
+      },
+      "source_name": {
+        "title": "Source Name",
+        "type": "string"
+      },
+      "timezone": {
+        "title": "Timezone",
+        "type": "string"
+      },
+      "unchanged": {
+        "title": "Unchanged",
+        "type": "integer"
+      },
+      "changed": {
+        "items": {
+          "$ref": "#/$defs/DraftGridChange"
+        },
+        "title": "Changed",
+        "type": "array"
+      },
+      "issues": {
+        "items": {
+          "$ref": "#/$defs/DraftGridIssue"
+        },
+        "title": "Issues",
+        "type": "array"
+      },
+      "warnings": {
+        "items": {
+          "$ref": "#/$defs/DraftGridIssue"
+        },
+        "title": "Warnings",
+        "type": "array"
+      },
+      "command": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Command"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "source",
+      "range",
+      "source_name",
+      "timezone",
+      "unchanged",
+      "changed",
+      "issues",
+      "warnings",
+      "command"
+    ],
+    "title": "DraftGridPreview",
     "type": "object"
   },
   "CalendarResponse": {

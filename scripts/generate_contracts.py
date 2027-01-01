@@ -83,6 +83,7 @@ CLASSES += [s.PublicationChangeInput, s.PublicationChangeUndo, s.PublicationChan
 CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
 CLASSES += [s.SelectionPreview, s.RankedTurnPage, s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
+CLASSES += [s.DraftGridInput, s.DraftGridPreview]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
@@ -407,6 +408,8 @@ def render():
     content += "export const SCHEDULE_SESSIONS_MAX_DAYS = " + str(s.SCHEDULE_SESSIONS_MAX_DAYS) + " as const;\n"
     content += "export const AVAILABILITY_RANGE_MAX_DAYS = " + str(s.AVAILABILITY_RANGE_MAX_DAYS) + " as const;\n"
     content += "export const SCHEDULE_EXPORT_PATH = " + json.dumps(s.SCHEDULE_EXPORT_PATH) + " as const;\n"
+    for name, value in s.DRAFT_GRID_CONSTANTS.items():
+        content += f"export const {name} = {json.dumps(value)} as const;\n"
     content += "export const SCHEDULE_EXPORT_MAX_SHIFTS = " + str(s.SCHEDULE_EXPORT_MAX_SHIFTS) + " as const;\n"
     # The condition fields a tag may stand in, and the kind of its members each reads (packages/domain/conditions.py).
     from packages.domain.conditions import TAG_FIELDS

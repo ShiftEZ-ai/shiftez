@@ -214,6 +214,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/rules/catalogue/{catalogue_id}/check"): WriteRouteSpec(roles("coordinator", "approver"), csrf=False, mutates=False),
     ("POST", "/api/rules/catalogue/{catalogue_id}/effect"): WriteRouteSpec(roles("coordinator", "approver"), csrf=True, mutates=False),
     ("POST", "/api/schedule/export"): WriteRouteSpec(SCHEDULE, csrf=True, mutates=False),
+    ("POST", "/api/schedule/draft-grid/download"): WriteRouteSpec(COORD, csrf=True, mutates=False),
+    ("POST", "/api/schedule/draft-grid/preview"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/score-imports"): WriteRouteSpec(COORD, csrf=True, mutates=True),
     ("POST", "/api/score-imports/{import_id}/sources"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"import_id": "score_import_id"}),
     ("POST", "/api/series/preview"): WriteRouteSpec(roles("admin", "coordinator", "approver"), csrf=False, mutates=False),

@@ -590,6 +590,16 @@ def _(h, method, path):
         'rule': {'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'}}})
 
 
+@route('POST /api/schedule/draft-grid/download', 'POST /api/schedule/draft-grid/preview')
+def _(h, method, path):
+    from .test_draft_grid import download, scope
+    workspace, _ = draft(h)
+    value = scope(workspace)
+    if path == s.DRAFT_GRID_DOWNLOAD_PATH:
+        return Send('coordinator', value)
+    return Send('coordinator', options={'files': {'file': ('draft.xlsx', download(h, value))}})
+
+
 @route('POST /api/schedule/export')
 def _(h, method, path):
     workspace, _ = draft(h)

@@ -84,6 +84,7 @@ _NON_BUSINESS = (
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
            "/api/ui-preference",
            "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
+           "/api/schedule/draft-grid/download", "/api/schedule/draft-grid/preview",
            "/api/eligibilities/{credential_id}/published-impact", "/api/planner/staffing-suggestions",
            "/api/planner/fill-options", "/api/planner/issues/replace-preview", "/api/planner/why",
            "/api/planner/preview", "/api/workspaces/{workspace_id}/lead-context",

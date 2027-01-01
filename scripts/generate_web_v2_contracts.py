@@ -236,6 +236,7 @@ def type_file() -> str:
         "export const ALWAYS_MANDATORY_KINDS = "
         f"{dumped(sorted(s.ALWAYS_MANDATORY_KINDS))} as const;",
         f"export const LIMITS = {dumped(limits)} as const;",
+        *(f"export const {name} = {dumped(value)} as const;" for name, value in s.DRAFT_GRID_CONSTANTS.items()),
         f"export const COMMAND_NAMES = {dumped(sorted(COMMAND_PERMISSIONS))} as const;",
         "export type CommandName = typeof COMMAND_NAMES[number];",
         "",

@@ -11,6 +11,7 @@ from uuid import uuid4
 from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, WrapValidator, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
+from .draft_grid import DRAFT_GRID_MAX_DAYS, DRAFT_GRID_REMOVE
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
@@ -15357,6 +15358,8 @@ class BulkItem(Schema):
 
 
 class BulkApply(SeriesOverlapAcknowledgement):
+    draft_grid: 'DraftGridMerge | None' = Field(default=None, exclude_if=lambda value: value is None,
+        description='Reviewed assignment edits only. Rebuild the corresponding session updates under the writer.')
     item_kind: BulkItemKind | None = None
     common: dict[str, Any] = Field(default_factory=dict)
     items: list[BulkItem] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
@@ -15375,6 +15378,10 @@ class BulkApply(SeriesOverlapAcknowledgement):
 
     @model_validator(mode='after')
     def selected_items(self):
+        if self.draft_grid is not None:
+            if self.model_dump(exclude={'draft_grid', 'reason'}, exclude_defaults=True):
+                raise ValueError('Apply the reviewed draft grid as a single change')
+            return self
         if bool(self.items) == bool(self.selection):
             raise ValueError('Send items or a selection')
         if self.items and any(not (self.item_kind or item.item_kind or item.kind or item.changes or self.changes)
@@ -15539,6 +15546,13 @@ class BulkCollections(Schema):
 class BulkStageInput(Schema):
     payload: BulkApply
     reason: Reason | None = None
+
+    @field_validator('payload')
+    @classmethod
+    def stageable(cls, value):
+        if value.draft_grid is not None:
+            raise ValueError('Review and apply the draft workbook directly')
+        return value
 
 
 class BulkStagedRow(Schema):
@@ -16125,6 +16139,12 @@ class ScheduleWindow(ReadProjection):
 
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
+DRAFT_GRID_DOWNLOAD_PATH = "/api/schedule/draft-grid/download"
+DRAFT_GRID_PREVIEW_PATH = "/api/schedule/draft-grid/preview"
+DRAFT_GRID_CONSTANTS = {
+    'DRAFT_GRID_DOWNLOAD_PATH': DRAFT_GRID_DOWNLOAD_PATH, 'DRAFT_GRID_PREVIEW_PATH': DRAFT_GRID_PREVIEW_PATH,
+    'DRAFT_GRID_MAX_DAYS': DRAFT_GRID_MAX_DAYS, 'DRAFT_GRID_REMOVE': DRAFT_GRID_REMOVE,
+}
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
 SCHEDULE_EXPORT_MAX_ROWS = 25_000
 SCHEDULE_EXPORT_FILTERED_MAX = 300
@@ -16149,6 +16169,62 @@ class ScheduleExportPublished(Schema):
 class ScheduleExportRange(Schema):
     start: date
     end: date
+
+
+class DraftGridInput(Schema):
+    source: ScheduleExportDraft
+    range: ScheduleExportRange
+
+    @field_validator('range')
+    @classmethod
+    def month(cls, value):
+        if not 1 <= (value.end - value.start).days <= DRAFT_GRID_MAX_DAYS:
+            raise ValueError(f'Choose between 1 and {DRAFT_GRID_MAX_DAYS} days')
+        return value
+
+
+class DraftGridChoice(Schema):
+    reference: str = Field(min_length=1, max_length=100)
+    covering_id: ID | None  # Explicit null removes an occupied place. Omission is invalid.
+
+
+class DraftGridMerge(DraftGridInput):
+    snapshot: Sha256
+    edits: list[DraftGridChoice] = Field(min_length=1, max_length=SCHEDULE_EXPORT_MAX_ROWS)
+
+
+BulkApply.model_rebuild()
+BulkStageInput.model_rebuild()
+
+
+class DraftGridChange(Schema):
+    cell_ref: str
+    reference: str
+    action: Literal['add', 'replace', 'remove']
+    date: date
+    duty: str
+    location: str
+    services: str
+    hours: str
+    before: str | None
+    after: str | None
+    item_index: int
+
+
+class DraftGridIssue(Schema):
+    code: str
+    message: str
+    cell_ref: str | None
+
+
+class DraftGridPreview(DraftGridInput):
+    source_name: str
+    timezone: str
+    unchanged: int
+    changed: list[DraftGridChange]
+    issues: list[DraftGridIssue]
+    warnings: list[DraftGridIssue]
+    command: Command | None
 
 
 class ScheduleExportInput(Schema):

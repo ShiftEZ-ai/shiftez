@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0217_organisation_mfa"
+revision = "0218_organisation_mfa"
 down_revision = "0199_hierarchical_settings"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"

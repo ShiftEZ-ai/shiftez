@@ -912,9 +912,9 @@
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
-  "0217_organisation_mfa": {
+  "0218_organisation_mfa": {
     "class": "additive",
-    "sha256": "1a70ac0d64d6518a14040a2dd13bd0f821c91e3a9db2ba7a221ad8f35deff583",
+    "sha256": "4f103cfb076b0b04a4d28a77aa973d332f0d63a1f697fcfc6b66a782313b126c",
     "review": "Creates an empty tenant-owned authenticator table with forced row security and adds a defaulted MFA requirement flag to pending OIDC flows. Existing rows and columns remain intact."
   }
 }

@@ -2134,9 +2134,8 @@ def bind_organisation(db, organisation_id):
         raise OrganisationContextError("This unit of work is already bound to another organisation")
     diagnostic = None
     if bound is None and db.in_nested_transaction():
-        # The password writer discovers the tenant only after locking the credentials.
-        # Release just our outer diagnostic savepoint, never one owned by the caller.
-        # Otherwise rolling it back could clear the setting but leave the session bound.
+        # A savepoint rollback would clear the setting while the session still named the organisation.
+        # Move only our password writer's diagnostic savepoint past the binding.
         point = db.get_nested_transaction()
         diagnostic = db.connection().info.get("rota_write", {})
         if point is not diagnostic.get("lock_diagnostic_savepoint") or point.parent.nested:

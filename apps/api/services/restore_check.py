@@ -254,7 +254,7 @@ def effect(db, actor, workspace, publication):
         wid = row['workspace_id']
         if wid not in names:
             owner = db.get(m.Workspace, wid)
-            names[wid] = neutral_rota_name(owner.name) if owner.department_id == workspace.department_id else None
+            names[wid] = neutral_rota_name(db, owner) if owner.department_id == workspace.department_id else None
         if names[wid] is None:
             return {'outside': True}  # Another department's: no name, time or rota.
         return {'shift_id': sid, 'name': row['type_snapshot']['name'], 'start': row['start'], 'end': row['end'],
@@ -327,7 +327,7 @@ def tell(db, actor, workspace, publication):
     changes, _ = last_word.differences(db, publication, first=m.now())
     if not (dropped or changes):
         return False
-    payload = {'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
+    payload = {'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(db, workspace),
                'person_changes': {}, 'from_told': True, 'upcoming': True}
     if dropped:
         outbox(db, actor, f'{known}:announced:{workspace.revision}', 'publication', {**payload, 'supersedes_id': publication.supersedes_id})

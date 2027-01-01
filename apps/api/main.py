@@ -231,6 +231,7 @@ V2_CSP = (
 
 
 def create_app(settings: Settings | None = None, engine=None):
+    from .services import mfa
     settings = settings or Settings.from_env()
     settings.check(require_proxy=True)
     engine = engine or make_engine(settings.database_url, settings=settings)
@@ -845,9 +846,8 @@ def create_app(settings: Settings | None = None, engine=None):
         return response
 
     def limit_proof(data, subject):
-        # A new first-factor prompt must never clear the budget for guessing a live challenge.
         if data.mfa_code and data.mfa_challenge:
-            # Bound pre-authentication storage and share the limit across browsers.
+            # Share a bounded proof budget across browsers and first-factor restarts.
             bucket, _ = auth_clock.login_account_bucket_keys(subject, settings)
             enforce(engine, "mfa-proof", [bucket], settings.password_login_account_limit,
                     settings.password_login_window_seconds, "Too many verification attempts. Try again later.")
@@ -856,7 +856,6 @@ def create_app(settings: Settings | None = None, engine=None):
     def login(data: s.LoginInput, request: Request):
         request.state.database.write_intent = True
         limit_proof(data, data.username)
-        from .services import mfa
         fresh = None if data.mfa_challenge or data.mfa_code else mfa.new_browser_token()
         values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
@@ -969,7 +968,6 @@ def create_app(settings: Settings | None = None, engine=None):
         return setup_authenticator(request, data)
 
     def setup_authenticator(request, data=None):
-        from .services import mfa
         request.state.database.write_intent = True
         admit_before_writer(request, csrf=True)
         identity_id = session_identity(engine, request.cookies.get(cookie_name))
@@ -2828,9 +2826,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     W.department_id == actor.department_id, W.ends_on <= context_before,
                     *context_draft_clauses()).order_by(W.ends_on.desc(), W.created_at.desc(), W.id).offset(offset)
                     .limit(limit + 1)).mappings())
-                from .services.common import neutral_rota_name, rota_names
+                from .services.common import neutral_rota_names, rota_names
                 names = (rota_names(db, actor.roles, actor.person_id, {row['id']: row['name'] for row in choices[:limit]})
-                         if etag_meta.get('swap_count', 1) else {row['id']: neutral_rota_name(row['name']) for row in choices[:limit]})
+                         if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {row['id']: row['name'] for row in choices[:limit]}))
                 payload = {"workspaces": [{**row, "name": names[row['id']]} for row in choices[:limit]],
                            "has_more": len(choices) > limit}
                 if use_byte_cache:
@@ -2945,9 +2943,9 @@ def create_app(settings: Settings | None = None, engine=None):
             previous = db.scalar(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
                 m.Workspace.archived_at.is_(None), m.Workspace.ends_on <= copy_starts_on).order_by(
                 m.Workspace.ends_on.desc(), m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1)) if copy_starts_on else None
-            from .services.common import neutral_rota_name, rota_names
+            from .services.common import neutral_rota_names, rota_names
             names = (rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
-                     if etag_meta.get('swap_count', 1) else {r.id: neutral_rota_name(r.name) for r in rows})
+                     if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {r.id: r.name for r in rows}))
             from .services.duty_relative import rota_notices
             rule_notices = rota_notices(db, actor.department_id, rows, today=today)
             from .services.former_staff import return_notes
@@ -5745,15 +5743,15 @@ def create_app(settings: Settings | None = None, engine=None):
     def open_checkout(request: Request):
         from .services import checkouts
         request.state.database.write_intent = True
-        with transaction(engine) as db:
-            prepared = checkouts.prepare(db, actor_for(request, db, write=True), settings)
+        admit_before_writer(request, csrf=True)
+        prepared = retry_write(engine, lambda db: checkouts.prepare(db, actor_for(request, db, write=True), settings))
         if isinstance(prepared, str):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
         page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
         return {"url": retry_write(engine, lambda db: checkouts.keep(
-            db, actor_for(request, db, write=True), prepared, page))}
+            db, actor_for(request, db, write=True), prepared, page, settings))}
 
     @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
     def refresh_checkout(request: Request):

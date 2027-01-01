@@ -431,8 +431,7 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
     allowed = allowed_departments(db, identity)
     if flow is not None:
         flow.verified_identity_id = identity.id
-        # A transaction can bind one tenant only. For cross-organisation grants the
-        # verified choice below is the first point at which that tenant is known.
+        # Defer tenant binding for cross-organisation grants until the verified choice.
         organisations = set(db.scalars(select(m.Department.organisation_id).where(m.Department.id.in_(allowed))))
         if len(organisations) == 1:
             from .services import mfa, organisation_settings

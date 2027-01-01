@@ -18,6 +18,7 @@ from .governance_support import identity
 from .test_organisation_settings import save
 from .test_password_login import client_for, load_cookie
 from .test_postgres_roles import runtime  # noqa: F401
+from .test_signin_password import provider
 
 KEY = "ab" * 32
 RFC_SECRET = base64.b32encode(b"12345678901234567890").decode()
@@ -169,11 +170,10 @@ def test_password_choice_binds_proof_and_preserves_remember_me(request, database
         _, _, codes = setup(client)
         client.cookies.clear()
         with transaction(h.app.state.engine, write=True) as db:
-            selected = m.uid()
+            selected, staff = m.uid(), h.seed["identities"]["staff"]
             db.add(m.Department(id=selected, organisation_id=h.seed["organisation_id"], name="Other department"))
             db.flush()
-            db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=selected,
-                                 role="staff", starts_on=date(2020, 1, 1)))
+            db.add(m.RoleBinding(identity_id=staff, department_id=selected, role="staff", starts_on=date(2020, 1, 1)))
         assert login(client).json()["error"]["code"] == "DEPARTMENT_REQUIRED"
         stale = login(client, department_id=selected).json()["error"]["details"]["challenge"]
         challenge = login(client, department_id=selected).json()["error"]["details"]["challenge"]
@@ -182,9 +182,16 @@ def test_password_choice_binds_proof_and_preserves_remember_me(request, database
         wrong = login(client, department_id=h.seed["department_id"], **proof)
         assert wrong.json()["error"]["code"] == "MFA_REQUIRED" and set(client.cookies) == {"rota_mfa"}
         assert login(client, department_id=selected, remember_me=True, **proof).status_code == 200
-        with transaction(h.app.state.engine) as db:
+        with transaction(h.app.state.engine, write=True) as db:
             session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
             assert session.department_id == selected and session.remember_me
+            db.add(m.RoleBinding(identity_id=staff, department_id=selected, role="admin", starts_on=date(2020, 1, 1)))
+            db.add(m.AuthConfiguration(id="environment", data=provider(staff).model_dump(mode="json")))
+        client.cookies.clear()
+        challenge = login(client).json()["error"]["details"]["challenge"]
+        assert login(client, department_id=selected, mfa_challenge=challenge, mfa_code=codes[1]).status_code == 200
+        denied = login(client, department_id=h.seed["department_id"])
+        assert denied.json()["error"]["code"] == "INVALID_LOGIN" and not denied.cookies
 
 
 @pytest.mark.postgres

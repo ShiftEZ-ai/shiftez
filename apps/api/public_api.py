@@ -85,8 +85,7 @@ def quota_headers(request: Request) -> dict[str, str]:
     quotas = _header_values(request)
     if not quotas:
         return {}
-    # RFC 9458 permits comma-separated quota policies.  Remaining is the
-    # strictest value so a client never overestimates what it can send.
+    # Report the lowest remaining quota so clients never overestimate what they can send.
     return {
         "RateLimit-Limit": ", ".join(str(q.limit) for q in quotas),
         "RateLimit-Remaining": str(min(q.remaining for q in quotas)),

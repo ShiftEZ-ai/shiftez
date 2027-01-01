@@ -56,6 +56,8 @@ export function lazy<M extends object>(ask:()=>Promise<M>){
   return {load,
     /** The same with nobody waiting for it (warm): a file that did not come is no reason to reload the page. */
     ahead,
+    /** Join a first visit's import without starting one (or retrying a failed one). */
+    get started(){return coming;},
     /** The module if it has come. */
     now:()=>here,
     /** Its function `name`, run at once when the module is here, else when it has come. It rejects when it cannot come. */

@@ -133,6 +133,30 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
 
 
+def test_support_screenshot_read_records_the_approved_organisation_and_grant(inside):
+    from .test_feedback_api import PNG, screenshot
+
+    h, organisation, admin, grant, client = inside
+    department = admin.get("/api/me").json()["department"]["id"]
+    created = admin.post("/api/feedback", headers={"idempotency-key": "synthetic-support-screenshot"},
+                         json={"kind": "problem", "message": "Private synthetic report", "route": "#home",
+                               "screenshot": screenshot()})
+    assert created.status_code == 200, created.text
+    report_id = created.json()["id"]
+    response = client.get(f"/api/feedback/{report_id}/screenshot",
+                          headers={"x-impersonator-id": "untrusted-identity", "x-support-grant-id": "untrusted-grant"})
+    assert response.status_code == 200 and response.content == PNG
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        row = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "feedback.screenshot.read")).one()
+        assert (row.organisation_id, row.department_id) == (organisation, department)
+        assert row.actor_id == row.impersonator_id == h.seed["identities"]["operator"]
+        assert row.support_grant_id == grant["id"]
+        assert (row.target_type, row.target_id, row.outcome) == ("feedback", report_id, "success")
+        assert row.request_id == row.correlation_id == response.headers["x-correlation-id"]
+        assert row.detail == {}
+
+
 @pytest.mark.parametrize("role_fields", [
     {"roles": ["Synthetic private role", {"role": "Synthetic private object"}]},
     {"role": "Synthetic private role"},

@@ -3972,7 +3972,11 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
     if(!o.name)return undefined;
     if(o.row)return [...document.querySelectorAll(`[data-row="${CSS.escape(o.row)}"]`)].flatMap(named)[0];
     const all=named(document);return all.length===1?all[0]:undefined;};
-  const pick=()=>{const prev=o.el.deref()??null,f=fb?.deref()??null;return [prev?.isConnected?prev:null,twin(),f].find(n=>n&&restable(n));};
+  const pick=()=>{
+    const prev=o.el.deref();
+    if(prev&&restable(prev))return prev;
+    return [twin(),fb?.deref()].find(n=>n&&restable(n));
+  };
   let region:WeakRef<HTMLElement>|null=null;
   const lost=()=>focusLost()||(!!region&&document.activeElement===region.deref());
   const t0=pick();

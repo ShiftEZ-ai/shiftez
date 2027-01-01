@@ -12,7 +12,7 @@ import yaml
 from scripts import ci_first_stage, ci_select_tests
 from scripts.ci_select_tests import Repository
 from scripts.ci_shard_tests import durations, run_shard
-from tests.test_ci_select_tests import evaluate, gate_passes
+from tests.test_ci_select_tests import evaluate, gate_passes, planned_work
 
 ROOT = Path(__file__).resolve().parents[1]
 JOBS = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
@@ -153,8 +153,8 @@ def test_every_other_end_of_a_first_shard_still_fails_it_and_real_shards_stay_st
     plan = {"first": [{**shard, "bucket": "tests"}], "tests": [shard]}
     assert run_shard(plan, "first", 1, call=lambda *args, **options: code) == code
     for unknown in (4, 5):
-        assert run_shard(plan, "first", 1, call=lambda *args, **options: unknown) == 0
-        assert run_shard(plan, "tests", 1, call=lambda *args, **options: unknown) == unknown
+        assert run_shard(plan, "first", 1, call=lambda *args, result=unknown, **options: result) == 0
+        assert run_shard(plan, "tests", 1, call=lambda *args, result=unknown, **options: result) == unknown
 
 
 def test_the_likeliest_failures_come_first(checkout):
@@ -175,7 +175,7 @@ def test_the_stage_opens_each_file_once_and_keeps_its_size_for_a_huge_change(che
     plan, _ = planned(checkout, monkeypatch, tmp_path, 20, changed)
     opened = [{argument.partition("::")[0] for argument in shard["full"]} for shard in plan["first"]]
     assert 1 < len(opened) <= 8 and sum(map(len, opened)) == len(set().union(*opened))
-    assert sum(shard["full_seconds"] for shard in plan["first"]) <= TWENTY
+    assert planned_work(plan["first"]) <= TWENTY
 
 
 def test_a_long_or_uncounted_test_runs_only_in_the_full_suite(checkout):
@@ -225,7 +225,7 @@ def test_a_first_shard_runs_with_the_markers_of_its_own_kind(checkout, monkeypat
     rows, kinds = json.loads(outputs["first"]), {}
     for row in rows:
         calls = []
-        assert run_shard(plan, "first", row["shard"], call=lambda arguments, env, cwd: calls.append((arguments, env)) or 0) == 0
+        assert run_shard(plan, "first", row["shard"], call=lambda arguments, env, cwd, calls=calls: calls.append((arguments, env)) or 0) == 0
         (arguments, env), = calls
         kinds[row["browser"]] = (arguments[arguments.index("-m", 3) + 1], env["PYTEST_TIMEOUT"])
     assert kinds == {True: ("browser and not (cpu_budget or wall_benchmark)", "400"),

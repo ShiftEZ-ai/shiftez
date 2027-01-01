@@ -141,4 +141,5 @@ def plan(minutes, selection, changed, edited, failed_before, repository, history
                 "longest": max(piece["seconds"] for piece in part)})
     totals = [sum(unit["seconds"] for unit in units[bucket]) for bucket in units]
     counts = allocate(totals, worker_count(sum(totals), round(shards), SHARD_SECONDS, cores))
-    return [{**shard, "bucket": bucket} for bucket, count in zip(units, counts) for shard in shard_bucket(units[bucket], count)]
+    return [{**shard, "bucket": bucket} for bucket, count in zip(units, counts, strict=True)
+            for shard in shard_bucket(units[bucket], count)]

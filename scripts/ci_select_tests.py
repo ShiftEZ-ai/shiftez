@@ -34,7 +34,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts import ci_first_stage, ci_test_history
+from scripts import ci_first_stage, ci_test_history  # noqa: E402 - needs the path above
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
@@ -1048,7 +1048,7 @@ def main():
             file.write(f"plan_sha256={hashlib.sha256(encoded).hexdigest()}\n")
             for bucket in buckets:
                 file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
-            kinds = [{**row, "browser": shard["bucket"] == "browser"} for row, shard in zip(matrix(first), first)]
+            kinds = [{**row, "browser": shard["bucket"] == "browser"} for row, shard in zip(matrix(first), first, strict=True)]
             file.write(f"first={json.dumps(kinds, separators=(',', ':'))}\n")
 
 

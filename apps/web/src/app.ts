@@ -1198,8 +1198,12 @@ const ctx=():Context=>({get me(){return me!;},get catalogues(){return catalogues
     label:`${o.shift.type_snapshot?.name||'The session'}, ${formatDutySpan(o.shift.start,o.shift.end,zone(),{weekday:true})}`,
     version:()=>Number(scheduleCache.drafts.get(o.rota)?.workspace?.revision??knownRevision(o.rota))||undefined,
     now:id=>(scheduleCache.drafts.get(o.rota)?.shifts as Row[]|undefined)?.find(s=>String(s.id)===id),
-    fresh:async id=>{try{const d=await wholeRota(o.rota,true,true,true);return (d.shifts as Row[]|undefined)?.find(s=>String(s.id)===id);}
-      catch{return (scheduleCache.drafts.get(o.rota)?.shifts as Row[]|undefined)?.find(s=>String(s.id)===id);}},
+    fresh:async id=>{
+      const read=await wholeRota(o.rota,true,true,true);
+      // A redraw can supersede this read. Only its replacement can fill the cache the queued form checks at dispatch.
+      const replacement=wholeReads.get(o.rota),d=replacement?await replacement.read:read;
+      return (d.shifts as Row[]|undefined)?.find(s=>String(s.id)===id);
+    },
     show:async()=>{if(view==='schedule'&&workspaceId===o.rota&&!schedSubPage())return;
       workspaceId=o.rota;draftNone=false;toCalendar(o.shift);navigate(routeHash('schedule',[schedView,planDay],{edit:o.rota}).slice(1));
       await new Promise(done=>setTimeout(done));await latestRender;}})});

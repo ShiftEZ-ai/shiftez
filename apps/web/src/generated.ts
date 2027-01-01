@@ -1777,6 +1777,12 @@ export type ContactVisibility = {
   "roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">;
 };
 
+export type ContextOrganisation = {
+  "id": string;
+  "name": string;
+  "departments": Array<OIDCDepartment>;
+};
+
 export type ContinuationPreview = {
   "status": "feasible" | "requirements_conflict" | "inconclusive";
   "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID";
@@ -8150,6 +8156,16 @@ export type ServiceInput = {
   "calendar_id"?: string | null;
   "colour"?: "" | "teal" | "blue" | "violet" | "amber" | "slate" | "coral" | "indigo" | "pink";
   "short_code"?: string;
+};
+
+export type SessionContext = {
+  "organisation_id": string;
+  "department_id": string;
+};
+
+export type SessionContexts = {
+  "organisations": Array<ContextOrganisation>;
+  "current": SessionContext;
 };
 
 export type SessionOverlapFlags = {

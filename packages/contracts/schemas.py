@@ -12766,6 +12766,22 @@ class OIDCDepartment(Schema):
     name: str
 
 
+class SessionContext(Schema):
+    organisation_id: ID
+    department_id: ID
+
+
+class ContextOrganisation(Schema):
+    id: ID
+    name: str
+    departments: list[OIDCDepartment]
+
+
+class SessionContexts(Schema):
+    organisations: list[ContextOrganisation]
+    current: SessionContext
+
+
 class OIDCDepartmentChoices(Schema):
     expires_at: datetime
     departments: list[OIDCDepartment]

@@ -43454,6 +43454,169 @@
     "title": "OIDCDepartmentSession",
     "type": "object"
   },
+  "SessionContext": {
+    "additionalProperties": false,
+    "properties": {
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "department_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Department Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "organisation_id",
+      "department_id"
+    ],
+    "title": "SessionContext",
+    "type": "object"
+  },
+  "ContextOrganisation": {
+    "$defs": {
+      "OIDCDepartment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "OIDCDepartment",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "departments": {
+        "items": {
+          "$ref": "#/$defs/OIDCDepartment"
+        },
+        "title": "Departments",
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "departments"
+    ],
+    "title": "ContextOrganisation",
+    "type": "object"
+  },
+  "SessionContexts": {
+    "$defs": {
+      "ContextOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "departments": {
+            "items": {
+              "$ref": "#/$defs/OIDCDepartment"
+            },
+            "title": "Departments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "departments"
+        ],
+        "title": "ContextOrganisation",
+        "type": "object"
+      },
+      "OIDCDepartment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "OIDCDepartment",
+        "type": "object"
+      },
+      "SessionContext": {
+        "additionalProperties": false,
+        "properties": {
+          "organisation_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Organisation Id",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organisation_id",
+          "department_id"
+        ],
+        "title": "SessionContext",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "organisations": {
+        "items": {
+          "$ref": "#/$defs/ContextOrganisation"
+        },
+        "title": "Organisations",
+        "type": "array"
+      },
+      "current": {
+        "$ref": "#/$defs/SessionContext"
+      }
+    },
+    "required": [
+      "organisations",
+      "current"
+    ],
+    "title": "SessionContexts",
+    "type": "object"
+  },
   "AccountInvite": {
     "additionalProperties": false,
     "description": "Invite someone: the app creates their sign-in (disabled until they accept) and a one-time link.",

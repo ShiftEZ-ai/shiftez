@@ -1161,6 +1161,7 @@ class FindingCauses:
         from .date_sets import prepare_date_sets
         from .quotas import applicable_policies
         from .validation import (
+            SetupPolicies,
             _effective_type_definition_view,
             _workload_windows,
             chosen_role,
@@ -1168,6 +1169,7 @@ class FindingCauses:
             evaluate,
             finding_observations,
             index_person_rows,
+            is_open_extra_cover,
             joining_overtime,
             person_rows,
             policy_group_tiers,
@@ -1352,6 +1354,8 @@ class FindingCauses:
 
         has_complex_blocking = False
         has_session_limit_policies = False
+        assignment_caps = []
+        pooled_cover = []
         has_mandatory_balance_goals = False
         has_allocation_order = False
         max_rest_travel_hours = 0.0
@@ -1394,6 +1398,10 @@ class FindingCauses:
                         or rule.get('when_conditions') or rule.get('companion_count') == 'supervisor'):
                     has_complex_blocking = True
                     has_session_limit_policies = True
+                elif rule.get('aggregation') == 'service_group':
+                    pooled_cover.append(pol)
+            elif kind == 'maximum_participants' and rule.get('aggregation', 'assignment') == 'assignment':
+                assignment_caps.append(pol)
             elif kind == 'block_quota':
                 if rule.get('comparison') == 'maximum':
                     mandatory_quota_max.append(pol)
@@ -1456,6 +1464,8 @@ class FindingCauses:
                 )
             )
         )
+        caps_for = SetupPolicies(fast, assignment_caps) if quota_fast_eligible and assignment_caps else None
+        pooled_for = SetupPolicies(fast, pooled_cover) if pooled_cover else None
         quota_max_by_person = defaultdict(list)
         if quota_fast_eligible and mandatory_quota_max:
             for row in quota_report.get('rows') or ():
@@ -1638,14 +1648,26 @@ class FindingCauses:
                 or has_session_limit_policies
             )
 
+        @cache
+        def _cap_can_bind(sid):
+            # An assignment maximum counts distinct scheduled people on this duty only.
+            # Scope, partial attendance and permitted overflow can only give more room.
+            shift = self.shifts[sid]
+            next_count = len(shift['participants']) + 1
+            return any(next_count > pol['definition']['rule']['maximum'] for pol in caps_for(shift))
+
         def _is_fast_free(shift, pid):
-            """Sound O(1) proof that placing `pid` on `shift` cannot create or worsen any mandatory error."""
+            """Prove that placing `pid` on `shift` cannot create or worsen any mandatory error."""
             sid = shift['id']
             if sid not in live_times:
                 return True
             if not quota_fast_eligible or sid in later_order_shifts or pid in external_commitment_people:
                 return False
+            if caps_for is not None and _cap_can_bind(sid):
+                return False
             definition = _effective_type_definition_view(fast, shift)
+            if caps_for is not None and (definition.get('supervision') or is_open_extra_cover(definition)):
+                return False
             if _needs_session_check(shift, definition, pid):
                 return False
             mine = duties.get(pid, ())
@@ -1768,9 +1790,7 @@ class FindingCauses:
                 checked_pair[key] = None
                 return None
             check()
-            if _is_fast_free(shift, pid):
-                checked_pair[key] = None
-                return None
+            # Every unchecked pair already failed the fast pass, or that pass was disabled.
             definition = _effective_type_definition_view(fast, shift)
             if _shift_at_capacity(shift, definition):
                 keys = frozenset({('builtin', 'Session capacity', None)})
@@ -1778,7 +1798,12 @@ class FindingCauses:
                 return keys
             mine = duties.get(pid, ())
             start, end = live_times[sid]
-            needs_session_check = _needs_session_check(shift, definition, pid)
+            # Keep full session validation on fallback. A double booking can invalidate
+            # an existing override on a peer and reduce pooled cover.
+            needs_session_check = (
+                bool(assignment_caps) or (pooled_for is not None and bool(pooled_for(shift)))
+                or _needs_session_check(shift, definition, pid)
+            )
 
             state = _ensure_trial_state()
             quotas = state['quotas']
@@ -1966,7 +1991,7 @@ class FindingCauses:
             if not unassigned:
                 place_cache[cache_key] = None
                 return None
-            # Pass 1: find any provably free eligible person in O(1) before running canonical trials.
+            # Pass 1: find any provably free eligible person before running canonical trials.
             if quota_fast_eligible:
                 for pid in unassigned:
                     for peer in peers:

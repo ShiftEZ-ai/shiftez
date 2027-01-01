@@ -1,0 +1,197 @@
+"""Per-person limits for open places, including peers whose credit can change during a trial."""
+from copy import deepcopy
+
+import pytest
+
+from packages.contracts.schemas import TypeDefinition
+from packages.domain import candidate_evidence, validation
+from packages.domain.validation import evaluate, finding_observations
+
+from .test_fix_list_open_place_limits import _policy, _snapshot, _uid
+
+OPEN = _uid('open')
+TYPE = _uid('type-sat-clinic')
+SERVICE = _uid('service-sat-clinic')
+OTHER = _uid('other-service')
+PERSON = _uid('person-0')
+START = '2026-10-17T08:00:00+02:00'
+END = '2026-10-17T16:00:00+02:00'
+DUTY = {'id': OPEN, 'start': START, 'end': END}
+
+
+def _cause(data):
+    before = deepcopy(data)
+    result = evaluate(data)
+    assert data == before
+    [gap] = [row for row in finding_observations(result)
+             if row['code'] == 'COVERAGE_GAP' and row['shift_id'] == OPEN]
+    assert gap['cause']['code'] == 'unfilled'
+    return gap['cause']
+
+
+def _limit(name, count=1):
+    return {'name': name, 'rule_id': _uid(f'policy-{name}'), 'personal': False, 'count': count}
+
+
+def _cap(maximum=1, **kwargs):
+    return _policy('Duty capacity', {'kind': 'maximum_participants', 'maximum': maximum}, **kwargs)
+
+
+@pytest.mark.parametrize('cap', [_cap(), _cap(0, scope={'service_ids': [OTHER]})],
+                         ids=['room-for-one', 'other-service-closed'])
+def test_assignment_ceiling_cannot_bind_no_candidate_trial(cap, monkeypatch):
+    data = _snapshot(shifts=[DUTY], policies=[cap], extra_services=[(OTHER, 'Other')])
+    trials = []
+    compare = candidate_evidence.new_candidate_findings
+
+    def counted(*args, **kwargs):
+        trials.append(1)
+        return compare(*args, **kwargs)
+
+    monkeypatch.setattr(candidate_evidence, 'new_candidate_findings', counted)
+    assert 'limit_blocks' not in _cause(data)
+    assert not trials
+
+
+def _shared(kind):
+    # One person can cover the morning but has protected time in the afternoon.
+    # Their existing duty counts by override until the trial double-books them.
+    lead = kind == 'lead'
+    if lead:
+        policy = _policy('Concurrent lead', {
+            'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 1,
+            'count_scope': 'concurrent_duties',
+        })
+    else:
+        policy = _policy('Pooled cover', {'kind': 'minimum_cover', 'minimum': 1, 'aggregation': 'service_group'},
+                         scope={'service_ids': [SERVICE, OTHER]})
+    data = _snapshot(
+        shifts=[{**DUTY, 'id': _uid('peer'), 'service_ids': [OTHER], 'people': [PERSON]}, DUTY],
+        policies=[policy],
+        extra_services=[(OTHER, 'Other')],
+        availability=[{'id': _uid('away'), 'person_id': PERSON, 'kind': 'protected_time',
+                       'start': '2026-10-17T12:00:00+02:00', 'end': END}],
+    )
+    definition = TypeDefinition(
+        requirements=[{'from_minute': 0, 'to_minute': 240, 'minimum': 1, 'maximum': 2}],
+        allow_shared_services=True, shared_duty_reason='Concurrent duties',
+    ).model_dump(mode='json')
+    data['types'][TYPE]['definition'] = definition
+    for shift in data['shifts']:
+        shift['type_snapshot']['definition'] = deepcopy(definition)
+    data['shifts'][0]['participants'][0].update(team_lead=lead, override_reason='Afternoon cover')
+    return data
+
+
+@pytest.mark.parametrize('kind', ['lead', 'pooled'])
+def test_concurrent_duty_loses_credit_on_double_booking(kind):
+    data = _shared(kind)
+    blocks = _cause(data)['limit_blocks']
+    assert blocks == {
+        'eligible_people': 1,
+        'limits': [
+            {'name': 'Another duty at this time', 'rule_id': None, 'personal': False, 'count': 1},
+            _limit('Concurrent lead' if kind == 'lead' else 'Pooled cover'),
+            {'name': 'Unavailability', 'rule_id': None, 'personal': False, 'count': 1},
+        ],
+    }
+
+
+def _worked(day, *people):
+    return {'id': _uid(f'prior-{day}'), 'people': people,
+            'start': f'2026-10-{day:02}T08:00:00+02:00', 'end': f'2026-10-{day:02}T16:00:00+02:00'}
+
+
+@pytest.mark.parametrize(('days', 'rule'), [
+    ((14, 15, 16), {'kind': 'max_consecutive_duty_days', 'maximum': 3, 'assignment_type_ids': [TYPE]}),
+    ((14, 15), {'kind': 'rest_after_duty_run', 'run_days': 2, 'hours': 41, 'assignment_type_ids': [TYPE]}),
+    ((3, 10), {'kind': 'max_consecutive_weekends', 'maximum': 2}),
+    ((16,), {'kind': 'min_rest', 'hours': 17}),
+    ((16,), {'kind': 'max_hours', 'hours': 12, 'window': 'week'}),
+    ((16,), {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}),
+])
+def test_assignment_room_keeps_mandatory_person_limits(days, rule):
+    data = _snapshot(shifts=[*(_worked(day, PERSON) for day in days), DUTY],
+                     policies=[_cap(), _policy('Person limit', rule)])
+    assert _cause(data)['limit_blocks'] == {'eligible_people': 1, 'limits': [_limit('Person limit')]}
+    data['shifts'][0]['participants'] = []
+    assert 'limit_blocks' not in _cause(data)
+
+
+def test_blocked_pair_checks_rest_once_before_trial(monkeypatch):
+    data = _snapshot(shifts=[_worked(16, PERSON), DUTY],
+                     policies=[_policy('Rest', {'kind': 'min_rest', 'hours': 17})])
+    checked = []
+    shortest = validation.shortest_rest_hours
+
+    def counted(snapshot, pid, *args):
+        checked.append(pid)
+        return shortest(snapshot, pid, *args)
+
+    monkeypatch.setattr(validation, 'shortest_rest_hours', counted)
+    assert _cause(data)['limit_blocks'] == {'eligible_people': 1, 'limits': [_limit('Rest')]}
+    assert checked == [PERSON]
+
+
+def test_assignment_room_does_not_replace_supervision():
+    data = _snapshot(shifts=[DUTY], policies=[_cap()])
+    capability = _uid('supervisor')
+    data['capabilities'][capability] = {'id': capability, 'active': True, 'starts_on': '2020-01-01'}
+    definition = TypeDefinition(
+        requirements=[{'minimum': 1, 'maximum': 3}],
+        supervision={'trainee_category_ids': [_uid('rank-main')], 'capability_id': capability,
+                     'trainees_per_supervisor': 1, 'require_pairing': False},
+    ).model_dump(mode='json')
+    data['types'][TYPE]['definition'] = definition
+    data['shifts'][0]['type_snapshot']['definition'] = deepcopy(definition)
+    assert _cause(data)['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Supervision', 'rule_id': None, 'personal': False, 'count': 1}],
+    }
+
+
+def test_distinct_people_keep_all_their_blockers():
+    second = _uid('person-1')
+    data = _snapshot(
+        ('A', 'B'), shifts=[_worked(16, PERSON), DUTY],
+        policies=[_cap(0, scope={'person_ids': [PERSON, second]}), _policy('Rest', {'kind': 'min_rest', 'hours': 17}),
+                  _policy('No duties', {'kind': 'max_duties', 'maximum': 0, 'window': 'week'},
+                          scope={'person_ids': [second]})],
+    )
+    assert _cause(data)['limit_blocks'] == {
+        'eligible_people': 2,
+        'limits': [_limit('Duty capacity', 2), _limit('No duties'), _limit('Rest')],
+    }
+
+
+def test_revoked_grant_lets_one_of_two_otherwise_identical_people_cover():
+    capability = _uid('named-capability')
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'capability_ids', 'op': 'any', 'values': [capability]},
+    ]}}
+    data = _snapshot(('A', 'B'), shifts=[DUTY], policies=[_cap(0, scope=scope)])
+    data['capabilities'][capability] = {'id': capability, 'active': True, 'starts_on': '2020-01-01'}
+    data['grants'] = [
+        {'id': _uid(f'grant-{pid}'), 'department_id': _uid('dept-main'), 'person_id': pid,
+         'capability_id': capability, 'service_id': None, 'starts_on': '2020-01-01', 'revoked': False}
+        for pid in sorted(data['people'])
+    ]
+    assert _cause(data)['limit_blocks'] == {'eligible_people': 2, 'limits': [_limit('Duty capacity', 2)]}
+    data['grants'][-1]['revoked'] = True
+    assert 'limit_blocks' not in _cause(data)
+
+
+def test_service_cap_includes_overlapping_peer():
+    data = _snapshot(
+        ('A', 'B'), shifts=[DUTY, {**DUTY, 'id': _uid('peer'), 'people': [PERSON]}],
+        policies=[_cap(), _policy('Service capacity', {
+            'kind': 'maximum_participants', 'aggregation': 'service', 'maximum': 1,
+        })],
+    )
+    assert _cause(data)['limit_blocks'] == {
+        'eligible_people': 2,
+        'limits': [
+            {'name': 'Another duty at this time', 'rule_id': None, 'personal': False, 'count': 1},
+            _limit('Service capacity'),
+        ],
+    }

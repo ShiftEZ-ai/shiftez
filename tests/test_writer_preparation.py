@@ -400,7 +400,8 @@ def test_queued_validation_coalesces_without_loading_job_inputs(harness):
     h = harness
     w = h.shift(h.workspace())['workspace']
     engine = h.app.state.engine
-    actor = SimpleNamespace(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'])
+    actor = SimpleNamespace(department_id=h.seed['department_id'], organisation_id=h.seed['organisation_id'],
+                            identity_id=h.seed['identities']['coordinator'])
     with transaction(engine, write=True) as db:
         workspace = db.get(m.Workspace, w['id'])
         current = {'fingerprint': 'f' * 64, 'validation_basis': 'current',
@@ -431,7 +432,8 @@ def test_queued_validation_publishes_a_worker_job_wake(harness, monkeypatch):
 
     h = harness
     w = h.shift(h.workspace())['workspace']
-    actor = SimpleNamespace(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'])
+    actor = SimpleNamespace(department_id=h.seed['department_id'], organisation_id=h.seed['organisation_id'],
+                            identity_id=h.seed['identities']['coordinator'])
     signals = []
 
     monkeypatch.setattr(jobs.live, 'signal',

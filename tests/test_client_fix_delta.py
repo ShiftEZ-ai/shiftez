@@ -564,6 +564,43 @@ def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
     assert res["evD"] == [{"explanation": "fresh evidence d"}]
 
 
+def test_late_lean_reads_cannot_replace_a_patch_or_a_newer_check(client_modules):
+    before = _full_list([_full_cause("gap", shifts=("filled", "open"))])
+    after = _full_list([_full_cause("gap", shifts=("open",))], revision=4,
+                       fingerprint="next", checked_at="2026-10-04T08:01:00.000001Z")
+    delta = fix_list_delta(before, after)
+    delta["base"]["revision"] = before["revision"]
+    delta["fingerprint"] = after["fingerprint"]
+    module = json.dumps((client_modules / "fix_list.js").as_uri())
+    api = json.dumps((client_modules / "api.js").as_uri())
+    script = f"const m=await import({module}),api=await import({api});" + """
+const {before,after,delta}=JSON.parse(process.argv[1]);
+const reply=l=>Response.json(l);
+globalThis.fetch=async()=>reply(before);
+const base=await m.readFixList('w1');
+let send;
+const delay=()=>{globalThis.fetch=()=>new Promise(resolve=>{send=resolve;});return m.readFixList('w1');};
+const first=delay();
+const next=m.applyFixDelta(base,m.fixDeltaOf({fix_list_delta:delta}),{workspaceId:'w1',revision:4});
+send(reply(before));
+const stayed=await first===next&&m.lastFixList('w1')===next;
+const second=delay();
+api.readAfresh();
+const w={id:'w1',revision:4,validation_current:true,validation:{fingerprint:'next'}};
+globalThis.fetch=async()=>reply({...after,fingerprint:'fresh',
+  summary:{...after.summary,checked_at:'2026-10-04T08:01:00.000002Z'}});
+const fresh=await m.readFixList('w1',null,w);
+send(reply(after));
+console.log(JSON.stringify({stayed,shifts:next.causes[0].shift_ids,latest:await second===fresh,
+  replay:m.applyFixDelta(base,m.fixDeltaOf({fix_list_delta:delta}),{workspaceId:'w1',revision:4})===null,
+  fresh:fresh.fingerprint,held:m.heldFixList('w1',fresh.summary,w,fresh)===fresh,
+  stale:m.heldFixList('w1',next.summary,w)===null}));
+"""
+    got = _node(client_modules, script, {"before": lean_fix_list(before), "after": lean_fix_list(after), "delta": delta})
+    assert got == {"stayed": True, "shifts": ["open"], "latest": True, "replay": True,
+                   "fresh": "fresh", "held": True, "stale": True}
+
+
 def test_exact_delta_fails_closed_on_every_violation(client_modules):
     before_full = _full_list(
         [

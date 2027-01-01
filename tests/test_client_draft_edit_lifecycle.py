@@ -1243,6 +1243,14 @@ const fresh=await read(6);assert.equal(fresh.revision,6);
 older.send(result(4));assert.equal(await pending,fresh);
 applyFixReply(marked);
 assert.equal(await read(6),fresh);assert.equal(lastFixList('w'),fresh);assert.equal(reads,3);
+// Even the first read can be in flight when a save arrives. Its retry still checks the original draft revision.
+forgetDraftFixes('w');
+const first=read(6);
+applyFixReply({workspace:{id:'w',revision:7},fix_list_delta:{cleared:[],changed:[],new:[]}});
+globalThis.fetch=async()=>result(7);
+await assert.rejects(first,/Fix list changed/);
+assert.equal(lastFixList('w'),null);assert.equal(fixCache.size,0);
+assert.equal((await read(7)).revision,7);
 """)
 
 

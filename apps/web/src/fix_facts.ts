@@ -13,7 +13,8 @@ import type {FixCause,FixLevel,FixList,FixSummary,ReviewItem,FixDelta} from './f
 
 /** Fix kinds done in place by Assign (the Fix list's fill box), not by opening another step. */
 export const ASSIGN_KINDS=new Set<string>(['assign','assign_supervisor']);
-const held=new Map<string,{list?:FixList}>();
+interface FixSlot{list?:FixList;issued:number;accepted:number}
+const held=new Map<string,FixSlot>();
 export const deferredEvidence=new WeakMap<FixCause,()=>Promise<void>>(),deferredLists=new WeakMap<FixList,()=>Promise<void>>();
 interface HeldLeanState{workspaceId:string;group:string|null;lean:FixListLean}
 const heldLeanState=new WeakMap<FixList,HeldLeanState>();
@@ -223,22 +224,31 @@ function hydrateLeanFixList(id:string,group:string|null|undefined,lean:FixListLe
   heldLeanState.set(l,{workspaceId:id,group:group||null,lean});
   return l;
 }
+// A current check can replace another at the same revision, even with identical totals.
+const fitsDraft=(l:FixList,w?:Row|null,pageList?:FixList)=>(!w?.id||l.workspace_id===w.id)&&
+  (w?.revision==null||l.revision===w.revision)&&
+  (pageList?l===pageList:w?.validation_current!==true||!w.validation?.fingerprint||w.validation.fingerprint===l.fingerprint);
 /** `group`: the scheduling group's effective version the causes are classified for (P2-BE group_version_id). Opens on
  *  the lean view only; details load per cause (loadDetail). A list a live update forgot while it was read (forgetFixList:
  *  an approval's own update, seconds after the page opened) never fails its asker, who pressed Publish or opened the list:
  *  they get the newer list already held, else it is read again. A rota that keeps changing stops after `again` reads. */
-export const readFixList=(id:string,group?:string|null,again=3):Promise<FixList>=>{
-  const path=fixPath(id,group),slot:{list?:FixList}=held.get(id)||{};
+export const readFixList=(id:string,group?:string|null,w?:Row|null,again=3):Promise<FixList>=>{
+  const path=fixPath(id,group),slot:FixSlot=held.get(id)||{issued:0,accepted:0};
+  const order=group?0:++slot.issued;
   if(!group)held.set(id,slot);
   return get<FixListLean>(path+'view=lean').then(lean=>{
-    if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,again-1);throw new Error(CHANGED);}
+    if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,w,again-1);throw new Error(CHANGED);}
+    // A later read or exact edit can finish first, even with the same revision and counts.
+    if(!group&&slot.list&&order<slot.accepted)return slot.list;
     const l=hydrateLeanFixList(id,group,lean);
-    if(!group)slot.list=l;return l;});
+    // A fresh read can legitimately supersede an earlier check of this revision.
+    if(l.workspace_id!==id||w?.revision!=null&&l.revision!==w.revision)throw new Error(CHANGED);
+    if(!group){slot.list=l;slot.accepted=order;}return l;});
 };
 /** The Fix list this page last read for the rota, while it is still the check `s` describes (F-10: the footer popover
  *  opens on it at once instead of reading it again). */
-export const heldFixList=(id:string,s:FixSummary):FixList|null=>{const l=held.get(id)?.list;
-  return l&&l.summary.checked_at===s.checked_at&&l.summary.must===s.must&&l.summary.could===s.could?l:null;};
+export const heldFixList=(id:string,s:FixSummary,w?:Row|null,pageList?:FixList):FixList|null=>{const l=held.get(id)?.list;
+  return l&&fitsDraft(l,w,pageList)&&compareCheckedAt(l.summary.checked_at,s.checked_at)===0&&l.summary.must===s.must&&l.summary.could===s.could?l:null;};
 /** The rota's Fix list this page last read (whole rota), or null. */
 export const lastFixList=(id:string)=>held.get(id)?.list||null;
 /** The Fix list wherever the server attached it (a rota summary, a Home item, a lifecycle reply), or null. */
@@ -284,7 +294,8 @@ export function replaceableSession(c:FixCause,shifts:readonly Row[],preferredShi
 export const FIX_LIST_PAGE_SIZE=50;
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
 /** Whether a list's causes are the ones `s` counts: a check view never lists causes of another check (issue 2429). */
-export const agrees=(l:FixList,s:Pick<FixSummary,'must'|'could'>)=>byLevel(l,'must').length===s.must&&byLevel(l,'could').length===s.could;
+export const agrees=(l:FixList,s:Pick<FixSummary,'must'|'could'|'checked_at'>,w?:Row|null)=>
+  fitsDraft(l,w)&&compareCheckedAt(l.summary.checked_at,s.checked_at)===0&&byLevel(l,'must').length===s.must&&byLevel(l,'could').length===s.could;
 export interface ApplyFixDeltaOptions{
   workspaceId?:string;
   revision?:number|null;
@@ -308,6 +319,18 @@ function leanStateOf(l:FixList,workspaceId?:string):HeldLeanState|null{
     if(typeof row.row_hash!=='string'||leanRowHash(row)!==row.row_hash)return null;
   }
   return {workspaceId:String(raw.workspace_id||workspaceId||''),group:null,lean:raw};
+}
+function acceptPatch(id:string,previous:FixList,lean:FixListLean):FixList|null{
+  const slot=held.get(id);
+  // A panel can still have the old object after a newer footer read replaced it.
+  if(slot&&slot.list!==previous)return null;
+  const next=hydrateLeanFixList(id,null,lean);
+  if(!agrees(next,next.summary))return null;
+  if(slot){
+    forgetInflight(fixPath(id)+'view=lean');
+    slot.list=next;slot.accepted=++slot.issued;
+  }
+  return next;
 }
 /** Apply an exact `fix_list_delta` to a held `view=lean` Fix list. Returns null (fail-closed: caller drops the held list
  *  and reads `view=lean`) on ANY base mismatch, row-hash/order mismatch, group view / attribution, amendment, changed
@@ -345,9 +368,7 @@ export function applyFixDelta(l:FixList,d:FixDelta,opts:ApplyFixDeltaOptions={})
       revision:opts.revision??lean.revision,
       summary:{...lean.summary,...summary} as FixListLean['summary'],
     };
-    const nextList=hydrateLeanFixList(wid,null,nextLean);
-    const slot=wid?held.get(wid):undefined;if(slot&&slot.list===l)slot.list=nextList;
-    return nextList;
+    return acceptPatch(wid,l,nextLean);
   }
 
   // Rule 6: a pending list must reload view=lean once a complete check lands.
@@ -420,10 +441,7 @@ export function applyFixDelta(l:FixList,d:FixDelta,opts:ApplyFixDeltaOptions={})
     planning_context:nextContext,
   };
   // Rule 4: hydrate through the exact same path as view=lean (attaches evidence loader keyed by new revision & fingerprint).
-  const nextList=hydrateLeanFixList(wid,null,nextLean);
-  if(!agrees(nextList,nextList.summary))return null;
-  const slot=wid?held.get(wid):undefined;if(slot&&slot.list===l)slot.list=nextList;
-  return nextList;
+  return acceptPatch(wid,l,nextLean);
 }
 /** The delta an edit's reply carries, or null. `complete`: it carries an exact delta (ordered row hashes or pending
  *  deferred marker) that can stand for a read; a reply with only ids can still be said in toast words, not applied. */

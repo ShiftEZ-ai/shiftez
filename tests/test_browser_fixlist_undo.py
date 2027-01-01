@@ -185,7 +185,7 @@ def test_choosing_a_session_finds_its_candidates_as_a_job(browser, live_server, 
         for _ in range(6):  # the queued jobs (its candidates; a check, if one was queued), bounded
             if not process_one(h.app.state.engine):
                 break
-        # Woken by the live "jobs" change, else the status read (backing off to 10 s).
+        # Woken by the live "jobs" change, else the status read.
         expect(box.get_by_role('button', name=re.compile(r'^Assign ')).first).to_be_visible(timeout=CHECK_MS)
         expect(box).not_to_contain_text('Finding who can work it')
         assert all('async_options=true' in u for u in asked), asked
@@ -225,8 +225,8 @@ def test_the_session_panel_finds_its_candidates_as_the_same_job(browser, live_se
 def test_provisional_candidates_show_before_the_final_page(browser, live_server, h):
     """PERF async fill-options (d4c1b4991 streams fully validated pages): a provisional page's people show at once,
     assignable, with "Still checking others…"; the final page then replaces them and the line goes. The job's status
-    read is served here (a provisional page, then the final one) so the order is certain."""
-    from .test_browser import open_rota
+    read is served here. Progress wakes the second page but the final wake is lost."""
+    from .test_browser import open_rota, pause_clock
     from .test_browser_fix_list_panel import two_gaps, with_gaps
     from .test_browser_fix_list_qa3 import open_panel
     w, shifts = two_gaps(h, 'provisional first')
@@ -238,14 +238,12 @@ def test_provisional_candidates_show_before_the_final_page(browser, live_server,
              'slot': {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'participation': 'staff',
                       'overtime': False, 'segments': []},
              'source_fingerprint': 'f', 'evaluated_at': '2026-10-04T08:00:00+02:00', 'basis': '', 'candidates': [person(1)]}
-    final = {**first, 'provisional_page': False, 'candidates': [person(1), person(2)]}
-    reads = []
+    second = {**first, 'candidates': [person(1), person(2)]}
+    final = {**first, 'provisional_page': False, 'candidates': [person(1), person(2), person(3)]}
+    reply = {'status': 'running', 'revision': 1, 'progress': {'result': first}}
 
     def status(route):
-        reads.append(1)
-        job = ({'id': 'job-p', 'kind': 'fill_options', 'status': 'running', 'revision': 1, 'progress': {'result': first}}
-               if len(reads) < 3 else {'id': 'job-p', 'kind': 'fill_options', 'status': 'succeeded', 'revision': 2, 'result': final})
-        route.fulfill(json={'job': job})
+        route.fulfill(json={'job': {'id': 'job-p', 'kind': 'fill_options', **reply}})
     try:
         with_gaps(page, w, shifts)
         page.route('**/health/service', lambda r: r.fulfill(status=200, json={'status': 'ok'}))  # workers serve jobs
@@ -260,8 +258,15 @@ def test_provisional_candidates_show_before_the_final_page(browser, live_server,
         expect(box).to_contain_text('Still checking others', timeout=CHECK_MS)  # the provisional page first
         expect(box.locator('.wk-cand')).to_have_count(1)
         expect(box.get_by_role('button', name='Assign Fictional Person 1')).to_be_visible()  # final for that person
-        expect(box).not_to_contain_text('Still checking others', timeout=CHECK_MS)  # then the final page
+        pause_clock(page)
+        reply = {'status': 'running', 'revision': 2, 'progress': {'result': second}}
+        page.evaluate("dispatchEvent(new CustomEvent('jobs-changed', {detail: ['job-p']}))")
         expect(box.locator('.wk-cand')).to_have_count(2)
+        expect(box).to_contain_text('Still checking others')
+        reply = {'status': 'succeeded', 'revision': 3, 'result': final}
+        page.clock.fast_forward(2000)  # no final event, only the running picker's fallback
+        expect(box).not_to_contain_text('Still checking others')
+        expect(box.locator('.wk-cand')).to_have_count(3)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

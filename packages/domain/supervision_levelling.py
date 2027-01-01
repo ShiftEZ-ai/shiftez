@@ -88,14 +88,15 @@ def round_robin_finding(trainees, supervisors, assignments, *, eligible=None, ca
     counts = Counter(scoped_assignments.values())
     actual = {sid: counts[sid] for sid in supervisors}
     assigned = sum(actual.values())
-    expected = round_robin_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,  # noqa: E501
-                                   tie_breaker=tie_breaker)
     maximum = max(actual.values(), default=0)
     minimum = min(actual.values(), default=0)
     invalid = {tid for tid, sid in scoped_assignments.items()
                if sid is not None and sid not in eligible.get(tid, set())}
     if assigned == len(trainees) and not invalid and maximum - minimum <= 1:
         return None
+    # A valid assignment already proves the band. Only diagnoses need a second matching.
+    expected = round_robin_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,
+                                   tie_breaker=tie_breaker)
     reason = 'unpaired' if assigned < len(trainees) else 'imbalance'
     if invalid:
         reason = 'ineligible_assignment'

@@ -14101,8 +14101,9 @@ const ackAll=()=>command('notification.ack_all',{reason:'Read'});  // one reques
 /** A required announcement is done only when acknowledged, not when opened. */
 const acknowledge=(n:Row)=>command('notification.acknowledge',{reason:'Acknowledged by recipient'},n.id,n.revision);
 // SW3-C-09: by the department's day, as the Inbox groups it (never "Yesterday" for two days ago, or "20 h ago" yesterday).
-function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/60000),z=zone(),day=toLocal(value,z).slice(0,10),today=departmentToday();
-  if(day===today)return m<1?'Just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;return day===addDays(today,-1)?'Yesterday':formatDate(value,z);}
+function ago(value:string,{today,yesterday,z,now,dayOf}=inboxDays()){const day=dayOf(value);
+  if(day!==today)return day===yesterday?'Yesterday':formatDate(value,z);
+  const m=Math.round((now-Date.parse(value))/60000);return m<1?'Just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;}
 /** Opening marks a notification read (sendReceipts): it stays unread until the reply names it read. A refusal because it
  *  changed meanwhile (a sibling reminder read elsewhere) is sent again at the revision the server names; any other
  *  failure says so with Retry. */
@@ -14155,7 +14156,7 @@ const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
 /** A duty reminder's stored text names no time; its current start comes only from the live Inbox link. */
 const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
   ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
-function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
+function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li',daysAtDraw?:ReturnType<typeof inboxDays>){
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
   // A message is whole where it must be acknowledged, and on a phone; elsewhere a cut one says so and opens in place.
   // A request's days and where it stands now (read with the list, under Requests' own visibility): they say more than the stored sentence.
@@ -14163,7 +14164,7 @@ function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
   const stands=rq?.sent&&!rq.decide?statusBadge(rq.stage,REQUEST_STAGES[rq.stage as RequestStage]||rq.stage):null;
   const words=el('span',{class:'note-msg'},days&&rq?.sent?days:[days,noteMessage(n)].filter(Boolean).join(' · ')),more=el('button',{type:'button',class:'link-button small note-more',hidden:true,'aria-expanded':'false','aria-label':'More: '+title},'More');
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
-    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`),stands),words),
+    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at,daysAtDraw)}`),stands),words),
     owed?button('I acknowledge',async()=>{after(await acknowledge(n));},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
       :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{after(await ackNote(n));},{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
@@ -14234,6 +14235,9 @@ const inboxPath=(offset=0,unread=inboxUnreadOnly(),limit?:number)=>{const q=tabl
   const query=String(new URLSearchParams({...(unread?{unread:'true'}:{}),...(q?{search:q}:{}),...(so?{search_options:so}:{}),...(offset?{offset:String(offset)}:{}),...(limit?{limit:String(limit)}:{})}));
   return '/api/notifications'+(query?'?'+query:'');};
 const inboxRead=newest((path:string)=>get<NotificationList>(path));
+// Filters, group headings and message ages use the same instant, even when a draw crosses midnight.
+const inboxDays=()=>{const now=Date.now(),z=zone(),dayOf=(value:string)=>toLocal(value,z).slice(0,10);
+  const today=dayOf(new Date(now).toISOString());return {now,z,dayOf,today,yesterday:addDays(today,-1)};};
 async function inboxPage(target:HTMLElement){
   const initialFilters=tableFilters('inbox'),wantDefaultUnread=inboxDefaulted!==me!.identity_id;
   const startUnread=wantDefaultUnread?seenUnread!==0:inboxUnreadOnly(initialFilters);
@@ -14264,8 +14268,9 @@ async function inboxPage(target:HTMLElement){
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
-  const today=departmentToday(),todayLabel='Today',openedZone=zone(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),openedZone).slice(0,10);
-  const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?todayLabel:d===yesterday?'Yesterday':formatDate(d,zone());};
+  const todayLabel='Today';
+  let days:ReturnType<typeof inboxDays>;
+  const day=(n:Row)=>{const d=days.dayOf(n.created_at);return d===days.today?todayLabel:d===days.yesterday?'Yesterday':formatDate(d,days.z);};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
   const more=el('div',{class:'dt-pager inbox-more'});
   const sayMore=()=>renderMorePager(more,{show:!!totals.has_more,
@@ -14317,13 +14322,13 @@ async function inboxPage(target:HTMLElement){
     defaults:{layout:'cards',group:'day',sort:['day','desc']},
     // Paging appends records and marking replaces or removes one. Today's ages, rule names and Replace
     // rights can change independently of those records. Never retain a group across a change of day or zone.
-    keepCardGroups:{by:'day',context:()=>today===departmentToday()&&openedZone===zone()
-      ?JSON.stringify([me?.identity_id,me?.roles,document.documentElement?.lang,globalThis.navigator?.language]):null,
+    keepCardGroups:{by:'day',beginDraw:()=>{days=inboxDays();
+      return JSON.stringify([days.today,days.z,me?.identity_id,me?.roles,document.documentElement?.lang,globalThis.navigator?.language]);},
       stable:(key,items)=>key!==todayLabel&&items.every(n=>n.kind!=='rule'&&!n.replace_action)},
     // The server's counts for both views (without capping either at one page of rows).
     views:()=>[{label:'All notifications',filters:{} as Record<string,string[]>,count:viewCount(false)},{label:'Unread',filters:{read:['Unread']},count:viewCount(true)}],
     columns:[
-      {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,saved=>marked(n,saved),'div')},
+      {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,saved=>marked(n,saved),'div',days)},
       {key:'day',label:'Day',hidden:true,ordered:true,facet:day,sort:n=>String(n.created_at),cell:()=>null},
       {key:'kind',label:'Kind',hidden:true,facet:n=>noteKindOf(n)[2],cell:()=>null},
       {key:'read',label:'Read',hidden:true,facet:n=>noteRead(n)?'Read':'Unread',options:['Unread','Read'],cell:()=>null},

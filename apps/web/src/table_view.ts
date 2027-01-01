@@ -155,9 +155,9 @@ export interface TableSpec<T>{
   print?:boolean;
   /** The page loads the rows in server pages (its own Show more / Previous · Next): every loaded row is drawn, no local pages. */
   serverPaged?:true;
-  /** Immutable server rows only. A stable group's cards depend solely on those records and this context.
-   *  A null context or an ordinary refresh always redraws. */
-  keepCardGroups?:{by:string;context:()=>string|null;stable:(key:string,rows:T[])=>boolean};
+  /** Immutable server rows only. Snapshot the context before filtering in every layout.
+   *  A stable group's cards depend solely on those records and the returned key. */
+  keepCardGroups?:{by:string;beginDraw:()=>string;stable:(key:string,rows:T[])=>boolean};
   /** Server filters changed: return the read's promise to keep the rows busy until the read settles. */
   onFilter?:(filters:Record<string,string[]>)=>void|Promise<unknown>;
   /** Called after every draw with the active filter state (plain filters and condition tree), so external shortcuts stay in sync. */
@@ -2060,6 +2060,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   };
   type CardGroup={items:T[];nodes:HTMLElement[]};
   let lastCards:{signature:string;groups:Map<string,CardGroup>}|undefined;
+  let drawContext:string|undefined;
   const refresh=(resetScroll=false,change?:'keep-card-groups')=>{
     if(root.isConnected&&pressing(root)){
       lastCards=undefined;  // a deferred refresh can combine unrelated changes
@@ -2071,11 +2072,14 @@ export function dataTable<T>(spec:TableSpec<T>){
     draw(resetScroll,change);
   };
   function draw(resetScroll=false,change?:'keep-card-groups'){
-    const previous=change==='keep-card-groups'?lastCards:undefined;lastCards=undefined;
     deferredRefresh=null;
     // Taken first: a page called back below may draw the list itself.
     const byView=viewChange;viewChange=false;
     if(account!==tableAccount)return;  // a delayed search from a signed-out table cannot write into another account
+    const policy=spec.keepCardGroups,context=policy&&spec.rows.length?policy.beginDraw():undefined;
+    // Table layout can also append to existing groups. Both layouts must drop yesterday's headings.
+    if(context!==drawContext){drawContext=context;drawn=null;lastCards=undefined;}
+    const previous=change==='keep-card-groups'?lastCards:undefined;lastCards=undefined;
     const scroller=body.querySelector<HTMLElement>(':scope>.table-scroll');
     const left=scroller?.isConnected?scroller.scrollLeft:v.scroll?.left||0,top=scroller?.isConnected?scroller.scrollTop:v.scroll?.top||0;
     const active=document.activeElement as HTMLElement|null,focused=active&&root.contains(active)?active:null,quiet=helpKeptShut(focused);
@@ -2203,12 +2207,10 @@ export function dataTable<T>(spec:TableSpec<T>){
       const cardGroup=(k:string,items:T[],name:string,key:string,sub:boolean):HTMLElement[]=>{const closed=v.collapsed.includes(key);
         return [el('div',{class:'dt-card-group'+(sub?' dt-subgroup':'')},...groupHead(k,items,name,closed,key)),
           ...(closed?[]:!sub&&then?grouped(items,then).flatMap(([k2,rows,subName])=>cardGroup(k2,rows,subName,key+' › '+k2,true)):((few,more)=>[el('div',{class:'dt-cards'},...few.map(cardOf)),...(more?[more]:[])])(...limited(key,items,name)))];};
-      const policy=spec.keepCardGroups;
-      const context=policy&&spec.serverPaged&&groupKey===policy.by&&!then&&!bulk&&!spec.groupLimit&&!changed?.size?policy.context():null;
-      if(!policy||context===null){
+      if(!policy||!spec.serverPaged||groupKey!==policy.by||then||bulk||spec.groupLimit||changed?.size){
         body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>cardGroup(k,items,name,k,false)):[el('div',{class:'dt-cards'},...shown.map(cardOf))]));
         return;}
-      const signature=JSON.stringify([sig,sk,v.group_sort,v.viewId,context]),groups=new Map<string,CardGroup>();
+      const signature=JSON.stringify([sig,sk,v.group_sort,v.viewId]),groups=new Map<string,CardGroup>();
       const kept=previous?.signature===signature?previous.groups:undefined;
       const content=grouped(shown,groupKey).flatMap(([k,items,name])=>{
         if(!policy.stable(k,items))return cardGroup(k,items,name,k,false);

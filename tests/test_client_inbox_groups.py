@@ -2,11 +2,13 @@
 from .test_client_kept_lists import app, run
 
 
-def test_only_unchanged_inbox_days_stay_mounted(client_modules):
+def run_groups(client_modules, scenario):
     page = app(client_modules, r'\n(let inboxSnapshot = .*?async function inboxPage\(target\) \{.*?\n\})\n')
+    age = app(client_modules, r'\n(function ago\(.*?\n\})\n')
     assert run(client_modules, r"""
 import assert from 'node:assert/strict';
-Date.now=()=>Date.parse('2026-12-31T12:00:00Z');
+let now='2026-12-31T23:30:00Z';
+Date.now=()=>Date.parse(now);
 Object.defineProperty(N.prototype,'placeholder',{get(){return this.attrs.placeholder||'';},set(v){this.attrs.placeholder=v;}});
 const watched=new Set(),frames=[];
 globalThis.ResizeObserver=class{observe(n){watched.add(n);}unobserve(n){watched.delete(n);}};
@@ -14,10 +16,11 @@ globalThis.requestAnimationFrame=f=>frames.push(f);
 const frame=()=>{while(frames.length)frames.shift()();};
 globalThis.fetch=async()=>json({views:[]});
 const {el,formatDate,toLocal,phoneQuery}=await at('dom.js'),{observeSize}=await at('loading.js');
+const {addDays}=await at('planner_logic.js');
 const {dataTable:create,tableFilters,tableSearch,tableSearchOptions,openFiltered,openTableState}=await at('table_view.js');
-let spec,table,pager,today='2026-12-31',tz='UTC',made=[],policy='First',replace=false;
+let spec,table,pager,tz='UTC',made=[],policy='First',replace=false;
 const dataTable=s=>{spec=s;return table=create(s);},renderMorePager=(_,p)=>{pager=p;};
-const zone=()=>tz,departmentToday=()=>today,me={identity_id:'staff'},seenActivity=1,seenUnread=9,renderSerial=1,
+const zone=()=>tz,departmentToday=()=>toLocal(now,tz).slice(0,10),me={identity_id:'staff'},seenActivity=1,seenUnread=9,renderSerial=1,
   searchParam=()=>'',newest=f=>f,sessionKey=()=>1,sectionHead=()=>el('header',{}),CAPABILITY={},permits=()=>false,
   button=()=>{},showUnread=()=>{},noteRead=n=>!!n.read_at,noteKindOf=n=>['','',n.kind],sessionChanged=()=>false,
   pageListFailed=()=>false,couldntLoad=()=>'',reportError=e=>{throw e;};
@@ -27,17 +30,27 @@ const get=async path=>{
   const offset=Number(new URL(path,'https://example.test').searchParams.get('offset')),limit=6;
   return {notifications:structuredClone(rows.slice(offset,offset+limit)),limit,total:9,unread_total:9,has_more:offset===0};
 },background=get;
-const noteItem=(n,after)=>{
+const noteItem=(n,after,tag,days)=>{
   made.push(n.id);
   const b=el('button',{class:'note-main'},n.kind==='rule'?policy:n.replace_action&&replace?'Replace':n.title);
+  b.age=ago(n.created_at,days);
   b.mark=left=>after({notification:{...n,read_at:'read'},unread_total:left});
   observeSize(b,()=>{});return b;
 };
-""" + page + r"""
+""" + age + '\n' + page + r"""
 const target=el('main',{});document.body.append(target);
 const items=()=>target.querySelectorAll('.note-main'),item=id=>items().find(b=>b.closest('article').dataset.row===id);
+const headings=()=>target.querySelectorAll('.dt-group-toggle').map(g=>g.querySelector('strong').textContent);
+""" + scenario + """
+console.log('true');
+""")
+
+
+def test_only_unchanged_inbox_days_stay_mounted(client_modules):
+    run_groups(client_modules, r"""
 await inboxPage(target);await settle();frame();
 assert.equal(items().length,6);
+assert.deepEqual(headings().slice(0,2),['Today','Yesterday']);
 const keep=item('1'),old=items();keep.focus();made=[];policy='Revised';replace=true;
 pager.onMore();await settle();frame();
 assert.deepEqual(made,['0','2','3','5','6','7','8']);
@@ -55,12 +68,49 @@ table.setFilter('kind',['event']);frame();
 const removed=item('4');made=[];removed.mark(7);frame();
 assert.deepEqual(made,[]);assert.ok(!removed.isConnected&&!watched.has(removed));
 table.setFilter('kind',[]);frame();
-today='2027-01-01';made=[];item('6').mark(6);frame();assert.equal(made.length,6);
-today='2026-12-31';table.refresh();frame();
+now='2027-01-01T00:30:00Z';made=[];item('6').mark(6);frame();assert.equal(made.length,6);
+assert.deepEqual(headings().slice(0,2),['Yesterday','30 Dec 2026']);
+assert.equal(item('0').age,'Yesterday');
+now='2026-12-31T23:30:00Z';table.refresh();frame();
+assert.deepEqual(headings().slice(0,2),['Today','Yesterday']);
 tz='Europe/Paris';made=[];item('7').mark(5);frame();assert.equal(made.length,5);
+assert.deepEqual(headings().slice(0,2),['Yesterday','30 Dec 2026']);
 tz='UTC';
 openTableState('inbox',{group:'kind',layout:'cards',filters:{read:['Unread']}});
 table.refresh();frame();made=[];item('8').mark(4);frame();assert.equal(made.length,4);
 assert.equal([...watched].filter(n=>n.className==='note-main').length,4);
-console.log('true');
+""")
+
+
+def test_inbox_day_filter_and_headers_follow_the_department_calendar(client_modules):
+    run_groups(client_modules, r"""
+// 00:30 on 30 March. A fixed 24 hours earlier would be 23:30 on 28 March.
+tz='Europe/London';now='2026-03-29T23:30:00Z';
+rows.forEach((n,i)=>n.created_at='2026-03-'+(29-i)+'T12:00:00Z');
+await inboxPage(target);await settle();frame();
+assert.deepEqual(headings().slice(0,2),['Yesterday','28 Mar 2026']);
+assert.equal(item('0').age,'Yesterday');
+now='2026-03-30T23:30:00Z';pager.onMore();await settle();frame();
+assert.deepEqual(headings().slice(0,2),['29 Mar 2026','28 Mar 2026']);
+tz='UTC';table.setFilter('day',['Yesterday']);frame();
+assert.deepEqual(headings(),['Yesterday']);assert.deepEqual(items().map(b=>b.textContent),['Message 0']);
+tz='Europe/London';table.refresh();frame();
+assert.deepEqual(headings(),[]);assert.deepEqual(items(),[]);
+""")
+
+
+def test_paging_inbox_table_after_midnight_replaces_old_headings(client_modules):
+    run_groups(client_modules, r"""
+Object.defineProperties(N.prototype,{
+  tHead:{get(){return this.querySelector('thead');}},rows:{get(){return this.querySelectorAll('tr');}},
+  cells:{get(){return this.querySelectorAll(':scope>th,td');}},
+});
+N.prototype.replaceChild=function(next,old){old.replaceWith(next);return old;};
+await inboxPage(target);await settle();frame();
+openTableState('inbox',{group:'day',layout:'table',filters:{read:['Unread']}});
+table.refresh();frame();
+assert.deepEqual(headings().slice(0,2),['Today','Yesterday']);
+now='2027-01-01T00:30:00Z';pager.onMore();await settle();frame();
+assert.deepEqual(headings().slice(0,2),['Yesterday','30 Dec 2026']);
+assert.equal(items().length,9);
 """)

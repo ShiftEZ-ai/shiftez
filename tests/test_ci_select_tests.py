@@ -1,5 +1,6 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
 from collections import defaultdict
+import hashlib
 import io
 import json
 import os
@@ -16,7 +17,7 @@ from packages.web_assets import COMPILED
 from scripts import ci_select_tests, ci_test_history
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
-from scripts.ci_shard_tests import durations, matrix, plan_shards
+from scripts.ci_shard_tests import durations, load_plan, matrix, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
@@ -2293,6 +2294,16 @@ def test_a_markdown_only_plan_passes_the_gate_only_for_a_pull_request(tmp_path):
                    cwd=ROOT, env={**os.environ, "EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output)}, check=True)
     planned = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
     assert planned["full_ci"] == "false" and planned["browser"] == "[]" and planned["tests"] != "[]"
+    path = tmp_path / "plan.json"
+    digest = planned["plan_sha256"]
+    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    total = str(len(json.loads(planned["tests"])))
+    assert matrix(load_plan(path, "tests", digest, total)["tests"]) == json.loads(planned["tests"])
+    with pytest.raises(SystemExit, match="matrix size"):
+        load_plan(path, "tests", digest, "0")
+    path.write_text('{"tests":[]}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="differs from the matrix plan"):
+        load_plan(path, "tests", digest, total)
     for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
         passed = gate_passes(event, "success", "success", "success", "skipped", planned["browser"])
         assert passed == (event == "pull_request"), event

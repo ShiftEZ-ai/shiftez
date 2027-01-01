@@ -988,7 +988,8 @@ def main():
         }
         print(note)
         write_summary("Web blast-radius escalation", note)
-    options.plan.write_text(json.dumps(plan), encoding="utf-8")
+    encoded = json.dumps(plan).encode("utf-8")
+    options.plan.write_bytes(encoded)
     buckets = ("tests", "browser")
     total_browser_files = sum(is_browser(path) for path in repository.tests)
     for bucket in buckets:
@@ -1005,6 +1006,7 @@ def main():
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as file:
             file.write(f"full_ci={json.dumps(selected is None)}\n")
+            file.write(f"plan_sha256={hashlib.sha256(encoded).hexdigest()}\n")
             for bucket in buckets:
                 file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
 

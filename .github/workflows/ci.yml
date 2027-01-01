@@ -134,6 +134,7 @@ jobs:
       actions: read # Count the jobs that are running now
     outputs:
       full_ci: ${{ steps.plan.outputs.full_ci }}
+      plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
       tests: ${{ steps.plan.outputs.tests }}
       browser: ${{ steps.plan.outputs.browser }}
     steps:
@@ -174,6 +175,7 @@ jobs:
         with:
           name: ci-plan
           path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
           retention-days: 7
           overwrite: true
 
@@ -474,6 +476,8 @@ jobs:
 
       - name: Run shard
         env:
+          CI_PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
+          CI_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_HISTORY_DIR: ${{ github.ref == 'refs/heads/main' && format('{0}/ci-records', runner.temp) || '' }}
           CI_SHARD: ${{ github.job }}-${{ matrix.shard }}
           CI_FAILED_NODEIDS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/failed-nodeids-{1}-{2}.txt', runner.temp, github.job, matrix.shard) || '' }}

@@ -35,7 +35,7 @@ from apps.api.serialization import job_reconciliation_columns, job_result_with_r
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
                                 shift_record, workspace_content, workspace_shifts)
 from .common import scoped, expected, bump_inputs, outbox
-from . import reviews, swaps, schedule
+from . import published_assignments, reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
@@ -315,6 +315,7 @@ def archive(db, actor, command):
         schedule.forget_archived(db)
         db.flush()
         if restored is not None:
+            published_assignments.archive_changed(db, actor, workspace)
             # Later publications rebuilt while this rota was archived left it out of their goal receipts.
             from .fairness import restore_later_goals
             restore_later_goals(db, restored)
@@ -365,6 +366,7 @@ def say_worked(db, actor, workspace, worked):
     from apps.api.db import bump_snapshot_input_revisions
     bump_snapshot_input_revisions(db, {actor.organisation_id})
     db.flush()
+    published_assignments.archive_changed(db, actor, workspace)
     return {'worked': worked, 'workspace': {**record(workspace, exclude=('validation',)),
                                             'allowed_actions': allowed_actions(db, actor, workspace)}}
 
@@ -392,6 +394,7 @@ def archive_workspace(db, actor, workspace, access, reason, *, worked=True):
         from .restore_check import input_revisions
         workspace.archive_state = {**state, 'worked': worked, 'inputs': input_revisions(db, workspace.department_id)}
         db.flush()
+        published_assignments.archive_changed(db, actor, workspace)
         from .archive_effect import tell_withdrawn
         tell_withdrawn(db, actor, workspace)
 
@@ -5486,6 +5489,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                     snapshot=snapshot, validation=result, fingerprint=fp)
         db.add(publication)
         db.flush()
+        published_assignments.publish(db, actor, publication, superseded, trimmed, freed)
         if effective_until is not None:
             db.expire(workspace, ["published_until"])
         workspace.status = "published"

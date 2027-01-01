@@ -170,6 +170,11 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
     with transaction(h.app.state.engine) as db:
         publication = db.get(m.Publication, approved["publication_id"])
         assert publication.published_by == actor.id
+        projected = db.scalars(select(m.PublishedAssignment).order_by(m.PublishedAssignment.starts_at)).all()
+        assert [r.person_id for r in projected if r.status == "published"] == [
+            h.seed["people"][1], h.seed["people"][0 if kind == "exchange" else 1]]
+        assert sorted((r.publication_id, r.status) for r in projected) == sorted(
+            [(row["publication_id"], "superseded")] * 2 + [(publication.id, "published")] * 2)
         done = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish", m.AuditEvent.actor_id == actor.id))
         assert done.detail["swap_id"] == row["id"] and done.reason == "Approved. Published automatically."
     assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
@@ -999,6 +1004,8 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
     original = h.get("coordinator", "/api/publications/" + result["swap"]["publication_id"])
     assert original["publication"]["current"] and original["snapshot"] == source
     with transaction(h.app.state.engine) as db:
+        held = db.execute(select(m.PublishedAssignment.publication_id, m.PublishedAssignment.status)).all()
+        assert held == [(result["swap"]["publication_id"], "published")] * 2
         assert db.scalar(select(func.count()).select_from(m.ReviewDecision).where(
             m.ReviewDecision.workspace_id == approved["id"])) == 1
         assert not db.scalar(select(m.Outbox).where(m.Outbox.kind == "swap", m.Outbox.event_key.endswith(":published")))

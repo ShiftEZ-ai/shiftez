@@ -17,6 +17,7 @@ LANES = frozenset(("primary", "what_if"))
 STATUSES = frozenset(("draft", "published", "archived"))
 PUBLISH_ORDER_POLICIES = frozenset(("strict_chronological", "allow_with_warning"))
 INCOMPLETE_CONTEXT_POLICIES = frozenset(("block", "warn"))
+PUBLISHED_PERSON_CONFLICT = "OVERLAPPING_PUBLISHED_PERSON_TIME"
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,7 +342,7 @@ def validate_cross_department_published_overlap(candidate_assignments: Iterable[
                     (current, conflict) if current.is_candidate else (conflict, current)
                 )
                 raise PeriodConflictError(
-                    "OVERLAPPING_PUBLISHED_PERSON_TIME",
+                    PUBLISHED_PERSON_CONFLICT,
                     details={"person_id": current.person_id,
                              "candidate_assignment_id": candidate.assignment_id,
                              "existing_assignment_id": existing_assignment.assignment_id},

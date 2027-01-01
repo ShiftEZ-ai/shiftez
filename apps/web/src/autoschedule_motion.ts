@@ -19,13 +19,15 @@ const split=(k:string):LivePair=>{const i=k.indexOf('|');return {shift:k.slice(0
 export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shift:string)=>string):Op[]{
   // Track matches on the fresh pairs from split(). A person can have several moves on one day.
   type Pair=LivePair & {moves?:Moves;used?:boolean};
-  type Moves={adds:Map<string,Pair>;removes:Pair[]};
+  type Moves={adds:Pair[];removes?:Pair[]};
   const adds:Pair[]=[...next].filter(k=>!shown.has(k)).map(split);
   if(!adds.length&&next.size===shown.size)return [];
   const removes:Pair[]=[...shown].filter(k=>!next.has(k)).map(split);
   const ops:Op[]=[];
   if(adds.length&&removes.length){
-    const days=new Map<string,string>(),byPerson=new Map<string,Map<string,Moves>>(),addsByShift=new Map<string,Pair[]>();
+    const days=new Map<string,string>(),byPerson=new Map<string,Map<string,Moves>>();
+    // Index the reverse half of a swap once per session. Most person-days have just one arrival.
+    const addsByShift=new Map<string,Map<string,Pair>>();
     const localDay=(shift:string)=>{
       let d=days.get(shift);
       if(d===undefined){d=day(shift);days.set(shift,d);}
@@ -34,29 +36,31 @@ export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shi
     // Snapshot catch-up can span the whole rota. Only look up days for people on both sides of the change.
     const leaving=new Set(removes.map(r=>r.person));
     for(const a of adds){
-      const bucket=addsByShift.get(a.shift);
-      if(bucket)bucket.push(a);else addsByShift.set(a.shift,[a]);
+      let bucket=addsByShift.get(a.shift);
+      if(!bucket){bucket=new Map();addsByShift.set(a.shift,bucket);}
+      bucket.set(a.person,a);
       if(!leaving.has(a.person))continue;
       let dates=byPerson.get(a.person);
       if(!dates){dates=new Map();byPerson.set(a.person,dates);}
       const d=localDay(a.shift);
       let moves=dates.get(d);
-      if(!moves){moves={adds:new Map(),removes:[]};dates.set(d,moves);}
-      moves.adds.set(a.shift,a);
+      if(moves)moves.adds.push(a);else{moves={adds:[a]};dates.set(d,moves);}
       a.moves=moves;
     }
     for(const r of removes){
-      r.moves=byPerson.get(r.person)?.get(localDay(r.shift));
-      r.moves?.removes.push(r);
+      const moves=byPerson.get(r.person)?.get(localDay(r.shift));
+      if(!moves)continue;
+      r.moves=moves;
+      if(moves.removes)moves.removes.push(r);else moves.removes=[r];
     }
     // 1 · Swaps: try arrivals at s1 in next order, then their same-day departures in shown order.
     swaps: for(const r of removes){
       if(r.used||!r.moves)continue;
-      for(const b of addsByShift.get(r.shift)||[]){
-        if(b.used||!b.moves)continue;
+      for(const b of addsByShift.get(r.shift)?.values()||[]){
+        if(b.used||!b.moves?.removes)continue;
         for(const r2 of b.moves.removes){
           if(r2.used)continue;
-          const a=r.moves.adds.get(r2.shift);
+          const a=addsByShift.get(r2.shift)?.get(r.person);
           if(!a||a.used)continue;
           r.used=r2.used=a.used=b.used=true;
           ops.push({t:'swap',s1:r.shift,s2:r2.shift,a:r.person,b:b.person});
@@ -67,7 +71,7 @@ export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shi
     // 2 · The same person on another session that day.
     for(const r of removes){
       if(r.used||!r.moves)continue;
-      for(const a of r.moves.adds.values()){
+      for(const a of r.moves.adds){
         if(a.used)continue;
         r.used=a.used=true;
         ops.push({t:'shift',p:r.person,from:r.shift,to:a.shift});
@@ -77,8 +81,12 @@ export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shi
     // 3 · The same place given to someone else.
     for(const r of removes){
       if(r.used)continue;
-      const a=addsByShift.get(r.shift)?.find(x=>!x.used);
-      if(a){r.used=a.used=true;ops.push({t:'person',s:r.shift,from:r.person,to:a.person});}
+      for(const a of addsByShift.get(r.shift)?.values()||[]){
+        if(a.used)continue;
+        r.used=a.used=true;
+        ops.push({t:'person',s:r.shift,from:r.person,to:a.person});
+        break;
+      }
     }
   }
   // 4 · The rest: places filled, places left open.

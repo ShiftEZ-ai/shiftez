@@ -87,3 +87,25 @@ await scope.again();await scope.load('2026-10-05');
 assert.equal(signals.length,1);assert.equal(finished,0);
 assert.throws(()=>scope.requireReady('2026-10-04'),/before saving/);
 """)
+
+
+def test_closing_after_session_fields_throw_releases_the_form(client_modules):
+    run(client_modules, SUPERVISION + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js'),{closeDock}=await mod('side_panel.js');
+const shift=session('test',[seat('p1')]),create=document.createElement;
+let form;
+document.createElement=tag=>{
+  const node=create(tag);
+  if(tag==='form')form=new WeakRef(node);
+  return node;
+};
+ctx.catalogues.assignment_types[0].definition={
+  get fields(){throw new Error('Synthetic field error');}
+};
+assert.throws(()=>shiftForm(ctx,{workspace,shifts:[shift]},shift),
+  /Synthetic field error/);
+assert.ok(form.deref());
+closeDock();flushFrames();
+for(let i=0;i<5&&form.deref();i++){await new Promise(setImmediate);gc();}
+assert.ok(!form.deref(),'a failed editor must be collectible before sign-out');
+""")

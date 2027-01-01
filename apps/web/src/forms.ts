@@ -1093,7 +1093,6 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   const ws=data.workspace;
   let dispose:()=>void;
   dockPanel({key:'session-edit',onClose:()=>dispose?.(),rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
-    const closeReadOrder=beginPlannerSessionEditor(form,ws.id);
     const base=typed||shift||like?.shift,filled=typed||shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
@@ -1112,11 +1111,6 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const savedDay=shift?toLocal(shift.start,zone).slice(0,10):initialTimes.start.slice(0,10);
     const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60,zone});
     const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60,zone});
-    // Each finished people list, a retry included, checks the draft again (participants-changed).
-    const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
-      ()=>{if(!form.isConnected)return;
-        form.dispatchEvent(new CustomEvent('participants-changed',{detail:{listSettled:true}}));
-        if(!people.failed())nowLoaded(form);});
     let customTiming=Boolean(base),lastStart=dateValue(start.input),shiftingEnd=false;
     // Exact instants, with a choice on clock-change days; the end must come after the start, said on the end field.
     const times=clockRange(start,end,shift&&{start:shift.start,end:shift.end},!!shift&&sessionsHeld(data));
@@ -1202,6 +1196,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         const from=dateValue(start.input),to=dateValue(end.input),type=typ.input.value,place=location.input.value;
         return !from||!to||!type||!place?null:{from,to,same:s=>!known.has(String(s.id))&&s.assignment_type_id===type&&s.location_id===place&&toLocal(s.start,zone)===from&&toLocal(s.end,zone)===to};
       }});
+    // A build can fail partway through. Pair each registration that holds the form with its close.
+    dispose=reads.dispose;
+    // Each finished people list, a retry included, checks the draft again (participants-changed).
+    const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
+      ()=>{if(!form.isConnected)return;
+        form.dispatchEvent(new CustomEvent('participants-changed',{detail:{listSettled:true}}));
+        if(!people.failed())nowLoaded(form);});
+    const closeReadOrder=beginPlannerSessionEditor(form,ws.id);
     dispose=()=>{people.dispose();reads.dispose();closeReadOrder();};
     let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,

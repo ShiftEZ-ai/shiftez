@@ -335,13 +335,14 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   }
 
   function dispose() {
+    if (state === 'disposed') return;
     state = 'disposed';
     offReset();
     pending?.abort();
     for (const field of fields) field.dispose();
   }
-  const offReset = onSessionReset(dispose);
   draw();
+  const offReset = onSessionReset(dispose);
   return {picker, load, status, ready, requireReady, dispose,
     // For a save that comes sooner than the list (needed_read.ts).
     pending: () => reading, failed: () => state === 'failed' ? failure ?? new Error() : undefined, again: () => load(day)};

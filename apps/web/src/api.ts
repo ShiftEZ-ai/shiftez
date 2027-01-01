@@ -278,7 +278,7 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
+type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number;jobWakes?:ReadonlyMap<string,Promise<unknown>|undefined>};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
@@ -458,7 +458,7 @@ export function hydrateShiftWire<T>(payload:T):T{
   return payload;
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,quiet,retryAttempt=0,...http}=options;
+  const {question,page,quiet,retryAttempt=0,jobWakes,...http}=options;
   const generation=sessionGeneration,failureAtSend=failureEpoch,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
@@ -497,7 +497,11 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   }
   // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
   finally{if(!reading){
-    inflight.clear();
+    // Attaching a consumer cannot change the worker's progress or result. Keep only status reads
+    // started after a named wake during this POST. Other writes still invalidate every read.
+    if(jobWakes?.size&&generation===sessionGeneration){
+      for(const [key,read] of inflight)if(!jobWakes.has(key)||jobWakes.get(key)===read)inflight.delete(key);
+    }else inflight.clear();
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
@@ -1864,6 +1868,39 @@ export function forgetInflight(path:string){
 export function forgetRotaRead(id:string){
   forgetInflight(wholePath(id));
 }
+const jobStatusPath=(id:string)=>'/api/jobs/'+id+'/status';
+/** A shared job can finish before its POST tells us which job we joined. Retain only named
+ *  wakes for jobs followed at submission, and only until this one reply arrives. */
+export function jobSubmission(){
+  const generation=sessionGeneration,current=()=>generation===sessionGeneration;
+  let woken=false;
+  const post=async <T extends {joined?:boolean;job?:{id:string}}>(path:string,options:RequestOptions)=>{
+    requireSession(generation);
+    const followed=new Set(watchedJobs());
+    if(!followed.size)return request<T>(path,options);
+    const key=(id:string)=>'page|'+jobStatusPath(id);
+    const wakes=new Map<string,Promise<unknown>|undefined>();
+    const onJobs=(e:Event)=>{
+      for(const id of (e as CustomEvent<string[]|null>).detail||[]){
+        if(followed.has(id))wakes.set(key(id),inflight.get(key(id)));
+      }
+    };
+    const off=()=>{window.removeEventListener('jobs-changed',onJobs);wakes.clear();reset();};
+    const reset=onSessionReset(off);
+    window.addEventListener('jobs-changed',onJobs,{signal:options.signal??undefined});
+    try{
+      const reply=await request<T>(path,{...options,jobWakes:wakes});
+      if(reply.joined&&reply.job&&current()){
+        const status=key(reply.job.id);
+        woken=wakes.has(status);
+        // A wake can also arrive while the POST body is still streaming.
+        if(woken&&inflight.get(status)===wakes.get(status))inflight.delete(status);
+      }
+      return reply;
+    }finally{off();}
+  };
+  return {post,current,get woken(){return woken;}};
+}
 const jobWatches=new Map<string,number>();
 export const watchedJobs=()=>[...jobWatches.keys()];
 export function watchJob(id:string){
@@ -1898,19 +1935,19 @@ export const notAnswered=(e:unknown)=>!sessionChanged(e)&&e instanceof ApiError&
  *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
  *  transient: asked again, the read can answer. */
 export const serverRefused=(e:unknown)=>e instanceof ApiError&&e.status===503&&definiteRefusal(e.code)&&e.code!=='DATABASE_READ_TIMEOUT';
-export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS,signal}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number;signal?:AbortSignal}={}):Promise<J|null>{
+export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS,signal,woken=false}:{woken?:boolean;every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number;signal?:AbortSignal}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status reads are only the fallback. Validation checks use a short quick phase so a private stream
   // reconnect does not hide a completed edit confirmation, while long jobs retain exponential backoff.
   // Transient network/gateway drops retry with bounded backoff and wake on reconnect instead of aborting a live job.
   const generation=sessionGeneration,release=watchJob(job.id);
-  let wakeWait:(()=>void)|null=null,wokenDuringRead=false;
+  let wakeWait:(()=>void)|null=null;
   const onReset=()=>{wakeWait?.();};
   const onJobs=(event?:Event)=>{
     const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;
     if(ids&&!ids.includes(job.id))return;
     if(wakeWait)wakeWait();
-    else wokenDuringRead=true;
+    else woken=true;
   };
   sessionResets.add(onReset);
   const waitFor=(ms:number,reconnect=false)=>new Promise<void>(done=>{
@@ -1940,10 +1977,10 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
   window.addEventListener?.('jobs-changed',onJobs);
   try{for(;['queued','running'].includes(job.status);){
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
-    if(!wokenDuringRead)await waitFor(delay,transientAttempts>0);
-    wokenDuringRead=false;
+    if(!woken)await waitFor(delay,transientAttempts>0);
+    woken=false;
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
-    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
+    try{job=(await get<{job:J}>(jobStatusPath(job.id),{fresh:true})).job;
       transientSince=0;transientAttempts=0;
       if(job.kind==='validation'){
         const now=Date.now();
@@ -1954,7 +1991,7 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
         // further away: keep the first backoff (2 s by default) while the picker is running.
         delay=Math.min(every*2,maxDelay);
       }else delay=Math.min(every*2**backoff++,maxDelay);}
-    catch(e){wokenDuringRead=false;
+    catch(e){woken=false;
       if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;
       if(!transientRead(e))throw e;
       const now=Date.now();if(!transientSince)transientSince=now;

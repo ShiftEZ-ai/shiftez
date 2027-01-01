@@ -44,6 +44,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
+from .request_context import request_context_from_request, reset_request_context, set_request_context
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -375,6 +376,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
+        request_context_token = set_request_context(request_context_from_request(request, correlation))
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -503,6 +505,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
+        reset_request_context(request_context_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -1422,20 +1425,18 @@ def create_app(settings: Settings | None = None, engine=None):
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
-        from .services.calendar import calendar, calendar_etag
+        from .services.calendar import prepare_calendar
         from .services.conditional_reads import conditional_json, conditional_response
         with duty_reader() as db:
             actor = actor_for(request, db)
-            tag = calendar_etag(
+            tag, project = prepare_calendar(
                 db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                 service_id, location_id, mode)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 cached.headers["Vary"] = "Cookie, Accept-Encoding"
                 return cached
-            value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
-                             service_id, location_id, mode)
-            return conditional_json(request, value, actor, tag=tag)
+            return conditional_json(request, project(), actor, tag=tag)
 
     @app.get("/api/schedule/overlaps")
     def schedule_overlaps(request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None,
@@ -3583,7 +3584,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                             limit: int = Query(100, ge=1, le=500),
                                             offset: int = Query(0, ge=0),
                                             source_family: str | None = Query(None, max_length=80),
-                                            mode: str | None = Query(None, max_length=40)):
+                                            mode: str | None = Query(None, max_length=40),
+                                            page_token: str | None = Query(None, max_length=128)):
         """Page the immutable row-level evidence for the draft's current baseline."""
         from .baseline_manifest import dependencies_page
         from .workspace_baselines import latest as latest_baseline
@@ -3595,7 +3597,8 @@ def create_app(settings: Settings | None = None, engine=None):
             baseline = latest_baseline(db, workspace.id, include_payload=False)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
             return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
-                                     source_family=source_family, mode=mode)
+                                     source_family=source_family, mode=mode,
+                                     page_token=page_token, settings=settings)
 
     @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)
     def get_workspace_baseline_refresh_preview(workspace_id: str, request: Request):
@@ -6194,7 +6197,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 position = {ident: index for index, ident in enumerate(chosen)}
                 events = sorted(db.execute(query.add_columns(reason)), key=lambda row: position[row[0].id]) if chosen else []
                 last = events[limit - 1][0] if len(events) > limit else None
-                page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
+                page = {"events": [{**audit_log.public_event(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
                                     "actor_display_name": display_name, "actor_person_id": actor_pid}
                                    for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
@@ -6363,7 +6366,7 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = list(db.execute(query.add_columns(reason)))
             require(len(rows) == 1, "NOT_FOUND", "Audit event not found", 404)
             event, display_name, actor_pid, visible_reason = rows[0]
-            projected = [{**record(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
+            projected = [{**audit_log.public_event(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
                           "actor_display_name": display_name, "actor_person_id": actor_pid}]
             audit_log.mask_balance_details(db, actor, projected)
             audit_log.mask_absence_category(db, actor, projected)

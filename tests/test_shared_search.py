@@ -29,7 +29,7 @@ def db_actor():
         db.add(department)
         db.flush()
         actor = SimpleNamespace(organisation_id=org.id, department_id=department.id, identity_id=str(uuid4()),
-            person_id=None, roles=('admin',), permits=lambda *roles: True)
+            person_id=None, support_grant_id=None, roles=('admin',), permits=lambda *roles: True)
         yield db, actor
     engine.dispose()
 
@@ -148,6 +148,35 @@ def test_scope_metadata_contains_only_registered_reference_kinds_and_readable_te
         assert set(meta['reference_kinds']) <= set(s.SEARCH_ENTITY_KINDS)
         assert not {'private_reason', 'private_undo_note', 'password_hash', 'payload', 'subject'} & set(meta['text_fields'])
     assert 'people' in search.registry()['programmes']['reference_kinds']
+
+
+def test_audit_search_cannot_match_private_envelope_values(db_actor):
+    from apps.api.services.bulk_selection import rows
+
+    db, actor = db_actor
+    event = m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action='catalogue.create',
+                         reason='Visible reason', detail={}, correlation_id='visible', user_agent='SyntheticPrivateAgent')
+    db.add(event)
+    db.flush()
+    for collection in ('audit', 'history'):
+        assert set(search.registry()[collection]['text_fields']) == {'action', 'target_id', 'reason'}
+
+    def count(query):
+        where = {'q': query, 'search_options': {'scope': 'self'}}
+        return rows(db, actor, {'selection': {'collection': 'history', 'where': where}, 'columns': ['action']})['total']
+
+    assert count('catalogue.create') == 1
+    assert count('SyntheticPrivateAgent') == 0
+
+    selection = {'collection': 'history'}
+    for option, code in (({'columns': ['user_agent']}, 'BULK_COLUMNS'), ({'sort_by': 'trace_id'}, 'BULK_SORT'),
+                         ({'group': 'support_grant_id'}, 'BULK_GROUP')):
+        with pytest.raises(Problem) as error:
+            rows(db, actor, {'selection': selection, **option})
+        assert error.value.code == code
+    with pytest.raises(Problem) as error:
+        rows(db, actor, {'selection': {**selection, 'where': {'filters': {'user_agent': 'SyntheticPrivateAgent'}}}})
+    assert error.value.code == 'INVALID_FILTER'
 
 
 def test_shared_collection_pager_filters_before_total_and_page(db_actor):

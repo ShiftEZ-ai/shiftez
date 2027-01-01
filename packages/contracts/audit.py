@@ -55,7 +55,7 @@ _KINDS = {
         'upload update check decide undo save auto benchmark'),
     'ai_provider': ('AI provider', 'AI providers', 'config', 'warn', 'enabled save key delete restore test'),
     'policy': ('rule', 'rules', 'rules', 'info', 'create activate activate_many decline retire retire_pending restore restore_pending restore_proposal group withdraw_approval'),
-    'rule': ('rule', 'rules', 'rules', 'info', 'acknowledge unacknowledge migrate_to_catalogue catalogue.check propose'),
+    'rule': ('rule', 'rules', 'rules', 'info', 'acknowledge unacknowledge migrate_to_catalogue catalogue.check propose catalogue.activate catalogue.decline catalogue.undo catalogue.retire'),
     'exception': ('rule exception', 'rule exceptions', 'rules', 'info', 'create create_many approve end undo'),
     'availability': ('absence or leave record', 'absence or leave records', 'people', 'info', 'record retract restore update undo_update undo_create'),
     'availability_pattern': ('weekly availability', 'weekly availability', 'people', 'info', 'propose decide end restore undo'),
@@ -63,6 +63,11 @@ _KINDS = {
     'request': ('request', 'requests', 'people', 'info', 'create edit undo_edit decide decide_many withdraw restore undo link_rota'),
     'swap': ('swap', 'swaps', 'people', 'info', 'offer counteroffer accept confirm reject withdraw prepare undo'),
     'person': ('person record', 'person records', 'people', 'info', 'anonymise overtime workload contact.set'),
+    # Scheduling-fact commands are first-class audit actions. They share the rules group with policy changes while
+    # retaining their command-specific wording and filtering semantics.
+    'person.workload': ('workload rule', 'workload rules', 'rules', 'info', 'propose activate decline restore_proposal retire undo'),
+    'person.overtime': ('overtime rule', 'overtime rules', 'rules', 'info', 'propose activate decline restore_proposal retire undo'),
+    'calendar.protection': ('calendar protection rule', 'calendar protection rules', 'rules', 'info', 'propose activate decline restore_proposal retire undo'),
     'rotation': ('rotation', 'rotations', 'people', 'info', 'plan copy import_reference remove restore request_change swap undo_plan'),
     'timeline': ('rotation', 'rotations', 'people', 'info', 'rotation'),
     'trainee_note': ('trainee note', 'trainee notes', 'people', 'info', 'create update delete restore'),

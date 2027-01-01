@@ -28,10 +28,15 @@ export const unreadWhy=(f:SheetField,raw:string)=>f.kind==='date'&&dayWithTime(r
  *  the shared date field reads them; choices by their name or code. */
 export function readValue(f:SheetField,raw:string):{value:unknown}|null{
   const s=raw.trim();
+  if(f.kind==='number'&&raw!==''){
+    // Accept decimal numbers with optional thousands groups. Never coerce stray commas, spaces or JS literals.
+    if(!/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(s))return null;
+    const n=Number(s.replace(/,/g,''));
+    return (f.integer?Number.isSafeInteger(n):Number.isFinite(n))?{value:n}:null;
+  }
   if(!s)return f.required?null:{value:f.kind==='multi'?[]:f.kind==='toggle'?false:null};
   // A last day included is stored as the day after (ends_on), as the shared date field's lastDayIncluded does.
   if(f.kind==='date'){const d=parseDay(s);if(!d)return null;if(!f.lastDay)return {value:d};const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+1);return {value:x.toISOString().slice(0,10)};}
-  if(f.kind==='number'){const n=Number(s.replace(/,/g,''));return Number.isFinite(n)?{value:n}:null;}
   if(f.kind==='toggle'){const yes=/^(yes|y|true|1|on)$/i.test(s);return yes||/^(no|n|false|0|off)$/i.test(s)?{value:yes}:null;}
   if(f.kind==='select'){const c=choose(f.choices||[],s);return found(c)?{value:c.value}:null;}
   // Each value as the Sheet copies it (table_text joinValues): a known one by its exact name first ("#student" is the tag

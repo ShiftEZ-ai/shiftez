@@ -14,6 +14,11 @@ from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
+from .release_version import (
+    RELEASE_VERSION_PATTERN,
+    validate_release_version,
+    validate_write_release_version,
+)
 from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
@@ -700,6 +705,8 @@ class Me(Schema):
     production_qualified: bool
     version: str
     release: str
+    deployed_release_id: str | None = None
+    deployed_release_commit: str | None = None
     latest_release_version: str | None = None
     bulk_staged_count: int = Field(ge=0, strict=True,
         description="Active staged changes owned by this identity in the current department that have not expired.")
@@ -2390,7 +2397,10 @@ class AuditRow(Schema):
     department_id: ID
     actor_id: ID
     action: str
+    target_type: str | None = None
     target_id: ID | None
+    outcome: Literal["success", "denied", "failure"] | None = None
+    schema_version: int | None = None
     reason: str
     detail: dict[str, Any]
     correlation_id: str
@@ -5208,8 +5218,16 @@ class FeatureFlagList(Schema):
 # Release notes and rollouts are platform data, written by the Developer role and read across organisations.
 RELEASE_LIMITS = {'title': 120, 'summary': 1000, 'items': 50, 'item': 500, 'feature_name': 80, 'feature_description': 300,
                   'organisations': 1000}
-RELEASE_VERSION_PATTERN = r'^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$'
-ReleaseVersion = Annotated[str, StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN)]
+ReleaseVersion = Annotated[
+    str,
+    StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN),
+    AfterValidator(validate_release_version),
+]
+WritableReleaseVersion = Annotated[
+    str,
+    StringConstraints(max_length=20, pattern=RELEASE_VERSION_PATTERN),
+    AfterValidator(validate_write_release_version),
+]
 ReleaseItemKind = Literal['new', 'improved', 'fixed', 'security']
 RELEASE_ITEM_KINDS: tuple[ReleaseItemKind, ...] = get_args(ReleaseItemKind)
 RolloutStage = Literal['off', 'gradual', 'everyone']
@@ -7675,6 +7693,7 @@ class WorkspaceBaselineDependenciesPage(Schema):
     has_more: bool
     manifest: WorkspaceBaselineManifest | None = None
     manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    page_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineRuleChange(Schema):

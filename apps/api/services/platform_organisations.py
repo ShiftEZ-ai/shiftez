@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select
 
-from apps.api import live, models as m
+from apps.api import live
+from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.db import bind_organisation, organisation_engine, retry_write, transaction
 from apps.api.errors import require
@@ -18,10 +19,12 @@ from apps.api.schema import require_current_schema
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+
 from . import billing, invoices
 from .audit_log import command_event
 from .departments import is_test_deployment, possible_first_admins
 from .organisations import provision
+from .platform_cursor import name_matches, name_page, opaque_reference
 
 PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
@@ -38,10 +41,8 @@ def _first_admins(db, organisation_ids):
         m.AuditEvent.action == CREATED, m.AuditEvent.target_id.in_(organisation_ids),
         m.AuditEvent.target_id == m.Department.organisation_id)).all()
     invited = {organisation: detail['first_admin_identity_id'] for organisation, detail in created}
-    names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-        m.Identity.id.in_(invited.values()))).all())
-    accounts = account_rows(db, list(names))
-    return {organisation: {'identity_id': ident, 'display_name': names[ident], **{
+    accounts = account_rows(db, list(invited.values()))
+    return {organisation: {'identity_id': ident, 'reference': opaque_reference(ident), **{
                 key: accounts[ident][key] for key in ('username', 'accepted_at', 'invite_expires_at')}}
             for organisation, ident in invited.items() if ident in accounts}
 
@@ -65,16 +66,24 @@ def _rows(db, actor, organisations):
         'sign_ins': sign_ins[row.id].people if row.id in sign_ins else 0,
         'last_sign_in_at': aware(sign_ins[row.id].last) if row.id in sign_ins and sign_ins[row.id].last else None,
         'own': row.id == actor.organisation_id,
-        'first_admin': {key: value for key, value in admins[row.id].items() if key != 'identity_id'}
+        'first_admin': {key: value for key, value in admins[row.id].items()
+                       if key not in {'identity_id', 'display_name', 'username'}}
                        if row.id in admins else None,
     })) for row in organisations]
 
 
-def listing(db, actor):
+def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
     require_permission(actor, PERMISSION)
-    O = m.Organisation
-    rows = list(db.scalars(select(O).order_by(func.lower(O.name), O.id).limit(s.PLATFORM_ORGANISATION_LIMITS['rows'])))
-    return {'organisations': _rows(db, actor, rows), 'total': db.scalar(select(func.count()).select_from(O))}
+    search = (search or '').strip()
+    require(len(search) <= s.PLATFORM_ORGANISATION_LIMITS['max_search'], 'SEARCH_TOO_LONG', 'Search is too long', 422)
+    limit = limit or s.PLATFORM_ORGANISATION_LIMITS['page']
+    require(1 <= limit <= s.PLATFORM_ORGANISATION_LIMITS['page'], 'INVALID_LIMIT', 'Page size is out of range', 422)
+    page, next_cursor = name_page(db, m.Organisation, kind='organisations', search=search, cursor=cursor,
+                                  limit=limit, settings=settings, full_rows=True)
+    count_query = select(func.count()).select_from(m.Organisation)
+    if search:
+        count_query = count_query.where(name_matches(m.Organisation.name, search))
+    return {'organisations': _rows(db, actor, page), 'total': db.scalar(count_query), 'next_cursor': next_cursor}
 
 
 def _found(db, organisation_id, *, lock=False):
@@ -89,14 +98,14 @@ def detail(db, actor, organisation_id, settings):
     organisation = _found(db, organisation_id)
     E = m.AuditEvent
     first = _first_admins(db, [organisation.id]).get(organisation.id, {}).get('identity_id')
-    events = db.execute(select(E.id, E.action, E.reason, E.created_at, m.Identity.display_name)
-        .join(m.Department, m.Department.id == E.department_id).join(m.Identity, m.Identity.id == E.actor_id)
+    events = db.execute(select(E.id, E.action, E.reason, E.created_at)
+        .join(m.Department, m.Department.id == E.department_id)
         # Only what happened here: an administrator's own resend to a colleague is not the platform's to read.
         .where(m.Department.organisation_id == organisation.id, E.action.in_(EVENTS),
                or_(E.action != 'account.resend', E.detail['platform'].as_boolean().is_(True) & (E.target_id == first)))
         .order_by(E.created_at.desc(), E.id).limit(s.PLATFORM_ORGANISATION_LIMITS['events']))
     return {'organisation': _rows(db, actor, [organisation])[0], 'pause_billed': invoices.pause_billed(db, organisation),
-            'events': [{'id': row.id, 'action': row.action, 'actor': row.display_name, 'reason': row.reason,
+            'events': [{'id': row.id, 'action': row.action, 'actor': None, 'reason': None,
                         'created_at': aware(row.created_at)} for row in events],
             'department_admins': possible_first_admins(db, actor, settings)
                                  if organisation.id == actor.organisation_id and is_test_deployment(settings) else None}

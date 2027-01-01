@@ -2168,13 +2168,21 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
     assert checkpoints and terminal[0]['status'] == error_status
     failed = ending == 'exception'
     receipt = terminal[-1]
+    expected_solver_status = (
+        'MODEL_INVALID' if native_error == cp_sat.cp_model.MODEL_INVALID else 'UNKNOWN'
+    )
     views = generation_views(h, workspace['id'], job_id)
     for view in views:
         assert view['status'] == ('failed' if failed else 'succeeded')
         assert view['outcome'] == ('partial' if recovered and not failed else 'failed')
         if failed:
             assert view['error_code'] == 'RuntimeError'
-        assert view['solver_status'] == view['result']['solver_status'] == terminal[0]['solver_status'] == 'UNKNOWN'
+        assert (
+            view['solver_status']
+            == view['result']['solver_status']
+            == terminal[0]['solver_status']
+            == expected_solver_status
+        )
         assert view['result']['status'] == expected and 'checkpoint_assignments' not in view['result']
         assert view['result']['search_stop']['reason'] == 'failed'
         assert view['result']['search_stop']['detail'] == receipt['search_stop']['detail']

@@ -539,12 +539,13 @@ def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
 
 def test_short_runs_stay_in_one_process_and_unit_runs_never_see_postgres(monkeypatch):
     monkeypatch.setenv("TEST_POSTGRES_URL", "postgresql+psycopg://synthetic")
+    monkeypatch.delenv("CI_FAILED_NODEIDS", raising=False)
     monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3,
              "postgres": True, "web": False}
     calls = []
     run = lambda arguments, env, cwd: calls.append((arguments, "TEST_POSTGRES_URL" in env)) or NO_TESTS_COLLECTED
-    assert run_shard({"tests": [shard]}, "tests", 1, call=run) == 0
+    assert run_shard({"tests": [shard]}, "tests", 1, call=run) == NO_TESTS_COLLECTED
     (full, full_postgres), (unit, unit_postgres) = calls
     assert full[full.index("-n"):full.index("-n") + 4] == ["-n", "auto", "--dist", "worksteal"] and full_postgres
     assert "-n" not in unit and not unit_postgres
@@ -774,17 +775,50 @@ def test_a_shard_limit_that_makes_no_sense_falls_back_to_24_minutes(monkeypatch,
 
 def test_the_shard_limit_leaves_the_job_time_to_end_by_itself():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    for bucket in ("tests", "browser"):
+    for bucket in ("tests", "browser", "first"):
         # Five minutes to set up and to upload the records.
         assert ci_shard_tests.SHARD_LIMIT_SECONDS + ci_shard_tests.STOP_SECONDS <= (jobs[bucket]["timeout-minutes"] - 5) * 60
 
 
-def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
+def test_a_failing_run_fails_the_shard():
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 1, "unit_seconds": 1,
              "postgres": False, "web": False}
     codes = iter([1, 0])
     assert run_shard({"tests": [shard]}, "tests", 1, call=lambda *args, **options: next(codes)) == 1
-    assert run_shard({"tests": []}, "tests", 1) == 0
+
+
+@pytest.mark.parametrize("bucket", ["tests", "browser"])
+@pytest.mark.parametrize("number", [-1, 0, 1, 2])
+def test_a_requested_shard_must_have_work(bucket, number, capsys):
+    empty = {"full": [], "unit": []}
+    valid = {"full": ["tests/test_a.py"], "unit": [], "full_seconds": 1, "postgres": False}
+    for shards in ([], [empty] if number == 1 else [valid]):
+        assert run_shard({bucket: shards}, bucket, number, call=lambda *args, **kwargs: pytest.fail("wrong shard")) != 0
+        assert f"::error::{bucket} shard {number}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("codes,expected", [
+    ([0, NO_TESTS_COLLECTED], 0), ([NO_TESTS_COLLECTED, 0], NO_TESTS_COLLECTED),
+    ([1, NO_TESTS_COLLECTED], 1), ([0, 1], 1), ([ci_shard_tests.BENCHMARKS_ONLY, NO_TESTS_COLLECTED], NO_TESTS_COLLECTED),
+])
+def test_an_empty_unit_pass_cannot_pass_the_shard_by_itself(monkeypatch, codes, expected):
+    monkeypatch.delenv("CI_FAILED_NODEIDS", raising=False)
+    shard = {"full": ["test_a.py"], "unit": ["test_b.py"], "full_seconds": 1, "unit_seconds": 1, "postgres": False}
+    assert run_shard({"tests": [shard]}, "tests", 1, call=lambda *args, **kwargs: codes.pop(0)) == expected
+    assert not codes
+
+
+@pytest.mark.parametrize("marker,parallel,expected", [
+    ("cpu_budget", False, 0), ("wall_benchmark", True, 0), ("browser", False, NO_TESTS_COLLECTED),
+])
+def test_only_proven_benchmarks_may_leave_the_whole_shard_empty(tmp_path, monkeypatch, marker, parallel, expected):
+    path = tmp_path / "test_filtered.py"
+    path.write_text(f"import pytest\n@pytest.mark.{marker}\ndef test_example(): assert False\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
+    for name in ("PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "CI_HISTORY_DIR", "CI_FAILED_NODEIDS"):
+        monkeypatch.delenv(name, raising=False)
+    shard = {"full": [str(path)], "unit": [], "full_seconds": 60 if parallel else 1, "postgres": False}
+    assert run_shard({"tests": [shard]}, "tests", 1) == expected
 
 
 def test_run_shard_scopes_marker_audit_only_on_pr_shards_with_marker_test(monkeypatch):

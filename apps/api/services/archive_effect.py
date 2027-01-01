@@ -115,7 +115,7 @@ def tell_withdrawn(db, actor, workspace):
     if publication is None:
         return False
     return outbox(db, actor, withdrawn_key(publication.id) + str(workspace.revision), 'publication', {
-        'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
+        'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(db, workspace),
         'supersedes_id': publication.id, 'person_changes': {}, 'from_told': True, 'withdrawn': True,
         'archived_at': aware(workspace.archived_at).isoformat(), 'until': schedule.until(publication).isoformat()}, at=final_at(workspace))
 

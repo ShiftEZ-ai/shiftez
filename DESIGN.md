@@ -749,8 +749,9 @@ and a desktop window narrowed below it gets the same rule at once.
   click away. A choice with nothing to choose from yet says so under the field with its setup step (`missingSetup` in
   `setup_guide.ts`: the step's own button for someone who may set it up, "An admin sets these up" otherwise); an empty
   draft week names Add session (not the filters); a disabled Run says why before it is pressed (every disabled button
-  does: `button()` refuses `disabled` without `why`, and `disabledWhy` shows it as words after the button and its
-  description; a reason the control's place already says (first or last page, nothing changed, a run
+  does: `button()` refuses `disabled` without `why`, and `disabledWhy` shows it as a quiet note after the button and its
+  description; a held step in a bar that only has to wait (`notYet`, `shown`) wears a clock instead, and says why on hover,
+  focus and press, so no loose words stand in a bar; a reason the control's place already says (first or last page, nothing changed, a run
   stopping) is its description for screen readers only, never shown twice); a list filtered to nothing
   offers Show all. An empty state is `empty()` (a page or section) or `emptyLine()` (a card, panel, popover or list):
   one short sentence and at most one next action, never a hand-written muted "No …" line. A Configuration or Programmes
@@ -1562,7 +1563,11 @@ and a desktop window narrowed below it gets the same rule at once.
   lead stays who may lead, and the rules ask for no more of them, nobody is asked about the lead. Where no rule asks for
   a lead the duty has none afterwards, and the card offers to name one ("Nobody" stands there first). Nothing is handed
   over without a word; the review step, the change list and the approver's "What changes" repeat it.
-- Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
+- Replace opens inside the session panel with "‹ Back to session" and no tabs. Assign waits for an explicit
+  absence category or "Not absent". An existing absence needs no choice or second record. Review, the change list
+  and What changes show whether each replacement records an absence and the reason where visible.
+  When several people leave the same session, What changes names the person beside each replacement outcome.
+  The picker includes search and
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
   assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers the changed sessions, duties that
   current availability, eligibility, required skills, supervision, team lead or cover rules now affect, published

@@ -1183,3 +1183,33 @@ def test_a_result_says_who_in_the_rota_has_no_rest_or_hours_limit(client_modules
                    '3 of 9 people have no rest or hours limitOpen rules', '',
                    'Rest and hours limits could not be counted for this resultOpen rules', 'No rest or hours limit yet', '',
                    'Rest and hours limits could not be counted for this result', '']  # a stopped run keeps no summary
+
+
+def test_no_edit_run_needs_the_saved_drafts_own_clear_result(client_modules):
+    job = {'kind': 'generation', 'status': 'succeeded', **CURRENCY['current'][0],
+           'result': {**NO_CHANGE, 'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'},
+                      'fix_list_after': {'summary': {'must': 0, 'could': 0}, 'causes': []}}}
+    assert header(client_modules, job) == 'Current rota is ready for review'
+    for changes in [
+        {'fix_list_after': {'summary': {'must': 1}, 'causes': [{'level': 'must'}]}},
+        {'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'none'}},
+        {'diagnostic_proposal': True},
+        {'fix_list_fallback': 'Only the result is known'},
+        {'summary': {'score_saved': {'blocking_count': 1}}},
+        {'validation': {'valid': True, 'error_count': 1}},
+    ]:
+        assert header(client_modules, {**job, 'result': {**job['result'], **changes}}) == '', changes
+    assert header(client_modules, {**job, 'status': 'running'}) == ''
+    assert header(client_modules, job, reviewable=False) == ''
+
+
+def test_incomplete_run_has_neither_a_saved_score_delta_nor_a_clean_verdict(client_modules):
+    got = run(client_modules, """
+const facts=m.runFacts(a), head=m.resultHead(facts,{changes:0,scoreDelta:null,strict:true});
+console.log(JSON.stringify([facts.scoreDelta,head.nodes[0].textContent,m.solverReceipt(a).textContent]));
+""", {'kind': 'generation', 'score': 98, 'result': {**NO_CHANGE, 'score_completed': False,
+         'score_delta': 7, 'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'none'},
+         'fix_list_after': {'summary': FACTS['after'], 'causes': []}}})
+    assert got[0] is None
+    assert 'mandatory rule is met' not in got[1]
+    assert got[2] == 'Solver status: UNKNOWN · score not calculated yet'

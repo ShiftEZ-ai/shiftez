@@ -777,13 +777,29 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
  *  that is one question, with one answer for both. */
 type Receipt<T>={status:string;result:T}|null|undefined;
 const receiptReads=new Map<string,Promise<Receipt<unknown>>>();
-const committedReceipt=<T>(key:string)=>{
-  let read=receiptReads.get(key);
+const committedReceipt=<T>(key:string,quiet=false)=>{
+  const save=unconfirmedKeys.get(key),generation=sessionGeneration;
+  if(save)save.probed=generation;
+  const id=generation+':'+(save?.mark??0)+':'+key;
+  let read=receiptReads.get(id);
   if(!read){
-    read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
-      .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;})
-      .finally(()=>receiptReads.delete(key));
-    receiptReads.set(key,read);
+    const asked=Date.now();
+    read=(async()=>{
+      let receipt:Receipt<unknown>;
+      try{
+        const r=await request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store',quiet});
+        if(r?.status==='committed')receipt=r;
+      }catch(e){
+        if(sessionChanged(e))throw e;
+        if(e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND')receipt=null;
+      }finally{receiptReads.delete(id);}
+      requireSession(generation);
+      // A form sharing this GET must not confirm a newer sending under the same key either.
+      if(unconfirmedKeys.get(key)!==save)return;
+      if(save)answerReceipt(key,save,asked,receipt);
+      return receipt;
+    })();
+    receiptReads.set(id,read);
   }
   return read as Promise<Receipt<T>>;
 };
@@ -897,7 +913,7 @@ export const unconfirmedMark=()=>unconfirmedMarks;
 const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
  *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
-type UnconfirmedKey={rotas:string[];mark:number;sentAt:number;confirm:(result:unknown)=>void};
+type UnconfirmedKey={rotas:string[];mark:number;probed?:number;sentAt:number;confirm:(result:unknown)=>void};
 const unconfirmedKeys=new Map<string,UnconfirmedKey>();
 /** The exact save under this key is in doubt no more. A newer mark on its rotas stands. Was the newest its own, the rota
  *  goes back to that of the newest save still in doubt: left at this one's, no later answer could ever end it. */
@@ -910,25 +926,46 @@ function endDoubt(key:string){
   }
 }
 /** Whether a save in doubt can be asked about by its own receipt (settleUnconfirmed). */
-export const unconfirmedReceipts=()=>unconfirmedKeys.size>0;
-let settling:Promise<{saved:number;unsaved:number}>|null=null;
+export const unconfirmedReceipts=(onlyNew=false)=>onlyNew
+  ?[...unconfirmedKeys.values()].some(save=>save.probed!==sessionGeneration):unconfirmedKeys.size>0;
+type ReceiptCounts={saved:number;unsaved:number};
+let settling:{generation:number;questions:Map<UnconfirmedKey,string>;found:ReceiptCounts;done:Promise<ReceiptCounts>}|null=null;
+/** A form can finish a queued question before the page reaches it. Consume each answer once, even a failure:
+ *  a later recovery must be able to ask again while other questions are still open. */
+function answerReceipt(key:string,save:UnconfirmedKey,asked:number,receipt:Receipt<unknown>){
+  if(settling?.generation!==sessionGeneration||!settling.questions.delete(save))return;
+  const {found}=settling;
+  if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
+  // A missing receipt speaks only for the instant we asked. The same command still keeps its operation key.
+  else if(receipt===null&&asked-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
+}
 /** Asks the server for the receipt of every save still in doubt, by its key, and sends nothing. One that names no rota (a
  *  rule proposal) holds every rota, and no reading of a rota can answer for it. A receipt settles it as saved. No receipt
  *  settles it as not saved once the server can no longer be at work on its last sending; until then, and while the
  *  receipt cannot be read, it stays in doubt. */
-export const settleUnconfirmed=()=>settling??=openQuestion(async()=>{
-  const generation=sessionGeneration,found={saved:0,unsaved:0};
-  for(const [key,{mark}] of [...unconfirmedKeys]){
-    const receipt=await committedReceipt<unknown>(key).catch(()=>undefined);
-    if(generation!==sessionGeneration)break;
-    const save=unconfirmedKeys.get(key);
-    if(!save||save.mark!==mark||receipt===undefined)continue;  // settled, or sent again, meanwhile
-    if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
-    // The key itself is kept: the same command pressed again is still the same operation.
-    else if(Date.now()-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
-  }
-  return found;
-}).finally(()=>{settling=null;});
+export function settleUnconfirmed(onlyNew=false){
+  const generation=sessionGeneration,batch=settling?.generation===generation?settling:null;
+  // The live iterator visits additions while a GET is pending. Each mark has its own save object.
+  const questions=batch?.questions??new Map<UnconfirmedKey,string>();
+  for(const [key,save] of unconfirmedKeys)if(!onlyNew||save.probed!==generation)questions.set(save,key);
+  if(batch)return batch.done;
+  const found={saved:0,unsaved:0};
+  if(!questions.size)return Promise.resolve(found);
+  const done=openQuestion(async()=>{
+    try{
+      for(const [save,key] of questions){
+        if(generation!==sessionGeneration)break;
+        if(unconfirmedKeys.get(key)!==save)continue;
+        // A failed receipt alone is no site-wide maintenance notice.
+        try{await committedReceipt<unknown>(key,true);}
+        catch(e){if(sessionChanged(e))break;throw e;}
+      }
+      return found;
+    }finally{if(settling?.questions===questions)settling=null;}
+  });
+  settling={generation,questions,found,done};
+  return done;
+}
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
@@ -1912,6 +1949,10 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
         const now=Date.now();
         while(validationTarget(validationStep)<=now)validationStep++;
         delay=Math.min(Math.max(minValidationWait,validationTarget(validationStep++)-now),maxDelay);
+      }else if(job.kind==='fill_options'&&job.status==='running'){
+        // Progress wakes replace the next poll. Don't let each page push a missed final wake
+        // further away: keep the first backoff (2 s by default) while the picker is running.
+        delay=Math.min(every*2,maxDelay);
       }else delay=Math.min(every*2**backoff++,maxDelay);}
     catch(e){wokenDuringRead=false;
       if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;

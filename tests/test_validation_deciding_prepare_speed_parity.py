@@ -263,6 +263,7 @@ def test_asked_of_people_and_person_facts_mid_period_change_and_outranked_by_per
     assert asked_of_people(cached, base_policy) is not None
     assert asks_only(cached, rot_policy['definition']['scope']) == (True, True)
     assert asked_of_people(cached, rot_policy) is not None
+    assert asks_only(cached, fixed_policy['definition']['scope']) is None
     assert asked_of_people(cached, fixed_policy) is None
 
     # Verify deciding exact parity across p1 (mid-period change), p2 (shared cohort ending Mar 10), p3 (unmatched)
@@ -283,6 +284,111 @@ def test_asked_of_people_and_person_facts_mid_period_change_and_outranked_by_per
                 assert [r[0]['id'] for r in fast] == ['s1']  # coh1 ends on Mar 10
             if pol is rot_policy and pid == 'p3':
                 assert [r[0]['id'] for r in fast] == []
+
+
+@pytest.mark.unit
+def test_overnight_week_parts_outranked_mid_duty_change_order_parity():
+    """Overnight week_parts + OUTRANKED + mid-duty dated change must match uncached reference in both person orders."""
+    zone = 'UTC'
+    # 2027-03-07 is Sunday, 2027-03-08 is Monday (week boundary at 00:00 UTC).
+    ov_a, ov_b = aware('2027-03-07T20:00:00+00:00'), aware('2027-03-08T08:00:00+00:00')
+    day_a, day_b = aware('2027-03-08T09:00:00+00:00'), aware('2027-03-08T17:00:00+00:00')
+
+    # Both of_duty=False (no service filter) and of_duty=True (service_ids filter) variants.
+    def make_policy(pid, scope_extra):
+        winner_key = f'{pid}:w1'
+        winner_src = {
+            'id': pid, 'policy_id': pid, 'key': winner_key, 'status': 'active', 'active': True,
+            'department_id': 'd1', 'starts_on': '2027-03-01', 'ends_on': '2027-04-01', 'tier': 2,
+            'definition': {
+                'scope': {'category_ids': ['cat_trainee'], **scope_extra},
+                'rule': {'kind': 'max_hours', 'maximum': 40, 'window': 'week'},
+                'severity': 'mandatory',
+            },
+        }
+        return {
+            'id': pid, 'revision': 1, 'name': 'Weekly hours cap', 'status': 'active', 'active': True,
+            'department_id': 'd1', 'starts_on': '2027-03-01', 'ends_on': '2027-04-01',
+            '_counted_scope': dict(scope_extra),
+            '_catalogue_sources': {winner_key: winner_src},
+            'definition': {
+                'scope': {
+                    **scope_extra,
+                    'conditions': {'match': 'all', 'conditions': [{'field': OUTRANKED, 'op': 'none', 'values': [winner_key]}]},
+                },
+                'rule': {'kind': 'max_hours', 'maximum': 48, 'window': 'week'},
+                'severity': 'mandatory',
+            },
+        }
+
+    pol_no_duty = make_policy('pol_no_duty', {})
+    pol_with_duty = make_policy('pol_with_duty', {'service_ids': ['svc1']})
+
+    s_ov = {'id': 's_ov', 'assignment_type_id': 't1', 'service_ids': ['svc1'], 'location_id': 'l1',
+            'start': ov_a.isoformat(), 'end': ov_b.isoformat()}
+    s_day = {'id': 's_day', 'assignment_type_id': 't1', 'service_ids': ['svc1'], 'location_id': 'l1',
+             'start': day_a.isoformat(), 'end': day_b.isoformat()}
+
+    raw = {
+        'organisation': {'id': 'org1', 'timezone': zone},
+        'people': {'p1': {'id': 'p1', 'active': True}, 'p2': {'id': 'p2', 'active': True}},
+        'categories': {'cat_trainee': {'id': 'cat_trainee', 'active': True, 'starts_on': '2020-01-01'}},
+        'memberships': [
+            # p1 acquires cat_trainee mid-duty at Monday 00:00 (2027-03-08); p2 holds it throughout.
+            {'id': 'm1', 'person_id': 'p1', 'department_id': 'd1', 'category_id': 'cat_trainee', 'starts_on': '2027-03-08', 'ends_on': '2027-04-01'},
+            {'id': 'm2', 'person_id': 'p2', 'department_id': 'd1', 'category_id': 'cat_trainee', 'starts_on': '2027-03-01', 'ends_on': '2027-04-01'},
+        ],
+        'programme_memberships': [],
+        'rotations': [],
+        'eligibilities': [
+            {'id': 'e1', 'person_id': 'p1', 'service_id': None, 'starts_on': '2027-03-01', 'ends_on': '2027-04-01'},
+        ],
+        'grants': [],
+        'availability': [],
+        'locations': {'l1': {'id': 'l1', 'parent_id': None}},
+        'types': {'t1': {'id': 't1', 'department_id': 'd1'}},
+        'policies': [pol_no_duty, pol_with_duty],
+        'shifts': [s_ov, s_day],
+    }
+
+    for pol in (pol_no_duty, pol_with_duty):
+        # Test both evaluation orders (p2 -> p1 and p1 -> p2) on overnight-only AND overnight+Monday-daytime shifts.
+        for order in (('p2', 'p1'), ('p1', 'p2')):
+            for shift_batches in (([s_ov],), ([s_ov, s_day],), ([s_day], [s_ov]), ([s_ov], [s_day])):
+                cached = EvaluationSnapshot({
+                    **deepcopy(raw),
+                    '_line_index_cache': {},
+                    '_person_dates_cache': {},
+                    '_policy_applies_cache': {},
+                    '_policy_applies_kinds': True,
+                })
+                for pid in order:
+                    for batch in shift_batches:
+                        entries = [
+                            (s, {'person_id': pid, 'overtime': False, 'start': s['start']}, aware(s['start']), aware(s['end']), 1)
+                            for s in batch
+                        ]
+                        fast = deciding(cached, pol, pid, entries, 1)
+                        ref = deciding(raw, pol, pid, entries, 1)
+                        assert _deciding_signature(fast) == _deciding_signature(ref)
+                        if batch == [s_ov]:
+                            if pid == 'p1':
+                                # p1 has a mid-duty category start, so both split parts stay under the base rule.
+                                assert [(r[2], r[3]) for r in fast] == [
+                                    (ov_a, aware('2027-03-08T00:00:00+00:00')),
+                                    (aware('2027-03-08T00:00:00+00:00'), ov_b),
+                                ]
+                            else:
+                                # p2 is outranked for the entire overnight duty.
+                                assert list(fast) == []
+                        elif batch == [s_day]:
+                            # Both p1 and p2 hold cat_trainee throughout Monday daytime, so both are outranked.
+                            assert list(fast) == []
+
+    # Preserve None service_id eligibility row parity in PERSON_FACTS['eligible_service_ids'].
+    line_non_enum = {'field': 'eligible_service_ids', 'op': 'not_empty', 'values': []}
+    assert PERSON_FACTS['eligible_service_ids'](raw, 'p1', line_non_enum, day_a, day_b) == frozenset({'None'})
+    assert PERSON_FACTS['eligible_service_ids'](raw, 'p2', line_non_enum, day_a, day_b) == frozenset()
 
 
 @pytest.mark.unit

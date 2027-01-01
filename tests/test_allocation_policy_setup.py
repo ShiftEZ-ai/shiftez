@@ -6,6 +6,7 @@ import pytest
 
 from packages.domain import allocation_score, conditions, generation
 from packages.domain.conditions import EvaluationSnapshot, OVERRIDDEN
+from packages.domain.score_normalization import SCORE_SCALE
 from packages.domain.solver_control import TimeLimit
 from tests.test_schedule_score import shift
 from tests.test_weighted_preferences import _rule, _snapshot
@@ -21,6 +22,19 @@ def rota():
     data = _snapshot(sessions, [preference({'person_id': pid}) for pid in 'ab'])
     data['focus_ids'].remove('1')
     return data
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+@pytest.mark.parametrize('room, expected', [('l', [('a', 'p', 1, SCORE_SCALE)]), ('other', [])])
+def test_empty_location_catalogue_still_matches_the_duty_room(explicit, room, expected):
+    policy = _rule('p', {'kind': 'allocation_preference', 'priority': -5},
+                   scope={'person_id': 'a', 'location_id': room})
+    data = _snapshot([shift('s', 2, ['a'])], [policy])
+    data['locations'] = {}
+    assert '_line_index_cache' not in data
+
+    rows = allocation_score.allocation_score_items(data, math=allocation_score._Numbers() if explicit else None)
+    assert [(row['person_id'], row['policy']['id'], row['active'], row['loss']) for row in rows] == expected
 
 
 def test_first_pass_reuses_setup_but_checks_every_focused_duty():

@@ -1400,7 +1400,7 @@ class FindingCauses:
                         or rule.get('when_conditions') or rule.get('companion_count') == 'supervisor'):
                     has_complex_blocking = True
                     has_session_limit_policies = True
-                elif rule.get('aggregation') == 'service_group':
+                if rule.get('aggregation') == 'service_group':
                     pooled_cover.append(pol)
             elif kind == 'maximum_participants' and rule.get('aggregation', 'assignment') == 'assignment':
                 assignment_caps.append(pol)
@@ -1808,8 +1808,9 @@ class FindingCauses:
                 session_focus.update(affected_sessions(
                     live, reasoned, spans=((a, b, other_id) for other_id, (a, b) in live_times.items()),
                 ))
+            pooled = pooled_for is not None and bool(pooled_for(shift))
             needs_session_check = (
-                bool(reasoned) or bool(assignment_caps) or (pooled_for is not None and bool(pooled_for(shift)))
+                bool(reasoned) or bool(assignment_caps) or pooled
                 or _needs_session_check(shift, definition, pid)
             )
 
@@ -1850,7 +1851,11 @@ class FindingCauses:
             )
             quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
             quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
-            base_check = None if reasoned else _baseline_for(sid, pid)
+            # Narrowing the focus can move an existing shared gap onto the target.
+            # Compare both schedules with the same focus if the anchor can change
+            # or a lost override requires checking peer findings too.
+            shared_anchor = len(near) > 1 and (pooled or fast_dict.get('_has_concurrent_lead', True))
+            base_check = None if reasoned or shared_anchor else _baseline_for(sid, pid)
 
             def _run_trial(cand):
                 participants = [*shift['participants'], cand]
@@ -1895,8 +1900,6 @@ class FindingCauses:
                     session_focus=session_focus,
                     _skip_rounds=True,
                 )
-                # The target/person baseline omits peer findings. Compare those trials
-                # directly with the unchanged schedule using exactly the same focus.
                 errors = []
                 if base_check is not None:
                     new = with_unresolved_quotas(new_candidate_findings(base_check, trial), trial, base_check)

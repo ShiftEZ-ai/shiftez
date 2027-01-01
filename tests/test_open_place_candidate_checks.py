@@ -11,6 +11,7 @@ from .test_fix_list_open_place_limits import _policy, _snapshot, _uid
 
 OPEN = _uid('open')
 PEER = _uid('peer')
+PEER_IDS = ('00000000-0000-4000-8000-000000000001', 'ffffffff-ffff-4fff-8fff-ffffffffffff')
 TYPE = _uid('type-sat-clinic')
 SERVICE = _uid('service-sat-clinic')
 OTHER = _uid('other-service')
@@ -18,6 +19,8 @@ PERSON = _uid('person-0')
 START = '2026-10-17T08:00:00+02:00'
 END = '2026-10-17T16:00:00+02:00'
 DUTY = {'id': OPEN, 'start': START, 'end': END}
+OVERLAP = {'name': 'Another duty at this time', 'rule_id': None, 'personal': False, 'count': 1}
+UNAVAILABLE = {'name': 'Unavailability', 'rule_id': None, 'personal': False, 'count': 1}
 
 
 def _cause(data):
@@ -87,11 +90,7 @@ def _shared(kind, *, peer_id=PEER, peer_start=START):
 def _shared_blocks(kind):
     return {
         'eligible_people': 1,
-        'limits': [
-            {'name': 'Another duty at this time', 'rule_id': None, 'personal': False, 'count': 1},
-            _limit('Concurrent lead' if kind == 'lead' else 'Pooled cover'),
-            {'name': 'Unavailability', 'rule_id': None, 'personal': False, 'count': 1},
-        ],
+        'limits': [OVERLAP, _limit('Concurrent lead' if kind == 'lead' else 'Pooled cover'), UNAVAILABLE],
     }
 
 
@@ -100,11 +99,53 @@ def test_concurrent_duty_loses_credit_on_double_booking(kind):
     assert _cause(_shared(kind))['limit_blocks'] == _shared_blocks(kind)
 
 
-@pytest.mark.parametrize('peer_id', ['00000000-0000-4000-8000-000000000001', 'ffffffff-ffff-4fff-8fff-ffffffffffff'])
+@pytest.mark.parametrize('peer_id', PEER_IDS)
 @pytest.mark.parametrize('kind', ['lead', 'pooled', 'peer-only'])
 def test_staggered_override_loss_follows_the_shared_finding_anchor(kind, peer_id):
     data = _shared(kind, peer_id=peer_id, peer_start='2026-10-17T07:00:00+02:00')
     _assert_shared_loss(data, kind, peer_id if kind == 'peer-only' else min(peer_id, OPEN))
+
+
+@pytest.mark.parametrize('peer_id', PEER_IDS)
+@pytest.mark.parametrize('kind', ['pooled', 'lead'])
+@pytest.mark.parametrize('occupied', [False, True], ids=['empty', 'no-override'])
+def test_existing_shared_gap_is_not_a_new_limit(kind, peer_id, occupied):
+    data = _shared(kind, peer_id=peer_id, peer_start='2026-10-17T07:00:00+02:00')
+    participants = data['shifts'][0]['participants']
+    participants[0].pop('override_reason')
+    if not occupied:
+        participants.clear()
+    before = deepcopy(data)
+    baseline, changes = _shared_trial(data)
+    code = 'LEAD_GAP' if kind == 'lead' else 'SCOPED_COVERAGE_GAP'
+    assert any(row['code'] == code and row['severity'] == 'error' for row in finding_observations(baseline))
+    assert {row['code'] for row in changes if row['severity'] == 'error'} == (
+        {'TIME_OVERLAP', 'UNAVAILABLE'} if occupied else {'UNAVAILABLE'}
+    )
+    limits = [OVERLAP, UNAVAILABLE] if occupied else [UNAVAILABLE]
+    _assert_shared_blocks(data, {'eligible_people': 1, 'limits': limits})
+    assert data == before
+
+
+@pytest.mark.parametrize('peer_id', PEER_IDS)
+@pytest.mark.parametrize('occupied', [False, True], ids=['new-trigger', 'existing-trigger'])
+def test_conditional_pool_only_blocks_when_the_trial_triggers_cover(peer_id, occupied):
+    data = _shared('pooled', peer_id=peer_id)
+    data['policies'] = [_policy('Pooled cover', {
+        'kind': 'minimum_cover', 'minimum': 1, 'aggregation': 'service_group', 'when_person_ids': [PERSON],
+    }, scope={'service_ids': [SERVICE, OTHER]})]
+    participants = data['shifts'][0]['participants']
+    if occupied:
+        participants[0].pop('override_reason')
+    else:
+        participants.clear()
+    before = deepcopy(data)
+    _, changes = _shared_trial(data)
+    blocker = 'TIME_OVERLAP' if occupied else 'SCOPED_COVERAGE_GAP'
+    assert {row['code'] for row in changes if row['severity'] == 'error'} == {blocker, 'UNAVAILABLE'}
+    limits = [OVERLAP if occupied else _limit('Pooled cover'), UNAVAILABLE]
+    _assert_shared_blocks(data, {'eligible_people': 1, 'limits': limits})
+    assert data == before
 
 
 def test_selected_third_duty_reports_lost_cover_without_its_existing_shortfall():
@@ -118,25 +159,32 @@ def test_selected_third_duty_reports_lost_cover_without_its_existing_shortfall()
     _assert_shared_loss(data, 'pooled', anchor)
 
 
-def _assert_shared_loss(data, kind, anchor):
-    before = deepcopy(data)
+def _shared_trial(data):
     trial = deepcopy(data)
     trial['shifts'][1]['participants'] = [
-        dict(data['shifts'][0]['participants'][0], id=_uid('candidate'), shift_id=OPEN, start=START,
-             team_lead=False, override_reason=None),
+        dict(id=_uid('candidate'), person_id=PERSON, shift_id=OPEN, start=START, end=END,
+             participation='staff', overtime=False, team_lead=False, override_reason=None),
     ]
-    changes = candidate_evidence.new_candidate_findings(
-        evaluate(data, explain_findings=False), evaluate(trial, explain_findings=False),
-    )
+    baseline = evaluate(data, explain_findings=False)
+    return baseline, candidate_evidence.new_candidate_findings(baseline, evaluate(trial, explain_findings=False))
+
+
+def _assert_shared_loss(data, kind, anchor):
+    before = deepcopy(data)
+    _, changes = _shared_trial(data)
     code = 'LEAD_GAP' if kind == 'lead' else 'SCOPED_COVERAGE_GAP'
     assert {row['shift_id'] for row in changes if row['code'] == code and row['severity'] == 'error'} == {anchor}
+    _assert_shared_blocks(data, _shared_blocks(kind))
+    assert data == before
+
+
+def _assert_shared_blocks(data, expected):
     gaps = [row for row in finding_observations(evaluate(data))
             if row['code'] == 'COVERAGE_GAP' and row['shift_id'] == OPEN]
     assert gaps
     for gap in gaps:
         assert gap['cause']['code'] == 'unfilled'
-        assert gap['cause']['limit_blocks'] == _shared_blocks(kind)
-    assert data == before
+        assert gap['cause']['limit_blocks'] == expected
 
 
 def _worked(day, *people):
@@ -232,8 +280,5 @@ def test_service_cap_includes_overlapping_peer():
     )
     assert _cause(data)['limit_blocks'] == {
         'eligible_people': 2,
-        'limits': [
-            {'name': 'Another duty at this time', 'rule_id': None, 'personal': False, 'count': 1},
-            _limit('Service capacity'),
-        ],
+        'limits': [OVERLAP, _limit('Service capacity')],
     }

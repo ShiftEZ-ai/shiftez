@@ -1120,6 +1120,26 @@ def test_move_requires_group_authority_before_baseline_findings(h, monkeypatch, 
     assert h.detail(workspace) == original
 
 
+def test_scoped_edit_replays_a_lost_reply_with_one_group_change(h):
+    from .test_planner_tools import _assign_command
+
+    workspace, shift, group_row = integrated(h)
+    person = h.seed['people'][0]
+    command = _assign_command(h, workspace, shift, person)
+    client = h.client('coordinator')
+    headers = {'idempotency-key': str(uuid4())}
+    first = client.post('/api/commands', json=command, headers=headers)
+    replay = client.post('/api/commands', json=command, headers=headers)
+    assert first.status_code == replay.status_code == 200
+    assert replay.json() == first.json()
+    saved = h.detail(workspace)
+    assert saved['workspace']['content_revision'] == workspace['content_revision'] + 1
+    assert [p['person_id'] for p in saved['shifts'][0]['participants']] == [person]
+    with transaction(h.app.state.engine) as db:
+        change = db.get(m.ChangeSet, replay.json()['workspace']['undo_change_id'])
+        assert change.before_snapshot['_planning_group_ids'] == [group_row['group_id']]
+
+
 def test_cached_proposed_authority_does_not_admit_a_later_different_assignment(h):
     from apps.api.services import planning, planning_groups
 

@@ -1,6 +1,6 @@
 """Fixed-block department commitments: one calculation for validation and reports.
 
-Only candidate work plus current internal publications are counted. Unknown external
+Counts include candidate work, linked planning drafts and current internal publications. Unknown external
 work, attendance, payroll and unconfigured pro-rating are deliberately not inferred.
 Counts are NOT evidence of qualification, cover or completed education.
 """
@@ -24,7 +24,8 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
-from .conditions import (HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
+from .conditions import (COUNT_BUCKET, HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS,
+                         _bucket_descriptor, absolute_values, active_rules, asked_of_people, asks_only,
                          beside_facts, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, rule_holds, scope_tree, counting_key, counting_views, flat_scope_values,
                          duty_date_possible, personal_count_bucket, personal_scope_visible, numbers_beside, read_for, read_once,
@@ -1638,6 +1639,12 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     return _quota_credit(data, policy, shift, participant, *counted)
 
 
+def linked_draft(data, workspace_id):
+    context = data.get('context_draft') or {}
+    return workspace_id == context.get('id') or any(
+        row['id'] == workspace_id for row in context.get('history', ()))
+
+
 def _counted_window(data, policy, shift, participant, a, b, *, role=None):
     """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it when `role` is given."""
     rule, scope = policy['definition']['rule'], _val().counted_scope(policy)
@@ -1656,7 +1663,7 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
         first, last = data['workspace']['starts_on'], data['workspace']['ends_on']
         if ((rule['comparison'] == 'minimum' or explicit)
                 and shift.get('workspace_id', data['workspace']['id']) != data['workspace']['id']):
-            if (shift['workspace_id'] != (data.get('context_draft') or {}).get('id')
+            if (not linked_draft(data, shift['workspace_id'])
                     and not any(source['workspace_id'] == shift['workspace_id']
                                 for source in data.get('quota_context', {}).get('publications', []))):
                 return None
@@ -1788,8 +1795,12 @@ def _replacement_guards(tree):
     stack = [tree]
     while stack:
         node = stack.pop()
+        if not node:
+            continue
         if 'conditions' in node:
             stack.extend(node['conditions'])
+        elif node.get('field') == COUNT_BUCKET:
+            stack.extend(_bucket_descriptor(value)[0] for value in absolute_values(node) or ())
         elif node.get('field') in _SPLIT_SCOPE_FIELDS:
             guards.append((node['field'], node.get('op'), tuple(absolute_values(node) or ())))
     return guards
@@ -2290,6 +2301,11 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                                   # Its rows hold a proposal that is not applied: this revision alone does not name them.
                                   **({'proposed': True} if draft.get('proposed') else {})}
 
+        if history := draft.get('history'):
+            report['basis'] = 'Linked earlier drafts count once alongside issued work. ' + basis
+            report['source_drafts'] = [report['source_draft'], *(
+                {'workspace_id': row['id'], 'content_revision': row['content_revision']} for row in history)]
+
     def unresolved(code, message, policy=None, person=None, *, a=None, b=None, extra=None):
         report["complete"] = False
         add(code, message, person=person, a=a, b=b, rule=policy if policy is not None else None, extra=extra)
@@ -2573,8 +2589,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 fixed = _contributions(data, counted, pid, outside, members, a, b)
                 commitments = round(_measured(metric, fixed[2], fixed[5], fixed[4], fixed[1], fixed[0]), 4)
                 proration.update(commitments=commitments, remaining=round(max(0, amount - actual), 4))
-                context_id = (data.get('context_draft') or {}).get('id')
-                issued = [pair for pair in outside if pair[0]['workspace_id'] != context_id]
+                issued = [pair for pair in outside if not linked_draft(data, pair[0]['workspace_id'])]
                 if len(issued) < len(outside):
                     # Work in the context draft can still change; issued work cannot.
                     settled = _contributions(data, counted, pid, issued, members, a, b)
@@ -2732,6 +2747,7 @@ def project_report(report, person_id=None):
         result["rows"] = [row for row in report["rows"] if row["person_id"] == person_id]
         result.pop("source_publications", None)
         result.pop("source_draft", None)
+        result.pop("source_drafts", None)
         result.pop("empty_policy_ids", None)
     result = copy.deepcopy(result)
     if person_id:

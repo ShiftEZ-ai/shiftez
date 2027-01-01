@@ -1,14 +1,17 @@
 """Small facts read from inside a publication, kept per process so that later reads need not open it again.
 
-A publication's snapshot and check never change (the database refuses it), so a kept fact never expires; only the number
+A publication's snapshot and check never change (the database refuses it), so a kept fact never expires; the number
 of entries is bounded. Nothing here decides who may see a publication: callers pass publications their reader may see."""
+import json
 from collections import OrderedDict
 from threading import Lock
+from uuid import UUID
 from weakref import ref
 
 _LIMIT = 4096
 _publication_facts: OrderedDict = OrderedDict()
 _LOCK = Lock()
+_OVERSIZE = object()
 
 
 def _held(db, publications, fact):
@@ -18,8 +21,9 @@ def _held(db, publications, fact):
     with _LOCK:
         for pid, key in keys.items():
             if key in _publication_facts:
-                _publication_facts.move_to_end(key)
                 found[pid] = _publication_facts[key]
+                if found[pid] is not _OVERSIZE:
+                    _publication_facts.move_to_end(key)
     return keys, found
 
 
@@ -28,7 +32,17 @@ def _keep(keys, values):
         for key in [key for key in _publication_facts if key[0]() is None]:
             del _publication_facts[key]
         for pid, value in values.items():
-            _publication_facts[keys[pid]] = value
+            key = keys[pid]
+            if value is _OVERSIZE:
+                # A hint saves encoding only. Use spare space or replace another hint.
+                if len(_publication_facts) >= _LIMIT:
+                    if next(iter(_publication_facts.values())) is not _OVERSIZE:
+                        continue
+                    _publication_facts.popitem(last=False)
+                _publication_facts[key] = value
+                _publication_facts.move_to_end(key, last=False)
+            else:
+                _publication_facts[key] = value
         while len(_publication_facts) > _LIMIT:
             _publication_facts.popitem(last=False)
 
@@ -166,3 +180,48 @@ def issued_valid(db, publication):
 def issued_score(db, publication):
     """The numeric schedule score of the check it was issued with, without loading the full validation blob."""
     return _one(db, publication, 'issued_score', lambda: _read_issued_score(db, publication))
+
+
+# At most 64 MiB of personal duty payloads across the existing shared fact limit.
+_CALENDAR_BYTES = 64 * 1024 * 1024 // _LIMIT
+
+
+def _calendar_payload(shifts, ids):
+    # Stop encoding an oversized rota as soon as it exceeds the per-entry budget.
+    payload = bytearray()
+    for part in json.JSONEncoder(separators=(',', ':'), default=str).iterencode((shifts, ids)):
+        if len(payload) + len(part) > _CALENDAR_BYTES:
+            return None
+        payload.extend(part.encode('ascii'))
+    return bytes(payload)
+
+
+def calendar_duties(db, publications, person_id, zone, read):
+    """Keep small amended duty sets before any running, effective-end or qualification filters.
+
+    A publication is immutable, but legacy replacement cutoffs can depend on the organisation's
+    fallback zone. Only reuse facts in bound reads. Never retain a draft or a rolled-back publication.
+    """
+    organisation = db.info.get('rota_organisation_id')
+    amended = [p for p in publications if p.calendar_lineage and p.supersedes_id]
+    if not amended or not organisation or db.connection().info.get('rota_write'):
+        return read(db, publications, person_id, zone)[0]
+    fact = ('calendar', ref(db.get_bind().engine.pool), organisation, person_id, zone)
+    keys, held = _held(db, amended, fact)
+    # Bytes bound memory and give each reader fresh rows, including nested participants.
+    result = {}
+    for pid, payload in held.items():
+        if payload is _OVERSIZE:
+            continue
+        shifts, ids = json.loads(payload)
+        result[pid] = shifts, {key: UUID(value) for key, value in ids.items()}
+    missing = [p for p in publications if p.id not in result]
+    if missing:
+        issued, complete = read(db, missing, person_id, zone)
+        result.update(issued)
+        # Only a complete, immutable history can be known to stay over budget.
+        keep = {pid: _calendar_payload(*issued[pid]) or _OVERSIZE
+                for pid in complete.intersection(keys) if pid not in held}
+        if keep:
+            _keep(keys, keep)
+    return result

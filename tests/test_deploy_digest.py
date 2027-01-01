@@ -2377,11 +2377,15 @@ def test_publish_attested_release_calver_tag_and_notes_execution(tmp_path):
         *,
         ref_mode: str = "missing",
         docker_mode: str = "missing",
+        readback: str = "stored",
+        source_kind: str = "manifest",
+        registry: Path | None = None,
         rel_exists: bool = False,
         release_notes: str = "",
         release_tag: str = "v2026.12.30.1",
     ):
         case = Path(tempfile.mkdtemp(dir=tmp_path))
+        registry = registry or case / "registry_digest"
         calls_file = case / "gh_calls"
         events_file = case / "events"
         notes_copy = case / "notes.md"
@@ -2392,9 +2396,44 @@ printf 'docker\\0' >> "{events_file}"
 printf '%s\\0' "$@" >> "{events_file}"
 printf '\\n\\0' >> "{events_file}"
 if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "inspect" ]]; then
-  case "{docker_mode}" in
+  [[ "$4" == "{REPO}:{release_tag}" && "$5" == "--format" && "$6" == '{{{{json .Manifest.Digest}}}}' ]] || exit 2
+  mode="{docker_mode}"
+  if [[ -f "{registry}" ]]; then mode="{readback}"; fi
+  case "$mode" in
+    stored)
+      cat "{registry}"
+      exit 0
+      ;;
+    empty)
+      exit 0
+      ;;
+    malformed)
+      echo '"{TARGET_DIGEST}""'
+      exit 0
+      ;;
     missing)
       echo "ERROR: {REPO}:{release_tag}: not found" >&2
+      exit 1
+      ;;
+    descriptor_missing)
+      echo "ERROR: could not fetch content descriptor {PRIOR_DIGEST}" \\
+        "(application/vnd.oci.image.config.v1+json) from remote: not found" >&2
+      exit 1
+      ;;
+    other_tag)
+      echo "ERROR: {REPO}:{release_tag}-other: not found" >&2
+      exit 1
+      ;;
+    mixed_success)
+      echo "ERROR: unauthorized" >&2
+      echo '"{TARGET_DIGEST}"'
+      exit 0
+      ;;
+    mixed_error|mixed_output|wrong_exit)
+      echo "ERROR: {REPO}:{release_tag}: not found" >&2
+      if [[ "$mode" == mixed_error ]]; then echo "ERROR: unauthorized" >&2; fi
+      if [[ "$mode" == mixed_output ]]; then echo '"{PRIOR_DIGEST}"'; fi
+      if [[ "$mode" == wrong_exit ]]; then exit 2; fi
       exit 1
       ;;
     manifest_unknown)
@@ -2420,6 +2459,15 @@ if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "inspect" ]]; then
   esac
 fi
 if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "create" ]]; then
+  # Model Buildx's default conversion of a single manifest to a new index.
+  digest="{TARGET_DIGEST}"
+  if [[ "$4" == "--prefer-index=false" ]]; then
+    shift
+  elif [[ "{source_kind}" == "manifest" ]]; then
+    digest="{PRIOR_DIGEST}"
+  fi
+  [[ "$4" == "--tag" && "$5" == "{REPO}:{release_tag}" && "$6" == "{REPO}@{TARGET_DIGEST}" && $# == 6 ]] || exit 2
+  printf '"%s"\\n' "$digest" > "{registry}"
   exit 0
 fi
 echo "Unexpected docker args: $*" >&2
@@ -2544,16 +2592,17 @@ exit 1
     idx_ghcr_create = next(i for i, e in enumerate(events1) if e[:4] == ["docker", "buildx", "imagetools", "create"])
     idx_rel_create = next(i for i, e in enumerate(events1) if e[:3] == ["gh", "release", "create"])
     assert idx_git_read < idx_ghcr_read < idx_git_tag < idx_git_ref < idx_ghcr_create < idx_rel_create
+    assert events1[idx_ghcr_create + 1] == events1[idx_ghcr_read]
     create1 = next(c for c in calls1 if c[:2] == ["release", "create"])
     assert "--verify-tag" in create1 and "--prerelease" not in create1
     assert f"**Image:** `{REPO}@{TARGET_DIGEST}`" in notes1
     assert f"**Commit:** `{COMMIT_SHA}`" in notes1
     assert "Maintenance and reliability updates." in notes1
 
-    # 2. Missing tag + manifest_unknown GHCR response + custom strict release_notes -> preserves notes with provenance.
+    # 2. Missing tag + missing GHCR tag + custom strict release_notes -> preserves notes with provenance.
     res2, _, events2, notes2 = run_case(
         ref_mode="missing",
-        docker_mode="manifest_unknown",
+        docker_mode="missing",
         release_notes="### New\n\n- Faster schedules.",
     )
     assert res2.returncode == 0, res2.stderr
@@ -2597,10 +2646,33 @@ exit 1
         assert not any(c[:2] == ["api", "--method"] for c in calls_diff)
         assert not any(c[:2] == ["release", "create"] for c in calls_diff)
 
-    # 7. Unexpected GHCR inspect failure (503/unauthorized) -> fail closed without mutating Git or GHCR.
-    for bad_docker in ("inspect_error", "unauthorized"):
-        res_err, calls_err, events_err, _ = run_case(ref_mode="missing", docker_mode=bad_docker)
+    # Formatted inspect can fail fetching config after resolving an existing tag.
+    # Only the exact missing target permits writes. All other cases stop after the two reads.
+    for bad_docker in (
+        "descriptor_missing", "other_tag", "manifest_unknown", "mixed_error", "mixed_output",
+        "mixed_success", "wrong_exit", "inspect_error", "unauthorized", "empty", "malformed",
+    ):
+        res_err, _, events_err, _ = run_case(ref_mode="missing", docker_mode=bad_docker)
         assert res_err.returncode != 0, bad_docker
-        assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events_err)
-        assert not any(c[:2] == ["api", "--method"] for c in calls_err)
-        assert not any(c[:2] == ["release", "create"] for c in calls_err)
+        assert events_err == [events1[idx_git_read], events1[idx_ghcr_read]], bad_docker
+
+    # A successful write is insufficient until the exact tag can be verified.
+    for mode in ("different_digest", "missing", "manifest_unknown", "empty", "malformed", "unauthorized"):
+        failed, calls, events, _ = run_case(readback=mode)
+        assert failed.returncode != 0, mode
+        assert [e[3] for e in events if e[0] == "docker"] == ["inspect", "create", "inspect"]
+        assert not any(c[0] == "release" for c in calls)
+
+    # After a transient readback failure, retry against the actual stored digest.
+    for kind in ("manifest", "index"):
+        registry = tmp_path / kind
+        failed, calls, events, _ = run_case(source_kind=kind, registry=registry, readback="inspect_error")
+        assert failed.returncode != 0
+        assert not any(c[0] == "release" for c in calls)
+        assert [e[3] for e in events if e[0] == "docker"] == ["inspect", "create", "inspect"]
+        assert json.loads(registry.read_text()) == TARGET_DIGEST
+        retry, calls, events, _ = run_case(ref_mode="same_annotated", source_kind=kind, registry=registry)
+        assert retry.returncode == 0, retry.stderr
+        assert [e[3] for e in events if e[0] == "docker"] == ["inspect"]
+        assert not any(c[:2] == ["api", "--method"] for c in calls)
+        assert sum(c[:2] == ["release", "create"] for c in calls) == 1

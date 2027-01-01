@@ -1,0 +1,249 @@
+"""Display preferences use the tenant command boundary, never the rota's timezone."""
+from datetime import UTC, date, datetime
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import select, text
+
+from apps.api import models as m
+from apps.api.db import bind_organisation, transaction
+from apps.api.errors import Problem
+from apps.api.services import audit_log, hierarchical_settings as hierarchy
+from packages.contracts import schemas as s
+from .conftest import grant_branding_editor
+from .test_hierarchical_settings import _active_floor, _login
+from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
+
+PATH = "/api/settings/timezone"
+ZONE = "Etc/GMT-11"
+OTHER_ZONE = "Etc/GMT+9"
+REASON = "Change the display clock"
+
+
+def read(h, scope="user", ident=None, role="admin", status=200):
+    query = f"?scope_type={scope}" + (f"&scope_id={ident}" if ident else "")
+    return h.get(role, PATH + query, status=status)
+
+
+def save(h, scope, ident, value, revision=1, role="admin", status=200, **options):
+    return h.command(role, "settings.override", {
+        "scope_type": scope, "scope_id": ident, "state": "override" if value else "inherit",
+        "value": value, "reason": REASON,
+    }, h.seed["department_id"], revision, status=status, **options)
+
+
+@pytest.mark.parametrize("bad", [
+    {"scope_type": "system"}, {"scope_type": "team"}, {"scope_type": "site"},
+    {"setting_key": "default_timezone"}, {"state": "locked", "compliance_floor_id": m.uid()},
+    {"state": "inherit"}, {"value": None}, {"value": "Not/AZone"}, {"organisation_id": m.uid()},
+])
+def test_display_timezone_contract_is_tenant_only(bad):
+    payload = dict(scope_type="user", scope_id=m.uid(), value=ZONE, state="override", reason=REASON)
+    assert s.DisplayTimezoneInput.model_validate(payload).value == ZONE
+    with pytest.raises(ValidationError):
+        s.DisplayTimezoneInput.model_validate({**payload, **bad})
+
+
+def test_roles_scope_and_stale_session_controls(h):
+    org, dept, location = h.seed["organisation_id"], h.seed["department_id"], h.seed["locations"][0]
+    read(h, "organisation", status=403)
+    save(h, "organisation", org, ZONE, status=403)
+    read(h, "department", role="staff", status=403)
+    save(h, "department", dept, ZONE, role="staff", status=403)
+    read(h, "location", location, role="staff", status=403)
+    for scope, ident in (("department", dept), ("location", location)):
+        assert read(h, scope, ident, "coordinator")["allowed_actions"] == []
+        save(h, scope, ident, ZONE, role="coordinator", status=403)
+    read(h, "location", status=422)
+    read(h, "user", h.seed["identities"]["staff"], status=404)
+    save(h, "user", h.seed["identities"]["staff"], ZONE, status=404)
+    save(h, "department", dept, ZONE, revision=None, status=428)
+    for query in ("scope_type=team", "scope_type=system", "identity_id=" + org, "scope_type=user&scope_type=location"):
+        h.get("admin", PATH + "?" + query, status=422)
+    body = {"scope_type": "department", "scope_id": dept, "state": "override", "value": ZONE, "reason": REASON}
+    h.command("admin", "settings.override", body, m.uid(), 1, status=404)
+    h.command("admin", "settings.override", {**body, "scope_type": "system"}, dept, 1, status=422)
+    h.command("admin", "settings.override", {**body, "state": "locked"}, dept, 1, status=422)
+    assert read(h, "department")["requested_state"] is None
+
+
+@pytest.mark.parametrize("installation", [None, OTHER_ZONE])
+@pytest.mark.parametrize("prior", [False, True])
+def test_organisation_reset_preserves_legacy_or_inherits_installation(h, installation, prior):
+    grant_branding_editor(h)
+    org, dept = h.seed["organisation_id"], h.seed["department_id"]
+    authorise = _login(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        if installation:
+            hierarchy.platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                                      setting_key="timezone", state="override", value=installation,
+                                      updated_by=authorise(db).identity_id)
+        db.get(m.Organisation, org).timezone = ZONE
+    original = h.get("admin", "/api/me")["organisation"]
+    first = read(h, "organisation")
+    assert (first["value"], first["legacy_fallback"], first["requested_state"]) == (ZONE, True, None)
+    if prior:
+        first = save(h, "organisation", org, "UTC")["setting"]
+        assert first["value"] == "UTC" and not first["legacy_fallback"]
+    change = save(h, "organisation", org, None, first["revision"])
+    result = change["setting"]
+    assert result == read(h, "organisation")
+    assert result["requested_state"] == "inherit"
+    assert result["legacy_fallback"] == (installation is None)
+    assert result["source"] == ("system:system" if installation else f"organisation:{org}")
+    assert result["inherited_from"] == ("system:system" if installation else None)
+    me = h.get("staff", "/api/me")
+    assert me["display_timezone"] == result["value"] == (installation or ZONE)
+    assert me["organisation"] == original
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).filter_by(action="organisation.timezone.reset", target_id=change["setting_id"])).one()
+        assert (event.actor_id, event.department_id, event.organisation_id) == (h.seed["identities"]["admin"], dept, org)
+        assert event.detail["scope_type"] == "organisation" and event.detail["scope_id"] == org
+        assert event.detail["receipt_id"] == change["receipt_id"]
+    assert h.get("admin", "/api/audit?group=organisation")["events"][0]["action"] == "organisation.timezone.reset"
+    undone = h.command("admin", "settings.override", change["previous"], dept, result["revision"])
+    assert undone["setting"]["value"] == first["value"]
+    assert h.get("admin", "/api/me")["organisation"] == original
+
+
+def test_location_is_scoped_and_does_not_select_a_location_for_users(h):
+    location, dept = h.seed["locations"][0], h.seed["department_id"]
+    first = save(h, "department", dept, ZONE)["setting"]
+    assert first["scope_type"] == "department" and first["overridden_at"]
+    before = read(h, "location", location)
+    assert before["requested_scope_type"] == "location" and before["scope_type"] == "organisation"
+    assert read(h, "location", location)["allowed_actions"] == ["override", "inherit"]
+    changed = save(h, "location", location, OTHER_ZONE)["setting"]
+    assert changed == read(h, "location", location)
+    assert (changed["source"], changed["value"]) == (f"location:{location}", OTHER_ZONE)
+    assert h.get("staff", "/api/me")["display_timezone"] == ZONE
+    assert save(h, "location", location, None, changed["revision"])["setting"]["value"] == before["value"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Location, location).active = False
+    read(h, "location", location, status=404)
+    save(h, "location", location, ZONE, status=404)
+
+
+def test_self_override_reload_reset_undo_receipt_and_atomic_audit(h):
+    dept, person = h.seed["department_id"], h.seed["identities"]["staff"]
+    save(h, "department", dept, OTHER_ZONE)
+    inherited = h.get("staff", PATH)
+    assert inherited["inherited_from"] == inherited["source"] == f"department:{dept}"
+    assert inherited["requested_scope_id"] == person and inherited["requested_state"] is None
+    key = str(uuid4())
+    change = save(h, "user", person, ZONE, role="staff", key=key)
+    replay = save(h, "user", person, ZONE, role="staff", key=key)
+    assert change["receipt_id"] == replay["receipt_id"]
+    saved = change["setting"]
+    assert saved == h.get("staff", PATH)
+    assert saved["revision"] == 2 and saved["inherited_from"] is None
+    assert datetime.fromisoformat(saved["overridden_at"]).tzinfo == UTC
+    assert change["inputs_moved"] is False
+    assert h.get("staff", "/api/me")["display_timezone"] == ZONE
+    assert h.get("admin", "/api/me")["display_timezone"] == OTHER_ZONE
+    stale = save(h, "user", person, None, role="staff", status=409)
+    assert stale["error"]["code"] == "STALE_REVISION"
+    assert h.get("staff", PATH) == saved
+    reset = h.command("staff", "settings.override", change["previous"], dept, saved["revision"])
+    assert reset["setting"]["value"] == OTHER_ZONE
+    assert h.get("staff", "/api/me")["display_timezone"] == OTHER_ZONE
+    h.command("staff", "settings.override", reset["previous"], dept, reset["setting"]["revision"])
+    assert h.get("staff", PATH)["value"] == ZONE
+    with transaction(h.app.state.engine) as db:
+        events = db.scalars(select(m.AuditEvent).filter_by(target_id=change["setting_id"])).all()
+        assert sorted(event.action for event in events) == ["settings.override", "settings.override", "settings.reset"]
+        for event in events:
+            assert event.outcome == "success" and event.schema_version == 1 and event.request_id
+            assert event.actor_id == person and event.detail["scope_id"] == person
+            assert event.detail["scope_type"] == "user" and event.detail["setting_key"] == "timezone"
+            assert event.before_summary == event.after_summary == {"fields": ["state", "revision"]}
+            assert ZONE not in str(event.detail) and OTHER_ZONE not in str(event.detail)
+
+
+def test_a_failed_audit_rolls_back_both_preference_and_receipt(h, monkeypatch):
+    key = str(uuid4())
+    original = h.get("staff", PATH)
+
+    def refuse(*args, **kwargs):
+        raise Problem(409, "AUDIT_REFUSED", "Synthetic failure during audit")
+
+    monkeypatch.setattr(audit_log, "command_event", refuse)
+    failed = save(h, "user", original["requested_scope_id"], ZONE, role="staff", key=key, status=409)
+    assert failed["error"]["code"] == "AUDIT_REFUSED"
+    assert h.committed("staff", key) is None
+    assert h.get("staff", PATH) == original
+
+
+def test_organisation_receipt_rechecks_grant(h):
+    grant_branding_editor(h)
+    key, org = str(uuid4()), h.seed["organisation_id"]
+    save(h, "organisation", org, ZONE, key=key)
+    assert h.committed("admin", key)["setting"]["value"] == ZONE
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalars(select(m.RoleBinding).filter_by(
+            department_id=h.seed["department_id"], identity_id=h.seed["identities"]["admin"],
+            role=s.INSTALLATION_ADMIN_ROLE)).one().revoked = True
+    h.get("admin", "/api/commands/" + key, status=403)
+    save(h, "organisation", org, ZONE, key=key, status=403)
+
+
+def test_active_ancestor_denies_even_masked_writes_until_local_midnight(h, monkeypatch):
+    org, dept = h.seed["organisation_id"], h.seed["department_id"]
+    person = h.seed["identities"]["staff"]
+    monkeypatch.setattr(hierarchy, "now", lambda: datetime(2026, 1, 2, 12, 59, tzinfo=UTC))
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, org)
+        db.get(m.Organisation, org).timezone = ZONE
+        floor = _active_floor(db, org, h.seed["identities"]["admin"])
+        floor.ends_on = date(2026, 1, 3)
+        hierarchy.upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                         setting_key="timezone", state="locked", value=OTHER_ZONE, compliance_floor_id=floor.id)
+        floor_id = floor.id
+    result = h.get("staff", PATH)
+    assert result["value"] == OTHER_ZONE and result["allowed_actions"] == []
+    assert result["locked_by"] == result["source"] == f"organisation:{org}"
+    assert result["floor"] == dict(id=floor_id, starts_on="2026-01-01", ends_on="2026-01-03", active=True)
+    for scope, ident, role in (("department", dept, "admin"), ("user", person, "staff"),
+                               ("location", h.seed["locations"][0], "admin")):
+        for value in (None, ZONE):
+            assert save(h, scope, ident, value, role=role, status=409)["error"]["code"] == "SETTING_LOCKED"
+    monkeypatch.setattr(hierarchy, "now", lambda: datetime(2026, 1, 2, 13, tzinfo=UTC))
+    released = h.get("staff", PATH)
+    assert released["floor"]["active"] is False and released["locked_by"] is None
+    assert released["requested_state"] is None and released["allowed_actions"] == ["override", "inherit"]
+    assert save(h, "user", person, ZONE, role="staff")["setting"]["value"] == ZONE
+
+
+def test_system_lock_denies_organisation_reset(h):
+    grant_branding_editor(h)
+    authorise = _login(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        hierarchy.platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                                  setting_key="timezone", state="locked", value=ZONE, updated_by=authorise(db).identity_id)
+    result = read(h, "organisation")
+    assert result["locked_by"] == "system:system" and result["floor"] is None
+    save(h, "organisation", h.seed["organisation_id"], None, status=409)
+    assert h.get("admin", "/api/me")["display_timezone"] == ZONE
+
+
+def test_real_tenant_and_sibling_boundaries_including_restricted_postgres(tenants):
+    h, _, other, sibling = tenants
+    if h.app.state.engine.dialect.name == "postgresql":
+        with transaction(h.app.state.engine) as db:
+            assert not db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"))
+    staff = OTHER + "staff"
+    user = other["identities"][staff]
+    grant_branding_editor(h)
+    original = h.get("staff", PATH)
+    h.command(staff, "settings.override", dict(scope_type="user", scope_id=user, state="override", value=ZONE,
+                                               reason=REASON), other["department_id"], 1)
+    assert h.get(staff, "/api/me")["display_timezone"] == ZONE
+    assert h.get("staff", PATH) == original
+    for scope, ident in (("department", other["department_id"]), ("department", sibling["id"]),
+                         ("location", other["location"]), ("user", user), ("organisation", other["organisation_id"])):
+        foreign = read(h, scope, ident, status=404)
+        unknown = read(h, scope, m.uid(), status=404)
+        assert foreign["error"] == unknown["error"]
+        save(h, scope, ident, OTHER_ZONE, status=404)
+    assert h.get(staff, PATH)["value"] == ZONE

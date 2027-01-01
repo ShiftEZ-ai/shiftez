@@ -107,6 +107,7 @@ export type DirectoryResponse = { "people": Array<DirectoryPerson>; };
 export type DutyRelativeDateNotice = { "catalogue_id"?: string | null; "correction": string; "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out" | "damaged" | "unreadable" | "advice_only"; "ends_on"?: string | null; "line"?: number | null; "line_id"?: string | null; "mandatory": boolean; "message": string; "name"?: string | null; "opens"?: boolean | null; "person_id"?: string | null; "rule_id": string; "source_kind": "policy" | "fact"; "starts_on"?: string | null; "status"?: string | null; "workspace_id"?: string | null; };
 export type DutySeriesDefinition = { "anchor": string; "attributes"?: { [key: string]: unknown; }; "capacity_slot_absence_closure"?: boolean; "close_when_all_usual_unavailable"?: boolean; "days": Array<SeriesDay>; "default_person_ids"?: Array<string>; "excluded_dates"?: Array<string>; "interval_weeks"?: number; "month_occurrence"?: -1 | 1 | 2 | 3 | 4 | 5 | null; "schema_version"?: 1; "service_ids"?: Array<string>; "time_overrides"?: { [key: string]: unknown; }; "timezone"?: string; "usual_assignees_fixed"?: boolean; };
 export type DutyTurnaround = { "consecutive_duty_days": number; "rest_after_hours"?: number | null; "rest_before_hours"?: number | null; "tight_turnaround"?: boolean; };
+export type EffectiveDisplayTimezone = { "allowed_actions": Array<"override" | "inherit">; "floor": SettingFloorValidity | null; "inherited_from"?: string | null; "legacy_fallback": boolean; "locked_by"?: string | null; "overridden_at"?: string | null; "requested_scope_id": string; "requested_scope_type": "organisation" | "department" | "location" | "user"; "requested_state": "inherit" | "override" | "locked" | null; "revision": number; "scope_id": string | "system"; "scope_type": "system" | "organisation" | "location" | "department" | "user"; "setting_key": "timezone"; "source": string; "state"?: "inherit" | "override" | "locked"; "value": string; };
 export type EffectiveRecordInterval = { "ends_at"?: string | null; "starts_at"?: string | null; };
 export type EmailContact = { "address"?: string | null; "display_name": string; "identity_id": string | null; "person_id": string | null; };
 export type EmailDeliveryRow = { "address": string; "channel": "email"; "created_at": string; "department_id": string; "error_code": string | null; "event_occurrence_id": string | null; "id": string; "identity_id": string | null; "outbox_id": string; "person_id": string | null; "receipt_id": string | null; "revision": number; "sender_identity_id": string | null; "sender_mode": "smtp" | "microsoft"; "sent_at": string | null; "source_outbox_id": string; "state": "queued" | "sent" | "failed" | "draft"; };
@@ -428,6 +429,7 @@ export type SeriesTimeOverride = { "end"?: string | null; "start"?: string | nul
 export type SessionSummary = { "end"?: string | null; "extra_cover_places_open"?: number; "has_gap": boolean; "locked"?: boolean; "other_gaps"?: boolean; "pairing_credit"?: number; "person_ids"?: Array<string>; "places_filled": number; "places_needed": number; "places_open": number; "shift_id": string; "start"?: string | null; "supervisor_count"?: number; "supervisors"?: Array<SessionSupervisionItem>; "trainee_count"?: number; };
 export type SessionSupervisionItem = { "pairing_credit"?: number; "supervisor_person_id": string; "trainee_ids"?: Array<string>; };
 export type SettingChange = { "about"?: string | null; "field": string; "known": boolean; "now"?: unknown; "section": string; "was"?: unknown; };
+export type SettingFloorValidity = { "active": boolean; "ends_on": string | null; "id": string; "starts_on": string; };
 export type SettingsHistory = { "entries": Array<SettingsHistoryEntry>; "next_cursor": string | null; "sections": Array<string>; };
 export type SettingsHistoryEntry = { "actor": string; "at": string; "changes": Array<SettingChange>; "department"?: string | null; "first"?: boolean; "id": string; "no_restore"?: boolean; "reason": string; "undo"?: SettingsUndo | null; };
 export type SettingsUndo = { "expected_revision": number; "kind": string; "latest": boolean; "payload": { [key: string]: string; }; "target_id": string | null; };
@@ -1264,6 +1266,9 @@ export interface ApiPaths {
   };
   "/api/settings/history": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: SettingsHistory | HTTPValidationError; };
+  };
+  "/api/settings/timezone": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: EffectiveDisplayTimezone | HTTPValidationError; };
   };
   "/api/staff-imports": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };

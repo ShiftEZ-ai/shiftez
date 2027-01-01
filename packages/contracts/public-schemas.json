@@ -3823,6 +3823,11 @@
         "title": "Can Edit Organisation Settings",
         "type": "boolean"
       },
+      "display_timezone": {
+        "description": "For non-scheduling timestamps only. Rotas use the organisation timezone.",
+        "title": "Display Timezone",
+        "type": "string"
+      },
       "features": {
         "items": {
           "type": "string"
@@ -4016,6 +4021,7 @@
       "department",
       "organisation",
       "can_edit_organisation_settings",
+      "display_timezone",
       "features",
       "catalogue_version",
       "roles",
@@ -133715,6 +133721,624 @@
       "setting_key"
     ],
     "title": "EffectiveHierarchicalSetting",
+    "type": "object"
+  },
+  "DisplayTimezoneInput": {
+    "additionalProperties": false,
+    "description": "settings.override payload. Bind target_id to the current department and use the requested scope's revision.",
+    "properties": {
+      "scope_type": {
+        "enum": [
+          "organisation",
+          "department",
+          "location",
+          "user"
+        ],
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Scope Id",
+        "type": "string"
+      },
+      "setting_key": {
+        "const": "timezone",
+        "default": "timezone",
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Value"
+      },
+      "state": {
+        "enum": [
+          "override",
+          "inherit"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "compliance_floor_id": {
+        "default": null,
+        "title": "Compliance Floor Id",
+        "type": "null"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "scope_type",
+      "scope_id",
+      "state",
+      "reason"
+    ],
+    "title": "DisplayTimezoneInput",
+    "type": "object"
+  },
+  "SettingFloorValidity": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "starts_on": {
+        "format": "date",
+        "title": "Starts On",
+        "type": "string"
+      },
+      "ends_on": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ends On"
+      },
+      "active": {
+        "title": "Active",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "starts_on",
+      "ends_on",
+      "active"
+    ],
+    "title": "SettingFloorValidity",
+    "type": "object"
+  },
+  "EffectiveDisplayTimezone": {
+    "$defs": {
+      "SettingFloorValidity": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "starts_on",
+          "ends_on",
+          "active"
+        ],
+        "title": "SettingFloorValidity",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "scope_type and scope_id name the winner. Revision and allowed actions belong to the requested scope.",
+    "properties": {
+      "setting_key": {
+        "const": "timezone",
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "title": "Value",
+        "type": "string"
+      },
+      "state": {
+        "default": "inherit",
+        "enum": [
+          "inherit",
+          "override",
+          "locked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "scope_type": {
+        "enum": [
+          "system",
+          "organisation",
+          "location",
+          "department",
+          "user"
+        ],
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "const": "system",
+            "type": "string"
+          }
+        ],
+        "title": "Scope Id"
+      },
+      "inherited_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inherited From"
+      },
+      "locked_by": {
+        "anyOf": [
+          {
+            "maxLength": 120,
+            "pattern": "^[a-z]+:[^:]{1,100}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Locked By"
+      },
+      "overridden_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overridden At"
+      },
+      "requested_scope_type": {
+        "enum": [
+          "organisation",
+          "department",
+          "location",
+          "user"
+        ],
+        "title": "Requested Scope Type",
+        "type": "string"
+      },
+      "requested_scope_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Requested Scope Id",
+        "type": "string"
+      },
+      "requested_state": {
+        "anyOf": [
+          {
+            "enum": [
+              "inherit",
+              "override",
+              "locked"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Requested State"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "source": {
+        "title": "Source",
+        "type": "string"
+      },
+      "legacy_fallback": {
+        "title": "Legacy Fallback",
+        "type": "boolean"
+      },
+      "floor": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SettingFloorValidity"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "allowed_actions": {
+        "items": {
+          "enum": [
+            "override",
+            "inherit"
+          ],
+          "type": "string"
+        },
+        "title": "Allowed Actions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "setting_key",
+      "value",
+      "scope_type",
+      "scope_id",
+      "requested_scope_type",
+      "requested_scope_id",
+      "requested_state",
+      "revision",
+      "source",
+      "legacy_fallback",
+      "floor",
+      "allowed_actions"
+    ],
+    "title": "EffectiveDisplayTimezone",
+    "type": "object"
+  },
+  "DisplayTimezoneChange": {
+    "$defs": {
+      "DisplayTimezoneInput": {
+        "additionalProperties": false,
+        "description": "settings.override payload. Bind target_id to the current department and use the requested scope's revision.",
+        "properties": {
+          "scope_type": {
+            "enum": [
+              "organisation",
+              "department",
+              "location",
+              "user"
+            ],
+            "title": "Scope Type",
+            "type": "string"
+          },
+          "scope_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "setting_key": {
+            "const": "timezone",
+            "default": "timezone",
+            "title": "Setting Key",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          },
+          "state": {
+            "enum": [
+              "override",
+              "inherit"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "compliance_floor_id": {
+            "default": null,
+            "title": "Compliance Floor Id",
+            "type": "null"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_type",
+          "scope_id",
+          "state",
+          "reason"
+        ],
+        "title": "DisplayTimezoneInput",
+        "type": "object"
+      },
+      "EffectiveDisplayTimezone": {
+        "additionalProperties": false,
+        "description": "scope_type and scope_id name the winner. Revision and allowed actions belong to the requested scope.",
+        "properties": {
+          "setting_key": {
+            "const": "timezone",
+            "title": "Setting Key",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "state": {
+            "default": "inherit",
+            "enum": [
+              "inherit",
+              "override",
+              "locked"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "scope_type": {
+            "enum": [
+              "system",
+              "organisation",
+              "location",
+              "department",
+              "user"
+            ],
+            "title": "Scope Type",
+            "type": "string"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "const": "system",
+                "type": "string"
+              }
+            ],
+            "title": "Scope Id"
+          },
+          "inherited_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inherited From"
+          },
+          "locked_by": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "pattern": "^[a-z]+:[^:]{1,100}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Locked By"
+          },
+          "overridden_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Overridden At"
+          },
+          "requested_scope_type": {
+            "enum": [
+              "organisation",
+              "department",
+              "location",
+              "user"
+            ],
+            "title": "Requested Scope Type",
+            "type": "string"
+          },
+          "requested_scope_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Requested Scope Id",
+            "type": "string"
+          },
+          "requested_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "inherit",
+                  "override",
+                  "locked"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested State"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "legacy_fallback": {
+            "title": "Legacy Fallback",
+            "type": "boolean"
+          },
+          "floor": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SettingFloorValidity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "allowed_actions": {
+            "items": {
+              "enum": [
+                "override",
+                "inherit"
+              ],
+              "type": "string"
+            },
+            "title": "Allowed Actions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "setting_key",
+          "value",
+          "scope_type",
+          "scope_id",
+          "requested_scope_type",
+          "requested_scope_id",
+          "requested_state",
+          "revision",
+          "source",
+          "legacy_fallback",
+          "floor",
+          "allowed_actions"
+        ],
+        "title": "EffectiveDisplayTimezone",
+        "type": "object"
+      },
+      "SettingFloorValidity": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          },
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "starts_on",
+          "ends_on",
+          "active"
+        ],
+        "title": "SettingFloorValidity",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "setting": {
+        "$ref": "#/$defs/EffectiveDisplayTimezone"
+      },
+      "previous": {
+        "$ref": "#/$defs/DisplayTimezoneInput"
+      },
+      "setting_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Setting Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "setting",
+      "previous",
+      "setting_id"
+    ],
+    "title": "DisplayTimezoneChange",
     "type": "object"
   },
   "FeatureFlagUpdate": {

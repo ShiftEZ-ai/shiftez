@@ -34,6 +34,7 @@ NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
 # state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
     "department.create": "department.create",
+    "settings.override": "settings.override",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
     **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), "billing.plans"),
@@ -216,6 +217,9 @@ def require_workspace_command(db, actor, command):
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):
     db.info['_draft_edit_action'] = command.kind
     require_workspace_command(db, actor, command)
+    if command.kind == "settings.override":
+        from .services import display_timezones
+        return display_timezones.change(db, actor, command)
     if command.kind == "department.create":
         from .services import departments
         return departments.create(db, actor, command, settings)
@@ -664,6 +668,10 @@ def authorize_receipt(db, actor, receipt):
     manifest = receipt.result.get("authorization_commands")
     checked = {}
     kind = receipt.command_kind
+    if kind == "settings.override":
+        from .services import display_timezones
+        setting = receipt.result["setting"]
+        display_timezones.authorize(db, actor, setting["requested_scope_type"], setting["requested_scope_id"], write=True)
     if kind not in COMMAND_PERMISSIONS:
         require_role(actor, *receipt.required_roles)
     elif kind.startswith("catalogue.") or kind == "request.decide":
@@ -1489,6 +1497,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'policy.create', 'rule.propose'}
                     or command.kind == 'availability.record' and result['record'].get('self_approved')):
                 target_id = result['record']['id']
+            elif command.kind == 'settings.override':
+                target_id = result['setting_id']
             elif command.kind == 'date_set.copy_next_year' or command.kind.startswith(('planning_group.', 'planning.settings')):
                 target_id = made.get('id')
             else:

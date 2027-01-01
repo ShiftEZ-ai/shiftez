@@ -31,7 +31,7 @@ NO_ID = set("""action active_only archived archived_only as_of at background boo
     include_colleagues include_evidence include_hidden include_history include_inactive include_trace include_unresolved kind known layers layout
     level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
-    sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
+    scope_type sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
     upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity
     organisation_limit organisation_search""".split())
 
@@ -51,6 +51,7 @@ def run(ident, places=2):
 
 # (path, parameter) -> the kind of record it names, with how the id is written where that is not the plain id.
 QUERY = {
+    ("/api/settings/timezone", "scope_id"): "location_id",
     ("/api/agent-calls", "grant_id"): "grant",
     ("/api/calendar", "workspace_id"): "workspace_id",
     ("/api/calendar", "programme_id"): "programme_id",
@@ -167,6 +168,7 @@ UNPROBED = {
 }
 # What a probed parameter needs beside it before its id is looked at.
 BESIDE = {
+    ("/api/settings/timezone", "scope_id"): {"scope_type": "location"},
     ("/api/people-picker", "workspace_id"): {"day": START},
     ("/api/people-picker", "shift_id"): {"day": "{draft_day}", "workspace_id": "{draft_with_shift}"},
     ("/api/reports/{publication_id}", "service_id"): {"format": "print"},

@@ -77,7 +77,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "self_approval.restore", "self_approval.revoke", "series.occurrence.cancel",
     ), ADMIN),
     **dict.fromkeys((
-        "agent_grant.revoke",
+        "agent_grant.revoke", "settings.override",
         "calendar_feed.create", "calendar_feed.revoke", "calendar_feed.settings",
         "feedback.create", "notification.ack",
         "notification.ack_all", "notification.acknowledge", "notification.preferences.undo",

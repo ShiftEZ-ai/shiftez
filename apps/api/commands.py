@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine, retry_write, transaction
+from .db import (DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine,
+                 request_database, retry_write, transaction)
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -1023,6 +1024,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             require(existing.department_id == actor.department_id and existing.payload_hash == payload_hash,
                     "IDEMPOTENCY_CONFLICT", "This operation key was already used with different content or scope", 409)
             authorize_receipt(db, actor, existing)
+            # Only the writer (or conflict recovery) knows which concurrent request won the key.
+            if (request_db := request_database.get()) is not None:
+                request_db.idempotency_replayed = True
         return existing
 
     class CheckInputsChanged(Exception):

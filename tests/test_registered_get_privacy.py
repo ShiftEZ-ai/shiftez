@@ -10,6 +10,7 @@ from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
 from apps.api.db import transaction
+from apps.api.public_api import _json_schema, _openapi
 from apps.api.services.agent_oauth import AUTHORIZE, RESOURCE_METADATA, SERVER_METADATA
 from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
@@ -109,11 +110,18 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
         '/auth/oidc/departments': ('OIDC_UNCONFIGURED', 'Institutional sign-in is not available'),
         '/api/account-links/{token}': ('LINK_INVALID', None),
         '/api/branding/images/{image_id}': ('NOT_FOUND', 'Branding image not found'),
+        '/api/v1/branding/images/{image_id}': ('NOT_FOUND', 'Branding image not found'),
         '/calendar/{token}.ics': ('NOT_FOUND', 'Calendar not found'),
         **dict.fromkeys((SERVER_METADATA, RESOURCE_METADATA, RESOURCE_METADATA + AGENT_PATH, AUTHORIZE,
                          '/api/agent-consents/{consent_id}'), ('NOT_FOUND', 'Agent access is unavailable')),
     }
-    contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic}
+    contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic, '/api/v1/branding': s.BrandingPublic}
+    public_documents = {
+        '/api/v1': {'version': 'v1', 'status': 'stable', 'openapi': '/api/v1/openapi.json', 'schemas': '/api/v1/schemas.json'},
+        '/api/v1/health': {'status': 'ok', 'version': main.__version__},
+        '/api/v1/openapi.json': _openapi(),
+        '/api/v1/schemas.json': _json_schema(),
+    }
     mounts = {'/assets': '/assets/sample.js'}
     assert all(isinstance(route, (Mount, Route, WebSocketRoute)) for route in app.routes), 'Unclassified router'
     assert {route.path for route in app.routes if isinstance(route, Mount)} == mounts.keys()
@@ -122,7 +130,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     registered = {route.path for route in routes}
     assert len(routes) == len(registered), 'Duplicate GET registrations can shadow a route'
     assert (
-        queries.keys() | public_errors.keys() | contracts.keys() | mounts.keys()
+        queries.keys() | public_errors.keys() | contracts.keys() | public_documents.keys() | mounts.keys()
         | PUBLIC_SHELLS.keys()
         | PUBLIC_PNGS
         | PUBLIC_MANIFESTS
@@ -155,6 +163,8 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             elif template in contracts:
                 assert response.status_code == 200 and set(response.json()) == set(contracts[template].model_fields), template
                 contracts[template].model_validate(response.json())
+            elif template in public_documents:
+                assert response.status_code == 200 and response.json() == public_documents[template], template
             elif template in PUBLIC_MANIFESTS:
                 assert response.status_code == 200 and response.headers['content-type'] == 'application/manifest+json'
                 value = response.json()

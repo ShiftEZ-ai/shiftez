@@ -1,5 +1,7 @@
 """Expanded quotas retain their original counting windows throughout the dual-read period."""
 from copy import deepcopy
+from datetime import date, timedelta
+from itertools import pairwise
 from uuid import uuid4
 
 import pytest
@@ -43,8 +45,8 @@ def stored(value, **changes):
     return {**value.model_dump(mode='json'), 'organisation_id': ORG['id'], 'id': str(uuid4()), **changes}
 
 
-def evaluated(policies, rows=()):
-    data = {'workspace': WORK, 'organisation': ORG, 'policies': policies,
+def evaluated(policies, rows=(), *, workspace=WORK):
+    data = {'workspace': workspace, 'organisation': ORG, 'policies': policies,
             'accounting_calendars': {row['id']: row for row in rows}}
     return applicable_policies(data)
 
@@ -145,20 +147,72 @@ def test_minimal_comparison_snapshot_and_changed_first_weekday_keep_inline_readi
         assert before and applicable_policies({**data, 'accounting_calendars': {row['id']: row}}) == before
 
 
-@pytest.mark.parametrize(('comparison', 'anchors'), [
-    ('minimum', {'2028-02-24', '2028-02-26'}),
-    ('maximum', {'2028-02-24'}),  # the two maxima count work together over the same whole periods
-])
-def test_fixed_person_lines_follow_the_effective_counting_periods(comparison, anchors):
-    policy = direct(window_anchor_on=None, comparison=comparison)
+def personal_quota(comparison, ends_on, *, anchor=None):
+    policy = direct(window_anchor_on=anchor, comparison=comparison)
     policy['definition'] = PolicyDefinition.model_validate({
         **policy['definition'], 'per_person': [
-            {'person_id': str(uuid4()), 'amount': 2, 'starts_on': '2028-02-26', 'ends_on': '2028-03-11'}],
+            {'person_id': str(uuid4()), 'amount': 2, 'starts_on': '2028-02-26', 'ends_on': ends_on}],
     }).model_dump(mode='json')
+    return policy
+
+
+@pytest.mark.parametrize(('comparison', 'anchors'), [
+    ('minimum', {'2028-02-24', '2028-02-26'}),
+    ('maximum', {'2028-02-24'}),  # the two maxima count together in a workspace spanning the change
+])
+def test_fixed_person_lines_follow_the_effective_counting_periods(comparison, anchors):
+    policy = personal_quota(comparison, '2028-03-11')
     old = evaluated([policy])
     assert {row['_quota_full_window'][0] for row in old if row['_quota_full_window'][0] <= WORK['starts_on']} == anchors
     calendars = [stored(value) for value in plan([policy])]
-    assert {c['anchor_on'] for c in calendars} == anchors
+    assert {c['anchor_on'] for c in calendars} == {'2028-02-24', '2028-02-26'}
     copies = evaluated([policy], calendars)
-    assert {p['definition']['rule']['accounting_calendar_id'] for p in copies} == {c['id'] for c in calendars}
+    assert {p['definition']['rule']['accounting_calendar_id'] for p in copies} == {
+        c['id'] for c in calendars if c['anchor_on'] in anchors}
     assert without_links(copies) == old
+
+
+def test_maximum_backfills_the_independent_phase_even_after_a_partial_backfill():
+    policies = [personal_quota('maximum', '2028-06-30')]
+    before = deepcopy(policies)
+    shared = stored(plan([direct(window_anchor_on=None)])[0])
+    [missing] = plan(policies, [shared])
+    personal = stored(missing)
+    assert personal['anchor_on'] == '2028-02-26'
+    calendars = [shared, personal]
+    assert {str(value.anchor_on) for value in plan(policies)} == {'2028-02-24', '2028-02-26'}
+    assert plan(policies, calendars) == []
+
+    def windows(first, count, calendar):
+        start = date.fromisoformat(first)
+        edges = [(start + timedelta(days=4 * i)).isoformat() for i in range(count + 1)]
+        return [(a, b, calendar['id']) for a, b in pairwise(edges)]
+
+    beginning = windows('2028-02-24', 5, shared)
+    end = windows('2028-06-23', 4, shared)
+    for first, stop, default, override in [
+        ('2028-02-26', '2028-03-14', beginning, beginning),
+        ('2028-04-01', '2028-04-15', windows('2028-03-31', 4, shared), windows('2028-03-29', 5, personal)),
+        ('2028-06-25', '2028-07-08', end, end),
+    ]:
+        workspace = {**WORK, 'starts_on': first, 'ends_on': stop}
+        copies = evaluated(policies, calendars, workspace=workspace)
+        assert without_links(copies) == evaluated(policies, workspace=workspace)
+        for amount, expected in [(3, default), (2, override)]:
+            assert [(*p['_quota_full_window'], rule['accounting_calendar_id']) for p in copies
+                    if (rule := p['definition']['rule'])['amount'] == amount] == expected
+    assert policies == before
+
+
+@pytest.mark.parametrize('anchor', [None, '2028-02-23'])
+def test_open_ended_personal_maximum_respects_explicit_and_implicit_anchors(anchor):
+    policies = [personal_quota('maximum', None, anchor=anchor)]
+    calendars = [stored(value) for value in plan(policies)]
+    expected = {anchor} if anchor else {'2028-02-24', '2028-02-26'}
+    assert {row['anchor_on'] for row in calendars} == expected
+    interior = {**WORK, 'starts_on': '2028-04-01', 'ends_on': '2028-04-15'}
+    for workspace, anchors in [(WORK, {anchor or '2028-02-24'}), (interior, expected)]:
+        copies = evaluated(policies, calendars, workspace=workspace)
+        assert {p['definition']['rule']['accounting_calendar_id'] for p in copies} == {
+            row['id'] for row in calendars if row['anchor_on'] in anchors}
+        assert without_links(copies) == evaluated(policies, workspace=workspace)

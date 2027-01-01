@@ -85,6 +85,25 @@ def command(db, actor, command):
     return {'record': record(row)}
 
 
+def _quota_readings(copies):
+    """Without workspace dates, active_rules joins maxima at every transition.
+
+    Away from transitions a line can count from its own start. Recover that
+    reading directly, even for open-ended rules, without scanning workspaces.
+    """
+    from packages.domain.conditions import read_alone
+
+    for policy in copies:
+        rule = policy['definition']['rule']
+        if rule['kind'] != 'block_quota':
+            continue
+        yield policy
+        if rule.get('window_alignment') == 'fixed' and not rule.get('window_anchor_on'):
+            alone = read_alone(policy)
+            if alone is not policy:
+                yield alone
+
+
 def quota_calendar_plan(policies, organisation, department_id, existing, context):
     """Plan from the same primitive copies that the solver reads, including converted sources."""
     from packages.domain.accounting_calendars import (
@@ -118,9 +137,7 @@ def quota_calendar_plan(policies, organisation, department_id, existing, context
     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
         raise Problem(422, 'INVALID_RULE_DEFINITION', 'Cannot resolve department rules for calendar backfill') from None
     planned = {}
-    for policy in copies:
-        if policy['definition']['rule']['kind'] != 'block_quota':
-            continue
+    for policy in _quota_readings(copies):
         require(policy['department_id'] == department_id, 'NOT_FOUND', 'Rule not found', 404)
         if ident := policy['definition']['rule'].get('accounting_calendar_id'):
             require(ident in visible_rows, 'NOT_FOUND', 'Calendar not found', 404)

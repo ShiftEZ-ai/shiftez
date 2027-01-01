@@ -116,8 +116,9 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // The new Schedule's people rows end in the view's own totals (as People's do), each against the person's quota.
   const src={times:timesOfDay(ctx.me.department),types:ctx.catalogues.assignment_types||[]};
   const totals=table&&lastHead==='Hours'?totalsOf(weekView.totals).filter(t=>t.on&&totalName(t.key,src)):null;
-  // Hours against a target are the widest words of a total; a count takes half of that.
-  if(totals){grid.classList.add('wg-loads');grid.style.setProperty('--wg-loads',(totals.length<2?96:totals.reduce((a,t)=>a+(t.key==='hours'?76:44),0))+'px');}
+  // Hours against a target are a total's widest words, and the days keep their room beside them.
+  if(totals){const wide=totals.length<2?[96]:totals.map(t=>t.key==='hours'?74:t.key==='duties'?46:60);grid.classList.add('wg-loads');
+    grid.style.setProperty('--wg-loads',wide.reduce((a,n)=>a+n,0)+'px');grid.style.setProperty('--wg-each',wide.map(n=>n+'px').join(' '));}
   const quotaOf=totals?indexQuotas(data.workspace.validation?.quota_report?.rows||[],days,data.workspace):null,breaches=table&&axes.rows==='person'?personBreaches(data.workspace):null;
   /** Draws a person's totals. `n`: what each counts. A row that is one part of the person's duties (a group of sessions)
    *  is not set against their quotas. */
@@ -136,7 +137,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       if(!dressed)return dayCell(c);
       const n=shade(el('div',{class:'pg-day wk-day'+ctxCls(c),role:'columnheader','aria-label':c.label}),c),own=shown.filter(s=>!s.context&&dayOf(s)===c.key),t=fill(own);
       table!.day(n,c.key,checked&&own.length&&weekView.staffing?{have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,fix:own.filter(s=>broken.has(s.id)).length,waiting:waiting(own,key)}:null,days.length>7);return n;}),
-    el('div',{class:'pg-hours',role:'columnheader'},totals?loadHead(totals.map(t=>({key:t.key,name:totalName(t.key,src)}))):lastHead)));
+    el('div',{class:'pg-hours',role:'columnheader'},totals?loadHead(totals.map(t=>totalName(t.key,src))):lastHead)));
   scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:time?'date':'cell'});
   // A count cell is the drawn mark of what it counts (dom.ts legend `mark`).
   const counted=(n:HTMLElement)=>byPerson?key.mark(n,'duties',el('b',{class:'lg-mark','aria-hidden':'true'},'2'),'Duties',0)

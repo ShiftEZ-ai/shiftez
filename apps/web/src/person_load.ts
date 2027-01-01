@@ -28,13 +28,13 @@ export function personLoad(key:string,n:number,duties:readonly Duty[],o:{zone:st
 /** One total of a person. `most`: the largest beside it, which a bar without a target is drawn against. */
 export function loadButton({load,over}:{load:PersonLoad;over:boolean},most:number,who:string,open:()=>void):HTMLElement{
   const look=weekView.look?.load,form=look?.form||'both',bare=!load.have&&!load.target,card=()=>loadCard(el,load);
-  const b=el('button',{type:'button',class:'wg-tot'+(load.unit?' wide':'')+(over?' over':''),'aria-label':`${who}, ${loadWords(load)}${load.whole?', '+loadWords(load.whole):''}${over&&!load.target?.over?' · over target':''}`},
+  const b=el('button',{type:'button',class:'wg-tot'+(over?' over':''),'aria-label':`${who}, ${loadWords(load)}${load.whole?', '+loadWords(load.whole):''}${over&&!load.target?.over?' · over target':''}`},
     form==='bar'&&!bare?null:el('span',{},over?icon('alert'):null,loadText(load,look?.number||'of')),form==='number'||bare?null:loadBar(el,load,most));
   opens(b,'dialog'); hoverCard(b,()=>[card()],280,{cls:'ld-tip'});
   b.addEventListener('click',e=>{e.stopPropagation();popover(b,(panel,close)=>{const go=(words:string,i:'user'|'gauge',act:()=>void)=>wbButton(words,i,()=>{close();act();});
     panel.classList.add('ld-panel');panel.append(el('strong',{},who),card(),el('div',{class:'ld-acts'},go('Person','user',open),look?.open?go('Column','gauge',look.open):null));},{label:`${load.name}, ${who}`,placement:'below-end'});});
   return b;}
 /** The head of the totals: their names, and the way to what they count and how they look. */
-export function loadHead(totals:readonly {key:string;name:string}[]):HTMLElement{
-  const open=weekView.look?.load?.open,words=totals.map(t=>el('span',{class:t.key==='hours'?'wide':''},t.name));if(!open)return el('span',{class:'wg-toth'},...words);
+export function loadHead(names:readonly string[]):HTMLElement{
+  const open=weekView.look?.load?.open,words=names.map(n=>el('span',{},n));if(!open)return el('span',{class:'wg-toth'},...words);
   const b=el('button',{type:'button',class:'wg-toth','data-tip':'Count, look and order'},...words);b.addEventListener('click',open);return b;}

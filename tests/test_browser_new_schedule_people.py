@@ -352,7 +352,8 @@ def test_a_persons_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, li
         expect(panel.locator('.ld-key')).to_contain_text('4 h')
         panel.get_by_role('button', name='Column', exact=True).click()
         window = page.get_by_role('dialog', name='Totals for each person', exact=True)
-        # The days still fit beside the two totals.
+        # The days still fit beside the two totals, each under a name on one line.
+        assert grid.locator('.wg-toth > span').evaluate_all('n => n.every(x => x.getClientRects().length && x.offsetHeight < 24)')
         assert page.locator('#schedule-view .week-scroller').first.evaluate('n => n.scrollWidth <= n.clientWidth + 1')
         window.get_by_role('radio', name='Left', exact=True).click()
         expect(hours).to_have_text('32 left')

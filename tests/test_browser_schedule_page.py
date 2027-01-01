@@ -897,7 +897,7 @@ def test_the_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, client_m
         page.locator('.h.c9 .sorter').click()
         choose_in(page, 'Number', 'Left')
         page.keyboard.press('Escape')
-        assert sorted(x for x in bars.all_inner_texts() if 'left' in x or 'over' in x) == ['10 over', '6 left']
+        assert sorted(x for x in bars.all_inner_texts() if 'left' in x or 'over' in x) == ['10 over', '100 left', '6 left']
         chosen(page, Show_as='Bar')
         assert set(bars.all_inner_texts()) <= {'', '0'} and bars.locator('.mix').count() > 1
         chosen(page, Show_as='Number')

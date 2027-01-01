@@ -45,7 +45,7 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
   'draft.move':reopenForReview('Move'),
   'draft.swap':'Open Exchange two assignments again and check the details.',
   'series.expand':'Open Add recurring sessions again and check the details.',
-  'series.reconcile':'Open Update recurring sessions again and check the details.',
+  'series.reconcile':p=>p.calendar_id?reopenForReview('Review opening hours'):'Open Update recurring sessions again and check the details.',
   // Accepting an issue changes no session.
   'issues.resolve':p=>p.action==='accept'?null:reopenForReview('the Fix list'),
   'generation.apply':checkSchedule,

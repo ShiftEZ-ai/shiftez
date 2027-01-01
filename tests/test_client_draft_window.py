@@ -941,3 +941,63 @@ console.log(JSON.stringify({olderRead,olderOwed,ownRead}));""")
         'olderOwed': 6,
         'ownRead': {'autoChecking': False, 'autoCheckKey': '', 'job': None, 'owed': False, 'woken': ['j6']},
     }, got
+
+
+def test_year_navigation_resolves_the_exact_draft_even_past_the_picker_page(client_modules):
+    """Run Year's navigation and the following draw's draft selection with a paged list."""
+    from .test_client_autoschedule_live import GLOBALS
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    go = cut(app, r'\n\s*(const goTo = \(day, to.*?void redraw\(\);\s*\};)')
+    resolve = cut(app, r'\n    (let selectedData;.*?)(?=\n    if \(named && \(named.published_change_copy)')
+    got = node(GLOBALS + f"""
+const yearMod=await import({json.dumps((client_modules / 'schedule_year.js').as_uri())});
+const {{LIVE}}=await import({json.dumps((client_modules / 'schedule_data.js').as_uri())});
+""" + r"""
+const day='2026-11-14',april={id:'april',kind:'draft',status:'draft',starts_on:'2026-03-01',ends_on:'2026-04-02'},
+  nov={...april,id:'nov',starts_on:'2026-11-01',ends_on:'2026-12-01'},other={...nov,id:'other',status:'approved'};
+class ApiError extends Error{constructor(status){super();this.status=status;}}
+async function open({listed=false,w=april,planner=true,none=false,sourcePublication='',sources=[nov,other],reply=nov,late=false}={}){
+  const yearDays={sources,days:{[day]:sources.map(s=>({source:s.id}))}},newLook=true,selected=new Set(),memo={id:w?.id||''},
+    drafts=[april,...Array.from({length:49},(_,i)=>({id:String(i)}))],sent=[],warnings=[],notify=msg=>warnings.push(msg);
+  if(listed)drafts[1]=nov;
+  let workspaceId=memo.id,draftNone=none,planDay='',pickedDay='',schedView='year',plannerViewId='',draftWhy='',compareId='',draw,renderSerial=1;
+  const switchView=v=>schedView=v,redraw=()=>draw=(async()=>{
+    const work=[...drafts],earlyData=Promise.resolve(),earlyError=null,earlyId=workspaceId,lostRota=null,mySerial=renderSerial;
+    const readDraft=async id=>{
+      sent.push(id);
+      if(late){renderSerial++;workspaceId='dec';planDay='2026-12-01';}
+      if(typeof reply==='number')throw new ApiError(reply);
+      return {workspace:reply};
+    };
+""" + resolve + r"""
+    return named?.id;
+  })();
+""" + go + r"""
+  goTo(day,'week',yearMod.draftOn(yearDays,day,w?.id));
+  const opened=await draw.catch(e=>e.message);
+  return [workspaceId,planDay,schedView,opened,sent,warnings.length,draftNone];
+}
+const cases={offPage:{},onPage:{listed:true},edited:{w:other,reply:other},empty:{sources:[]},
+  noDraft:{w:null,none:true,listed:true},publication:{w:null,sourcePublication:'p'},staff:{w:null,planner:false},
+  issued:{sources:[{...nov,kind:'published'}]},inactive:{sources:[{...nov,status:'discarded'}]},
+  denied:{reply:403},deleted:{reply:404},lateError:{reply:404,late:true},lateSuccess:{late:true},
+  archived:{reply:{...nov,archived_at:'now'}},published:{reply:{...nov,status:'published'}},
+  moved:{reply:{...nov,ends_on:day}},wrongDraft:{reply:other}};
+const results=await Promise.all(Object.entries(cases).map(async ([key,input])=>[key,await open(input)]));
+console.log(JSON.stringify(Object.fromEntries(results)));
+""")
+
+    def result(selected, opened, sent=(), warnings=0, none=False, day='2026-11-14'):
+        return [selected, day, 'week', opened, list(sent), warnings, none]
+
+    unchanged = result('april', 'april')
+    published = result('', None)
+    refused = result('', None, ['nov'], 1, True)
+    newer = result('dec', None, ['nov'], day='2026-12-01')
+    changed = result('nov', 'This rota has changed. Open the schedule without it or choose another draft.', ['nov'])
+    assert got == {
+        'offPage': result('nov', 'nov', ['nov']), 'onPage': result('nov', 'nov'), 'edited': result('other', 'other', ['other']),
+        'empty': unchanged, 'noDraft': result('', None, none=True), 'publication': published, 'staff': published,
+        'issued': unchanged, 'inactive': unchanged, 'denied': refused, 'deleted': refused,
+        'lateError': newer, 'lateSuccess': newer, 'archived': changed, 'published': changed, 'moved': changed, 'wrongDraft': changed,
+    }

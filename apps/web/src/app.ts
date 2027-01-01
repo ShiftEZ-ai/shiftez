@@ -5204,7 +5204,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A rota read still behind its newest known revision after a fresh read (wholeRota, ROTA_CHANGED) fails the same way.
   lostRota=null;
   const itsOwn=(e:unknown)=>e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;
-  const rotaFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return itsOwn(e);};
+  const rotaFailed=(e:unknown)=>{if(mySerial===renderSerial&&notReadable(e))lostRota=e;return itsOwn(e);};
   // Published days read again are the same case (#4397): those very days, on screen, stay as possibly old or go with a
   // refusal (drawPage). Other days, another view or version are this page's own failure, never the old ones under a notice.
   // Drawn for other roles, they are not these days either.
@@ -5277,7 +5277,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   }
   // The new look's open view, over whatever today's saved views chose above.
   const tabs=wb&&!weekView.forPrint?await wb.openSchedule({planner,asked:askedView,services:rows('services').filter(s=>s.active!==false).map(s=>({id:String(s.id),name:String(s.name)})),...tabsPage,address,visited,link:linked,cleared:searchCleared}):wb?.openPage()||null;
-  if(newLook&&mySerial!==renderSerial)return;if(tabs){scheduleLinked='';searchCleared=false;}openTabs=tabs;if(tabs)needDraft=schedView!=='year';  // as the tab just opened shows
+  if(mySerial!==renderSerial)return;if(tabs){scheduleLinked='';searchCleared=false;}openTabs=tabs;if(tabs)needDraft=schedView!=='year';  // as the tab just opened shows
   // An explicit publication is an exact version, including one outside the newest publications list.
   // Missing or forbidden versions show the normal read failure; never silently substitute a different rota.
   let source:PublicData|null=null;
@@ -5291,13 +5291,27 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // A link to a rota this account cannot open (or that no longer exists) opens the schedule without it.
     // A rota past the list's first page is read through the draft cache (readDraft), as every other draft is: a plain read
     // here was never kept, so each filter, search or layout redraw read the whole draft again (maintenance, seconds at scale).
-    const first=await earlyData;
-    selectedData=first||await (earlyError&&earlyId===workspaceId?Promise.reject(earlyError):readDraft(workspaceId)).catch(e=>{if(e===lostRota&&plannerRota?.id===workspaceId&&readerBusy())throw e;if(e===lostRota)forgetRota(workspaceId);if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}throw e;});
+    const id=workspaceId,first=await earlyData;
+    if(mySerial!==renderSerial)return;
+    selectedData=first||await (earlyError&&earlyId===id?Promise.reject(earlyError):readDraft(id)).catch(e=>{
+      if(mySerial!==renderSerial)return undefined;
+      if(e===lostRota&&plannerRota?.id===id&&readerBusy())throw e;
+      if(e===lostRota)forgetRota(id);
+      if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}
+      throw e;});
+    if(mySerial!==renderSerial)return;
     if(selectedData)work.unshift(selectedData.workspace);else{workspaceId='';draftNone=true;}
   }
+  // Year can switch drafts on a redraw. Its summary may predate an archive, publication or change of dates.
+  // A direct link, in contrast, can deliberately open an archived rota or a date outside its period.
+  const switchingDraft=memo&&workspaceId&&memo.id!==workspaceId;
+  const checkSwitch=(row:Row)=>{
+    if(switchingDraft&&(row.id!==workspaceId||row.archived_at||row.published_change_copy||!LIVE.includes(row.status)||!(row.starts_on<=planDay&&planDay<row.ends_on)))
+      throw new Error('This rota has changed. Open the schedule without it or choose another draft.');};
   // A published rota is the published layer, not a draft: an old link to one opens the schedule on its days.
   // So does a link to the working copy behind its changes, which is no rota of its own: they are made on the published one.
-  const named=work.find(w=>w.id===workspaceId);
+  const named=selectedData?.workspace||work.find(w=>w.id===workspaceId);
+  if(named)checkSwitch(named);
   if(named&&(named.published_change_copy||!LIVE.includes(named.status))){
     if(!planDayFromRoute)planDay=String(named.starts_on);workspaceId='';draftNone=true;selectedData=undefined;
     const issued=named.published_change_copy?named.base_publication_id:named.publication_id;
@@ -5357,6 +5371,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // The compact detail (meta) stands in only until the rota is read: it has no review_snapshot,
   // so the rota's facts are always the read rota's once there is one (below, after the window).
   let w=draftData?.workspace||meta?.workspace||(workspaceId?work.find(r=>r.id===workspaceId)||null:null);
+  if(mySerial!==renderSerial)return;
+  if(w&&w!==named)checkSwitch(w);
   // Whole-rota work never runs on the window: it reads the whole rota first (once: then it is held).
   const held=(id:string)=>{const d=scheduleCache.drafts.get(id);return d&&!d.partial?d:null;};
   const withDraft=(f:(d:WorkspaceData)=>unknown)=>()=>windowDraft?stepWait()||loadWhole(null,()=>f(held(w!.id)!)):
@@ -5500,7 +5516,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       scheduleCache.windows.set(key,Promise.resolve({meta,data:draftData}));}
     draftData=await Promise.resolve(knownDraft(draftData)).catch(e=>{throw rotaFailed(e);});
     if(mySerial!==renderSerial)return;
-    if(!partial(draftData))w=draftData.workspace;}  // read whole instead (it changed meanwhile, or its window was refused): its own facts, not meta's
+    // A whole read after a changed or refused window supplies its own facts, not the earlier metadata.
+    if(!partial(draftData)){w=draftData.workspace;checkSwitch(w);}}
   const whole=draftData&&!partial(draftData)?draftData:null;
   // A shared sandbox someone else owns is view only (D18): copy it to change it.
   const draftAccess=!!w&&w.status==='draft'&&permits(CAPABILITY.COORDINATOR)&&editableDraft(w,me!.identity_id);
@@ -6580,6 +6597,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const newLayout=board&&(matrix||['hours','month','year','coverage','board'].includes(board.view.layout))&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'&&monthPaper==='names'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;ownPaper=!!newLayout;
   monthOnPaper=!!board&&board.view.layout==='month'&&board.view.monthShow!=='rows';
   const changeView=(edit:(v:ScheduleView)=>void,o?:{showing?:boolean})=>void tabs!.store.change(edit,o);
+  const goTo=(day:string,to:SchedView,on?:string)=>{
+    // The picker is paged. The draw reads an unlisted Year source by ID, just like a direct link.
+    if(on&&planner&&!draftNone&&!sourcePublication&&on!==workspaceId){
+      workspaceId=on;draftWhy='';selected.clear();if(compareId===on)compareId='';}
+    planDay=day;switchView(to);plannerViewId='';if(!newLook)plannerPreset='';void redraw();};
   if(sideBySide&&draftData){
     viewPanel.append(nav);
     const two=board&&schedView!=='year'?el('div',{class:'wl-two'}):null,held=draftData;
@@ -6619,19 +6641,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       if(yearDays){const pubs=yearDays.sources.filter(s=>s.kind==='published');exportServerState=resolveServerExport(pubs as never);exportRota??=exportServerState.rota;if(!w)viewPanel.dataset.published=publishedNow();}
       const session=(id:string)=>visibleData.shifts.find(s=>String(s.id)===id);
       const key=legend('Key');
-      const goTo=(day:string,to:SchedView)=>{
-        // A day of the year opens in the draft being edited, or in another draft that covers it.
-        const on=yearDays?yearMod!.draftOn(yearDays,day,w?.id):'';if(on&&on!==workspaceId&&drafts.some(d=>d.id===on)){workspaceId=on;draftNone=false;}
-        planDay=day;pickedDay=day;switchView(to);plannerViewId='';void redraw();};
+      const openDate=(day:string,to:SchedView)=>goTo(day,to,yearDays?yearMod!.draftOn(yearDays,day,w?.id):undefined);
       const openDay=(day:string,siblings?:readonly string[],refresh=false)=>{pickedDay=day;
         if(!yearDays){openDetails({kind:'day',id:day},{siblings});return;}
         dockPanel({key:'day-summary',refresh,width:320,title:formatDay(day,'UTC',true),labelWithSub:true,mark:`[data-day="${day}"]`,
-          build:({body,close})=>body.append(...yearMod!.daySummary(yearDays,day,{drafts:[w?.id].filter(Boolean) as string[],zone:zone(),checks:!scope.hidePlanningBadges&&team,open:to=>{close();goTo(day,to);}}))});};
+          build:({body,close})=>body.append(...yearMod!.daySummary(yearDays,day,{drafts:[w?.id].filter(Boolean) as string[],zone:zone(),checks:!scope.hidePlanningBadges&&team,open:to=>{close();openDate(day,to);}}))});};
       const drawn=layouts.drawLayout(host,{ctx:sctx(),data:weekView.forPrint&&!paperFresh?{...drawnData,old_check:true}:drawnData,sessions:drawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,hooks:weekHooks,
         dims:board!.dims,
         empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(unfiltered,period.days,zone(),false).length>0,hooks:weekHooks,published:!draftData}),
         open:(kind,id,siblings)=>{const s=kind==='session'&&session(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)weekHooks.details(s);else if(p)personDetails(p);else if(kind==='person')openDetails({kind,id},{siblings});else if(kind==='day')openDay(id,siblings);},
-        go:goTo,away:awayDays||seesAway&&yearDays?d=>awayDays?.get(d)||0:undefined,
+        go:openDate,away:awayDays||seesAway&&yearDays?d=>awayDays?.get(d)||0:undefined,
         week:weekDays?{days:weekDays,source:w?.id||''}:undefined,
         year:yearDays?{of,days:yearDays,drafts:[w?.id].filter(Boolean) as string[],checks:!scope.hidePlanningBadges&&team,
           create:planner&&permits(CAPABILITY.COORDINATOR)?first=>workspaceForm(ctx(),undefined,{name:'',starts_on:first,ends_on:addDays(first,31).slice(0,7)+'-01',fromView:true}):undefined}:undefined});
@@ -6647,7 +6666,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       drafts:[w?.id,layerMode==='side'?compareId:''].filter(Boolean) as string[],editId:w?.id||'',checks:!scope.hidePlanningBadges&&team,
       stale:yearHolds?'':w!.id,read:base=>{const path=base+colleagueQuery;if(!(memo&&scheduleCache.windows.has(path))){const r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});scheduleCache.windows.set(path,r);}return scheduleCache.windows.get(path)!;},
       onSources:pubs=>{exportServerState=resolveServerExport(pubs);if(!exportRota&&exportServerState.rota)exportRota={starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on};},
-      pick:day=>{pickedDay=day;},open:(day,v,draftId)=>{planDay=day;switchView(v);plannerViewId='';plannerPreset='';if(draftId&&draftId!==workspaceId&&drafts.some(d=>d.id===draftId)){workspaceId=draftId;draftNone=false;}void redraw();}})).attention;if(!w)viewPanel.dataset.published=publishedNow();}
+      pick:day=>{pickedDay=day;},open:goTo})).attention;if(!w)viewPanel.dataset.published=publishedNow();}
     catch(e){if(sessionChanged(e))throw e;if(!w&&publishedAgain(e))throw publishedFailed(e);drawFailure={what:'the calendar',cause:e};host.replaceChildren(readFailed('the calendar',e,()=>void redraw()));}
   }else if(failed&&!draftData){
     const shown=readFailed('the published sessions',cause??new Error(failed),()=>void redraw());  // Retry in the message, as on every page

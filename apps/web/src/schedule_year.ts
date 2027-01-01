@@ -52,8 +52,7 @@ export const nextToPlan=(months:readonly string[],planned:(month:string)=>boolea
 
 /** The rotas a reader sees on a day: what is published, and the drafts drawn. */
 export const dayEntries=(data:YearDays,day:string,drafts:readonly string[])=>(data.days[day]||[]).filter(e=>{const s=data.sources.find(x=>x.id===e.source);return !!s&&(s.kind==='published'||drafts.includes(s.id));});
-/** The draft a day opens in: the one being edited when it covers that day, else another draft that does. */
-export const draftOn=(data:YearDays,day:string,edited:string|undefined)=>{const on=(data.days[day]||[]).map(e=>e.source).filter(id=>data.sources.find(s=>s.id===id)?.kind==='draft');return edited&&on.includes(edited)?edited:on[0]||'';};
+export {draftOn} from './schedule.js';
 /** One day of the year in the side panel: every rota on it with its state and numbers, and the reader's own duties first. */
 export function daySummary(data:YearDays,day:string,o:{drafts:readonly string[];zone:string;checks:boolean;open:(to:'week'|'day')=>void}):Node[]{
   const list=dayEntries(data,day,o.drafts),own=list.flatMap(e=>e.duties||[]),source=(e:DayEntry)=>data.sources.find(s=>s.id===e.source)!;

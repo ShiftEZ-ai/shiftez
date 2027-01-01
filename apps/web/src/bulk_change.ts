@@ -48,13 +48,14 @@ export type BulkRun={
   ids?:string[];revision?:(id:string)=>number|undefined;selection?:SelectionValue;
   /** A change already chosen (a shortcut, a form of its own): straight to Preview. */body?:BulkBody;
   /** Rows of the universal form to start with (e.g. the field a shortcut changes). */preset?:BulkChange[];
-  title?:string;reviewNote?:string;destructive?:boolean;governed?:boolean;
+  title?:string;reviewNote?:string;skippedNote?:string;destructive?:boolean;governed?:boolean;
   /** The destructive verb, for the armed Apply: "End" → "Confirm end 88?". */verb?:string;
   /** The page shows what changed (redraws its list). */onDone?:(reply:Reply)=>unknown;
   /** The changed rows, to mark "Changed" in the list (table id). */table?:string;
   /** Where the change was made, when not the Change form (the Bulk editor's sheet): Preview's Back goes there, and
    *  editing there re-checks this preview. */back?:{label:string;run:()=>void};
   /** How the list names a record (its row's first column), for Preview and Results. */labelOf?:(id:string)=>string;
+  /** Physical row in the source spreadsheet, keyed by the matched record. */sheetRowOf?:(id:string)=>number|undefined;
   /** The list's row of a record (as read from the server): the Change form's "now" values and Group by person /
    *  clinic / tag in Preview and Results. */rowOf?:(id:string)=>Record<string,unknown>|undefined;
   /** What the toast says once applied ({n} or function: how many changed), instead of "N records changed". */message?:string|((n:number)=>string);
@@ -170,11 +171,19 @@ function draftedRules(run:BulkRun,body:BulkBody|null|undefined=run.body){
   if(![...rulesOf(run,body)].some(ruleHasDraft))return false;
   notify('This rule has unsaved edits on the Rules page: propose or discard them first.','warning');return true;
 }
+function sheetRefusal(run:BulkRun,body:BulkBody,error:unknown){
+  if(!run.sheetRowOf||!(error instanceof ApiError)||error.status<400||error.status>=500)return error;
+  const index=(error.details as {failed_index?:number})?.failed_index;
+  const id=index!==undefined&&Number.isInteger(index)?body.items?.[index]?.target_id:undefined;
+  const row=id&&run.sheetRowOf(id);
+  return row?new ApiError(error.code,`Row ${row}: ${error.message}`,error.status,error.details,error.ux):error;
+}
+const previewRun=(run:BulkRun,body:BulkBody)=>previewBulk(body).catch(e=>{throw sheetRefusal(run,body,e);});
 export const runBulk=(run:BulkRun)=>bulkWork(()=>runBulkNow(run));
 async function runBulkNow(run:BulkRun){
   if(draftedRules(run))return;
   // Every step after an await belongs to the session it started in: a change begun by another account is dropped.
-  const session=sessionKey(),body=run.body!;const p=await previewBulk(body);
+  const session=sessionKey(),body=run.body!;const p=await previewRun(run,body);
   const confirm=bulkBodyConfirmation(run.collection,body);
   const quick=await light(run,p,!!run.destructive||confirm.preview);if(sessionKey()!==session)return;
   if(quick){
@@ -375,7 +384,7 @@ function openFlow(run:BulkRun,s:State){
       const mine=s.gen=(s.gen||0)+1;s.checking=true;s.asked=new Set([...(s.asked||[]),...indexes]);draw();
       const body={...s.body!,resolutions:{...s.fixes},...(s.preview?.published_impact?{}:{only:[...s.asked]})};
       let p:Preview;
-      try{p=await previewBulk(body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
+      try{p=await previewRun(run,body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
       if(s.gen!==mine)return;
       s.checking=false;s.asked=undefined;
       const before=s.rows!,by=new Map(rowsOf(p).map(r=>[r.index,r]));
@@ -478,16 +487,16 @@ function openFlow(run:BulkRun,s:State){
         ...(s.preview?.undoable===false?[note('undo_partial' in s.preview&&s.preview.undo_partial?'Undo will not restore removed records or erased personal details. Other changes can be undone.':'This change cannot be undone once applied.','warning')]:[]),
         ...repeatedNote(s.preview?.repeated_times,false),
         ...(total?[run.previewNotice?.(rows)||policyLineLeaverNotice(run,rows)||'']:[]),
-        ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:[]),
-        ...(s.error?[note(s.error,'error',s.cause)]:[]),
+        ...(s.stale?[el('div',{class:'bulk-stale'},s.error?note(s.error,'error',s.cause):note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:
+          s.error?[note(s.error,'error',s.cause)]:[]),
         ...(run.back?[el('p',{class:'muted bulk-keep'},`Editing the ${run.back.label.replace(/^Back to /i,'')} re-checks this preview.`)]:[]),
         ...(s.busy?[el('div',{class:'bulk-progress',role:'status'},el('div',{class:'bulk-progress-bar'}),el('span',{},`Applying ${plural(send,'change')}… you can close this panel; you will be told when it is done.`))]:[]),
         table.root,
         el('div',{class:'bulk-foot'},back,el('span',{class:'grow'}),button(s.wide?'Narrower':'Wider',()=>{s.wide=!s.wide;width();},'ghost small'),apply)];
     }
     const again=()=>bulkWork(async()=>{if(s.cause instanceof UnavailableChange||draftedRules(run,s.body))return;s.stale=false;s.error='';const mine=s.gen=(s.gen||0)+1;s.checking=true;s.asked=undefined;draw();
-      try{const p=await previewBulk({...s.body!,resolutions:{...s.fixes}});if(s.gen!==mine)return;s.preview=p;s.rows=rowsOf(p);}
-      catch(e){if(sessionChanged(e)||s.gen!==mine)return;s.error=(e as Error).message;s.cause=e;}
+      try{const p=await previewRun(run,{...s.body!,resolutions:{...s.fixes}});if(s.gen!==mine)return;s.preview=p;s.rows=rowsOf(p);}
+      catch(e){if(sessionChanged(e)||s.gen!==mine)return;s.stale=true;s.error=(e as Error).message;s.cause=e;}
       s.checking=false;draw();});
     async function applyStep(){
       if(s.cause instanceof UnavailableChange||draftedRules(run,s.body))return;
@@ -499,8 +508,10 @@ function openFlow(run:BulkRun,s:State){
       try{const stop=s.unsure?await settle(sent):'';if(stop)throw new Error(stop);
         reply=await applyBulk(body,s.preview!.source_fingerprint);}
       catch(e){hold.thaw();s.busy=false;if(maybeSavedKind(e))s.unsure={error:e,sent};if(sessionChanged(e))return;
-        if(e instanceof ApiError&&(e.code==='STALE_PREVIEW'||e.code.startsWith('STALE_')))s.stale=true;else{s.error=(e as Error).message;s.cause=e;}
-        if(d.body.isConnected)draw();else notify((e as Error).message,'error',undefined,e);return;}
+        const refusal=sheetRefusal(run,body,e) as Error;
+        s.stale=e instanceof ApiError&&e.code.startsWith('STALE_');
+        if(!s.stale||refusal!==e){s.error=refusal.message;s.cause=e;}
+        if(d.body.isConnected)draw();else notify(refusal.message,'error',undefined,e);return;}
       s.busy=false;s.reply=reply;markChanged(run,reply);committed();
       hold.settled();
       if(!reply.async_job){sayRepeated(said(run,reply),d.body.isConnected?[]:reply.repeated_times);try{await run.onDone?.(reply);}finally{hold.thaw();}}
@@ -572,6 +583,7 @@ function openFlow(run:BulkRun,s:State){
       return [el('h3',{tabindex:-1},run.governed?'Proposed · waiting for approval':'Results'),
         tileRow,
         ...repeatedNote(reply.repeated_times),
+        ...(counts.skipped&&run.skippedNote?[note(run.skippedNote,'warning')]:[]),
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),
         table.root,
         el('div',{class:'bulk-foot'},undo,el('a',{href:'#system/audit',class:'link-button'},'Audit entry'),el('span',{class:'grow'}),button('Close',()=>d.close(),'primary'))];

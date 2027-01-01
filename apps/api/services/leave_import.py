@@ -196,8 +196,12 @@ def changes(db, actor, lines):
         if line.action == 'amend':
             start, end = span(line.new_first or line.first, line.new_last or line.last, line.row)
             kind = lookup(line.new_type or line.leave_type)
-            require(_usable_type(kind, row.leave_type_id), 'LEAVE_TYPE',
-                    f'Row {line.row}: choose an active New type or leave it blank to keep the recorded type.')
+            if not _usable_type(kind, row.leave_type_id):
+                guidance = ('this archived type is stored as text. Choose an active New type '
+                            'or remove this row and review it in Leave & availability.'
+                            if not row.leave_type_id and not lookup(line.leave_type)['active'] else
+                            'choose an active New type or leave it blank to keep the recorded type.')
+                raise Problem(422, 'LEAVE_TYPE', f'Row {line.row}: {guidance}')
             require((person.id, kind['id'], start, end) != key, 'LEAVE_UNCHANGED',
                     f'Row {line.row}: enter a new type or date, or leave Action blank.')
             payload = {'start': start, 'end': end, 'leave_type_id': kind['id']}

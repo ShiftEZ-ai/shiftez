@@ -3389,6 +3389,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
         # Rolled-back trials expire ORM targets; refresh together instead of reloading every row during dispatch.
         loaded = _preload(db, actor, items, value)
     rows, undo, kept, waiting = [], [], [], defaultdict(list)
+    unavailable = []
     batch_id = db.info.get("receipt_id") or m.uid()
     sources = _impact_sources(db, actor, value, items) if check_after_write else None
     with _batch(db, actor, batch_id, undo_source, settings=settings, session_creation=creation_only,
@@ -3401,7 +3402,12 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
             if error := entry.get("resolution_error"):
                 raise Problem(error.status, error.code, error.message, {"failed_index": index, "completed": 0})
             if entry["status"] == "staged":
-                kept.append((index, original))
+                # Leave returns accept no resolutions. A blocked row cannot become an actionable saved change.
+                if value.get("leave_return") and row_preview.get("result") == "problem":
+                    unavailable.append({"index": index, "target_id": original["target_id"], "result": "skipped",
+                                        "issues": row_preview["issues"]})
+                else:
+                    kept.append((index, original))
                 continue
             item, extra = entry["item"], entry["extra"]
             if entry["status"] == "skipped":
@@ -3467,6 +3473,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
             **{str(new): resolutions[str(old)] for new, (old, _) in enumerate(kept) if str(old) in resolutions}}
         staged = keep(db, actor, preserved, settings, review_role=stage_review_role, owner_id=stage_owner)
     applied_count, repeated = len(rows), _repeated_times(db, actor, value, value["items"], rows)
+    rows.extend(unavailable)
     indexed = {r["index"] for r in rows}
     rows.extend({"index": index, "target_id": item.get("target_id"), "result": "staged",
                  "before": suggestions.get(index, {}).get("before", {}),

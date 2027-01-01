@@ -1,4 +1,4 @@
-import {ApiError,request,sessionChanged} from './api.js';
+import {request,sessionChanged} from './api.js';
 import type {BulkRun,BulkItem} from './bulk_change.js';
 import {parseDay} from './date_picker.js';
 import {area,button,dayRange,el,field,formDialog,helpButton,notify,plural,select} from './dom.js';
@@ -49,7 +49,7 @@ export function leaveLines(source:Pick<FileTable,'header'|'rows'>|string){
   return lines;
 }
 
-type Review=Pick<BulkRun,'body'|'labelOf'|'reviewNote'|'destructive'>;
+type Review=Pick<BulkRun,'body'|'labelOf'|'sheetRowOf'|'reviewNote'|'skippedNote'|'destructive'>;
 
 export function leaveChanges(staged:ReadonlyMap<string,unknown>,review:(run:Review)=>Promise<unknown>){
   formDialog('Leave changes from Excel','Use Amend or Withdraw for recorded leave. Blank actions and missing rows leave records unchanged.',form=>{
@@ -97,26 +97,19 @@ export function leaveChanges(staged:ReadonlyMap<string,unknown>,review:(run:Revi
       const matched=await request<Matched[]>('/api/bulk/leave-file/changes',{method:'POST',question:true,body:JSON.stringify(lines)});
       if(mine!==generation||!form.isConnected)throw new Error('The spreadsheet changed. Review it again.');
       const byRow=new Map(lines.map(line=>[line.row,line]));
-      const labels=new Map<string,string>();
+      const records=new Map<string,{row:number;label:string}>();
       for(const {person,row,item} of matched){
         if(staged.has(item.target_id))throw new Error(`Row ${row}: review or discard the edits in the Bulk editor first.`);
         const line=byRow.get(row)!;
         const action=line.action==='withdraw'?'Withdraw':'Amend';
-        labels.set(item.target_id,`${action} · ${person} (${line.staff_number}) · ${line.leave_type} · ${dayRange(line.first,line.last)}`);
+        records.set(item.target_id,{row,label:`${action} · ${person} (${line.staff_number}) · ${line.leave_type} · ${dayRange(line.first,line.last)}`});
       }
       const withdrawals=lines.filter(line=>line.action==='withdraw').length;
       const body={items:matched.map(r=>r.item),leave_return:true,reason:'Leave spreadsheet changes'};
-      try{
-        await review({body,labelOf:id=>labels.get(id)||'',
-          reviewNote:[plural(lines.length-withdrawals,'amendment'),plural(withdrawals,'withdrawal')].join(' · '),
-          destructive:withdrawals>0});
-      }catch(e){
-        if(e instanceof ApiError&&e.code==='LEAVE_CONFLICT'){
-          const index=(e.details as {failed_index?:number})?.failed_index;
-          if(index!==undefined&&matched[index])throw new Error(`Row ${matched[index].row}: ${e.message}`);
-        }
-        throw e;
-      }
+      await review({body,labelOf:id=>records.get(id)?.label||'',sheetRowOf:id=>records.get(id)?.row,
+        reviewNote:[plural(lines.length-withdrawals,'amendment'),plural(withdrawals,'withdrawal')].join(' · '),
+        skippedNote:'Review skipped rows separately in Leave & availability.',
+        destructive:withdrawals>0});
     };
   },'Review changes');
 }

@@ -80,6 +80,14 @@ def test_leave_paste_identifies_conflict_row_and_withholds_unsupported_fixes(bro
         expect(panel.locator('.bulk-sum')).to_contain_text('1 unavailable')
         expect(panel).to_contain_text('A different coordinator must record your own absence')
         expect(panel.get_by_role('button', name=re.compile('^(Fix |Skip|Send for approval)'))).to_have_count(0)
-        expect(panel.get_by_role('button', name=re.compile(r'^Apply ready rows \(1\)'))).to_be_enabled()
+        panel.get_by_role('button', name=re.compile(r'^Apply ready rows \(1\)')).click()
+        panel.get_by_role('button', name='Confirm apply 1?').click()
+        tiles = panel.get_by_role('group', name='What happened')
+        for outcome in ('Changed', 'Skipped'):
+            expect(tiles.locator('.bulk-tile', has_text=outcome)).to_contain_text('1')
+        expect(panel.get_by_role('button', name=re.compile('^Resolve'))).to_have_count(0)
+        expect(panel).to_contain_text('Review skipped rows separately in Leave & availability.')
+        expect(panel).to_contain_text('A different coordinator must record your own absence')
+        expect(panel.get_by_role('button', name='Undo the whole change')).to_be_enabled()
     finally:
         context.close()

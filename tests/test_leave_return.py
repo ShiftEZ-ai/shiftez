@@ -133,10 +133,33 @@ def test_leave_return_offers_only_supported_actions_and_keeps_own_row_blocked(h)
         assert not issue.get('resolutions') and not issue.get('handoff')
     saved = h.command('own_leave', 'bulk.apply', {**change, 'apply_ready_only': True},
                       expected_fingerprint=checked['source_fingerprint'])
-    assert [row['result'] for row in saved['items']] == ['staged', 'changed']
+    assert [row['result'] for row in saved['items']] == ['skipped', 'changed']
+    assert saved['count'] == 1 and saved['counts']['skipped'] == saved['counts']['changed'] == 1
+    assert not saved['staged'] and saved['staged_count'] == 0
+    assert 'different coordinator' in saved['items'][0]['issues'][0]['message']
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Availability, leave['id']).revision == leave['revision']
         assert db.get(m.Availability, second['id']).retracted
+    h.command('own_leave', **saved['undo'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Availability, leave['id']).revision == leave['revision']
+        assert not db.get(m.Availability, second['id']).retracted
+
+
+def test_archived_text_only_leave_requires_an_active_replacement(h):
+    values, leave, line, other = example(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        kind = db.get(m.LeaveType, values['leave_type_id'])
+        kind.active = False
+        record = db.get(m.Availability, leave['id'])
+        record.leave_type_id, record.leave_type = None, kind.name
+    edit = {**line, 'action': 'amend', 'new_last': '2027-04-05'}
+    error = h.client(ROLE).post(URL, json=[edit]).json()['error']
+    assert error['code'] == 'LEAVE_TYPE'
+    assert error['message'] == ('Row 8: this archived type is stored as text. Choose an active New type '
+                                'or remove this row and review it in Leave & availability.')
+    item, = resolve(h, {**edit, 'new_type': other['name']})['items']
+    assert item['payload']['leave_type_id'] == other['id']
 
 
 def test_leave_return_keeps_archived_type_for_date_edits_only(h):
@@ -257,3 +280,39 @@ def test_merged_withdrawal_does_not_repeat_on_other_rows():
     data = xlsx([('Changes', None, {'A1': 'Action', 'A2': 'Withdraw'}, ['A2:A3'])])
     with pytest.raises(Problem, match='unmerged cells'):
         read_file(data, 'Changes.xlsx', corrections=True)
+
+
+def test_sheet_row_errors_survive_stale_preview_and_apply(client_modules):
+    from .test_client_bulk_permissions import _run_node
+    from .test_client_withdraw_confirmation import DOM_EXTRAS
+
+    out = _run_node(client_modules, {'bulk': 'bulk.js', 'change': 'bulk_change.js', 'table': 'table_view.js'},
+                    DOM_EXTRAS + r"""
+table.setTableAccount('account','dept');
+bulk.setBulkContext({conditionFields:()=>[],choices:()=>undefined,permits:()=>true,labelOf:(_,id)=>id});
+const shell=document.createElement('div'),main=document.createElement('main');
+shell.className='shell';main.id='main';shell.append(main);document.body.append(shell);
+const items=['a','b'].map((target_id,index)=>({target_id,index,result:'ready',item_kind:'availability.update'}));
+const conflict={code:'LEAVE_CONFLICT',message:'Check dates.',details:{failed_index:1}};
+const replies=[conflict,null,conflict,{code:'STALE_PREVIEW',message:'Check again.'},conflict,null];
+globalThis.fetch=async path=>{
+  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  if(!path.startsWith('/api/commands'))return reply({settings:{bulk_direct_max:0},views:[],defaults:{}});
+  const error=replies.shift();
+  return error?reply({error},409):reply({source_fingerprint:'checked',items});
+};
+const review=()=>change.runBulk({collection:'availability',noun:['entry','entries'],review:true,
+  body:{items,leave_return:true,reason:'Leave changes'},sheetRowOf:id=>id==='b'?7:2});
+try{await review();}catch(e){out.initial=e.message;}
+await review();await settle();
+const stage=document.querySelector('.bulk-stage'),apply=()=>stage.querySelector('.bulk-foot button.primary');
+const again=()=>stage.querySelector('.bulk-stale button');
+const press=async b=>{b.click();await settle();};
+await press(apply());out.apply=stage.querySelector('[role=alert]').textContent;
+await press(apply());out.stale=apply().disabled;
+await press(again());out.again=stage.querySelector('[role=alert]').textContent;
+out.blocked=apply().disabled;
+if(again()){await press(again());out.recovered=!apply().disabled&&!again()&&!stage.querySelector('[role=alert]');}
+""")
+    assert out == {'initial': 'Row 7: Check dates.', 'apply': 'Row 7: Check dates.', 'again': 'Row 7: Check dates.',
+                   'stale': True, 'blocked': True, 'recovered': True}

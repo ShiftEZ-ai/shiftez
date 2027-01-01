@@ -1294,8 +1294,9 @@ and a desktop window narrowed below it gets the same rule at once.
     by staff number, leave type or code, From and Until (included). Action is Amend or Withdraw. Blank actions and
     omitted rows leave records alone. New from, New until and New type only apply to amendments. Keep private reasons
     out of spreadsheets. Request-linked and approved leave stay in Requests. Review changes together before Apply and Undo.
-    Date edits can keep an archived type. A new type must be active. A matching record, request or prior withdrawal
-    blocks reuse of the same type and dates. Other rows can still be applied when a coordinator cannot edit their own leave.
+    Date edits can keep an archived type linked to the record. Text-only archived types need an active replacement.
+    A matching record, request or prior withdrawal blocks reuse of the same type and dates. Indexed refusals show the
+    original sheet row. Apply skips unavailable rows, shows why and directs the coordinator to Leave & availability.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.

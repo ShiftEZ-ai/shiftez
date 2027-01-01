@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
                                         line_rule)
+from .accounting_calendars import quota_anchor
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
@@ -367,17 +368,36 @@ def mandatory_minimum(policy):
 
 def _calendar_periods(data, policies):
     """Clip quota validity at cadence transitions, including overrides inside a parent cycle."""
-    from .accounting_calendars import CadenceResolver, calendar_values, resolve_rule_accounting_calendar
+    from .accounting_calendars import (
+        CadenceResolver, calendar_values, legacy_quota_calendar, permanent_quota_calendars,
+        quota_cadence_key, resolve_rule_accounting_calendar,
+    )
 
     resolver = None
     w = data['workspace']
+    calendars = data.get('accounting_calendars') or {}
+    organisation_row = data.get('organisation') or {}
+    # Some comparison inputs have only a weekday. Without the full scope and
+    # timezone they keep the inline cadence, as do snapshots from older releases.
+    local = (permanent_quota_calendars(calendars.values(), organisation_row['id'], w['department_id'])
+             if calendars and {'id', 'timezone', 'week_start'} <= organisation_row.keys() else {})
     for policy in policies:
         rule = policy['definition']['rule']
         if not (ident := rule.get('accounting_calendar_id')):
+            # During soak the approved JSON remains readable by previous releases.
+            # Only bind an identical, unbounded cadence. An edit cannot silently
+            # move these rules onto another period or turn a finite block into a repeat.
+            if local and (legacy := legacy_quota_calendar(policy, organisation_row)):
+                if calendar := local.get(quota_cadence_key(legacy)):
+                    linked = {**rule, 'accounting_calendar_id': calendar.id}
+                    if calendar.kind == 'fixed_cycle':
+                        linked.update(window_anchor_on=str(calendar.anchor_on), window_days=calendar.cycle_days)
+                    policy = {**policy, '_calendar_week_start': calendar.week_start,
+                              'definition': {**policy['definition'], 'rule': linked}}
             yield policy
             continue
         if resolver is None:
-            rows = [calendar_values(row) for row in data.get('accounting_calendars', {}).values()]
+            rows = [calendar_values(row) for row in calendars.values()]
             resolver = CadenceResolver(rows)
         slug = resolver.resolve_calendar_by_id(ident).slug
         department = policy['department_id']
@@ -442,8 +462,7 @@ def applicable_policies(data, *, active=None):
         if alignment in ('fixed', 'calendar_week', 'calendar_month'):
             # Back-to-back windows (each week from the start date, or each calendar month) that meet this rota.
             lo, hi = date.fromisoformat(w['starts_on']), date.fromisoformat(w['ends_on'])
-            original_first = (policy.get('_quota_full_window') or (rule['starts_on'],))[0]
-            anchor = date.fromisoformat(str(rule.get('window_anchor_on') or original_first)) if alignment == 'fixed' else None
+            anchor = date.fromisoformat(str(quota_anchor(policy))) if alignment == 'fixed' else None
             first, last = date.fromisoformat(rule['starts_on']), date.fromisoformat(rule['ends_on']) if rule.get('ends_on') else None
             if repeat or last is None:  # a line with an end also has none beside one without (`conditions._span`)
                 if alignment == 'fixed':

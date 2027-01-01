@@ -39,7 +39,7 @@ COPY apps/__init__.py ./apps/__init__.py
 COPY packages ./packages
 COPY migrations ./migrations
 COPY alembic.ini ./alembic.ini
-COPY scripts/manage.py scripts/preflight.py scripts/group_rules.py scripts/preload_web.py ./scripts/
+COPY scripts/manage.py scripts/preflight.py scripts/group_rules.py scripts/repair_rule_definitions.py scripts/preload_web.py ./scripts/
 COPY scripts/initial_seed.py scripts/system_command.py scripts/warm_read_projections.py scripts/generate_vapid_key.py ./scripts/
 COPY --from=web /build/apps/web/dist ./apps/web/dist
 # The installable app's icon falls back to the approved emblem until a department uploads one (services/pwa.py).

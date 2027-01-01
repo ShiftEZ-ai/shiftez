@@ -123,6 +123,18 @@ Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
 
+### Backfill quota calendars
+
+After upgrading the schema, preview one department in the API container with an enabled department administrator.
+
+```sh
+python scripts/repair_rule_definitions.py --quota-calendars --organisation "$ORG_ID" --department "$DEPARTMENT_ID" --as "$ADMIN_ID"
+```
+
+Review the preview, then add `--apply --reason "Backfill approved quota periods"` to create the missing calendars in one audited transaction. The operation is safe to repeat. It covers active fixed cycles, calendar weeks and months, including catalogue lines. Rolling windows and department-day targets keep their own calculations.
+
+During the compatibility period, matching quota copies reference the calendar by ID at evaluation time. A missing or changed cadence falls back to the approved inline settings. Explicit calendar references continue to follow their named calendar. The backfill leaves stored rules, pending approvals, history and issued schedules unchanged.
+
 ### First Administrator
 
 On an empty installation, create the organisation, its first department and the first administrator with the API's settings (database, `PUBLIC_ORIGIN`, data key and `ROTA_IDENTITY_USERS_FILE`):

@@ -283,3 +283,70 @@ def test_repair_refuses_current_rota_revision_dependencies(h, field):
         execute(h, apply=True, reason='Must preserve current rota adjustment')
     assert error.value.code == 'REVISION_DEPENDENCY'
     assert state(h) == before
+
+
+def calendar_repair(h, *, who='admin', **changes):
+    scope = {'organisation': h.seed['organisation_id'], 'quota_calendars': True}
+    return run(h.app.state.engine, h.seed['identities'][who], h.seed['department_id'], **(scope | changes))
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_calendar_backfill_appends_only_under_admin_and_preserves_issued_rules(h):
+    from packages.domain.quotas import applicable_policies
+
+    rule = {'kind': 'block_quota', 'starts_on': '2026-10-01', 'repeat': True, 'metric': 'duties',
+            'comparison': 'maximum', 'amount': 4, 'window_days': 4, 'window_alignment': 'fixed',
+            'window_anchor_on': '2026-10-02'}
+    active = h.policy(rule)
+    h.publish(h.shift(h.workspace())['workspace'])
+    before = state(h)
+    assert before['publications']
+    preview = calendar_repair(h)
+    assert not preview['applied'] and preview['count'] >= 1
+    assert state(h) == before
+    assert not h.get('admin', '/api/accounting-calendars')
+    for args, code in [({'who': 'coordinator'}, 'FORBIDDEN'), ({'reason': ''}, 'REASON_REQUIRED'),
+                       ({'organisation': m.uid()}, 'NOT_FOUND')]:
+        with pytest.raises(Problem) as error:
+            calendar_repair(h, apply=True, **({'reason': 'Synthetic repair'} | args))
+        assert error.value.code == code
+    assert state(h) == before
+    result = calendar_repair(h, apply=True, reason='Synthetic rule import')
+    assert result['applied'] and result['calendars'] == preview['calendars']
+    calendars = h.get('admin', '/api/accounting-calendars')
+    assert {c['id'] for c in calendars} == set(result['created_ids'])
+    assert all(c['department_id'] == h.seed['department_id'] and c['revision'] == 1
+               and c['created_by'] == c['updated_by'] == h.seed['identities']['admin'] for c in calendars)
+    [fixed] = [c for c in calendars if c['kind'] == 'fixed_cycle']
+    assert fixed['anchor_on'] == rule['window_anchor_on'] and fixed['cycle_days'] == 4
+    after = state(h)
+    for table in ('publications', 'policies', 'rule_source_bindings', 'catalogue_conversions'):
+        assert after[table] == before[table]
+    assert after['organisations'][0]['input_revision'] == before['organisations'][0]['input_revision'] + 1
+    for table, field in [('audit_events', 'target_id'), ('definition_history', 'object_id')]:
+        additions = [r for r in after[table] if r not in before[table]]
+        assert all(r in after[table] for r in before[table])
+        assert sorted(r[field] for r in additions) == sorted(result['created_ids'])
+        assert all(r['actor_id'] == h.seed['identities']['admin'] and 'Synthetic rule import' in r['reason']
+                   for r in additions)
+    assert calendar_repair(h, apply=True, reason='Repeat synthetic import')['count'] == 0
+    assert state(h) == after
+    data = h.snapshot(h.workspace(start='2026-10-11', end='2026-10-18'))
+    windows = [r['definition']['rule'] for r in applicable_policies(data) if r['id'] == active['id']]
+    assert windows and all(r['accounting_calendar_id'] == fixed['id'] for r in windows)
+
+
+def test_calendar_backfill_invalid_row_aborts_before_any_write(h):
+    rule = {'kind': 'block_quota', 'starts_on': '2026-10-01', 'repeat': True, 'metric': 'duties',
+            'comparison': 'maximum', 'amount': 4, 'window_alignment': 'calendar_week'}
+    h.policy(rule)
+    broken = h.policy({**rule, 'window_alignment': 'calendar_month'})
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, broken['id'])
+        row.definition = {**row.definition, 'rule': {**rule, 'window_alignment': 'fixed', 'window_days': 0}}
+    before = state(h)
+    with pytest.raises(Problem) as error:
+        calendar_repair(h, apply=True, reason='Refuse invalid legacy periods')
+    assert error.value.code == 'INVALID_RULE_DEFINITION'
+    assert state(h) == before
+    assert not h.get('admin', '/api/accounting-calendars')

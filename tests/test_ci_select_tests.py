@@ -30,7 +30,8 @@ FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
 FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
-HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+GOLDEN_JOURNEY = "tests/test_golden_department_journey_e2e.py"
+HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH, GOLDEN_JOURNEY}
 # New routes, commands and Undo entries that no sweep covers yet.
 API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
 UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
@@ -121,13 +122,13 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
 
 @pytest.mark.parametrize("changed,escalated", [
     ("README.md", set()),
-    ("apps/api/commands.py", set()),
+    ("apps/api/commands.py", {GOLDEN_JOURNEY}),
     ("migrations/env.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
-    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH}),
-    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH}),
+    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH, GOLDEN_JOURNEY}),
+    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH, GOLDEN_JOURNEY}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),

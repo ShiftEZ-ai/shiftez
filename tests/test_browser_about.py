@@ -68,7 +68,7 @@ def test_about_names_a_stale_page_and_a_worker_on_another_release(browser, live_
         real = h.get('coordinator', '/api/about')
 
         page.route('**/api/about', h.route_json('coordinator', '/api/about', lambda body: {
-            **body, 'version': version, 'release': version + '+abc1234',
+            **body, 'version': version, 'deployed_release_id': version, 'release': version + '+abc1234',
             'worker': {'release': '9.9.8', 'last_seen_at': '2026-10-09T08:00:00+00:00'}}))
         about = open_about(page)
         expect(about.locator('.about-release')).to_have_text(version)
@@ -120,5 +120,31 @@ def test_about_shows_the_dev_build_line_only_when_the_server_sends_it(browser, l
         else:
             expect(about.locator('.about-dev-build')).to_have_count(0)
             expect(about).not_to_contain_text('DEV build')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ('deployed_release_id', 'expected_build'),
+    [
+        ('2026.12.30.1', '2026.12.30.1 · abc1234'),
+        ('0.2.0', 'v0.2.0 · abc1234'),
+    ],
+    ids=['calver-override', 'semver-override'],
+)
+def test_about_displays_runtime_deployed_release_id_for_calver_and_semver(
+    browser, live_server, h, deployed_release_id, expected_build
+):
+    """About always shows deployed_release_id || version for both CalVer and SemVer runtime overrides."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        page.route('**/api/about', h.route_json('staff', '/api/about', lambda body: {
+            **body,
+            'deployed_release_id': deployed_release_id,
+            'deployed_release_commit': 'abc1234',
+        }))
+        about = open_about(page)
+        expect(about.locator('.about-release')).to_have_text(deployed_release_id)
+        expect(about.locator('.about-facts')).to_contain_text(expected_build)
     finally:
         context.close()

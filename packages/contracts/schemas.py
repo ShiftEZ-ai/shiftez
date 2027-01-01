@@ -13533,6 +13533,15 @@ class ReviewStep(Schema):
         return self
 
 
+class ApprovalWarning(Schema):
+    code: Literal["NO_ELIGIBLE_APPROVER"]
+    step_key: StepKey
+    role: ReviewerRole
+    is_next_step: bool
+    message: str
+    suggestion: str | None = None
+
+
 class ReviewRouteDefinition(Schema):
     schema_version: Literal[1] = 1
     steps: list[ReviewStep] = Field(min_length=1, max_length=5)

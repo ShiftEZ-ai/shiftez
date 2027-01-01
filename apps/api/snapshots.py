@@ -182,7 +182,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
-        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'accepted_issues', 'archived_by',
+        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'series_selection', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
         'id', 'revision', 'created_at', 'department_id', 'validation'}),
         SnapshotInputBaseline('live')),
@@ -930,7 +930,8 @@ def inactive_series_shift_ids(db, selected_ids):
 def workspace_snapshot_record(workspace) -> dict:
     # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
     return {**record(workspace, exclude=("validation", "submitted_fingerprint")),
-            "input_entries": json_value(workspace.input_entries)}
+            "input_entries": json_value(workspace.input_entries),
+            "series_selection": json_value(workspace.series_selection)}
 
 
 def workspace_content(db, workspace, *, shifts=None) -> dict:
@@ -2260,6 +2261,14 @@ def has_overtime_offers(snapshot):
     return False
 
 
+def _refresh_workspace(result, workspace):
+    result['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
+    if workspace.status == 'draft':
+        result['_series_selection'] = json_value(workspace.series_selection)
+    else:
+        result.pop('_series_selection', None)
+
+
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
                       current_scheduling=False, current_safety=False,
                       mandatory_rules=True, current_mandatory=False, current_openings=False,
@@ -2267,7 +2276,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
                       coverage_window=None, keep_override_adjustments=False, explain_rules=False,
-                      copy_inputs=True, published_qualifications=False, published_lists=None):
+                      copy_inputs=True, published_qualifications=False, published_lists=None, preview_date_set_id=None):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
         department, org, goal_defaults = workspace_generation_context(db, workspace, current_goals=True)
@@ -2315,6 +2324,11 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             if draft_capacity:
                 live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
                 follow_uncaptured_inputs(saved_inputs, live_inputs, sources)
+                if preview_date_set_id is not None:
+                    # Simulate refreshing just this entry before deriving rule scopes,
+                    # quota windows and openings. Never alter the verified baseline.
+                    saved_inputs['date_sets'] = {**saved_inputs.get('date_sets', {}),
+                        preview_date_set_id: live_inputs['date_sets'][preview_date_set_id]}
                 captured_locations = saved_inputs.get('locations') or {}
             # Drafts keep the captured department inputs even when callers prepared a live shared-input batch.
             # A draft may add a local duty after capture. Keep only the referenced
@@ -2431,8 +2445,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if current_safety:
         # Also a department that did not exist yet when the rota was published: people can have a duty there now.
         department_ids = snapshot_department_ids(db, org.id)
-    result.update({"workspace": record(workspace, exclude=("validation", "review_snapshot")), "department": record(department),
-                   "operational": operational,
+    _refresh_workspace(result, workspace)
+    result.update({"department": record(department), "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
     from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings, workspace_generation_defaults
     department_settings = result['department']
@@ -2778,7 +2792,7 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     if held is not None and held[0] == key:
         cached_result, cached_settings = held[1]
         result = DomainSnapshot(_baseline_inputs_view(cached_result), read_quality=dict(cached_result.read_quality))
-        result['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
+        _refresh_workspace(result, workspace)
         return result, dict(cached_settings), *held[2]
     result, department_settings, *context = _snapshot_context(
         db, workspace, **{**options, 'shared_inputs': sources['shared_inputs']},
@@ -2978,8 +2992,10 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
                     keep_override_adjustments: bool = False, explain_rules: bool = False,
                     include_external: bool = True, cache_preview_base: bool = False,
-                    published_qualifications: bool = False, published_lists=None) -> dict:
+                    published_qualifications: bool = False, published_lists=None, preview_date_set_id=None) -> dict:
     current_scheduling = current_scheduling or current_goals
+    if preview_date_set_id is not None and (not operational or current_scheduling or _edit_sources is not None):
+        raise ValueError('A date-set preview requires an independent operational snapshot')
     # Opt-in preview base caching only applies to unedited, unmodified default draft snapshots.
     can_cache_preview = (
         cache_preview_base
@@ -3022,7 +3038,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
                    live_memberships=live_memberships, coverage_window=coverage_window,
                    keep_override_adjustments=keep_override_adjustments, explain_rules=explain_rules,
-                   published_qualifications=published_qualifications, published_lists=published_lists)
+                   published_qualifications=published_qualifications, published_lists=published_lists,
+                   preview_date_set_id=preview_date_set_id)
     # A coverage read has its own catalogue references, rotations and availability bounds.
     # The edit memo describes the complete rota and cannot supply those windowed inputs.
     if coverage_window is not None:

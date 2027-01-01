@@ -1361,6 +1361,31 @@ def _ephemeral_snapshot(index):
         index['fast'] = orig
 
 
+def _removal_check_people(policies):
+    """People who may need more than fixed upper bounds checked on removal. None means anyone."""
+    from packages.domain.conditions import has_session_lines, read_for
+    from packages.domain.validation import NOT_PERSON_RULES, named_people
+
+    people = set()
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if policy['status'] != 'active' or rule['kind'] in NOT_PERSON_RULES:
+            continue
+        # Use the same counted copy and necessary person predicate as evaluate. A
+        # rank split can hide changing limits in the underlying reading of a copy.
+        base, _ = read_for(policy)
+        if (rule['kind'] in {'max_duties', 'max_hours'} and rule.get('window') in {'day', 'week'}
+                and rule.get('group_by', 'all') == 'all' and '_counted_scope' not in base
+                and not base.get('_older_version') and not base['definition'].get('overrides')
+                and not has_session_lines(base['definition']['scope'].get('conditions'), {'person_ids'})):
+            continue
+        named = named_people(policy['definition']['scope'])
+        if named is None:
+            return None
+        people.update(named)
+    return frozenset(people)
+
+
 def people_index(source):
     """What check_people reads about everyone, worked out once per rota: the live sessions and their times, each
     person's duties in session order with their times, each person's dated records and the active rules. Resolve
@@ -1456,6 +1481,10 @@ def people_index(source):
         and p['definition']['rule']['kind'] in {'max_hours', 'max_duties'}
         and p['definition']['rule'].get('window') == 'rolling'
         for p in fast['_counted_policies'])
+    removal_check_people = None
+    if has_duty_run_policies and not (overrides or has_rolling_workload_policies
+                                     or fast.get('exceptions') or fast.get('_older_rules')):
+        removal_check_people = _removal_check_people(fast['_counted_policies'])
     has_consecutive_days_policies = any(
         p['status'] == 'active' and p['definition']['rule']['kind'] == 'max_consecutive_days'
         for p in fast['_counted_policies'])
@@ -1514,6 +1543,7 @@ def people_index(source):
             'has_global_alloc_rules': has_global_alloc_rules,
             'has_closure_policies': bool(active_absence_closure_policies(fast)),
             'has_duty_run_policies': has_duty_run_policies,
+            'removal_check_people': removal_check_people,
             'has_rolling_workload_policies': has_rolling_workload_policies,
             'has_consecutive_days_policies': has_consecutive_days_policies,
             'weekend_run_policies': weekend_run_policies,
@@ -3135,11 +3165,19 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 # only duty-run/rolling rules, overlapping duties, a rest/travel pair bridging the removed seat,
                 # or splitting an existing consecutive-day/weekend run can create a new finding window.
                 skip_removal = False
-                if (not index.get('has_duty_run_policies', True)
+                # A run for someone else cannot split here. Keep the ordinary comparison
+                # for shared seats, role changes, manual reasons and outside commitments.
+                out_pid = replaced['person_id']
+                out_mine = duties.get(out_pid, ())
+                check_people_on_removal = index.get('removal_check_people')
+                fixed_limits_only = (
+                    check_people_on_removal is not None and out_pid not in check_people_on_removal
+                    and not kept and not replaced.get('supervisor_person_id') and not replaced.get('team_lead')
+                    and not any(p.get('override_reason') for _, p, _, _ in out_mine)
+                    and not any(r['kind'] == 'external_commitment' for r in rows_of['availability'].get(out_pid, ())))
+                if ((not index.get('has_duty_run_policies', True) or fixed_limits_only)
                         and not index.get('has_rolling_workload_policies', True)
                         and len(outgoing) == 1):
-                    out_pid = next(iter(outgoing))
-                    out_mine = duties.get(out_pid, ())
                     out_start, out_end = aware(replaced['start']), aware(replaced['end'])
                     other_mine = [(a, b) for r, p, a, b in out_mine if p['id'] != replaced['id']]
                     if not any(a < out_end and out_start < b for a, b in other_mine):
@@ -3148,7 +3186,9 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                         gap_safe = (not prev_ends or not next_starts
                                     or (min(next_starts) - max(prev_ends)).total_seconds() / 3600
                                     >= index.get('max_rest_travel_hours', 0.0))
-                        if gap_safe:
+                        if gap_safe and fixed_limits_only:
+                            skip_removal = True
+                        elif gap_safe:
                             out_lo_day = out_start.astimezone(zone).date()
                             out_hi_day = (out_end - timedelta(microseconds=1)).astimezone(zone).date()
                             day_safe = True
@@ -3193,7 +3233,6 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                     after = [dict(row, participants=kept) if row['id'] == shift['id'] else row for row in before]
                     before_res = None
                     if len(outgoing) == 1:
-                        out_pid = next(iter(outgoing))
                         ob_cache = index.setdefault('replacement_outgoing_before', {})
                         ob_key = (out_pid, index.get('person_version', {}).get(out_pid, 0), len(before))
                         before_res = ob_cache.get(ob_key)

@@ -7,7 +7,11 @@ one toast on a month of 830 sessions. Name the subject's class, or put the `:has
 (tests/test_browser_perf.py counts the elements)."""
 import re
 
+import pytest
+
 from .test_web_css_tokens import PUBLIC
+
+pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
 
 # Every style file: some are linked by index.html, the others load with the page that needs them.
 SHEETS = {path.name: path.read_text(encoding='utf-8') for path in sorted((PUBLIC / 'assets').glob('*.css'))}

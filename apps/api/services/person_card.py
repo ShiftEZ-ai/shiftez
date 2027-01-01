@@ -1,8 +1,13 @@
 """The person hub overview, composed from existing person and schedule readers."""
+from collections import OrderedDict
+from copy import deepcopy
 from datetime import date, timedelta
+from functools import cache
+from threading import Lock
+from weakref import ref
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select, true
+from sqlalchemy import and_, bindparam, func, or_, select, true
 
 from apps.api import live
 from apps.api import models as m
@@ -11,6 +16,7 @@ from apps.api.serialization import record, records_many
 from apps.api.snapshots import DomainSnapshot, shift_records
 from packages.contracts import schemas as s
 from packages.domain.conditions import with_tags
+from packages.domain.input_manifest import digest
 from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
 from packages.domain.people import current_people as project_people
 from packages.domain.recurrence import inactive
@@ -28,24 +34,155 @@ _RULES_SHARED_KEYS = (
     'tags', 'date_sets', 'type_lead_ownership', 'scheduling_facts', 'policy_seed_lines', 'catalogue_conversions',
     'source_bindings',
 )
+_PERSON_CARD_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_PERSON_CARD_CACHE_LOCK = Lock()
+_PERSON_CARD_CACHE_LIMIT = 128
+_PERSON_CARD_CACHE_VERSION = 1
 
 
-def card_etag(db, actor, person, upcoming=3, *, partial=False):
-    """Build a bounded validator before workload, schedule and fairness projections."""
-    dept = actor.department_id
+@cache
+def _card_etag_query():
+    """Static validator query for card_etag; built once so hot reads only bind parameters."""
+    dept, person_id = bindparam('department_id'), bindparam('person_id')
     c_agg = select(func.count(m.PersonContact.id).label('cc'), func.coalesce(func.sum(m.PersonContact.revision), 0).label('cs'),
                    func.max(m.PersonContact.revision).label('cm')).where(
-        m.PersonContact.department_id == dept, m.PersonContact.person_id == person.id).subquery()
+        m.PersonContact.department_id == dept, m.PersonContact.person_id == person_id).subquery()
     p_agg = select(func.count(m.Publication.id).label('pc'), func.coalesce(func.sum(m.Publication.revision), 0).label('ps'),
                    func.max(m.Publication.revision).label('pm'), func.max(m.Publication.created_at).label('pa')).where(
         m.Publication.department_id == dept, m.Publication.current.is_(True)).subquery()
-    row = db.execute(select(
+    return (select(
         m.Department.revision, m.Department.catalogue_revision, m.Organisation.revision, m.Organisation.timezone,
         m.Organisation.input_revision, m.Organisation.availability_revision,
         c_agg.c.cc, c_agg.c.cs, c_agg.c.cm, p_agg.c.pc, p_agg.c.ps, p_agg.c.pm, p_agg.c.pa,
         schedule.any_just_archived(dept),
     ).select_from(m.Department).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-     .join(c_agg, true()).join(p_agg, true()).where(m.Department.id == dept)).one()
+     .join(c_agg, true()).join(p_agg, true()).where(m.Department.id == dept))
+
+
+@cache
+def _person_card_stamp_query():
+    """Single-query revision stamp covering every table person_card.read touches."""
+    dept, org, person_id = bindparam('department_id'), bindparam('organisation_id'), bindparam('person_id')
+
+    def dept_agg(model, prefix):
+        return select(
+            func.count(model.id).label(f'{prefix}_c'),
+            func.coalesce(func.sum(model.revision), 0).label(f'{prefix}_s'),
+        ).where(model.department_id == dept).subquery()
+
+    def person_agg(model, prefix):
+        return select(
+            func.count(model.id).label(f'{prefix}_c'),
+            func.coalesce(func.sum(model.revision), 0).label(f'{prefix}_s'),
+        ).where(model.department_id == dept, model.person_id == person_id).subquery()
+
+    c_agg = person_agg(m.PersonContact, 'pc')
+    ct_agg = dept_agg(m.ContactType, 'ct')
+    p_agg = select(
+        func.count(m.Publication.id).label('pub_c'),
+        func.coalesce(func.sum(m.Publication.revision), 0).label('pub_s'),
+        func.max(m.Publication.created_at).label('pub_a'),
+        func.max(m.Publication.effective_until).label('pub_u'),
+    ).where(m.Publication.department_id == dept).subquery()
+    ws_agg = select(
+        func.count(m.Workspace.id).label('ws_c'),
+        func.coalesce(func.sum(m.Workspace.revision), 0).label('ws_s'),
+        func.coalesce(func.sum(m.Workspace.content_revision), 0).label('ws_cr'),
+    ).where(m.Workspace.department_id == dept).subquery()
+    asgn_agg = select(
+        func.count(m.Assignment.id).label('as_c'),
+        func.coalesce(func.sum(m.Shift.revision), 0).label('as_s'),
+        func.max(m.Shift.end).label('as_e'),
+    ).select_from(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
+        m.Assignment.person_id == person_id).subquery()
+    avail_agg = person_agg(m.Availability, 'av')
+    req_agg = person_agg(m.RequestRecord, 'rq')
+    pat_agg = person_agg(m.AvailabilityPattern, 'pt')
+    exc_agg = person_agg(m.PolicyException, 'ex')
+    pol_agg = dept_agg(m.Policy, 'pl')
+    flr_agg = select(
+        func.count(m.OrganisationComplianceFloor.id).label('fl_c'),
+        func.coalesce(func.sum(m.OrganisationComplianceFloor.revision), 0).label('fl_s'),
+    ).where(m.OrganisationComplianceFloor.organisation_id == org).subquery()
+    ser_agg = dept_agg(m.RecurringSeries, 'sr')
+    mem_agg = dept_agg(m.Membership, 'mm')
+    elg_agg = person_agg(m.Eligibility, 'el')
+    grt_agg = person_agg(m.CapabilityGrant, 'gr')
+    rot_agg = person_agg(m.Rotation, 'rt')
+    prg_agg = person_agg(m.ProgrammeMembership, 'pm')
+    ppl_agg = select(
+        func.count(m.Person.id).label('pp_c'),
+        func.coalesce(func.sum(m.Person.revision), 0).label('pp_s'),
+    ).where(m.Person.organisation_id == org).subquery()
+
+    stmt = (
+        select(
+            m.Department.revision, m.Department.catalogue_revision, m.Department.leave_reason_display,
+            m.Department.generation_defaults, m.Department.display_settings,
+            m.Department.weekend_days, m.Department.operating_calendar_id,
+            m.Organisation.revision, m.Organisation.input_revision, m.Organisation.availability_revision,
+            m.Organisation.timezone, m.Organisation.week_start, m.Organisation.share_people_between_departments,
+            schedule.any_just_archived(dept),
+            c_agg.c.pc_c, c_agg.c.pc_s, ct_agg.c.ct_c, ct_agg.c.ct_s,
+            p_agg.c.pub_c, p_agg.c.pub_s, p_agg.c.pub_a, p_agg.c.pub_u,
+            ws_agg.c.ws_c, ws_agg.c.ws_s, ws_agg.c.ws_cr,
+            asgn_agg.c.as_c, asgn_agg.c.as_s, asgn_agg.c.as_e,
+            avail_agg.c.av_c, avail_agg.c.av_s, req_agg.c.rq_c, req_agg.c.rq_s,
+            pat_agg.c.pt_c, pat_agg.c.pt_s, exc_agg.c.ex_c, exc_agg.c.ex_s,
+            pol_agg.c.pl_c, pol_agg.c.pl_s, flr_agg.c.fl_c, flr_agg.c.fl_s,
+            ser_agg.c.sr_c, ser_agg.c.sr_s, mem_agg.c.mm_c, mem_agg.c.mm_s,
+            elg_agg.c.el_c, elg_agg.c.el_s, grt_agg.c.gr_c, grt_agg.c.gr_s,
+            rot_agg.c.rt_c, rot_agg.c.rt_s, prg_agg.c.pm_c, prg_agg.c.pm_s,
+            ppl_agg.c.pp_c, ppl_agg.c.pp_s,
+        )
+        .select_from(m.Department)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+    )
+    for sub in (c_agg, ct_agg, p_agg, ws_agg, asgn_agg, avail_agg, req_agg, pat_agg, exc_agg,
+                pol_agg, flr_agg, ser_agg, mem_agg, elg_agg, grt_agg, rot_agg, prg_agg, ppl_agg):
+        stmt = stmt.join(sub, true())
+    return stmt.where(m.Department.id == dept)
+
+
+def _person_card_cache_eligible(db):
+    if db.connection().info.get('rota_write') or db.new or db.dirty or db.deleted:
+        return False
+    from . import person_availability, person_workload, policies
+    return (getattr(person_workload.read, '__module__', None) == 'apps.api.services.person_workload'
+            and getattr(person_workload.read, '__name__', None) == 'read'
+            and getattr(policies.rules_for_person, '__module__', None) == 'apps.api.services.policies'
+            and getattr(policies.rules_for_person, '__name__', None) == 'rules_for_person'
+            and getattr(person_availability.list_availability, '__module__', None) == 'apps.api.services.person_availability'
+            and getattr(person_availability.list_availability, '__name__', None) == 'list_availability')
+
+
+def _person_card_cache_key(db, actor, person, upcoming, partial):
+    dept = actor.department_id
+    row = db.execute(_person_card_stamp_query(), {
+        'department_id': dept,
+        'organisation_id': actor.organisation_id,
+        'person_id': person.id,
+    }).one()
+    zone = row[10]
+    today = m.now().astimezone(ZoneInfo(zone)).date()
+    running = ([p.on_duty for p in schedule.running_archived(db, dept, today, zone=zone, light=True, person_id=person.id)]
+               if row[13] else [])
+    stamp = digest([
+        _PERSON_CARD_CACHE_VERSION,
+        actor.organisation_id, dept, actor.identity_id, actor.person_id,
+        sorted(actor.roles), actor.is_test, actor.support_grant_id is not None,
+        person.id, person.revision, upcoming, bool(partial),
+        today, running, live.activity(db, dept), list(row),
+    ])
+    bind = db.get_bind()
+    engine = getattr(bind, 'engine', bind)
+    return (ref(engine), actor.organisation_id, dept, actor.identity_id, person.id, upcoming, bool(partial), stamp)
+
+
+def card_etag(db, actor, person, upcoming=3, *, partial=False):
+    """Build a bounded validator before workload, schedule and fairness projections."""
+    dept = actor.department_id
+    row = db.execute(_card_etag_query(), {'department_id': dept, 'person_id': person.id}).one()
     today = m.now().astimezone(ZoneInfo(row[3])).date()
     # Whoever is on duty in an archived rota leaves the card when their part ends, without a change to any record.
     running = [p.on_duty for p in schedule.running_archived(db, dept, today, zone=row[3], light=True, person_id=person.id)] if row[13] else []
@@ -100,6 +237,14 @@ def _rules_snapshot_from_shared(dept_data, period_rows, day, person_rec):
 
 def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     person = person if person is not None else require_person(db, actor, person_id, s.DEPARTMENT_MEMBER_ROLES)
+    cache_key = None
+    if _person_card_cache_eligible(db):
+        cache_key = _person_card_cache_key(db, actor, person, upcoming, partial)
+        with _PERSON_CARD_CACHE_LOCK:
+            hit = _PERSON_CARD_CACHE.get(cache_key)
+            if hit is not None:
+                _PERSON_CARD_CACHE.move_to_end(cache_key)
+                return deepcopy(hit)
     dept = actor.department_id
     # Keep department and organisation alive on the stack so downstream db.get() calls reuse the identity map.
     department, organisation = db.execute(select(m.Department, m.Organisation)
@@ -319,4 +464,17 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
         result['permitted_sections'] += ['requests', 'quotas']
     result['actions'] = (['schedule.open'] if can_read_duties else []) + [kind for kind in ('availability.record', 'shift.update')
         if actor.permits(*s.PERMISSIONS[kind])]
+    if cache_key is not None:
+        engine_ref = cache_key[0]
+        prefix = cache_key[:7]
+        stored = deepcopy(result)
+        with _PERSON_CARD_CACHE_LOCK:
+            stale = [k for k in _PERSON_CARD_CACHE
+                     if k[0]() is None or (k[0] == engine_ref and k[:7] == prefix and k[7] != cache_key[7])]
+            for old_key in stale:
+                _PERSON_CARD_CACHE.pop(old_key, None)
+            _PERSON_CARD_CACHE[cache_key] = stored
+            _PERSON_CARD_CACHE.move_to_end(cache_key)
+            while len(_PERSON_CARD_CACHE) > _PERSON_CARD_CACHE_LIMIT:
+                _PERSON_CARD_CACHE.popitem(last=False)
     return result

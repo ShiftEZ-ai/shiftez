@@ -1,26 +1,40 @@
 """Serve one pinned rota under the viewer's current Schedule read authority."""
+from collections import OrderedDict
+from functools import cache
 from itertools import islice
+from threading import Lock
 from unicodedata import category
 from urllib.parse import quote
+from weakref import ref
+from zoneinfo import ZoneInfo
 
 from fastapi import Response
-from sqlalchemy import func, literal, select, union_all
-from sqlalchemy.orm import defer
+from sqlalchemy import and_, bindparam, exists, func, literal, select, true, union_all
+from sqlalchemy.orm import aliased, defer
 
 from apps.api import models as m
 from apps.api.auth import department_person, require_permission, require_role
 from apps.api.errors import require
-from apps.api.snapshots import project_draft_type_labels, workspace_shifts
+from apps.api.snapshots import (context_draft_hint, draft_policy_hint, project_draft_type_labels,
+                                remember_baseline_hint, workspace_shifts)
 from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
+from packages.domain.input_manifest import digest
 from packages.domain.time import aware, local_midnight
 from . import former_staff, schedule, schedule_view
 from .common import neutral_rota_name, scoped
+from .conditional_reads import row_revision_stamp
 from .workspace_access import access_record
 
 
 MAX_ROWS = s.SCHEDULE_EXPORT_MAX_ROWS
 _REAL_PUBLICATION_CHECKS = former_staff.publication_checks
+_FIX_LIST_EXPORT_CACHE: OrderedDict[tuple, tuple[int, str, bytes | str, str, tuple[tuple[str, str], ...], bool]] = OrderedDict()
+_FIX_LIST_EXPORT_PROJECTION_CACHE: OrderedDict[tuple, tuple[int, str, list[dict], bool]] = OrderedDict()
+_FIX_LIST_EXPORT_LOCK = Lock()
+_FIX_LIST_EXPORT_CACHE_LIMIT = 64
+_FIX_LIST_EXPORT_PROJECTION_LIMIT = 32
+_FIX_LIST_EXPORT_VERSION = 1
 # How long a download waits for the check of the published rota; then its coverage says "Unknown" and CHECK_LATE. 150 people
 # on 900 sessions need some 5 s of processor time.
 CHECK_SECONDS = 15
@@ -444,28 +458,298 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
     return Response(body, media_type=media_type, headers=headers)
 
 
+def _fix_list_export_cache_eligible(db, summary_service):
+    if db.new or db.dirty or db.deleted:
+        return False
+    return (getattr(summary_service.summary_check, "__module__", None) == "apps.api.services.rota_summary"
+            and getattr(summary_service.summary_check, "__name__", None) == "summary_check"
+            and getattr(summary_service.workspace_fix_list, "__module__", None) == "apps.api.services.rota_summary"
+            and getattr(summary_service.workspace_fix_list, "__name__", None) == "workspace_fix_list")
+
+
+@cache
+def _fix_list_export_stamp_query(dialect_name, has_access_version, has_base_publication):
+    """Static fix-list export revision-stamp query; built once per dialect so hot reads only bind parameters."""
+    from apps.api.workspace_baselines import _latest_ordering
+    from .events import recurring_blockers
+    from .workspace_reads import _row_stamp_value_for_dialect, stored_check_stamp
+
+    workspace_id, department_id, organisation_id, job_cutoff = (
+        bindparam("workspace_id"), bindparam("department_id"), bindparam("organisation_id"), bindparam("job_cutoff"))
+    W, D, Org, B, J = m.Workspace, m.Department, m.Organisation, m.WorkspaceBaseline, m.Job
+    D2, W2, P = aliased(m.Department), aliased(m.Workspace), m.Publication
+    PG, PS, RB = m.PlanningGroupVersion, m.PlanningSettingsVersion, m.RoleBinding
+    latest_baseline = (
+        select(B.id.label("baseline_id"), B.payload_hash.label("baseline_hash"))
+        .where(B.workspace_id == workspace_id)
+        .order_by(*_latest_ordering())
+        .limit(1)
+        .subquery()
+    )
+    has_blockers_col = exists(recurring_blockers(organisation_id).with_only_columns(literal(1)))
+    expired = and_(J.kind == "validation", J.status == "queued", J.attempts == 0, J.started_at.is_(None),
+                   J.worker_id.is_(None), J.heartbeat_at.is_(None), J.created_at <= job_cutoff)
+    jobs = (
+        select(
+            func.count(J.id).label("job_count"), func.coalesce(func.sum(J.revision), 0).label("job_rev_sum"),
+            func.max(J.revision).label("job_rev_max"), func.max(J.created_at).label("job_created_max"),
+            func.count().filter(expired).label("job_expired"),
+        )
+        .where(J.workspace_id == workspace_id)
+        .subquery()
+    )
+    pg_agg = (
+        select(func.count(PG.id).label("pgc"), func.coalesce(func.sum(PG.revision), 0).label("pgr"),
+               func.max(PG.created_at).label("pga"))
+        .where(PG.department_id == department_id)
+        .subquery()
+    )
+    ps_agg = (
+        select(func.count(PS.id).label("psc"), func.coalesce(func.sum(PS.revision), 0).label("psr"),
+               func.max(PS.created_at).label("psa"))
+        .where(PS.department_id == department_id)
+        .subquery()
+    )
+    dept_agg = (
+        select(func.count(D2.id).label("dc"), func.coalesce(func.sum(D2.revision), 0).label("dr"),
+               func.coalesce(func.sum(D2.catalogue_revision), 0).label("dcr"))
+        .where(D2.organisation_id == organisation_id)
+        .subquery()
+    )
+    ws_agg = (
+        select(func.count(W2.id).label("wc"), func.coalesce(func.sum(W2.revision), 0).label("wr"),
+               func.coalesce(func.sum(W2.content_revision), 0).label("wcr"))
+        .where(W2.department_id == department_id)
+        .subquery()
+    )
+    pub_agg = (
+        select(func.count(P.id).label("pc"), func.coalesce(func.sum(P.revision), 0).label("pr"),
+               func.max(P.created_at).label("pa"), func.max(P.effective_until).label("pu"))
+        .where(P.department_id == department_id)
+        .subquery()
+    )
+    role_stamp_col = row_revision_stamp(
+        None,
+        select(
+            RB.id,
+            _row_stamp_value_for_dialect(
+                dialect_name, RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on),
+        ).where(RB.department_id == department_id),
+        dialect_name=dialect_name,
+    )
+    columns = [
+        stored_check_stamp(workspace_id), W.validation.is_(None),
+        D.revision, D.catalogue_revision, D.leave_reason_display, D.generation_defaults, D.display_settings,
+        Org.revision, Org.input_revision, Org.availability_revision, Org.timezone,
+        latest_baseline.c.baseline_id, latest_baseline.c.baseline_hash, has_blockers_col,
+        jobs.c.job_count, jobs.c.job_rev_sum, jobs.c.job_rev_max, jobs.c.job_created_max, jobs.c.job_expired,
+        pg_agg.c.pgc, pg_agg.c.pgr, pg_agg.c.pga,
+        ps_agg.c.psc, ps_agg.c.psr, ps_agg.c.psa,
+        dept_agg.c.dc, dept_agg.c.dr, dept_agg.c.dcr,
+        ws_agg.c.wc, ws_agg.c.wr, ws_agg.c.wcr,
+        pub_agg.c.pc, pub_agg.c.pr, pub_agg.c.pa, pub_agg.c.pu,
+        role_stamp_col,
+    ]
+    if has_access_version:
+        AV = m.WorkspaceAccessVersion
+        access_version_id = bindparam("access_version_id")
+        columns.extend((
+            select(AV.visibility).where(AV.id == access_version_id, AV.workspace_id == workspace_id).scalar_subquery(),
+            select(AV.purpose).where(AV.id == access_version_id, AV.workspace_id == workspace_id).scalar_subquery(),
+            select(AV.revision).where(AV.id == access_version_id, AV.workspace_id == workspace_id).scalar_subquery(),
+        ))
+    if has_base_publication:
+        columns.append(
+            select(P.effective_until).where(P.id == bindparam("base_publication_id")).scalar_subquery()
+        )
+    return (
+        select(*columns)
+        .select_from(W)
+        .join(D, D.id == W.department_id)
+        .join(Org, Org.id == D.organisation_id)
+        .outerjoin(latest_baseline, true())
+        .join(jobs, true())
+        .join(pg_agg, true())
+        .join(ps_agg, true())
+        .join(dept_agg, true())
+        .join(ws_agg, true())
+        .join(pub_agg, true())
+        .where(W.id == workspace_id)
+    )
+
+
+def _fix_list_export_stamp(db, actor, workspace):
+    """Exact revision stamp for fix-list exports in one SQL query (excluding AuditEvent)."""
+    from .operations import worker_heartbeat_cutoff
+    from .rota_summary import display_contract
+    from .workspace_reads import _remember_no_recurring_blockers, check_stamp, fingerprint_environment
+
+    now = m.now()
+    stmt = _fix_list_export_stamp_query(
+        db.get_bind().dialect.name,
+        workspace.access_version_id is not None,
+        bool(workspace.base_publication_id),
+    )
+    params = {
+        "workspace_id": workspace.id,
+        "department_id": workspace.department_id,
+        "organisation_id": actor.organisation_id,
+        "job_cutoff": worker_heartbeat_cutoff(db, now),
+    }
+    if workspace.access_version_id is not None:
+        params["access_version_id"] = workspace.access_version_id
+    if workspace.base_publication_id:
+        params["base_publication_id"] = workspace.base_publication_id
+    row = db.execute(stmt, params).one()
+    validation_stamp, validation_is_null = row[0], bool(row[1])
+    dept_state = (row[2], row[3], row[4], row[5], row[6])
+    org_state = (row[7], row[8], row[9], row[10])
+    timezone = row[10]
+    baseline_id, baseline_hash, has_blockers = row[11], row[12], bool(row[13])
+    job_state = tuple(row[14:19])
+    pg_state = tuple(row[19:22])
+    ps_state = tuple(row[22:25])
+    dept_agg_state = tuple(row[25:28])
+    ws_agg_state = tuple(row[28:31])
+    pub_agg_state = tuple(row[31:35])
+    role_stamp = row[35]
+    cursor = 36
+    access_state = None
+    private = False
+    if workspace.access_version_id is not None:
+        vis, purpose, acc_rev = row[cursor], row[cursor + 1], row[cursor + 2]
+        cursor += 3
+        require(vis is not None, "WORKSPACE_ACCESS_INVALID",
+                "Workspace access must be repaired before continuing", 409)
+        access_state = (vis, purpose, acc_rev)
+        private = vis == "private"
+    base_extra = None
+    if workspace.base_publication_id:
+        base_extra = (display_contract(), workspace.base_publication_id, row[cursor])
+    remember_baseline_hint(db, workspace, baseline_id, baseline_hash)
+    _remember_no_recurring_blockers(db, actor.organisation_id, has_blockers)
+    if validation_stamp is None and not validation_is_null:
+        db.refresh(workspace, attribute_names=("validation",))
+        validation_stamp = check_stamp(db, workspace)
+    today = str(m.now().astimezone(ZoneInfo(timezone)).date())
+    stamp = digest([
+        _FIX_LIST_EXPORT_VERSION,
+        actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+        sorted(actor.roles), actor.is_test, actor.support_grant_id is not None,
+        workspace.revision, workspace.content_revision, workspace.status, workspace.name,
+        workspace.starts_on, workspace.ends_on, workspace.archived_at,
+        workspace.base_publication_id, workspace.replaces_publication_id, workspace.context_draft_id,
+        workspace.access_version_id, workspace.rule_adjustments, workspace.target_overrides,
+        workspace.accepted_issues,
+        validation_stamp, validation_is_null,
+        fingerprint_environment(db, actor, workspace),
+        *draft_policy_hint(workspace).values(),
+        *context_draft_hint(db, workspace).values(),
+        dept_state, org_state, job_state, pg_state, ps_state,
+        dept_agg_state, ws_agg_state, pub_agg_state, role_stamp, access_state, base_extra, today,
+    ])
+    return stamp, private, validation_is_null
+
+
+def _evict_stale_fix_list_caches(engine_ref, org_id, dept_id, workspace_id, stamp):
+    for cache, stamp_idx in ((_FIX_LIST_EXPORT_CACHE, 4), (_FIX_LIST_EXPORT_PROJECTION_CACHE, 4)):
+        stale = [k for k in cache
+                 if k[0]() is None or (k[0] == engine_ref and k[1] == org_id and k[2] == dept_id
+                                       and k[3] == workspace_id and k[stamp_idx] != stamp)]
+        for old_key in stale:
+            cache.pop(old_key, None)
+
+
 def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_version_id=None, level=None,
                     remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None,
                     correlation_id=None):
     """Export the complete reconciled Fix-list diagnostics under the exact Fix-list read authority."""
-    from .rota_summary import workspace_fix_list
+    from . import rota_summary as summary_service
 
     require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-    workspace = scoped(db, m.Workspace, workspace_id, actor)
-    result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
-    require(revision is None or revision == result["revision"], "STALE_REVISION",
+    cache_eligible = _fix_list_export_cache_eligible(db, summary_service)
+    workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot),
+    ) if cache_eligible else ())
+
+    engine = engine_ref = stamp = proj_key = export_key = None
+    private = None
+    cached_causes = None
+    cached_rev = cached_fp = None
+    if cache_eligible:
+        stamp, private, validation_is_null = _fix_list_export_stamp(db, actor, workspace)
+        bind = db.get_bind()
+        engine = getattr(bind, "engine", bind)
+        engine_ref = ref(engine)
+        proj_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, stamp, group_version_id)
+        export_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, stamp,
+                      group_version_id, export_format, level, remediation_type, sort, stylesheet_url)
+        with _FIX_LIST_EXPORT_LOCK:
+            hit = _FIX_LIST_EXPORT_CACHE.get(export_key)
+            if hit is not None:
+                _FIX_LIST_EXPORT_CACHE.move_to_end(export_key)
+        if hit is not None:
+            res_rev, res_fp, body, media_type, headers_items, cached_private = hit
+            require(revision is None or revision == res_rev, "STALE_REVISION",
+                    "The Fix list changed; refresh it before exporting", 409)
+            require(fingerprint is None or fingerprint == res_fp, "STALE_INPUTS",
+                    "The Fix list inputs changed; refresh it before exporting", 409)
+            filters = _diagnostics_audit_filters(
+                group_version_id=group_version_id, level=level, remediation_type=remediation_type, sort=sort)
+            _record_export_audit(
+                db, actor,
+                target_id=workspace.id,
+                private=cached_private,
+                reason="Diagnostics download",
+                detail={
+                    "source": "draft",
+                    "kind": "diagnostics",
+                    "format": export_format,
+                    "personal": False,
+                    **({"filters": filters} if filters else {}),
+                },
+                correlation_id=correlation_id,
+            )
+            return Response(body, media_type=media_type, headers=dict(headers_items))
+        with _FIX_LIST_EXPORT_LOCK:
+            proj_hit = _FIX_LIST_EXPORT_PROJECTION_CACHE.get(proj_key)
+            if proj_hit is not None:
+                _FIX_LIST_EXPORT_PROJECTION_CACHE.move_to_end(proj_key)
+                cached_rev, cached_fp, cached_causes, private = proj_hit
+
+    if cached_causes is not None:
+        res_rev, res_fp, causes = cached_rev, cached_fp, cached_causes
+    else:
+        if cache_eligible:
+            to_refresh = [name for name in ("validation", "review_snapshot")
+                          if name not in workspace.__dict__ and not (name == "validation" and validation_is_null)]
+            if to_refresh:
+                db.refresh(workspace, attribute_names=tuple(to_refresh))
+        result = summary_service.workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
+        res_rev, res_fp, causes = result["revision"], result["fingerprint"], result["causes"]
+        if private is None:
+            private = access_record(db, workspace)["visibility"] == "private"
+        if cache_eligible and engine_ref is not None:
+            with _FIX_LIST_EXPORT_LOCK:
+                _evict_stale_fix_list_caches(engine_ref, actor.organisation_id, actor.department_id, workspace.id, stamp)
+                _FIX_LIST_EXPORT_PROJECTION_CACHE[proj_key] = (res_rev, res_fp, causes, private)
+                _FIX_LIST_EXPORT_PROJECTION_CACHE.move_to_end(proj_key)
+                while len(_FIX_LIST_EXPORT_PROJECTION_CACHE) > _FIX_LIST_EXPORT_PROJECTION_LIMIT:
+                    _FIX_LIST_EXPORT_PROJECTION_CACHE.popitem(last=False)
+
+    require(revision is None or revision == res_rev, "STALE_REVISION",
             "The Fix list changed; refresh it before exporting", 409)
-    require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",
+    require(fingerprint is None or fingerprint == res_fp, "STALE_INPUTS",
             "The Fix list inputs changed; refresh it before exporting", 409)
     safe_name = neutral_rota_name(workspace.name)
     metadata = {
         "group_version_id": group_version_id or "",
-        "workspace_id": result.get("workspace_id"),
-        "revision": result.get("revision"),
-        "fingerprint": result.get("fingerprint"),
+        "workspace_id": workspace.id,
+        "revision": res_rev,
+        "fingerprint": res_fp,
     }
     response = _diagnostics_response(
-        result["causes"],
+        causes,
         title=f"{safe_name} — Reconciled diagnostics",
         file_label=safe_name,
         kind="diagnostics",
@@ -478,12 +762,22 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         metadata=metadata,
         stylesheet_url=stylesheet_url,
     )
+    if cache_eligible and engine_ref is not None:
+        cached_headers = tuple((k, v) for k, v in response.headers.items()
+                               if k.lower() not in {"content-length", "content-type"})
+        with _FIX_LIST_EXPORT_LOCK:
+            _FIX_LIST_EXPORT_CACHE[export_key] = (
+                res_rev, res_fp, response.body, response.media_type, cached_headers, private,
+            )
+            _FIX_LIST_EXPORT_CACHE.move_to_end(export_key)
+            while len(_FIX_LIST_EXPORT_CACHE) > _FIX_LIST_EXPORT_CACHE_LIMIT:
+                _FIX_LIST_EXPORT_CACHE.popitem(last=False)
     filters = _diagnostics_audit_filters(
         group_version_id=group_version_id, level=level, remediation_type=remediation_type, sort=sort)
     _record_export_audit(
         db, actor,
         target_id=workspace.id,
-        private=access_record(db, workspace)["visibility"] == "private",
+        private=private,
         reason="Diagnostics download",
         detail={
             "source": "draft",

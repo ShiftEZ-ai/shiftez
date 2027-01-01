@@ -75,7 +75,17 @@ PARTICIPANT_FIELDS = ('id', 'person_id', 'start', 'end', 'participation', 'overt
                       'team_lead', 'segments')
 
 
-_canonical = json.JSONEncoder(sort_keys=True, separators=(',', ':'), default=json_default).encode
+try:
+    from _json import encode_basestring_ascii as _encode_basestring_ascii
+    from _json import make_encoder as _make_encoder
+    _fast_canonical_iter = _make_encoder(
+        None, json_default, _encode_basestring_ascii, None, ':', ',', True, False, True,
+    )
+
+    def _canonical(value):
+        return ''.join(_fast_canonical_iter(value, 0))
+except ImportError:
+    _canonical = json.JSONEncoder(sort_keys=True, separators=(',', ':'), default=json_default).encode
 
 
 def digest(value):
@@ -371,11 +381,22 @@ def quota_advice_inputs(data, active=None):
         return None, {}, {}
     # The manifest's active copies can still name tags. Bind facts and expand the original
     # catalogue lines before deriving series selectors, in the same order as cold preparation.
-    if active is None or data.get('recurring_series') and (
-            data.get('tags') or (data.get('_current_safety_scope_inputs') or {}).get('tags')):
+    if active is None:
         active = resolved_rule_context(data)['policies']
-    minima = [p for p in workspace_quotas(period, active) if mandatory_minimum(p)
-              and _within(p, period['starts_on'], period['ends_on'])]
+        minima = [p for p in workspace_quotas(period, active) if mandatory_minimum(p)
+                  and _within(p, period['starts_on'], period['ends_on'])]
+    else:
+        minima = [p for p in workspace_quotas(period, active) if mandatory_minimum(p)
+                  and _within(p, period['starts_on'], period['ends_on'])]
+        if (minima and not period.get('base_publication_id')
+                and (data.get('tags') or (data.get('_current_safety_scope_inputs') or {}).get('tags'))
+                and any(s['department_id'] == period['department_id']
+                        and s['assignment_type_id'] in data['types']
+                        and s['active'] and s.get('ends_on')
+                        for s in data.get('recurring_series', ()))):
+            active = resolved_rule_context(data)['policies']
+            minima = [p for p in workspace_quotas(period, active) if mandatory_minimum(p)
+                      and _within(p, period['starts_on'], period['ends_on'])]
     if not minima:
         return None, {}, {}
     changes, skills = series_write_inputs(data, minima)
@@ -450,32 +471,57 @@ def skill_dependencies(inputs, granted):
     if not granted:
         return granted
     named = set()
-
-    def uses_any(node):
-        if isinstance(node, list):
-            return any(uses_any(item) for item in node)
-        if not isinstance(node, dict):
-            return False
-        if node.get('field') == 'capability_ids':
+    # Keep references to visited containers so Python cannot recycle an object id mid-traversal.
+    seen = {}
+    stack = [value for value in inputs if type(value) is dict or type(value) is list or isinstance(value, (dict, list))]
+    while stack:
+        node = stack.pop()
+        nid = id(node)
+        if nid in seen:
+            continue
+        seen[nid] = node
+        if type(node) is list or isinstance(node, list):
+            for item in node:
+                t = type(item)
+                if t is dict or t is list or isinstance(item, (dict, list)):
+                    stack.append(item)
+            continue
+        field = node.get('field')
+        if field == 'capability_ids':
             values = absolute_values(node)
             if values is None or node.get('op') in {'empty', 'not_empty'}:
-                return True
+                return granted
             named.update(values)
-        if node.get('field') == COUNT_BUCKET:
-            return any(uses_any(_bucket_descriptor(value)[0]) for value in absolute_values(node) or ())
-        named.update(node.get('capability_ids') or ())
+        elif field == COUNT_BUCKET:
+            for value in absolute_values(node) or ():
+                bucket = _bucket_descriptor(value)[0]
+                t = type(bucket)
+                if t is dict or t is list or isinstance(bucket, (dict, list)):
+                    stack.append(bucket)
+            continue
+        if cap_ids := node.get('capability_ids'):
+            named.update(cap_ids)
         if skill := node.get('capability_id'):
             named.add(skill)
-        return any(uses_any(value) for value in node.values())
-
-    return granted if any(uses_any(value) for value in inputs) else named & granted
+        for value in node.values():
+            t = type(value)
+            if t is dict or t is list or isinstance(value, (dict, list)):
+                stack.append(value)
+    return named & granted
 
 
 def duty_definitions(data, shifts):
     """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
     from .validation import _effective_type_definition_view
     seen = {}
+    seen_snap = set()
     for shift in shifts:
+        snap = shift.get('type_snapshot')
+        snap_key = (shift['assignment_type_id'], id(snap)) if snap is not None else None
+        if snap_key is not None and snap_key in seen_snap:
+            continue
+        if snap_key is not None:
+            seen_snap.add(snap_key)
         definition = _effective_type_definition_view(data, shift)
         # A month repeats a few definitions over thousands of duties, each decoded from its own record.
         distinct = seen.setdefault(shift['assignment_type_id'], [])
@@ -493,8 +539,14 @@ def required_programmes(data, shifts, people=None):
     wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
     if wide or department.get('programme_required_category_ids'):
         return held
+    def_cache = {}
     for shift in shifts:
-        definition = _effective_type_definition_view(data, shift)
+        snap = shift.get('type_snapshot')
+        key = (shift['assignment_type_id'], shift.get('type_revision'), id(snap))
+        definition = def_cache.get(key)
+        if definition is None:
+            definition = _effective_type_definition_view(data, shift)
+            def_cache[key] = definition
         ids = [*(definition.get('required_programme_ids') or ()), *(shift.get('required_programme_ids') or ())]
         if not ids and (definition.get('programme_required') or shift.get('programme_required')
                         or (definition.get('supervision') or {}).get('programme_required')):

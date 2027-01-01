@@ -177,17 +177,35 @@ def test_support_can_return_to_a_separate_live_operator_home(inside, owner_engin
     assert client.get('/api/me').json()['organisation']['id'] == home
 
 
-def test_closed_regular_signout_never_restores_authority(harbour, owner_engine):
-    h, org, client = harbour
+@pytest.mark.parametrize('bindings', ['live', 'revoked', 'expired'])
+def test_closed_regular_signout_never_restores_authority(harbour, owner_engine, bindings):
+    _, org, client = harbour
     token = client.cookies['rota_session']
+    me = client.get('/api/me')
+    assert me.status_code == 200 and me.json()['organisation']['id'] == org
+    session_id = me.headers['x-session-id']
     with transaction(owner_engine, write=True) as db:
         mark_closed(db, org, paused=True)
+        session = db.get(m.Session, session_id)
+        grants = db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == session.identity_id,
+                            m.RoleBinding.department_id == session.department_id)).all()
+        assert grants
+        for grant in grants:
+            if bindings == 'revoked':
+                grant.revoked = True
+            elif bindings == 'expired':
+                grant.ends_on = session.created_at.date() - timedelta(days=1)
+                grant.starts_on = grant.ends_on - timedelta(days=1)
     assert code(client.get('/api/me'), 401) == 'ORGANISATION_CLOSED'
     assert code(client.post(OURS + '/leave'), 401) == 'ORGANISATION_CLOSED'
     assert code(client.post('/auth/logout', headers={'x-csrf-token': 'wrong'}), 403) == 'CSRF_FAILED'
+    assert code(client.post('/auth/logout', headers={'x-session-id': m.uid()}), 401) == 'ORGANISATION_CLOSED'
+    assert client.cookies['rota_session'] == token and client.cookies['rota_csrf'] == client.headers['x-csrf-token']
     with transaction(owner_engine) as db:
         assert db.scalar(select(m.Session.revoked).where(m.Session.token_hash == auth.digest(token))) is False
-    assert client.post('/auth/logout').json()['signed_out']
+    response = client.post('/auth/logout', headers={'x-session-id': session_id})
+    assert response.status_code == 200 and response.json()['signed_out'] is True
+    assert not {'rota_session', 'rota_csrf'} & set(client.cookies)
     with transaction(owner_engine) as db:
         assert db.scalar(select(m.Session.revoked).where(m.Session.token_hash == auth.digest(token))) is True
 

@@ -345,9 +345,10 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     support = session.support_grant_id is not None
     roles = (_support_roles(db, session, department, moment) if support
              else _session_roles(db, identity.id, session.department_id, moment))
+    # Logout needs the closure 401 to revoke a retained session even after its last binding ends.
+    require(result.closed_at is None, ORGANISATION_CLOSED, ORGANISATION_CLOSED_MESSAGE, 401)
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     # 401 ends the page like any other lost access. The session itself stays, so it works again after the pause.
-    require(result.closed_at is None, ORGANISATION_CLOSED, ORGANISATION_CLOSED_MESSAGE, 401)
     require(paused_too or result.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 401)
     from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,

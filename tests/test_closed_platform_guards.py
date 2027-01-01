@@ -1,5 +1,5 @@
 """In-memory closure checks at the platform write, projection and exit boundaries."""
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
@@ -68,6 +68,44 @@ def test_closed_detail_cannot_offer_a_new_department_even_to_a_former_home_opera
     row.closed_at = None
     assert platform.detail(db, actor, row.id, settings)['department_admins'] == []
     choices.assert_called_once()
+
+
+@pytest.mark.parametrize('loss', ['revoked', 'expired'])
+@pytest.mark.parametrize('paused_at', [None, MOMENT])
+def test_closed_signout_reaches_the_revocation_fallback_without_a_live_role(monkeypatch, loss, paused_at):
+    department = m.Department(id=m.uid(), organisation_id=m.uid())
+    identity = m.Identity(id=m.uid(), disabled=False)
+    session = m.Session(id=m.uid(), department_id=department.id, identity_id=identity.id, revoked=False,
+                        csrf_hash=auth.digest('csrf'), created_at=MOMENT, expires_at=MOMENT + timedelta(hours=1))
+    binding = m.RoleBinding(department_id=department.id, identity_id=identity.id, role='admin',
+                            starts_on=MOMENT.date() - timedelta(days=1), revoked=False)
+    row = SimpleNamespace(Session=session, Department=department, Identity=identity, last_active_at=None,
+                          closed_at=None, paused_at=paused_at)
+    db = Mock(info={})
+    db.execute.return_value.first.return_value = row
+    db.execute.return_value.all.return_value = [(binding, None)]
+    monkeypatch.setattr(auth, '_session_lookup', lambda *_: object())
+    monkeypatch.setattr(auth, 'now', lambda: MOMENT)
+    monkeypatch.setattr(auth, '_local_today', lambda *_: MOMENT.date())
+    settings = SimpleNamespace(session_idle_minutes=30, session_hours=1, publish_test_people_only=False)
+
+    def authorize(csrf='csrf'):
+        return auth._authorize_session(db, 'token', csrf, True, settings, paused_too=True)[0]
+
+    assert authorize().session_id == session.id
+    binding.revoked = loss == 'revoked'
+    binding.ends_on = MOMENT.date() if loss == 'expired' else None
+    with pytest.raises(Problem) as forbidden:
+        authorize()
+    assert (forbidden.value.status, forbidden.value.code) == (403, 'FORBIDDEN')
+    row.closed_at = MOMENT
+    with pytest.raises(Problem) as invalid:
+        authorize('wrong')
+    assert (invalid.value.status, invalid.value.code) == (403, 'CSRF_FAILED')
+    with pytest.raises(Problem) as closed:
+        authorize()
+    assert (closed.value.status, closed.value.code) == (401, 'ORGANISATION_CLOSED')
+    assert not session.revoked
 
 
 def test_closed_signout_can_only_revoke_the_presented_session(monkeypatch):

@@ -63,6 +63,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys((
         "absence_report.settings", "account.end_sessions", "account.invite", "account.resend",
         "account.reset_link", "account.revoke_invite", "account.test_classification",
+        "accounting_calendar.create", "accounting_calendar.update",
         "catalogue.bulk_update", "catalogue.create", "catalogue.undo_create", "catalogue.update",
         "date_set.adjust", "date_set.copy_next_year", "date_set.delete", "date_set.entry.create",
         "date_set.entry.delete", "date_set.entry.update", "date_set.import",

@@ -430,3 +430,42 @@ def check_minimum_repair(h, monkeypatch, fixed, alternative_fixed=None):
     assert score.progress_score(summary['score_saved']) == saved
     assert summary['score'] == summary['score_saved']
     assert summary['score_delta'] == round(saved['total'] - before['uncapped_score'], 1)
+
+
+def test_applied_overtime_pair_replaces_stale_saved_credit(cp_sat_engine, monkeypatch):
+    from apps.api.services import planning
+    from .test_autoschedule_backend_audit import drain
+    from .test_qualification_mode_hosted import restrict_grant
+
+    h = cp_sat_engine
+    typ, trainee, (supervisor, _) = single_trainee_round(h, monkeypatch, limited=False, minimum=2)
+    pid = trainee['person_id']
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': pid}, severity='advisory')
+    restrict_grant(h, extra_first=True)
+    w = h.shift(h.workspace(), typ=typ, people=[supervisor])['workspace']
+    job = create(h, w, scope('person_ids', pid), generation_options={'mode': 'fill_gaps'})
+    assert process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
+    with transaction(h.app.state.engine) as db:
+        result = db.get(m.Job, job['id']).result
+    [addition] = result['additions']
+    seat = addition['participant']
+    assert seat['person_id'] == pid and seat['overtime'] and seat['supervisor_person_id'] == supervisor['person_id']
+    applied = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
+                        'reason': 'Apply the supervised overtime place'}, revision=w['revision'])
+    assert applied['reconciliation']['status'] == 'applied'
+    drain(h)
+    source = h.snapshot(applied['workspace'])
+    fresh = evaluate(source)
+    assert fresh['valid'] and fresh['trainee_places'][0]['filled'] == 1
+    saved = score.schedule_score(source, fresh, source['department']['generation_defaults'])
+    assert result['summary']['score_saved'] == saved
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        assert row.validation['score'] == saved
+        stale = deepcopy(row.validation)
+        stale['score']['version'] = 'score-v14'
+        stale['trainee_places'][0]['filled'] = 0
+        row.validation = stale
+        refreshed = planning.revalidate(db, row, reuse=True)
+        assert refreshed['trainee_places'][0]['filled'] == 1
+        assert refreshed['score'] == row.validation['score'] == saved

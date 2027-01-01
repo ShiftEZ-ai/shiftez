@@ -1746,6 +1746,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return series_allowed_cache[person_id]
 
         extra_cover = definition.get('extra_cover', False)
+        mode_duties = {overtime: {**shift, 'overtime': overtime} for overtime in (False, True)}
+        modes_by_person = {}
         for pid in candidate_people:
             control.check()
             if pid not in original and str(pid) in closed_capacity_people:
@@ -1754,10 +1756,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     or pid not in fixed_people and (sid not in editable
                         or (has_series_filter and not allowed_series(pid)))):
                 continue
-            if _for_reconciliation and (pid in fixed_people or not qualified(
-                    data, pid, shift, effective_definition, a, b)):
-                # These checks need no exclusion detail. Fixed work enters
-                # below as booked, and failure of qualification is decisive.
+            # A proof or proposal may pin an overtime booking even on an ordinary
+            # duty. Keep either qualified mode here and bind each choice below.
+            if sid in editable and pid not in fixed_people:
+                modes_by_person[pid] = {
+                    overtime: qualified(data, pid, duty, effective_definition, a, b)
+                    for overtime, duty in mode_duties.items()
+                }
+            if _for_reconciliation and (pid not in modes_by_person or not any(modes_by_person[pid].values())):
                 continue
             report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
@@ -1831,14 +1837,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if _for_reconciliation and pid not in reports:
                     continue
                 report = reports[pid]
-                # Candidate evidence is evaluated against a regular duty shape. A
-                # normal duty may also be assigned through its overtime literal,
-                # so retain a candidate when either canonical mode authorizes it.
-                qualified_modes = {
-                    is_overtime: qualified(data, pid, {**shift, 'overtime': is_overtime},
-                                          effective_definition, a, b)
-                    for is_overtime in (False, True)
-                }
+                qualified_modes = modes_by_person[pid]
                 non_eligibility_exclusions = [
                     reason for reason in report['exclusions']
                     if reason.get('code') != 'ELIGIBILITY_MISSING'
@@ -3774,15 +3773,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # A retained breach can survive generation. Keep the pairing constraints
         # intact, but do not count ineligible links in the weekly matching.
         credit_pairs = trainee_place_pairs(data, place_shifts, place_pairs, editable)
-        for sid, pid, supervisor in list(credit_pairs):
+        for key, pair in list(credit_pairs.items()):
             control.check()
-            if (sid, pid) in decisions and (sid, supervisor) in decisions:
-                continue
-            duty = place_shifts[sid]
-            if not eligible_trainee_pair(data, duty, effective_definitions[duty['id']], pid,
-                    trainee_intervals(data, duty, participants[sid, pid]), participants[sid, supervisor],
-                    presence(sid, supervisor)):
-                del credit_pairs[sid, pid, supervisor]
+            sid, pid, supervisor = key
+            duty, trainee = place_shifts[sid], participants[sid, pid]
+            credit = eligible_trainee_pair(
+                data, duty, effective_definitions[sid], trainee, trainee_intervals(data, duty, trainee),
+                participants[sid, supervisor], presence(sid, supervisor), active=pair,
+                overtime_choices=overtime_choices, math=score_math)
+            if credit is None:
+                del credit_pairs[key]
+            else:
+                credit_pairs[key] = credit
         place_rows = trainee_place_rows(data, place_shifts, credit_pairs, order_rules, model)
     for (sid, pid), flag in tiered_trainee_flags.items():
         if flag is None:
@@ -3826,7 +3828,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             compiled_rows=place_rows, choices=choices, participants=participants,
             math=q, bookings=RoundBookings(target_data, saved_source,
                 fixed_choices=choices.keys() - decisions) if saved else None,
-            saved_pairs=place_pairs if saved else None)
+            saved_pairs=place_pairs if saved else None, overtime_choices=overtime_choices)
         place_items = []
         for policy, available, filled in scored_places:
             loss = q.ratio(q.maximum([0, available - filled]), available)

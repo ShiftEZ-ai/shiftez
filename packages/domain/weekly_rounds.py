@@ -452,7 +452,7 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
     from .solver_control import TimeLimit
     from .generation import assignment_fixed
     from .time import aware
-    from .validation import (attached_to, coverage_eligible, effective_type_definition, participation_for,
+    from .validation import (attached_to, booked_duty, coverage_eligible, effective_type_definition, participation_for,
                              qualified_supervisor, supervision_limit_policies, supervision_opportunity, trainee_intervals)
     from packages.contracts.schemas import GenerationOptions
     options = GenerationOptions.model_validate(data.get('generation_options') or {})
@@ -505,6 +505,7 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
         if not definition.get('supervision'):
             continue
         roster = {p['person_id']: p for p in shift['participants']}
+        booked = {pid: booked_duty(shift, seat) for pid, seat in roster.items()}
         editable = sid in selected and not shift['locked']
         start, end = aware(shift['start']), aware(shift['end'])
         for tid in sorted(audience[week]):
@@ -519,6 +520,7 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
             intervals = trainee_intervals(data, shift, trainee)
             if not intervals:
                 continue
+            trainee_duty = booked.get(tid, shift)
             for group, policies in matching_groups(data, rules, shift, tid).items():
                 if group not in audience[week][tid]:
                     continue
@@ -538,8 +540,8 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
                     supervisor = staff['person_id']
                     if (supervisor == tid or rank_for(data, policies, shift, tid, supervisor) is None
                             or not all(any(lo <= a and b <= hi for lo, hi in presence_intervals(staff))
-                                       and coverage_eligible(data, shift, definition, supervisor, a, b)
-                                       and coverage_eligible(data, shift, definition, tid, a, b)
+                                       and coverage_eligible(data, booked[supervisor], definition, supervisor, a, b)
+                                       and coverage_eligible(data, trainee_duty, definition, tid, a, b)
                                        and qualified_supervisor(data, shift, staff, a, b, definition=definition)
                                        for a, b in intervals)):
                         continue

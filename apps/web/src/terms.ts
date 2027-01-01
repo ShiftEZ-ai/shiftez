@@ -50,6 +50,7 @@ export const TERMS = {
   safetyLineProtection: 'Safety line. '+safetyProtection,
   reducesSafetyProtection: 'This proposal reduces mandatory safety protection and needs independent approval.',
   rota: 'Rota', rotas: 'Rotas',
+  workInExcel: 'Work in Excel', bringChangesBack: 'Bring changes back',
   checkRota: 'Check rota', rotaCheck: 'Rota check', checked: 'Checked', needsCheck: 'Needs a check', notChecked: 'Not checked',
   backgroundCheck: 'Full rota check', runBackgroundCheck: 'Check the whole rota',
   ruleCheck: 'Rule check', checkRuleAgainstRotas: 'Check rule against rotas',

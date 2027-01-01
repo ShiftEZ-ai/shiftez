@@ -7637,6 +7637,18 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pc-undo-gap{width:28px;flex:none}
 .pc-list-foot{margin-top:var(--space-3)}
 .pc-list-foot>.grow{flex:1}
+/* The working copy keeps the published panel's width, typography and status colours. */
+.excel-panel .dock-body,.excel-review,.excel-scope,.excel-rows li{display:flex;flex-direction:column;gap:var(--space-3);overflow-wrap:anywhere}
+.excel-panel .dock-body{font-size:var(--text-sm)}
+.excel-scope,.excel-rows li{gap:var(--space-1)}
+.excel-filename{display:block;margin-block-end:var(--space-3);font-size:var(--text-xs)}
+.excel-scope strong{font-size:var(--text-base)}
+.excel-review{gap:var(--space-2)}
+.excel-rows{list-style:none;margin:0;padding:0}
+.excel-rows li{border-block-start:1px solid var(--line);padding-block:var(--space-3)}
+.excel-rows dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-3);margin:var(--space-1) 0}
+.excel-rows dt{color:var(--muted)}
+.excel-rows dd{margin:0;font-weight:600}
 @media (max-width:720px){
   .pc-changes li{gap:var(--space-2)}
   .pc-changes .home-need-text{flex-basis:calc(100% - 140px)}

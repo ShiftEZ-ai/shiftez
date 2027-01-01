@@ -1591,8 +1591,16 @@ and a desktop window narrowed below it gets the same rule at once.
 
 - On a computer, coordinators open **Work in Excel** from Schedule tools for the current published rota.
   Its panel names the version and full dates before download. Filters only affect reports in **Print or export**.
-- **Bring changes back** stays available on a different version or draft. The published rota review names the
-  original rota, current version and time zone. Edits count even on rows hidden by Excel filters. Problems come
+- On an editable draft, **Work in Excel** starts with the month in view, clipped to the draft. The date picker
+  shows both included dates and the grid limit. Duties belong to the day they start. Only the explicit removal
+  marker removes an assignment. Clearing a name blocks the entire file.
+- **Bring changes back** offers **Published rota** and **Draft grid** in one panel, starting with the view on
+  screen. The file identifies its own rota. Choosing a file never saves, submits or publishes.
+- The draft review names the draft, revision, dates and time zone. Blockers and warnings come before the paged
+  changes, with exact cells, duties and Before and After. Apply saves all reviewed cells together with one Undo.
+  If the draft changes, keep the edited file and transfer wanted edits to a fresh copy.
+- The published rota review names the original rota, current version and time zone. Edits count even on rows
+  hidden by Excel filters. Problems come
   first, followed by workbook row numbers, duty, place, time, Before and After. Recorded and unchanged rows start folded.
 - Nothing starts selected. A row and its linked rows move together across pages. **Select all** covers every eligible
   page. Above the change list limit, **Select page and linked rows** keeps each group whole or leaves the selection

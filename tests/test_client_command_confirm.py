@@ -554,3 +554,21 @@ console.log(JSON.stringify({keys,sent,writes:committed.size,events}));
         assert attempt['stored'] and not any(
             word in str(attempt['stored']) for word in ('Synthetic data', 'example.xlsx', 'review', 'leave')
         )
+
+
+def test_draft_excel_uses_the_file_source_and_checks_currency_before_dispatch(
+    client_modules,
+):
+    got = run(client_modules, "(n)=>n===1?'drop':'ok'", r"""
+const pending=[],saved=[];
+window.addEventListener('rota-save-pending',e=>pending.push(e.detail.rotas));
+window.addEventListener('rota-saved',e=>saved.push(e.detail.rotas));
+const payload={draft_grid:{source:{kind:'draft',id:'ws-1',revision:2}}};
+const apply=current=>m.command('bulk.apply',payload,undefined,undefined,'review',current);
+const closed=await apply(()=>false).then(()=>'sent',e=>e.code);
+await apply(()=>true);
+console.log(JSON.stringify({closed,pending,saved,keys,writes:committed.size}));
+""")
+    assert got['closed'] == 'PAGE_LEFT'
+    assert got['pending'] == [['ws-1'], ['ws-1']] and got['saved'] == [['ws-1']]
+    assert len(got['keys']) == 2 and len(set(got['keys'])) == got['writes'] == 1

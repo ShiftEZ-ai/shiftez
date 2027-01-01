@@ -8,7 +8,7 @@ import {addDays,touchesDay,isWeekend,rangeWords,awayOn,findingsNow,outOfDate,che
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import {type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
-import {periodNav,ownDutyNotice,showPairs,teamLayout,groupWay,drawnPeople,colourRule,coverOf,markWeekend,uncountedNote,type WeekHooks,waitMark} from './planner_week.js';
+import {periodNav,ownDutyNotice,showPairs,teamLayout,groupWay,drawnPeople,colourRule,coverOf,markWeekend,uncountedNote,type WeekHooks,lockMark,waitMark} from './planner_week.js';
 import {weekView} from './week_state.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
@@ -257,7 +257,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const entriesOf=(day:string)=>(data.days[day]||[]).filter(shown);
   const key=legend(o.view==='year'?'Published and draft days':'Key');
   const toneOf=(list:DayEntry[])=>dayTone(list,sources);
-  const TONE:Record<Exclude<DayTone,'issued'>,string>={'':'No issues',warn:`${LEVEL_WORDS.could} or open places`,err:LEVEL_WORDS.must,unchecked:data.sources.some(staleDraft)?'Changed since the last check':'Not checked yet'};
+  const TONE:Record<Exclude<DayTone,'issued'>,string>={'':'No issues',warn:`${LEVEL_WORDS.could} or open places`,err:LEVEL_WORDS.must,unchecked:data.sources.some(staleDraft)||Object.values(data.days).some(l=>l.some(e=>!!e.sessions_waiting))?'Changed since the last check':'Not checked yet'};
   const dot=(list:DayEntry[])=>{
     if(!list.length)return null;
     const state=list.length>1?'both':sources.get(list[0].source)!.kind==='draft'?'draft':'';const tone=toneOf(list);
@@ -344,7 +344,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
         const tone=dayTone([e],sources),state=s.kind==='draft'?'draft':'',open=openPlacesOf(e);
         return el('li',{class:'rc-issue'},stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone),el('span',{class:'issue-text'},
           el('strong',{},`${s.name} · ${s.kind==='draft'?(s.status==='submitted'?statusLabel('submitted'):s.status==='approved'?'Approved':'Draft'):'Published'}`),
-          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),awayWords(e.away?.people??0),open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',tone==='unchecked'?(staleDraft(s)?'From the last check':'Not checked yet'):''].filter(Boolean).join(' · ')),
+          el('small',{},[plural(e.sessions,(e.duties?'duty':'session'),e.duties?'duties':'sessions'),awayWords(e.away?.people??0),open?placesOf(e):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',e.sessions_waiting?waitingWords(e.sessions_waiting,checkOver(e.source)):tone==='unchecked'?(staleDraft(s)?'From the last check':'Not checked yet'):''].filter(Boolean).join(' · ')),
           e.issue?el('small',{},e.issue):null,...(e.duties||[]).map(u=>el('small',{class:'mono'},`${formatTime(u.start,zone)}–${formatTime(u.end,zone)} · ${u.name}`))));}))):'',
       el('div',{class:'sd-panel-foot'},openWeek,openDay));
   }
@@ -434,16 +434,17 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       if(s.uncounted_people)who0.push(uncountedNote(key,s.uncounted_people));text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
       const shownWords=[text.map(n=>n.textContent||'').filter(Boolean).join(' · '),time?.text].filter(Boolean).join(' ')||s.type_snapshot.name;
       const unshown=[s.type_snapshot.name,...(time?[]:[`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`]),...said,...(on('people')?[fullWho]:[])].filter(x=>!shownWords.includes(x));
+      const locked=layer==='draft'&&!!s.locked&&!weekView.forPrint;
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}${boxed.length?' has-team-box':''}`,
         // The bar's own words as drawn (what · who, when), so saying them names it; then what it does not show.
-        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${away?', '+away.words:''}${layer==='draft'&&outOfDate(data.workspace).has(String(s.id))?', '+checkWords(data.workspace).toLowerCase():''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
+        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${away?', '+away.words:''}${locked?', locked':''}${layer==='draft'&&outOfDate(data.workspace).has(String(s.id))?', '+checkWords(data.workspace).toLowerCase():''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,
         // Two lines: what and who over when, so a short bar still names its duty (its place on the axis says the time).
         time||text.length?el('span',{class:'sd-words'},text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,' ',time?el('time',{'data-part':'time'},time.text):null):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
         away?key.mark(badge(away.short,'err'),'absent',badge('1 away','err'),'Absent: leave or rotation',LEGEND_ORDER.mark):null,
-        open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,layer==='draft'&&!s.cancelled&&outOfDate(data.workspace).has(String(s.id))?waitMark(data.workspace,key):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
+        open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,locked?lockMark(key):null,layer==='draft'&&!s.cancelled&&outOfDate(data.workspace).has(String(s.id))?waitMark(data.workspace,key):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
       if(layer==='draft')bar.dataset.session=s.id;
       // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says.
       const hue=colours.seen(s,bar);bar.classList.add('duty-'+hue);
@@ -455,7 +456,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));
       hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),...(notice?[el('p',{},notice)]:[]),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
         problem:teamProblem(t,s.participants as Row[],errs),layout:teamLayout(),member:e=>personPill({label:fullNameOf(people.get(e.p.person_id))+tl(e.p)})}))))]);
-      (laneBars[`${overlay&&s.context}|${lane}`]??=[]).push({bar,a,b,plain:!boxed.length&&!away&&!issues&&!open&&gap>=0&&!change&&!s.cancelled});
+      (laneBars[`${overlay&&s.context}|${lane}`]??=[]).push({bar,a,b,plain:!boxed.length&&!away&&!issues&&!open&&gap>=0&&!change&&!s.cancelled&&!locked});
       track.append(bar);
     }
     // A short bar's words run on into the free time after it in its lane, so its duty and people stay readable.

@@ -46,6 +46,7 @@ BILLING_ROLE: RoleName = "billing"
 BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/about"),
     ("GET", "/api/billing"),
+    ("GET", "/api/billing/usage"),
     ("GET", "/api/billing/account"),
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
@@ -53,6 +54,13 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/me/profile"),
     ("GET", "/api/openapi.json"),
     ("GET", "/api/time/resolve"),
+    ("GET", "/api/v1"),
+    ("GET", "/api/v1/health"),
+    ("GET", "/api/v1/branding"),
+    ("GET", "/api/v1/branding/images/{image_id}"),
+    ("GET", "/api/v1/openapi.json"),
+    ("GET", "/api/v1/schemas.json"),
+    ("POST", "/api/v1/commands"),
     ("HEAD", "/auth/session"),
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
@@ -2397,7 +2405,10 @@ class AuditRow(Schema):
     department_id: ID
     actor_id: ID
     action: str
+    target_type: str | None = None
     target_id: ID | None
+    outcome: Literal["success", "denied", "failure"] | None = None
+    schema_version: int | None = None
     reason: str
     detail: dict[str, Any]
     correlation_id: str
@@ -5347,6 +5358,10 @@ class PlanLimitValues(Schema):
     """The most of each that a plan allows; null is no limit."""
     people: PlanCount | None = None
     departments: PlanCount | None = None
+    # Period quotas are stored with the subscription terms, so changing a plan never rewrites an agreement.
+    solver_jobs: PlanCount | None = None
+    ai_jobs: PlanCount | None = None
+    api_jobs: PlanCount | None = None
 
 
 class PlanTerms(Schema):
@@ -5417,6 +5432,25 @@ class BillingOverview(Schema):
     trial_available: bool
     today: date
     plans: list[BillingPlan]
+
+
+class UsageMetric(Schema):
+    measured: int
+    missing: int
+    estimated: int
+    total: float | None
+    estimated_total: float | None
+
+
+class OrganisationUsage(Schema):
+    jobs: int
+    by_kind_status: dict[str, dict[str, int]]
+    retries: int
+    queue_seconds: UsageMetric
+    preparation_seconds: UsageMetric
+    search_seconds: UsageMetric
+    period: dict[str, str]
+    pagination: dict[str, int | bool]
 
 
 INVOICE_LIMITS = {'address': 500, 'tax_number': 40, 'tax_name': 20, 'number_prefix': 12, 'due_days': 365,
@@ -7860,6 +7894,9 @@ class InputUseAllDefaults(Schema):
     reason: Reason
 
 
+MAX_WORKSPACE_DAYS = 93
+
+
 class WorkspaceInput(Schema):
     visibility: Literal['private', 'shared'] = 'shared'
     purpose: Literal['sandbox', 'alternative', 'integrated'] = 'alternative'
@@ -7901,7 +7938,7 @@ class WorkspaceInput(Schema):
             raise ValueError('Amendments cannot copy another rota or expand templates during creation')
         if self.source_workspace_id and (self.source_revision is None or self.series_ids):
             raise ValueError('Choose either a previous rota with its current revision or recurring templates')
-        if not 0 < (self.ends_on - self.starts_on).days <= 93:
+        if not 0 < (self.ends_on - self.starts_on).days <= MAX_WORKSPACE_DAYS:
             raise ValueError("Workspace must span 1–93 days, with exclusive end")
         if self.urgency == "urgent" and (not self.base_publication_id or len(self.urgency_reason) < 3):
             raise ValueError("Urgency requires an amendment and an explicit reason")
@@ -8131,12 +8168,16 @@ class WhyResult(Schema):
     basis: str
 
 
+MAX_SHIFT_SERVICES = 12
+MAX_SHIFT_PARTICIPANTS = 100
+
+
 class ShiftInput(InstantInterval):
     assignment_type_id: ID = Field(json_schema_extra={"bulk": True})
     location_id: ID = Field(json_schema_extra={"bulk": True})
-    service_ids: list[ID] = Field(min_length=0, max_length=12, json_schema_extra={"bulk": True})
+    service_ids: list[ID] = Field(min_length=0, max_length=MAX_SHIFT_SERVICES, json_schema_extra={"bulk": True})
     attributes: dict[str, Any] = Field(default_factory=dict, json_schema_extra={"bulk": True})
-    participants: list[ParticipantInput] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})
+    participants: list[ParticipantInput] = Field(default_factory=list, max_length=MAX_SHIFT_PARTICIPANTS, json_schema_extra={"bulk": True})
 
     @model_validator(mode="after")
     def no_duplicate_participants(self):
@@ -9924,6 +9965,50 @@ class OrganisationSettingsInput(Schema):
         return {key: valid.get(key) for key in values}
 
 
+HierarchyScope = Literal['system', 'organisation', 'site', 'location', 'department', 'team', 'user']
+HierarchyState = Literal['inherit', 'override', 'locked']
+
+
+class HierarchicalSettingInput(Schema):
+    """A validated value at one node of the system configuration hierarchy."""
+    scope_type: HierarchyScope
+    scope_id: ID | Literal['system'] | None = None
+    setting_key: Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r'^[a-z][a-z0-9_.-]*$')]
+    value: Any | None = None
+    state: HierarchyState = 'override'
+    compliance_floor_id: ID | None = None
+    reason: Reason
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        if self.scope_type == 'system':
+            if self.scope_id not in (None, 'system'):
+                raise ValueError('System settings use the system scope')
+        elif self.scope_id is None:
+            raise ValueError('A tenant setting needs a scope id')
+        if self.state != 'inherit' and self.value is None:
+            raise ValueError('Override and locked settings need a value')
+        if self.state == 'inherit' and self.value is not None:
+            raise ValueError('Inherited settings cannot carry a value')
+        if self.state == 'locked' and self.scope_type != 'system' and self.compliance_floor_id is None:
+            raise ValueError('Tenant locks require an active compliance floor')
+        if self.state != 'locked' and self.compliance_floor_id is not None:
+            raise ValueError('A compliance floor is only valid for a locked setting')
+        return self
+
+
+class EffectiveHierarchicalSetting(Schema):
+    """A resolved value plus the source and compliance-floor provenance."""
+    setting_key: str
+    value: Any | None = None
+    state: HierarchyState = 'inherit'
+    scope_type: str = 'system'
+    scope_id: str = 'system'
+    inherited_from: str | None = None
+    locked_by: Annotated[str, StringConstraints(max_length=120, pattern=r"^[a-z]+:[^:]{1,100}$")] | None = None
+    overridden_at: datetime | None = None
+
+
 class OrganisationDepartment(Schema):
     id: ID
     name: str
@@ -10222,6 +10307,7 @@ class AgentCallList(Schema):
     limit: int
     total: int
     has_more: bool
+    next_cursor: str | None = None
 
 
 class PasswordSet(Schema):
@@ -10237,7 +10323,8 @@ WorkspaceOrigin = Literal['planner', 'auto', 'import']
 RotaExtractionLayout = Literal['people_by_days', 'days_by_people', 'sessions_list', 'other']
 RotaExtractionDutyKind = Literal['duty', 'leave', 'off', 'other']
 ScoreCheckGapKind = Literal['missing', 'unknown', 'uncertain', 'unreadable']
-ScoreCheckEntityKind = Literal['person', 'duty_code', 'clinic', 'coverage', 'cell']
+CoverageBasis = Literal['assignments_only', 'complete_sessions']
+ScoreCheckEntityKind = Literal['person', 'duty_code', 'clinic', 'location', 'coverage', 'cell']
 ScoreCheckDecisionAction = Literal['acknowledge', 'add', 'match', 'exclude', 'confirm', 'resolve']
 AiProviderKind = Literal['openai_compatible', 'gemini', 'anthropic', 'azure']
 AiProviderInputKind = Literal['openai_compatible', 'gemini', 'anthropic', 'azure', 'openai_chat', 'openai_responses']
@@ -10265,6 +10352,8 @@ class RotaExtractionFile(Schema):
     confidence: float = Field(ge=0, le=1)
     starts_on: date | None = None
     ends_on: date | None = None
+    seed_basis: str | None = None
+    seed_fingerprint: str | None = None
 
 
 class RotaExtractionPerson(Schema):
@@ -10305,9 +10394,46 @@ class RotaExtractionClinic(Schema):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class RotaExtractionLocation(Schema):
+    as_written: Name
+    file_ref: FileReference
+    cell_refs: list[FileReference] = Field(min_length=1, max_length=SCORE_CHECK_LIMITS['cells'])
+    suggested_location_id: ID | None = None
+    confidence: float = Field(ge=0, le=1)
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+def validate_duty_end_date(day, end_day, start, end):
+    if end_day is not None and (end_day < day or end_day == date.max or
+                                (end_day == day and start and end and end <= start)):
+        raise ValueError('Choose an end date and time after the duty starts')
+
+
+class RotaExtractionSession(Schema):
+    file_ref: FileReference
+    cell_ref: FileReference
+    session_id: Name
+    date: date
+    end_date: date | None = None
+    start: Clock | None = None
+    end: Clock | None = None
+    duty_code: Name
+    location: Name | None = None
+    services: list[Name] = Field(default_factory=list, max_length=MAX_SHIFT_SERVICES)
+    state: Literal['scheduled', 'cancelled'] = 'scheduled'
+
+    @model_validator(mode='after')
+    def paired_times(self):
+        if (self.start is None) != (self.end is None):
+            raise ValueError('Supply both session times or neither')
+        validate_duty_end_date(self.date, self.end_date, self.start, self.end)
+        return self
+
+
 class RotaExtractionAssignment(Schema):
     person: Name
     date: date
+    end_date: date | None = None
     file_ref: FileReference
     cell_ref: FileReference
     duty_code: Name
@@ -10317,11 +10443,15 @@ class RotaExtractionAssignment(Schema):
     session: Name | None = None
     team_lead: bool = False
     overtime: bool = False
+    session_id: Name | None = None
+    location: Name | None = None
+    services: list[Name] = Field(default_factory=list, max_length=MAX_SHIFT_SERVICES)
 
     @model_validator(mode='after')
     def paired_times(self):
         if (self.start is None) != (self.end is None):
             raise ValueError('Supply both assignment times or neither')
+        validate_duty_end_date(self.date, self.end_date, self.start, self.end)
         return self
 
 
@@ -10343,6 +10473,9 @@ class RotaExtraction(Schema):
     people: list[RotaExtractionPerson] = Field(default_factory=list, max_length=10_000)
     duty_codes: list[RotaExtractionDutyCode] = Field(default_factory=list, max_length=10_000)
     clinics: list[RotaExtractionClinic] = Field(default_factory=list, max_length=10_000)
+    locations: list[RotaExtractionLocation] = Field(default_factory=list, max_length=10_000)
+    sessions: list[RotaExtractionSession] = Field(default_factory=list, max_length=SCORE_CHECK_LIMITS['assignments'])
+    coverage_basis: CoverageBasis = 'assignments_only'
     assignments: list[RotaExtractionAssignment] = Field(default_factory=list, max_length=SCORE_CHECK_LIMITS['assignments'])
     unparsed: list[RotaExtractionUnparsed] = Field(default_factory=list, max_length=SCORE_CHECK_LIMITS['cells'])
     warnings: list[RotaExtractionWarning] = Field(default_factory=list, max_length=10_000)
@@ -10370,7 +10503,7 @@ class ScoreCheckImportInput(Schema):
     def optional_metadata(self):
         if (self.starts_on is None) != (self.ends_on is None):
             raise ValueError('Supply both period dates or neither')
-        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= 93:
+        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= MAX_WORKSPACE_DAYS:
             raise ValueError('Import period must span 1–93 days, with exclusive end')
         if self.use_ai and not self.privacy_acknowledged:
             raise ValueError('Acknowledge where the files will be sent before using AI')
@@ -10406,7 +10539,7 @@ class ScoreCheckSourceUpdate(Schema):
         if ('starts_on' in self.model_fields_set) != ('ends_on' in self.model_fields_set) or (
                 (self.starts_on is None) != (self.ends_on is None)):
             raise ValueError('Supply both file-period dates or neither')
-        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= 93:
+        if self.starts_on and not 0 < (self.ends_on - self.starts_on).days <= MAX_WORKSPACE_DAYS:
             raise ValueError('File period must span 1–93 days, with exclusive end')
         return self
 
@@ -10462,7 +10595,13 @@ class ScoreCheckGapAddService(Schema):
     starts_on: date
 
 
-ScoreCheckGapReplacement = ScoreCheckGapAddPerson | ScoreCheckGapAddService | RotaExtractionAssignment
+class ScoreCheckCellReading(RotaExtractionAssignment):
+    # Only complete session corrections may have an open seat. Extraction assignments always name a person.
+    person: Name | Literal[''] = ''
+    state: Literal['scheduled', 'cancelled'] = 'scheduled'
+
+
+ScoreCheckGapReplacement = ScoreCheckGapAddPerson | ScoreCheckGapAddService | ScoreCheckCellReading
 
 
 class ScoreCheckGapDecisionInfo(Schema):
@@ -10478,6 +10617,7 @@ class ScoreCheckGapDecisionInfo(Schema):
 
 
 class ScoreCheckGap(Schema):
+    location_required: bool = Field(default=True, exclude_if=bool)
     id: str
     kind: ScoreCheckGapKind
     entity_kind: ScoreCheckEntityKind
@@ -10588,6 +10728,35 @@ class ScoreCheckTime(Schema):
     source: Literal['entered', 'measured', 'estimated', 'mixed', 'not_entered']
 
 
+class BenchmarkSolverEvidence(Schema):
+    source: Literal['manual', 'auto', 'planner']
+    status: str | None = None
+    weighted_status: str | None = None
+    is_optimal: bool | None = None
+    stop_reason: str | None = None
+    algorithm_version: str | None = None
+    toolchain_fingerprint: str | None = None
+    job_id: str | None = None
+
+
+class BenchmarkSession(Schema):
+    session_id: str
+    date: str
+    start: str
+    end: str
+    label: str
+    duty_type: str
+    location: str | None = None
+    services: list[str] = Field(default_factory=list)
+    cancelled: bool = False
+    people: list[str] = Field(default_factory=list)
+    person_ids: list[str] = Field(default_factory=list)
+    open_places: int = 0
+    mandatory_count: int = 0
+    advisory_count: int = 0
+    finding_indices: list[int] = Field(default_factory=list)
+
+
 class ScoreCheckBenchmarkRota(Schema):
     workspace_id: ID
     revision: int = Field(ge=1)
@@ -10605,6 +10774,28 @@ class ScoreCheckBenchmarkRota(Schema):
     findings: list[dict[str, Any]]
     time: ScoreCheckTime | None = None
     import_gaps: ScoreCheckGapCounts | None = None
+    solver_evidence: BenchmarkSolverEvidence | None = None
+    score_review_lines: list[ScoreReviewLine] = Field(default_factory=list)
+    finding_details: list['BenchmarkFindingDetail'] = Field(default_factory=list)
+    findings_total: int = Field(default=0, ge=0)
+    findings_truncated: bool = False
+    schedule_sessions: list[BenchmarkSession] = Field(default_factory=list)
+    sessions_truncated: bool = False
+
+
+class BenchmarkFindingDetail(Schema):
+    rule_id: str | None = None
+    rule_name: str
+    rule_number: str | None = None
+    mandatory: bool
+    severity: str
+    code: str
+    message: str
+    date: str | None = None
+    session_id: str | None = None
+    session_label: str | None = None
+    person_ids: list[str] = Field(default_factory=list)
+    person_names: list[str] = Field(default_factory=list)
 
 
 class ScoreImportTime(Schema):
@@ -10624,6 +10815,7 @@ class ImportSource(Schema):
     status: Literal['reading', 'ready', 'needs_check', 'failed']
     unclear_cells: int = Field(ge=0)
     error: str | None
+    coverage_basis: CoverageBasis = Field(default='assignments_only', exclude_if=lambda v: v == 'assignments_only')
 
 
 class ScoreImport(Schema):
@@ -10634,6 +10826,7 @@ class ScoreImport(Schema):
     time: ScoreImportTime | None
     profile_id: ID | None
     groups: list[str]
+    coverage_basis: CoverageBasis = Field(default='assignments_only', exclude_if=lambda v: v == 'assignments_only')
 
 
 class CheckSuggested(Schema):
@@ -10650,14 +10843,16 @@ class CheckItemDecision(Schema):
 
 
 class ReadingContext(Schema):
+    coverage_basis: CoverageBasis = Field(default='assignments_only', exclude_if=lambda v: v == 'assignments_only')
     file_ref: FileReference
     cell_ref: FileReference
 
 
 class CheckItem(Schema):
+    location_required: bool = Field(default=True, exclude_if=bool)
     id: str
     section: Literal['missing', 'unknown', 'unsure', 'cell']
-    kind: Literal['person', 'duty_code', 'clinic', 'session', 'cell']
+    kind: Literal['person', 'duty_code', 'clinic', 'location', 'session', 'cell']
     as_written: str
     detail: str
     suggested: CheckSuggested | None
@@ -10675,8 +10870,9 @@ class ImportCheck(Schema):
 
 
 class ImportMatch(Schema):
+    location_required: bool = Field(default=True, exclude_if=bool)
     id: str
-    kind: Literal['person', 'duty_code', 'clinic']
+    kind: Literal['person', 'duty_code', 'clinic', 'location']
     as_written: str
     matched: CheckSuggested
     confidence: float = Field(ge=0, le=1)
@@ -10751,7 +10947,7 @@ class ScoreImportUpdateSource(Schema):
         if {'period_start', 'period_end'} <= self.model_fields_set and (
                 (self.period_start is None) != (self.period_end is None)):
             raise ValueError('Supply both file-period dates or neither')
-        if self.period_start and self.period_end and not 0 < (self.period_end - self.period_start).days <= 93:
+        if self.period_start and self.period_end and not 0 < (self.period_end - self.period_start).days <= MAX_WORKSPACE_DAYS:
             raise ValueError('File period must span 1–93 days, with exclusive end')
         return self
 
@@ -10790,7 +10986,7 @@ class ImportDecisionInput(Schema):
     target_id: ID | None = None
     location_id: ID | None = None
     value: dict[str, Any] | None = None
-    reading: RotaExtractionAssignment | None = None
+    reading: ScoreCheckCellReading | None = None
 
     @model_validator(mode='after')
     def required_decision_value(self):
@@ -10843,6 +11039,13 @@ class BenchmarkSide(Schema):
     time_detail: str
     parts: list[BenchmarkPart]
     stability_detail: str = ''
+    solver_evidence: BenchmarkSolverEvidence | None = None
+    score_review_lines: list[ScoreReviewLine] = Field(default_factory=list)
+    finding_details: list[BenchmarkFindingDetail] = Field(default_factory=list)
+    findings_total: int = Field(default=0, ge=0)
+    findings_truncated: bool = False
+    schedule_sessions: list[BenchmarkSession] = Field(default_factory=list)
+    sessions_truncated: bool = False
 
 
 class BenchmarkRule(Schema):
@@ -10851,6 +11054,7 @@ class BenchmarkRule(Schema):
     name: str
     mandatory: bool
     counts: list[int] = Field(description='Finding counts in the same order as sides')
+    lost_points: list[float | None] = Field(default_factory=list, description='Score losses in the same order as sides')
 
 
 class BenchmarkFairness(Schema):
@@ -10874,6 +11078,16 @@ class BenchmarkImportSummary(Schema):
     acknowledged: int = Field(ge=0)
 
 
+class BenchmarkProvenance(Schema):
+    evaluated_at: str | None = None
+    baseline_publication_id: str | None = None
+    common_inputs_fingerprint: str | None = None
+    workspace_fingerprints: list[str] = Field(default_factory=list)
+    input_manifest_tokens: list[str] = Field(default_factory=list)
+    coverage_basis: Literal['assignments_only', 'complete_sessions'] = 'assignments_only'
+    assessment_basis: str
+
+
 class Benchmark(Schema):
     period_start: date
     period_end: date
@@ -10885,6 +11099,8 @@ class Benchmark(Schema):
     gaps_total: int = Field(ge=0)
     import_summary: BenchmarkImportSummary | None
     fairness_unit: str | None = None
+    coverage_basis: Literal['assignments_only', 'complete_sessions'] = 'assignments_only'
+    provenance: BenchmarkProvenance | None = None
 
 
 class ScoreCheckBenchmarkResult(Schema):

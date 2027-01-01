@@ -26,6 +26,13 @@ DO $$ BEGIN
         GRANT SELECT, INSERT ON agent_calls TO rota_app;
         GRANT SELECT, DELETE ON agent_calls TO rota_worker;
     END IF;
+    IF to_regclass('session_continuations') IS NOT NULL THEN
+        REVOKE ALL ON session_continuations, session_logout_proofs FROM PUBLIC, rota_app, rota_worker;
+        REVOKE ALL ON FUNCTION rota_lock_continuation(text,text), rota_continue_session(text,text,text,text),
+            rota_logout_target(text,text,text) FROM PUBLIC, rota_worker;
+        GRANT EXECUTE ON FUNCTION rota_lock_continuation(text,text), rota_continue_session(text,text,text,text),
+            rota_logout_target(text,text,text) TO rota_app;
+    END IF;
     IF to_regclass('session_activity') IS NOT NULL THEN
         REVOKE ALL ON session_activity FROM PUBLIC, rota_app, rota_worker;
         GRANT SELECT, INSERT, UPDATE ON session_activity TO rota_app;

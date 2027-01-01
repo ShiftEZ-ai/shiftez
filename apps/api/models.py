@@ -529,12 +529,15 @@ class Session(InsertionOrdered, Record, Base):
 class SessionContinuation(Base):
     """One current session per continued sign-in, removed when that session is pruned."""
     __tablename__ = "session_continuations"
+    active_token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    generation: Mapped[int] = mapped_column(BigInteger)
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     session_id: Mapped[str] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"), unique=True)
 
 
 class SessionLogoutProof(Base):
     __tablename__ = "session_logout_proofs"
+    generation: Mapped[int] = mapped_column(BigInteger)
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     csrf_hash: Mapped[str] = mapped_column(String(64))
     presented_session_id: Mapped[str] = mapped_column(String(36))

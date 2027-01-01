@@ -12,7 +12,7 @@ from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_accounts import anonymous
-from .test_platform_organisations import PATH, harbour, platform, runtime  # noqa: F401
+from .test_platform_organisations import PATH, harbour, owner_engine, platform, runtime  # noqa: F401
 from .test_session_hardening import cookie_ages
 from .test_support_access import OURS, adopt, ask, code, decide
 
@@ -162,7 +162,7 @@ def test_sign_out_is_local_to_one_continued_sign_in(harbour, monkeypatch, stage)
             m.AuditEvent.target_id == current, m.AuditEvent.action == "auth.sign_out")).one()
         assert event.department_id == session.department_id and event.actor_id == session.identity_id
         assert event.correlation_id == done.headers["x-correlation-id"]
-        assert {"continuation_id", "csrf_hash", "token_hash"}.isdisjoint(event.detail)
+        assert {"continuation_id", "csrf_hash", "token_hash", "active_token_hash"}.isdisjoint(event.detail)
 
 
 @pytest.mark.parametrize("first", ["logout", "refresh"])
@@ -180,7 +180,7 @@ def test_waiting_move_rechecks_the_presented_session(harbour, first):
     assert client.get("/api/me").status_code == (401 if first == "logout" else 200)
 
 
-def test_previous_writer_session_can_continue_and_be_pruned(harbour):
+def test_previous_writer_session_can_continue_and_be_pruned(harbour, owner_engine):
     h, _, _ = harbour
     path = approved(harbour)
     client = anonymous(h)
@@ -201,19 +201,20 @@ def test_previous_writer_session_can_continue_and_be_pruned(harbour):
     client.headers["x-csrf-token"] = csrf
     move(client, path)
     current = session_id(client)
-    with transaction(h.app.state.engine, write=True) as db:
-        assert db.get(m.SessionLogoutProof, auth.digest(token)) is not None
+    with transaction(owner_engine) as db:
+        assert db.get(m.SessionLogoutProof, auth._logout_key(token)).continuation_id == original
+    with transaction(getattr(h, "worker_engine", h.app.state.engine), write=True) as db:
         assert db.get(m.Session, current).oidc_id_token is None
         assert db.get(m.Session, original).oidc_id_token is None
         db.delete(db.get(m.Session, original))
     pending = {"cookie": "rota_session=" + token, "x-csrf-token": csrf, "x-session-id": original}
     assert anonymous(h).post("/auth/logout", headers=pending).status_code == 200
-    with transaction(h.app.state.engine, write=True) as db:
+    with transaction(getattr(h, "worker_engine", h.app.state.engine), write=True) as db:
         session = db.get(m.Session, current)
         assert session.revoked
         db.delete(session)
-    with transaction(h.app.state.engine) as db:
-        assert db.get(m.SessionLogoutProof, auth.digest(token)) is None
+    with transaction(owner_engine) as db:
+        assert db.get(m.SessionLogoutProof, auth._logout_key(token)) is None
         assert db.get(m.SessionContinuation, original) is None
 
 
@@ -251,14 +252,14 @@ def test_refresh_keeps_the_binding_and_signs_out_once(h):
         assert db.get(m.Session, original).revoked
 
 
-def test_failed_move_rolls_back_the_continuation_and_session(harbour, monkeypatch):
+def test_failed_move_rolls_back_the_continuation_and_session(harbour, monkeypatch, owner_engine):
     from apps.api.services import support_access
 
     h, _, _ = harbour
     path = approved(harbour)
     client = h.client("operator")
     before = session_id(client)
-    key = auth.digest(client.cookies["rota_session"])
+    key = auth._logout_key(client.cookies["rota_session"])
 
     def refuse(*_args, **_kwargs):
         raise Problem(409, "SUPPORT_STATE", "Refresh the page")
@@ -268,7 +269,31 @@ def test_failed_move_rolls_back_the_continuation_and_session(harbour, monkeypatc
         refused = client.post(path)
         assert code(refused, 409) == "SUPPORT_STATE" and "set-cookie" not in refused.headers
     assert session_id(client) == before
-    with transaction(h.app.state.engine) as db:
+    with transaction(owner_engine) as db:
         assert db.get(m.SessionLogoutProof, key) is None
         assert db.get(m.SessionContinuation, before) is None
     move(client, path)
+
+
+def test_waiting_tab_pair_can_itself_be_replaced(harbour):
+    h, _, _ = harbour
+    path = approved(harbour)
+    client, independent = sign_in(h), sign_in(h)
+    original = session_id(client)
+    move(client, path)
+    pending = {"cookie": "rota_session=" + client.cookies["rota_session"],
+               "x-csrf-token": client.cookies["rota_csrf"], "x-session-id": original}
+    move(client, OURS + "/leave")
+    later = session_id(client)
+    move(client, "/auth/refresh")
+    current = session_id(client)
+    waiting = anonymous(h)
+    assert waiting.get("/api/me", headers=pending).status_code == 401
+    assert waiting.post("/auth/refresh", headers=pending).status_code == 401
+    for invalid, status in [({"x-session-id": later}, 401), ({"x-session-id": session_id(independent)}, 401),
+                            ({"x-csrf-token": client.cookies["rota_csrf"]}, 403)]:
+        assert waiting.post("/auth/logout", headers={**pending, **invalid}).status_code == status
+        assert session_id(client) == current
+    assert waiting.post("/auth/logout", headers=pending).status_code == 200
+    assert client.get("/api/me").status_code == 401
+    assert independent.get("/api/me").status_code == 200

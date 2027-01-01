@@ -352,28 +352,45 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     return actor, department, state, limits
 
 
+def _logout_key(token):
+    # Session hashes are available for normal pre-auth lookup. They must not also unlock prior bindings.
+    return digest("sign-out:" + token)
+
+
 def lock_presented_session(db, actor, presented_token):
-    # Use the same lock order as logout via a prior cookie. At the first rotation the session itself
-    # serializes writers and the token predicate rejects a waiter after the first writer commits.
-    db.scalar(select(SessionContinuation.id).where(SessionContinuation.session_id == actor.session_id)
-              .with_for_update())
-    session = db.scalar(select(Session).where(Session.id == actor.session_id,
-                                             Session.token_hash == digest(presented_token))
-                        .with_for_update().execution_options(populate_existing=True))
-    require(session is not None and session.identity_id == actor.identity_id and not session.revoked,
+    from .services.agent_grants import lock_agent_identity
+    # Serialize with identity-wide recovery before taking the continuation and then the session.
+    lock_agent_identity(db, actor.identity_id)
+    key = _logout_key(presented_token)
+    if db.get_bind().dialect.name == "postgresql":
+        db.scalar(select(func.rota_lock_continuation(actor.session_id, key)))
+    session = db.scalar(select(Session).join(Identity, Session.identity_id == Identity.id).where(
+        Session.id == actor.session_id, Session.token_hash == digest(presented_token),
+        Identity.id == actor.identity_id, Identity.disabled.is_(False))
+        .with_for_update(of=Session).execution_options(populate_existing=True))
+    require(session is not None and not session.revoked,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    db.info["_rotation"] = (db.get_transaction(), session, key)
     return session
 
 
-def _record_rotation(db, old, target_id):
+def _record_rotation(db, old, target_id, token):
+    transaction, locked, key = db.info.pop("_rotation")
+    require(transaction is db.get_transaction() and locked is old, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    active = _logout_key(token)
+    if db.get_bind().dialect.name == "postgresql":
+        db.scalar(select(func.rota_continue_session(old.id, target_id, key, active)))
+        return
     continuation = db.scalar(select(SessionContinuation).where(SessionContinuation.session_id == old.id))
     if continuation is None:
-        continuation = SessionContinuation(id=old.id, session_id=target_id)
+        continuation = SessionContinuation(id=old.id, session_id=target_id, active_token_hash=active, generation=1)
         db.add(continuation)
         db.flush()
     else:
-        continuation.session_id = target_id
-    db.add(SessionLogoutProof(token_hash=old.token_hash, csrf_hash=old.csrf_hash,
+        require(continuation.active_token_hash == key, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+        continuation.session_id, continuation.active_token_hash = target_id, active
+        continuation.generation += 1
+    db.add(SessionLogoutProof(token_hash=key, csrf_hash=old.csrf_hash, generation=continuation.generation,
                               presented_session_id=old.id, continuation_id=continuation.id))
 
 
@@ -402,7 +419,7 @@ def replace_locked_session(db, old, actor, department_id, settings, *, support_g
     revoke_session(old)
     db.add(session)
     db.flush()
-    _record_rotation(db, old, session.id)
+    _record_rotation(db, old, session.id, token)
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,
             "session_id": session.id, "display_name": actor.display_name,
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
@@ -424,34 +441,43 @@ def _require_logout_csrf(row, csrf):
             "CSRF_FAILED", "Refresh your session before saving", 403)
 
 
-def ended_session(db, token, csrf, expected_session_id=None, *, correlation_id=None):
-    """Resolve a sign-out after the current pair was locked. Prior credentials never grant request authority."""
-    if not token:
-        return None
-    token_hash = digest(token)
-    proof = db.get(SessionLogoutProof, token_hash)
+def _logout_target(db, token, csrf, expected):
+    key = _logout_key(token)
+    if db.get_bind().dialect.name == "postgresql":
+        target = db.scalar(select(func.rota_logout_target(key, digest(csrf) if csrf else None, expected)))
+        require(target != "", "CSRF_FAILED", "Refresh your session before saving", 403)
+        return target
+    proof = db.get(SessionLogoutProof, key)
     if proof is not None:
-        if expected_session_id not in (None, proof.presented_session_id):
-            return None
+        continuation = db.get(SessionContinuation, proof.continuation_id)
         _require_logout_csrf(proof, csrf)
-        continuation = db.get(SessionContinuation, proof.continuation_id, with_for_update=True, populate_existing=True)
-        if continuation is None:
+    else:
+        continuation = db.scalar(select(SessionContinuation).where(SessionContinuation.active_token_hash == key))
+        if continuation is None or expected in (None, continuation.session_id):
             return None
-        current = db.get(Session, continuation.session_id, with_for_update=True, populate_existing=True)
-        return _sign_out_continuation(db, current, correlation_id)
-
-    result = db.execute(_session_lookup(db, token_hash)).first()
-    if result is None:
-        return None
-    if expected_session_id not in (None, result.Session.id):
-        # A waiting tab can keep its original binding while the browser installs both new cookies.
-        prior = select(SessionLogoutProof.token_hash).join(SessionContinuation).where(
-            SessionContinuation.session_id == result.Session.id,
-            SessionLogoutProof.presented_session_id == expected_session_id)
+        _require_logout_csrf(db.get(Session, continuation.session_id), csrf)
+    if expected is not None:
+        prior = select(SessionLogoutProof.generation).where(
+            SessionLogoutProof.continuation_id == continuation.id,
+            SessionLogoutProof.presented_session_id == expected)
+        if proof is not None:
+            prior = prior.where(SessionLogoutProof.generation <= proof.generation)
         if db.scalar(prior.limit(1)) is None:
             return None
-        _require_logout_csrf(result.Session, csrf)
-        return _sign_out_continuation(db, result.Session, correlation_id)
+    return continuation.session_id
+
+
+def ended_session(db, token, csrf, expected_session_id=None, *, correlation_id=None):
+    """Prior credentials can end only their own continued sign-in, never authorize a request."""
+    if not token:
+        return None
+    target = _logout_target(db, token, csrf, expected_session_id)
+    if target is not None:
+        current = db.get(Session, target, with_for_update=True, populate_existing=True)
+        return _sign_out_continuation(db, current, correlation_id)
+    result = db.execute(_session_lookup(db, digest(token))).first()
+    if result is None or expected_session_id not in (None, result.Session.id):
+        return None
     if result.Session.revoked:
         _require_logout_csrf(result.Session, csrf)
         return result.Session
@@ -1332,10 +1358,10 @@ def rotate_session(db, actor, settings, *, presented_token):
     """Replace both bearer secrets without extending the original authentication lifetime."""
     session = lock_presented_session(db, actor, presented_token)
     state, limits = require_live_session(db, session, settings)
-    _record_rotation(db, session, session.id)
     cookie_deadline = _absolute_limit(state, limits)
     session.authentication_expires_at = cookie_deadline
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
+    _record_rotation(db, session, session.id, token)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1
     deadline = session_deadline(state, limits)

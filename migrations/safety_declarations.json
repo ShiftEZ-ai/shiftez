@@ -913,8 +913,8 @@
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
   "0201_session_continuity": {
-    "class": "additive",
-    "sha256": "8c8facfa437d80e0a71bb9ddfb7624ed2bc5e549141c66d7b26c8064f3b1ccc1",
-    "review": "Adds nullable and defaulted session columns plus two empty dependent tables. Existing sessions and writers retain their fields and no stored rows are removed."
+    "class": "destructive",
+    "sha256": "454d8845c6b2a25795bbce7b87de3e2a68306aad73770622d5cef10260ae92ba",
+    "review": "Adds defaulted and nullable session columns and two empty dependent tables. Owner functions and restricted grants require review. Verify a backup first and retain the records on forward repair or restore the compatible image and database."
   }
 }

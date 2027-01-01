@@ -5684,9 +5684,9 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
-        page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
+        page = checkouts.open_page(engine, prepared, settings)
         return {"url": retry_write(engine, lambda db: checkouts.keep(
-            db, actor_for(request, db, write=True), prepared, page))}
+            db, actor_for(request, db, write=True), prepared, page, settings))}
 
     @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
     def refresh_checkout(request: Request):
@@ -5697,7 +5697,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_permission(actor, "billing.manage")
         enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
                 "The provider was asked too often; try again later")
-        return {"received": checkouts.sync(engine, actor.organisation_id, settings)}
+        return {"received": checkouts.sync(engine, actor.organisation_id, settings, actor=actor)}
 
     @app.post("/api/billing/notices/{organisation_id}/{token}", status_code=204, response_class=Response)
     def payment_notice(organisation_id: str, token: str, request: Request):

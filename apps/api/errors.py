@@ -1,6 +1,7 @@
 import re
 from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 
+INCOMPATIBLE_DATA_REGION = "INCOMPATIBLE_DATA_REGION"
 INTEGRITY_CONFLICT_MESSAGE = "The write conflicts with a related or duplicate record; no partial change was committed"
 VALUE_INVALID_MESSAGE = "A value is not valid for this request"
 

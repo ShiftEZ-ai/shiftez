@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DesktopNotice } from '../../ui/clinical'
 import { Button, Input, Select, StatusBadge } from '../../ui/primitives'
+import { ExcelImport } from '../../ui/shared/ExcelImport'
 import { applyBulk, isStaleRevision, previewBulk, readSheetRows } from './api'
 import type { BulkPreview, BulkSelection, SheetColumn, SheetRow } from './types'
 
@@ -9,7 +10,9 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback
 }
 
-export function BulkChange({ selection: initialSelection = { collection: 'people', ids: [] } }: { selection?: BulkSelection }) {
+const defaultSelection: BulkSelection = { collection: 'people', ids: [] }
+
+export function BulkChange({ selection: initialSelection = defaultSelection }: { selection?: BulkSelection }) {
   const [selection, setSelection] = useState(initialSelection)
   const [field, setField] = useState('status')
   const [value, setValue] = useState('active')
@@ -118,7 +121,7 @@ export function BulkChange({ selection: initialSelection = { collection: 'people
 }
 
 export function SheetEditor({
-  selection = { collection: 'people', ids: [] },
+  selection = defaultSelection,
   columns = [
     { key: 'display_name', label: 'Name', editable: false },
     { key: 'status', label: 'Status', editable: true },
@@ -187,7 +190,8 @@ export function SheetEditor({
             Arrow, Tab, and Enter move through editable cells. Fill-down keeps one value across the selected rows.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <ExcelImport area="bulk" dirty={!!Object.keys(dirty).length} />
           <Button
             disabled={!Object.keys(dirty).length}
             disabledWhy="Change a cell before filling down."

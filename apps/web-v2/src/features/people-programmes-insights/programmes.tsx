@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { DesktopNotice, Bdi, Legend } from '../../ui/clinical'
 import { Button, Input, Select, StatusBadge, Tabs } from '../../ui/primitives'
+import { ExcelImport } from '../../ui/shared/ExcelImport'
 import { readProgrammes, readRotationBoard } from './api'
 import type { BoardData, Programme } from './types'
 
@@ -60,7 +61,6 @@ export function RotationBoard({ data: initial, programmes = [] }: { data?: Board
         <div className="flex items-center gap-2">
           <Input aria-label="Board month" type="month" value={month} onChange={event => setMonth(event.target.value)} />
           <Button onClick={() => undefined}>Template planning</Button>
-          <Button onClick={() => undefined}>Import reference</Button>
         </div>
       </div>
       {error ? <p role="alert" className="text-sm text-err">{error}</p> : null}
@@ -182,7 +182,10 @@ export function ProgrammesPage({ programmes: initial = [] }: { programmes?: Prog
     <>
       <DesktopNotice>Programmes and rotation planning are available on a larger screen.</DesktopNotice>
       <section aria-labelledby="programmes-title" className="mt-6">
-        <h1 id="programmes-title" className="text-xl font-semibold">Programmes</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 id="programmes-title" className="text-xl font-semibold">Programmes</h1>
+          <ExcelImport area="rotations" />
+        </div>
         {error ? <p role="alert" className="mt-2 text-sm text-err">{error}</p> : null}
         <div className="mt-4">
           <Tabs tabs={tabs} value={tab} onValueChange={value => setTab(value as ProgrammeTab)} />

@@ -42,7 +42,7 @@ export default function PeopleProgrammesInsights() {
   if (path === '/insights/exports') {
     return <ExportsPage />
   }
-  if (path === '/bulk') {
+  if (path === '/bulk' || path === '/system/bulk') {
     return <BulkPage />
   }
   return <PeoplePage />

@@ -1275,6 +1275,10 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Import from Excel** (v2 desktop): Requests, Programmes, rotation settings and the sheet editor offer one action
+    for the imports this account may use. Choose the list and confirm **Switch to classic UI** before selecting a file
+    or pasting rows. Only the list and import action travel in the address. The classic review opens once. Recorded leave
+    opens **Leave changes from Excel**. Rotations open **Paste from Excel** with the list’s usual modes.
   - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
     the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
     opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced

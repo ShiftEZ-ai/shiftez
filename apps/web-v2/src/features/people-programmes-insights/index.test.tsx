@@ -16,6 +16,7 @@ describe('Lane 3 route switching', () => {
       ['#/programmes', 'Programmes'],
       ['#/insights/fairness', 'Fairness'],
       ['#/bulk', 'Bulk change'],
+      ['#/system/bulk', 'Bulk change'],
     ]) {
       await act(async () => {
         window.location.hash = route[0]

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError, request } from '../../core/api/client'
 import { usePhoneViewport, type Session } from '../../core/auth/session'
+import { ExcelImport } from '../../ui/shared/ExcelImport'
 import { pushToast } from '../../core/ui/toast'
 import { scopedKey } from '../../core/query/client'
 import { navigate } from '../../routes/RouterProvider'
@@ -424,14 +425,17 @@ export default function RequestsSwaps({
             Leave, wishes, overtime, availability, and swaps in one queue.
           </p>
         </div>
-        <Button
-          variant="primary"
-          onClick={() => setDialog(tab)}
-          disabled={!canCreate}
-          disabledWhy={newRequestDisabledWhy}
-        >
-          New request
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <ExcelImport area="requests" />
+          <Button
+            variant="primary"
+            onClick={() => setDialog(tab)}
+            disabled={!canCreate}
+            disabledWhy={newRequestDisabledWhy}
+          >
+            New request
+          </Button>
+        </div>
       </div>
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Request type">
         {REQUEST_TABS.map(item => (

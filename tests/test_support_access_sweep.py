@@ -153,6 +153,76 @@ def billed(h, owner):
         checkouts._audit(db, page)
 
 
+def test_support_audit_omits_job_entitlements_before_selection(tenants, monkeypatch):  # noqa: F811
+    from sqlalchemy import true
+
+    from apps.api.db import bind_organisation
+    from apps.api.services import home
+    from apps.worker import score_check
+    from .governance_support import identity
+
+    h, owner, other, _ = tenants
+    identity(h, OPERATOR, ["operator"], department=other["department_id"])
+    h.client(OPERATOR)
+    into_support(owner, h.seed)
+    department, actor = h.seed["department_id"], h.seed["identities"]["coordinator"]
+    with transaction(owner, write=True) as db:
+        bind_organisation(db, h.seed["organisation_id"])
+        for kind, error in (("extraction", "SCORE_AI_CONSENT"), ("test", "SCORE_PROVIDER_DISABLED"),
+                            ("test", "ENTITLEMENT_QUOTA_EXCEEDED"), ("extraction", "ENTITLEMENT_INVALID")):
+            job = m.ScoreCheckExtractionJob(id=m.uid(), department_id=department, requested_by=actor,
+                                            kind=kind, state="failed", error_code=error)
+            score_check._record_terminal(db, job)
+        for error in ("FORBIDDEN", "ENTITLEMENT_QUOTA_EXCEEDED", "ENTITLEMENT_INVALID"):
+            db.add(m.AuditEvent(department_id=department, actor_id=actor, action="command.refused",
+                                reason="Command refused", correlation_id=m.uid(), outcome="denied",
+                                detail={"command_kind": "job.create", "error_code": error}))
+
+    filters = "?action=score_extraction&action=provider_test&action=command"
+    path = "/api/audit" + filters
+    events = h.get("auditor", path)["events"]
+    assert len(events) == 7
+    entitlements = {e["id"]: (e["action"], e["detail"]["error_code"]) for e in events
+                    if e["detail"].get("error_code", "").startswith("ENTITLEMENT_")}
+    assert set(entitlements.values()) == {
+        ("provider_test.denied", "ENTITLEMENT_QUOTA_EXCEEDED"), ("score_extraction.denied", "ENTITLEMENT_INVALID"),
+        ("command.refused", "ENTITLEMENT_QUOTA_EXCEEDED"), ("command.refused", "ENTITLEMENT_INVALID"),
+    }
+    hidden = set(entitlements)
+    visible = {e["id"] for e in events} - hidden
+    for fold in ("true", "false"):
+        page = h.get(OPERATOR, path + "&limit=3&fold=" + fold)
+        assert {e["id"] for e in page["events"]} == visible
+        assert not page["has_more"] and page["next_cursor"] is None
+        if fold == "true":
+            assert page["changes"] == 3
+    for ident in hidden:
+        assert h.get("auditor", "/api/audit/" + ident)["id"] == ident
+        h.get(OPERATOR, "/api/audit/" + ident, status=404)
+    for phrase in ("Job quota exceeded", "Job entitlement invalid"):
+        search = path + "&fold=true&q=" + phrase
+        assert h.get("auditor", search)["changes"] == 1
+        assert h.get(OPERATOR, search)["changes"] == 0
+    for export in ("/api/audit.csv", "/api/audit.jsonl"):
+        for role in ("auditor", OPERATOR):
+            response = h.client(role).get(export + filters)
+            assert response.status_code == 200
+            for event in events:
+                assert (event["correlation_id"] in response.text) == (role == "auditor" or event["id"] in visible)
+
+    def recent(role):
+        return {row["id"] for row in h.get(role, "/api/home")["recent_changes"]}
+
+    # A previous deployment may already have cached the unfiltered history for this grant.
+    with monkeypatch.context() as previous:
+        previous.setattr(home, "_HOME_PROJECTION_VERSION", 27)
+        previous.setattr(home.audit_log, "authentication_read_scope", lambda actor: true())
+        assert len(recent(OPERATOR) & hidden) == 3  # Connection tests never appear on Home.
+    assert len(recent("auditor") & hidden) == 3
+    assert not recent(OPERATOR) & hidden
+    assert len(recent(OPERATOR) & visible) == 2
+
+
 @pytest.mark.timeout(300)
 def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F811
     """The department shows reasons in full, and an auditor there has just read them, so anything kept is warm."""

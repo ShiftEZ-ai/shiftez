@@ -72,7 +72,7 @@ def queued_file(h, *, file_name='private-staff.csv', content=None):
         return configured, batch.id, source.id, job['id']
 
 
-def assert_terminal(db, h, job_id, action, outcome, reason, counts=None):
+def assert_terminal(db, h, job_id, action, outcome, reason, detail=None):
     job = db.get(m.ScoreCheckExtractionJob, job_id)
     event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == job_id))
     assert event.department_id == job.department_id == h.seed['department_id']
@@ -84,7 +84,7 @@ def assert_terminal(db, h, job_id, action, outcome, reason, counts=None):
     assert event.before_summary is event.after_summary is None
     assert event.ip_address is event.user_agent is None
     assert (event.action, event.outcome, event.reason) == (action, outcome, reason)
-    assert event.detail == (counts or {})
+    assert event.detail == (detail or {})
     return event
 
 
@@ -737,7 +737,8 @@ def test_ai_quota_rechecked_before_worker_claim_and_next_connection_test(h):
         claim = worker.claim_job(db, h.seed['organisation_id'])
         assert claim['failure_log'] == {'job_id': second['id'], 'error_code': 'ENTITLEMENT_QUOTA_EXCEEDED'}
         assert db.get(m.ScoreCheckExtractionJob, second['id']).state == 'failed'
-        assert_terminal(db, h, second['id'], 'provider_test.denied', 'denied', 'Job quota exceeded')
+        assert_terminal(db, h, second['id'], 'provider_test.denied', 'denied', 'Job quota exceeded',
+                        {'error_code': 'ENTITLEMENT_QUOTA_EXCEEDED'})
         assert db.scalar(select(m.AiCall.id)) is None
     with pytest.raises(Problem) as denied:
         queue()
@@ -750,18 +751,19 @@ def test_provider_failure_keeps_arbitrary_codes_and_attempt_data_out_of_readers(
     saved = profile(h, enabled=True)
     enable(h)
     job_id = command(h, 'ai_provider.test', {'reason': 'Private note'}, saved['id'], saved['revision'])['job']['id']
+    private_code = 'ENTITLEMENT_PRIVATE_PROVIDER_CODE'
 
     def remote(profile, *, settings, audit):
         for attempt in (1, 2):
             audit({'attempt': attempt, 'kind': profile.kind, 'model': profile.model, 'result': 'started'})
             audit({'attempt': attempt, 'result': 'invalid', 'error_code': 'PRIVATE_ATTEMPT_CODE'})
-        raise Problem(409, 'PRIVATE_PROVIDER_CODE', SECRET)
+        raise Problem(409, private_code, SECRET)
 
     monkeypatch.setattr(provider, 'test_connection', remote)
     assert worker.process_one(h.app.state.engine, h.settings)
     assert not worker.process_one(h.app.state.engine, h.settings)
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.ScoreCheckExtractionJob, job_id).error_code == 'PRIVATE_PROVIDER_CODE'
+        assert db.get(m.ScoreCheckExtractionJob, job_id).error_code == private_code
         assert sorted(db.scalars(select(m.AiCall.attempt).where(m.AiCall.job_id == job_id))) == [1, 2]
         event = assert_terminal(db, h, job_id, 'provider_test.failed', 'failure', 'Connection test failed')
     page = h.get('auditor', '/api/audit?group=config')['events']
@@ -773,7 +775,7 @@ def test_provider_failure_keeps_arbitrary_codes_and_attempt_data_out_of_readers(
     csv = client.get('/api/audit.csv?group=config').text
     for view in (json.dumps(shown), exported, csv):
         assert 'Connection test failed' in view
-        for marker in (SECRET, 'Private note', 'PRIVATE_PROVIDER_CODE', 'PRIVATE_ATTEMPT_CODE',
+        for marker in (SECRET, 'Private note', private_code, 'PRIVATE_ATTEMPT_CODE',
                        'synthetic-model', 'Synthetic provider', 'https://example.com', saved['id']):
             assert marker not in view
 

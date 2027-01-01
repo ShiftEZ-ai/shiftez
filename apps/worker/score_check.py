@@ -92,19 +92,22 @@ def _record_terminal(db, job):
                                 organisation_id=db.info['rota_organisation_id'])
     test = job.kind == 'test'
     action, label = ('provider_test', 'Connection test') if test else ('score_extraction', 'File reading')
-    counts = {}
+    detail = {}
     if job.state == 'completed':
         status, outcome, reason = 'completed', 'success', f'{label} completed'
         if not test:
-            counts = {key: job.result[key] for key in ('assignments', 'unparsed')}
+            detail = {key: job.result[key] for key in ('assignments', 'unparsed')}
     elif job.error_code in _DENIAL_REASONS:
         status, outcome, reason = 'denied', 'denied', _DENIAL_REASONS[job.error_code]
+        # Use the same structured plan refusal as command.refused, only for allowlisted codes.
+        if job.error_code.startswith('ENTITLEMENT_'):
+            detail = {'error_code': job.error_code}
     else:
         status, outcome = 'failed', 'failure'
         reason = ('Provider attempt interrupted' if job.error_code == 'SCORE_PROVIDER_INTERRUPTED'
                   else f'{label} failed')
     audit_log.record_event(db, requester, f'{action}.{status}', reason=reason, outcome=outcome,
-                           target_type='score_check_job', target_id=job.id, correlation_id=job.id, detail=counts)
+                           target_type='score_check_job', target_id=job.id, correlation_id=job.id, detail=detail)
 
 
 def _store(db, job, extraction, error):

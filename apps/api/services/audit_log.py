@@ -246,7 +246,8 @@ def authentication_read_scope(actor):
                                                         e.detail['error_code'].as_string())]
         return and_(~e.action.startswith('billing.', autoescape=True), ~e.action.startswith('organisation.payment.', autoescape=True),
                     ~said[0].startswith('billing.', autoescape=True),
-                    ~said[1].contains('"billing.', autoescape=True), ~said[2].startswith('PLAN_', autoescape=True))
+                    ~said[1].contains('"billing.', autoescape=True),
+                    *(~said[2].startswith(prefix, autoescape=True) for prefix in ('PLAN_', 'ENTITLEMENT_')))
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.

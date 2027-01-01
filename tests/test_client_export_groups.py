@@ -149,10 +149,25 @@ expect(g,'swap',['a'],['repeat|a']);
 catalogues.memberships[0].revoked=true;
 expect(g,'revoke',[],[]);
 expect(g,'rank',['b','a','off','idle'],kept);
-console.log(JSON.stringify({rankChecks,programmeChecks}));
+
+// A lone group with daily changes can short-circuit the rank predicate on tags alone.
+plannerMemo.views=[view('daily',{}, {match:'any',conditions:[
+  {field:'tags',values:['red']},{field:'category_ids',values:['R']}]})];
+const firstTwo=[A,B],visibleA=new Set(['a']);
+let endReads=0;
+catalogues.memberships=firstTwo.map((day,i)=>({...rank('a',day),get ends_on(){endReads++;return firstTwo[i+1];}}));
+expect(exportGroups(live.slice(0,4),firstTwo,visibleA),'daily',['a'],['early|a','night|a','late|a','repeat|a']);
+assert.equal(endReads,0);
+// Old records and hidden people must not disable reuse for a stable visible row.
+catalogues.memberships=[rank('a',null,A),rank('a',null,A),rank('hidden',A),rank('hidden',B)];
+plannerMemo.views=[view('rank',r)];
+checks=0;
+expect(exportGroups(live.slice(0,4),firstTwo,visibleA),'rank',[],[]);
+const historyChecks=checks;
+console.log(JSON.stringify({rankChecks,programmeChecks,historyChecks}));
 """)
     # Only intervals touched by duties or needed to find an active row. Unrelated memberships cannot split them.
-    assert result == {'rankChecks': 9, 'programmeChecks': 8}
+    assert result == {'rankChecks': 9, 'programmeChecks': 8, 'historyChecks': 1}
 
 
 def test_each_group_is_for_views_of_people_by_days(client_modules):

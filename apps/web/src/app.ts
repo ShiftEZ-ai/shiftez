@@ -7066,7 +7066,7 @@ const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditi
 type ExportPeriod={person:string;day:string;duties:string[]};
 /** Only a membership start or exclusive end can change the facts read by a dated people filter. Group the actual
  *  days queried, in first encounter order. activeOn still decides which records count on each representative day. */
-function exportPeriods(live:PlannerSession[],days:string[],everyone:Set<string>){
+function exportPeriods(live:PlannerSession[],days:string[],everyone:Set<string>,singleView:boolean){
   function group(bounds:string[],dayOf:(s:PlannerSession)=>string){
     const periods:ExportPeriod[]=[],by=new Map<string,{dates:string[];own:ExportPeriod[];other?:string[]}>();
     for(const p of everyone)by.set(p,{dates:[],own:[]});
@@ -7105,11 +7105,20 @@ function exportPeriods(live:PlannerSession[],days:string[],everyone:Set<string>)
   let previous:ReturnType<typeof group>|undefined;
   return (leaves:Condition[],dayOf:(s:PlannerSession)=>string)=>{
     // Keep just the last set of (person, date) pairs. Compare by value to catch in-place edits between views.
-    const bounds:string[]=[],last=previous;
-    for(const [field,kind] of DATED_PERSON_FIELDS)if(leaves.some(c=>c.field===field))for(const r of rows(kind)){
-      if(!everyone.has(r.person_id))continue;
-      if(r.starts_on)bounds.push(r.person_id,r.starts_on);
-      if(r.ends_on)bounds.push(r.person_id,r.ends_on);
+    const bounds:string[]=[],last=previous,personDays=everyone.size*days.length;
+    for(const [field,kind] of DATED_PERSON_FIELDS)if(leaves.some(c=>c.field===field)){
+      const list=rows(kind);
+      // With no second view to share the index, daily changes cost more to group than to read directly.
+      // Count only starts on requested days for visible people, so long histories don't force the slow path.
+      if(singleView&&personDays&&list.length>=personDays){
+        const requested=new Set(days);
+        let starts=0;
+        for(const r of list)if(requested.has(r.starts_on)&&everyone.has(r.person_id)&&++starts>=personDays)return null;
+      }
+      for(const r of list)if(everyone.has(r.person_id)){
+        if(r.starts_on)bounds.push(r.person_id,r.starts_on);
+        if(r.ends_on)bounds.push(r.person_id,r.ends_on);
+      }
     }
     if(last&&last.zone===zone()&&last.bounds.length===bounds.length&&bounds.every((x,i)=>last.bounds[i]===x))return last;
     return previous=group(bounds,dayOf);
@@ -7127,7 +7136,7 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
   const views=plannerMemo?.views||[];
   const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
-  const dated=exportPeriods(live,days,everyone);
+  const dated=exportPeriods(live,days,everyone,views.length===1);
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();

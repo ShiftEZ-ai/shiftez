@@ -5071,7 +5071,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if not (incoming_token is not None and '_leadership_policies' in data and '_leadership_cache' in data):
         leadership.prepare(data)
     counted_policies = data['_counted_policies'] if '_counted_policies' in data else counting_views(data, data['policies'])
-    pidx_entry = (trial_cache.get('eval_policy_index') if trial_cache is not None else None) or data.get('_eval_policy_index')
+    # Staffing alternates personal limits and session cover. Keep the last index
+    # for each pass so one does not evict the other on every candidate.
+    index_key = 'person_policy_index' if data.get('skip_coverage') else 'eval_policy_index'
+    pidx_entry = (trial_cache.get(index_key) if trial_cache is not None else None) or data.get('_eval_policy_index')
     if pidx_entry is not None and pidx_entry[0] is policies and pidx_entry[1] is counted_policies:
         eval_pidx = pidx_entry[2]
     else:
@@ -5125,7 +5128,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             'person_by_pid': p_person_by_pid,
         }
         if trial_cache is not None:
-            trial_cache['eval_policy_index'] = (policies, counted_policies, eval_pidx)
+            trial_cache[index_key] = (policies, counted_policies, eval_pidx)
     policies_by_id = eval_pidx['policies_by_id']
     if trial_cache is not None and '_quota_policies' not in data:
         from .quotas import applicable_policies

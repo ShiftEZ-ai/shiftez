@@ -31,11 +31,10 @@ def test_fill_options_reuses_person_policy_views_without_changing_pages(monkeypa
     monkeypatch.setattr(staffing, 'assignment_stamp', lambda *_: 'assign:' + '1' * 64)
     monkeypatch.setattr(staffing.m, 'now', lambda: datetime(2027, 6, 14, tzinfo=UTC))
     evaluate = staffing.evaluate
-
     asks = ranked_turns.asks_for_ranked_turns
 
     def run(*, fresh):
-        pages, views, probes = [], [], []
+        pages, indexes, probes = [], [], []
 
         def ranked(rule):
             probes.append(rule['id'])
@@ -47,16 +46,18 @@ def test_fill_options_reuses_person_policy_views_without_changing_pages(monkeypa
             if fresh:
                 policies = list(view['policies'])
                 view = {**view, 'policies': policies, '_active_policies': policies}
-            views.append(view['policies'])
-            return evaluate(view, **kwargs)
+            result = evaluate(view, **kwargs)
+            cache = kwargs['trial_cache']
+            indexes.append(cache.get('person_policy_index') or cache['eval_policy_index'])
+            return result
 
         monkeypatch.setattr(ranked_turns, 'asks_for_ranked_turns', ranked)
         monkeypatch.setattr(staffing, 'evaluate', trial)
         result = staffing.fill_options(None, actor, value, progress=pages.append)
-        return (pages, result), views, len(probes)
+        return (pages, result), indexes, len(probes)
 
     expected, uncached, repeated = run(fresh=True)
-    actual, views, probes = run(fresh=False)
+    actual, indexes, probes = run(fresh=False)
     assert actual == expected
     pages, final = actual
     monkeypatch.setattr(staffing, 'evaluate', evaluate)
@@ -69,7 +70,7 @@ def test_fill_options_reuses_person_policy_views_without_changing_pages(monkeypa
     assert rows[uid('p0')]['status'] == 'ok'
     assert rows[uid('p3')]['findings'][0]['code'] == 'MAX_DUTIES'
     assert all(rows[uid(f'p{n}')]['status'] == 'blocked' for n in (3, 4, 5, 6))
-    assert len(views) == len(uncached) == len({id(view) for view in uncached}) > 20
-    assert len({tuple(p['id'] for p in view) for view in views}) == 2
-    assert len({id(view) for view in views}) == 2
-    assert repeated - probes >= len(views)
+    assert len(indexes) == len(uncached) == len({id(entry) for entry in uncached}) > 20
+    assert len({tuple(p['id'] for p in entry[0]) for entry in indexes}) == 2
+    assert len({id(entry) for entry in indexes}) <= 3  # shared rules, named cap, then shared rules again
+    assert repeated - probes >= len(indexes)

@@ -69,6 +69,49 @@ def test_old_runs_gain_their_supersessions_once_by_the_shared_rule(request, back
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_history_revalidates_when_an_off_page_run_gains_its_supersessions(request, backend):
+    h = request.getfixturevalue(backend)
+    workspace, (failed, older, covered, newer) = old_runs(h, 'history', [
+        ('failed', 'both', None), ('succeeded', 'first', None), ('succeeded', 'both', None), ('queued', 'second', None)])
+    engine = h.app.state.engine
+    current = h.snapshot({'id': workspace})['fingerprint']
+    with transaction(engine, write=True) as db:
+        # Tied, matching inputs but no algorithm version: unknown unless a later run supersedes them.
+        created = db.scalar(select(m.Job.created_at).where(m.Job.id == older))
+        db.execute(update(m.Job).where(m.Job.id.in_([older, covered])).values(
+            created_at=created, input_fingerprint=current, supersedes=[]))
+        db.execute(update(m.Job).where(m.Job.id == failed).values(supersedes=[]))
+    client = h.client('coordinator')
+    path = '/api/jobs?workspace_id=' + workspace
+    pages = [path + '&status=succeeded', path + '&limit=1&offset=2', '/api/jobs?status=succeeded&limit=1&offset=1']
+    before = [client.get(url) for url in pages]
+    control = client.get(path + '&status=failed')
+    assert [row['id'] for row in control.json()['jobs']] == [failed]
+    queued = client.get(path + '&status=queued').json()
+    assert [row['id'] for row in queued['jobs']] == [newer]
+    for url, reply in zip(pages, before, strict=True):
+        assert reply.json()['jobs'][-1]['id'] == older
+        assert all(row['currency'] == 'superseded' for row in reply.json()['jobs'])
+        assert client.get(url, headers={'If-None-Match': reply.headers['etag']}).status_code == 304
+
+    with transaction(engine, write=True) as db:
+        assert backfill_supersessions(db) == 1
+        assert db.get(m.Job, newer).supersedes == [covered]
+
+    after = [client.get(url, headers={'If-None-Match': reply.headers['etag']})
+             for url, reply in zip(pages, before, strict=True)]
+    assert [reply.status_code for reply in after] == [200] * len(pages)
+    for url, previous, reply in zip(pages, before, after, strict=True):
+        expected = previous.json()
+        expected['jobs'][-1]['currency'] = 'unknown'
+        assert reply.json() == expected
+        assert reply.headers['etag'] != previous.headers['etag']
+        assert client.get(url, headers={'If-None-Match': reply.headers['etag']}).status_code == 304
+    assert client.get(path + '&status=failed', headers={'If-None-Match': control.headers['etag']}).status_code == 304
+    assert client.get(path + '&status=queued').json() == queued
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_the_fill_is_bounded_per_tick_and_the_worker_finishes_it(request, backend):
     h = request.getfixturevalue(backend)
     _, first = old_runs(h, 'tick-a', [('succeeded', 'both', None), ('succeeded', 'both', None)])

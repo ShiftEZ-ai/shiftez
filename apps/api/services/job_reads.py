@@ -23,13 +23,19 @@ SIGNED_BIGINT_MAX = 2 ** 63 - 1
 RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
 
 
-def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None):
+def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None, include_supersessions=True):
     """With `history`, also the ordered page visibility and the rotas of its runs, for a caller that might reuse it."""
     from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
              else m.Job.workspace_id == workspace_id)
     totals = select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
         func.max(m.Job.revision), func.max(m.Job.created_at), func.count().filter(expired_validation(db, now))).where(scope)
+    if include_supersessions:
+        # Each fill takes a live run from NULL to a list without a command revision.
+        # It can change the currency of an older run outside its page or status filter.
+        from .jobs import LIVE_RUN_STATUSES
+        totals = totals.add_columns(func.count().filter(
+            m.Job.kind == 'generation', m.Job.supersedes.is_(None), m.Job.status.in_(LIVE_RUN_STATUSES)))
     if history is None:
         return tuple(db.execute(totals).one())
     filters, offset, limit = history
@@ -42,7 +48,9 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     rows = db.execute(select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
                       .select_from(stamp.outerjoin(page, true()))
                       .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
-    return tuple(rows[0][:5]), [tuple(row[6:]) for row in rows if row[6] is not None], {row[5] for row in rows if row[5]}
+    width = len(stamp.c)
+    visibility = [tuple(row[width + 1:]) for row in rows if row.id is not None]
+    return tuple(rows[0][:width]), visibility, {row.run_workspace_id for row in rows if row.run_workspace_id}
 
 
 def currency_stamp(db, actor, workspace_ids):

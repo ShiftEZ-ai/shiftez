@@ -617,19 +617,20 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     }.get(proration.get('basis'), ('', 'working days'))
                     if 'weekdays' in proration:
                         full_unit += ' on selected weekdays'
+                    horizon = (f" × {proration['planned_days']} / {proration['window_days']} planned days"
+                               if 'planned_days' in proration else '')
                     kept = (f"{proration['kept_days']} / {proration['counted_days']} days this rule counts"
                             if 'counted_days' in proration else '')
-                    days = (f"{proration['working_days']}{day_unit} / {proration['full_working_days']} {full_unit}"
-                            if not kept or proration['working_days'] < proration['full_working_days'] else '')
+                    days = (f"{proration['working_days']}{day_unit} / {proration['full_working_days']} {full_unit}{horizon}"
+                            if not kept or horizon or proration['working_days'] < proration['full_working_days'] else '')
                     ratio = (f"The configured amount of {proration['amount']:g} applies in full. "
-                             if proration.get('status') in ('full', 'fixed') or (
-                                 proration.get('window') and proration['amount'] == proration['configured_amount']) else
+                             if proration.get('status') in ('full', 'fixed') else
                              f"No {'days this rule counts are left' if kept else full_unit + ' are counted'} in this period; the amount is 0. "
                              if proration.get('status') == 'zero' else
                              f"{proration['configured_amount']:g} × {' × '.join(filter(None, (days, kept)))}, "
                              f"{rounding_words(proration, detail.get('metric'))} {proration['amount']:g}. "
                              if proration['full_working_days'] else
-                             f"The window has no {full_unit}; prorated to {proration['amount']:g}. "
+                             f"The window has no {full_unit}{horizon}; prorated to {proration['amount']:g}. "
                              if proration['amount'] != proration['configured_amount'] else
                              f"The window has no {full_unit}; the configured amount of {proration['amount']:g} still applies. ")
                     explanation = (ratio +

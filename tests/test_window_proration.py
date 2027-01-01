@@ -187,6 +187,18 @@ def test_carryover_checks_tail_headroom_and_hard_maximum_first():
     assert exceeded.violation_codes == ("MAX_EXCEEDED",)
 
 
+def test_eligible_dates_and_retained_share_round_only_after_exact_scaling():
+    window = WindowRange(date(2027, 1, 4), date(2027, 1, 7))
+    result = prorate_accounting_window(
+        window, window.days, (), 3, 6, (1,), eligible_days=set(window.days[:2]), retained_share=Fraction(1, 2))
+    assert result.exact_ratio == Fraction(1, 3)
+    assert (result.prorated_min, result.prorated_max) == (1, 2)
+    unchanged = prorate_accounting_window(window, window.days, (), 1.25, 1.25, (1,))
+    assert unchanged.prorated_min == unchanged.prorated_max == Decimal('1.25')
+    with pytest.raises(ValueError, match='retained_share'):
+        prorate_accounting_window(window, window.days, (), 3, 6, (1,), retained_share=Fraction(4, 3))
+
+
 def test_unknown_capacity_is_neither_a_proven_shortfall_nor_a_numeric_ceiling():
     account = WindowRange(date(2027, 1, 1), date(2027, 1, 29))
     prefix = WindowRange(account.starts_on, date(2027, 1, 15))

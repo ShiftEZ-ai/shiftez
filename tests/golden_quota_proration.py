@@ -47,29 +47,27 @@ def check_quota_proration(data, ids, spec):
     work['focus_ids'] = sessions[:1]
     [policy] = [p for p in work['policies'] if p['id'] == rule]
     [line] = policy['definition']['rule']['lines']
-    line['settings']['block_quota']['open_window_min_mode'] = 'eager_proportional_pacing'
     line['numbers'] = {slot: {'value': partial['configured'], 'level': level}
                        for slot, level in (('min', 'mandatory'), ('target', 'medium'), ('max', 'mandatory'))}
     validation = evaluate(work)
     rows = {r['comparison']: r for r in validation['quota_report']['rows'] if r['policy_id'] == rule}
     assert set(rows) == {'minimum', 'target', 'maximum'}, rows
-    assert {row['amount'] for row in rows.values()} == {partial['configured']}
-    minimum = rows['minimum']
-    decision = minimum['proration']['window']
-    assert (decision['required_now'], decision['code']) == (partial['required_now'], 'PREFIX_PACING_NOT_MET')
-    assert decision['remaining_tail_capacity'] is None and minimum['display'] == partial['minimum_display']
-    assert rows['target']['display'] == partial['target_display'] and not rows['target'].get('proration')
-    assert rows['maximum']['status'] == 'met' and not rows['maximum'].get('proration')
+    for comparison in ('minimum', 'target'):
+        assert rows[comparison]['amount'] == partial['amount'], rows
+        assert rows[comparison]['proration']['rounding'] == 'up', rows
+        assert rows[comparison]['display'] == partial['display'], rows
+    assert rows['maximum']['amount'] == partial['configured'] and not rows['maximum'].get('proration')
     quota_findings = [r for r in finding_observations(validation)
                       if r['rule_id'] == rule and r['code'].startswith('QUOTA_')]
     assert {(r['code'], r['detail']['display']) for r in quota_findings} == {
-        ('QUOTA_BELOW_MINIMUM', partial['minimum_display']), ('QUOTA_BELOW_TARGET', partial['target_display'])}
+        (code, partial['display']) for code in partial['codes']}
 
     # A stored exact version reads one amount, prorated and rounded once, as both mandatory bounds of the same period.
     exact = expected['exact_workload']
     work = change_basis('department_days')
-    work['availability'].append({'id': _id('quota-exact-leave'), 'person_id': person, 'kind': 'approved_leave',
-                                 'start': exact['leave'][0], 'end': exact['leave'][1]})
+    work['workspace']['ends_on'] = partial['ends_on']
+    work['shifts'] = [shift(work, sessions[0])]
+    work['focus_ids'] = sessions[:1]
     [policy] = [p for p in work['policies'] if p['id'] == rule]
     [line] = policy['definition']['rule']['lines']
     line['numbers'] = {slot: {'value': exact['configured'], 'level': 'mandatory'} for slot in ('min', 'max')}
@@ -269,12 +267,9 @@ def check_line_proration(data, ids, expected, person, rule, observed):
         if status == 'candidate_feasible':
             [generated] = [r for r in result['validation']['quota_report']['rows']
                            if r['policy_id'] == rule and r['person_id'] == person]
+            assert generated['amount'] == amount and generated['proration'] == row['proration']
             solved = observed(feasible(candidate, result))
-            expected = copy.deepcopy(row['proration'])
-            if 'window' in expected:
-                expected['window']['carryover_remaining'] = max(0, amount - solved['actual'])
-            assert generated['amount'] == amount and generated['proration'] == expected
-            assert solved['status'] == 'met' and solved['proration'] == expected
+            assert solved['status'] == 'met' and solved['proration'] == row['proration']
         else:
             [shortfall] = [item for item in result['diagnostics'] if item['code'] == 'QUOTA_STRUCTURAL_SHORTFALL']
             assert shortfall['required'] == amount
@@ -307,15 +302,14 @@ def check_line_proration(data, ids, expected, person, rule, observed):
     horizon = expected['planning_horizon']
     partly_planned = work({'proration_basis': eligible_basis}, amount=horizon['configured_amount'])
     partly_planned['workspace']['ends_on'] = horizon['draft_ends_on']
-    row = parity(partly_planned, 2, 2, horizon['configured_amount'], 'candidate_feasible')
-    assert row['proration']['window']['required_now'] == 0
+    row = parity(partly_planned, 2, 2, horizon['amount'], 'candidate_feasible')
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (
         horizon['planned_days'], horizon['window_days'])
 
     partly_planned_ineligible = copy.deepcopy(partly_planned)
     next(row for row in partly_planned_ineligible['eligibilities'] if row['id'] == ids['eligible0'])[
         'ends_on'] = expected['no_eligibility_from']
-    row = parity(partly_planned_ineligible, 0, 0, horizon['configured_amount'], 'candidate_feasible')
+    row = parity(partly_planned_ineligible, 0, 0, horizon['ineligible_amount'], 'candidate_feasible')
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (
         horizon['planned_days'], horizon['window_days'])
     assert row['status'] == 'met' and row['severity'] == 'mandatory'

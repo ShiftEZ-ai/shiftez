@@ -490,8 +490,9 @@ def test_large_grouped_historical_goal_uses_derived_worst_person_bounds():
     assert upper_bound >= solver.objective_value
 
 
-@pytest.mark.parametrize('full_window', [True, False])
-def test_monthly_target_scores_are_independent_of_draft_length(h, full_window):
+@pytest.mark.parametrize('full_window,expected_amounts,expected_score', [
+    (True, (2.25, 1.75), 0.202), (False, (1, 1), 0.0)])
+def test_monthly_target_scores_use_the_same_full_or_partial_amounts(h, full_window, expected_amounts, expected_score):
     from packages.domain.validation import evaluate
 
     a, b, _ = h.seed['people']
@@ -507,6 +508,10 @@ def test_monthly_target_scores_are_independent_of_draft_length(h, full_window):
     data = h.snapshot(workspace)
     checked = evaluate(data)
     rows = [row for row in checked['quota_report']['rows'] if row['policy_id'] == saved['id']]
-    assert {row['person_id']: row['amount'] for row in rows} == {a: 2.25, b: 1.75}
-    assert schedule_score(data, checked)['components']['rules']['value'] == 0.202
-    assert not any(row.get('proration') for row in rows)
+    assert {row['person_id']: row['amount'] for row in rows} == dict(zip((a, b), expected_amounts))
+    assert schedule_score(data, checked)['components']['rules']['value'] == expected_score
+    if full_window:
+        assert not any(row.get('proration') for row in rows)
+    else:
+        assert all((row['proration']['working_days'], row['proration']['full_working_days']) == (5, 22)
+                   for row in rows)

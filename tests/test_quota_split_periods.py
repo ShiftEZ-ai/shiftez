@@ -1,4 +1,4 @@
-"""A split accounting period keeps one obligation and counts each issued duty once."""
+"""A counting period split across rotas: only days that can hold a counted duty ask for one, and the parts add up."""
 import copy
 from datetime import date, timedelta
 from fractions import Fraction
@@ -59,37 +59,32 @@ def date_scope(data, kind, day):
     return {'conditions': {'match': 'all', 'conditions': [line]}}
 
 
+# ---- Invariant (a): partial split-draft slice with no counted weekday neither forbids nor asks ----
+
 @pytest.mark.parametrize('basis', ['department_days', 'rotation_weekdays'])
 @pytest.mark.parametrize('policy', [{'comparison': 'minimum'}, {'comparison': 'target'},
                                     {'comparison': 'minimum', 'proration_bounds': 'minimum', 'rounding': 'up'},
                                     {'comparison': 'minimum', 'proration_bounds': 'both', 'rounding': 'up'}],
                          ids=['minimum', 'target', 'explicit-min', 'explicit-both'])
-@pytest.mark.parametrize('first,last,code', [('2026-09-29', '2026-10-04', 'MIN_NOT_MET'),
-                                             ('2026-09-28', '2026-10-04', 'MIN_NOT_MET'),
-                                             ('2026-09-27', '2026-09-28', None),
-                                             ('2026-09-27', '2026-09-29', 'UNREACHABLE_MIN_HEADROOM')],
+@pytest.mark.parametrize('first,last,amount', [('2026-09-29', '2026-10-04', 0), ('2026-09-28', '2026-10-04', 2),
+                                               ('2026-09-27', '2026-09-28', 0), ('2026-09-27', '2026-09-29', 2)],
                          ids=['from-tuesday', 'from-monday', 'sunday-only', 'through-monday'])
-def test_a_monday_minimum_can_only_carry_until_monday_passes(working_data, basis, policy, first, last, code):
+def test_a_monday_rule_asks_only_the_part_that_holds_the_monday(working_data, basis, policy, first, last, amount):
     data, pid = working_data
     period(data, first, last)
     add_quota(data, pid, amount=2, scope={'weekdays': [0]}, proration_basis=basis, **policy)
     frozen = copy.deepcopy(data)
     checked, row = checked_row(data)
     assert data == frozen
-    assert (row['amount'], row['actual']) == (2, 0)
-    if policy['comparison'] == 'target':
-        assert row['status'] == 'below_target' and not row.get('proration')
+    assert row['amount'] == amount, row
+    if amount:
+        assert row['status'].startswith('below_')
         return
+    assert row['status'] == 'met' and not any(f['code'].startswith('QUOTA_BELOW') for f in checked['findings'])
     proration = row['proration']
-    assert (proration['working_days'], proration['full_working_days'], proration['weekdays']) == (1, 1, [0])
+    assert (proration['working_days'], proration['full_working_days'], proration['weekdays']) == (0, 1, [0])
     assert 'unmatched_days' not in proration
     QuotaProration.model_validate(proration)
-    decision = proration['window']
-    assert decision.get('code') == code
-    assert decision['remaining_tail_capacity'] == (0 if code else None)
-    assert decision['required_now'] == (2 if code else 0)
-    assert row['status'] == ('below_minimum' if code else 'met')
-    assert [f['severity'] for f in checked['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM'] == (['error'] if code else [])
 
 
 @pytest.mark.parametrize('settings', [
@@ -101,8 +96,8 @@ def test_a_monday_minimum_can_only_carry_until_monday_passes(working_data, basis
     {'comparison': 'range', 'amount': 1, 'maximum_amount': 2},
 ], ids=['legacy-max', 'explicit-max', 'explicit-both-max', 'explicit-exact', 'explicit-range', 'legacy-range'])
 @pytest.mark.parametrize('filter_kind', ['weekday', 'date', 'date_set'])
-def test_published_monday_fills_the_cap_without_forbidding_unrelated_duties_across_engines(working_data, settings, filter_kind):
-    """Two published Monday duties fill the cap. The open Tuesday and Thursday duties still need cover."""
+def test_partial_slice_without_counted_day_neither_forbids_nor_asks_across_engines(working_data, settings, filter_kind):
+    """Invariant (a): on Tue–Sat (no Monday), a Monday-only maximum or between rule neither asks nor forbids Tue/Thu duties."""
     data, pid = working_data
     # Only one person eligible so both schedulers must assign pid to fill the Thursday duty.
     data['people'] = {pid: data['people'][pid]}
@@ -111,27 +106,20 @@ def test_published_monday_fills_the_cap_without_forbidding_unrelated_duties_acro
     period(data, '2026-09-29', WEEK[1])
     tuesday = open_shift(data, '2026-09-29', start='08:00', end='12:00', tag='tue')
     scope = {'weekdays': [0]} if filter_kind == 'weekday' else date_scope(data, filter_kind, '2026-09-28')
-    earlier = uid('published-monday')
-    data['quota_context'].update(planned_publication_intervals=[(WEEK[0], '2026-09-29')],
-        publications=[{'publication_id': uid('pub-monday'), 'sequence': 1, 'workspace_id': earlier}])
-    duty(data, pid, '2026-09-28', workspace_id=earlier)
-    duty(data, pid, '2026-09-28', start='13:00', end='17:00', workspace_id=earlier)
     add_quota(data, pid, scope=scope, **settings)
 
     # 1. Real evaluate() with duties already placed on Tuesday and Thursday: no shortfall and no cap breach.
     placed = copy.deepcopy(data)
     for shift in placed['shifts']:
-        if shift['id'] not in placed['focus_ids']:
-            continue
         shift['participants'] = [{'id': uid('p-' + shift['id']), 'person_id': pid,
                                   'start': shift['start'], 'end': shift['end'], 'participation': 'staff'}]
     checked = evaluate(placed)
     assert checked['quota_report']['complete'], checked['findings']
     assert not any(f['code'].startswith('QUOTA_') for f in checked['findings']), checked['findings']
-    expected = {'maximum': (2, 2, 'met')}
-    if settings['comparison'] == 'range':
-        expected['minimum'] = (settings['amount'], 2, 'met')
-    assert {r['comparison']: (r['amount'], r['actual'], r['status']) for r in checked['quota_report']['rows']} == expected
+    for row in checked['quota_report']['rows']:
+        assert row['status'] == 'met' and row['actual'] == 0, row
+        if row['comparison'] in ('minimum', 'target'):
+            assert row['amount'] == 0, row
 
     # 2. Real CP-SAT and bounded-greedy generation: both assign the open Tuesday and Thursday duties freely.
     expected_ids = {tuesday['id'], data['shifts'][0]['id']}
@@ -161,24 +149,24 @@ def test_a_full_week_away_on_the_only_monday_asks_for_nothing(working_data):
     assert (row['amount'], row['status'], row['proration']['working_days']) == (0, 'met', 0)
 
 
-@pytest.mark.parametrize('first,last,required', [('2026-09-27', '2026-10-02', 0), ('2026-10-02', '2026-10-04', 3),
-                                                 ('2026-10-03', '2026-10-04', 3)])
-def test_weekend_rule_carries_until_the_named_closed_days(working_data, first, last, required):
+@pytest.mark.parametrize('first,last,amount', [('2026-09-27', '2026-10-02', 0), ('2026-10-02', '2026-10-04', 3),
+                                               ('2026-10-03', '2026-10-04', 2)])
+def test_a_weekend_duty_rule_divides_by_the_closed_days_it_names(working_data, first, last, amount):
     data, pid = working_data
     period(data, first, last)
     add_quota(data, pid, amount=3, scope={'weekdays': [4, 5]})
     _, row = checked_row(data)
-    assert (row['amount'], row['proration']['window']['required_now']) == (3, required)
+    assert row['amount'] == amount, row
 
 
-@pytest.mark.parametrize('first', ['2026-09-28', '2026-09-29'])
-def test_a_dated_condition_limits_the_days_like_a_weekday(working_data, first):
+@pytest.mark.parametrize('first,amount', [('2026-09-28', 1), ('2026-09-29', 0)])
+def test_a_dated_condition_limits_the_days_like_a_weekday(working_data, first, amount):
     data, pid = working_data
     period(data, first, WEEK[1])
     add_quota(data, pid, amount=1, scope={'conditions': {'match': 'all', 'conditions': [
         {'field': 'date', 'op': 'is', 'value': '2026-09-28'}]}})
     _, row = checked_row(data)
-    assert (row['amount'], row['status']) == (1, 'below_minimum')
+    assert row['amount'] == amount, row
 
 
 # ---- Invariant (b): unreachable WHOLE period keeps its mandatory finding (legacy & explicit) ----
@@ -258,7 +246,7 @@ def test_chosen_proration_weekdays_are_kept_and_their_divergence_is_shown(workin
     add_quota(data, pid, amount=1, scope={'weekdays': [0]}, proration_weekdays=[6, 0, 1, 2, 3], **settings)
     checked, row = checked_row(data)
     # The department's alternative basis decides the amount. Four of its five days hold no Monday duty.
-    assert (row['amount'], row['proration']['working_days'], row['proration']['full_working_days']) == (1, 5, 5)
+    assert (row['amount'], row['proration']['working_days'], row['proration']['full_working_days']) == (1, 3, 5)
     assert row['proration']['unmatched_days'] == 4
     assert '4 without a duty this rule counts' in row['display']
     [record] = csv_records(checked)
@@ -266,7 +254,7 @@ def test_chosen_proration_weekdays_are_kept_and_their_divergence_is_shown(workin
     QuotaProration.model_validate(row['proration'])
     add_quota(data, pid, amount=1, scope={'weekdays': [0]}, proration_weekdays=[0], **settings)
     _, row = checked_row(data)
-    assert row['amount'] == 1 and 'unmatched_days' not in row['proration']
+    assert row['amount'] == 0 and 'unmatched_days' not in row['proration']
 
 
 # ---- Invariant (c): split-draft parity & night-shift spillover consistency ----
@@ -284,51 +272,50 @@ def target_parts(data, pid, amount, cuts, **settings):
     return parts
 
 
-def test_five_over_four_days_is_not_rounded_per_draft(working_data):
+def test_five_over_four_days_split_one_and_three_stays_five(working_data):
     data, pid = working_data
-    (first, original), (second, proration) = target_parts(data, pid, 5, ['2026-09-28'], proration_weekdays=FOUR_DAYS)
-    assert (first, second) == (5, 5)
-    assert original == proration
-    assert (proration['working_days'], proration['full_working_days']) == (4, 4)
-    assert 'earlier_days' not in proration and 'earlier_amount' not in proration
+    (first, _), (second, proration) = target_parts(data, pid, 5, ['2026-09-28'], proration_weekdays=FOUR_DAYS)
+    assert (first, second) == (2, 3)  # Rounding each part up on its own asks for 2 + 4.
+    assert (proration['working_days'], proration['full_working_days']) == (3, 4)
+    assert (proration['earlier_days'], proration['earlier_amount']) == (1, 2)
     QuotaProration.model_validate(proration)
 
 
 @pytest.mark.parametrize('settings', [{}, {'proration_weekdays': FOUR_DAYS}, {'proration_basis': 'rotation_weekdays'},
                                       {'metric': 'scheduled_hours'}], ids=['days', 'chosen', 'rotation', 'hours'])
-def test_every_split_preserves_the_same_target(working_data, settings):
+def test_every_split_of_a_target_adds_up_to_its_amount(working_data, settings):
     data, pid = working_data
     days = [(date(2026, 9, 27) + timedelta(days=n)).isoformat() for n in range(1, 7)]
     for amount in (1, 2, 5, 7):
         for cuts in ([day] for day in days):
-            assert [part for part, _ in target_parts(data, pid, amount, cuts, **settings)] == [amount] * 2, cuts
-        assert [part for part, _ in target_parts(data, pid, amount, days, **settings)] == [amount] * 7
+            assert sum(part for part, _ in target_parts(data, pid, amount, cuts, **settings)) == amount, cuts
+        assert sum(part for part, _ in target_parts(data, pid, amount, days, **settings)) == amount
 
 
-def test_empty_neighbour_cannot_earn_an_automatic_share(working_data):
+def test_only_a_known_neighbour_carries_a_share(working_data):
     data, pid = working_data
     period(data, '2026-09-28', WEEK[1])
     add_quota(data, pid, amount=5, comparison='target', proration_weekdays=FOUR_DAYS)
     _, row = checked_row(data)
-    assert (row['amount'], row['actual']) == (5, 0)
+    # No earlier rota is known, so nothing says who holds the first day's share.
+    assert row['amount'] == 4 and 'earlier_days' not in row['proration']
     data['quota_context']['planned_publication_intervals'] = [('2026-09-27', '2026-09-28')]
-    checked, after = checked_row(data)
-    assert row == after
+    checked, row = checked_row(data)
+    assert row['amount'] == 3
     [record] = csv_records(checked)
-    assert float(record['amount']) == 5
-    assert 'proration_earlier_days' not in record and 'proration_earlier_amount' not in record
-    assert row['display'] == '0 of 5 (4 of 4 days on selected weekdays)'
+    assert (record['amount'], record['proration_earlier_days'], record['proration_earlier_amount']) == ('3', '1', '2')
+    assert row['display'] == '0 of 3 (prorated: 3 of 4 days on selected weekdays, after 1 earlier with 2)'
 
 
 def test_split_draft_parity_across_evaluate_cp_sat_generation_and_csv(working_data):
-    """The second draft owes five less the actual work published in the first."""
+    """Invariant (c): 5 duties over 4 eligible days split 1+3 asks for 2 then 3 (total 5) across all engines and CSV."""
     base, pid = working_data
     type_definition(base, requirements=[])  # Duties are driven strictly by the quota, not session cover.
     base['people'] = {pid: base['people'][pid]}
     base['memberships'] = [m for m in base['memberships'] if m['person_id'] == pid]
     base['eligibilities'] = [e for e in base['eligibilities'] if e['person_id'] == pid]
 
-    # An advisory target can use all three Sunday sessions before the draft ends.
+    # Legacy target split: Draft 1 [Sun, Mon) -> 2; Draft 2 [Mon, Sun) with Draft 1 known -> 3 (total 5).
     d1 = copy.deepcopy(base)
     period(d1, '2026-09-27', '2026-09-28')
     d1['shifts'], d1['focus_ids'] = [], []
@@ -340,7 +327,7 @@ def test_split_draft_parity_across_evaluate_cp_sat_generation_and_csv(working_da
         d1['focus_ids'].append(s['id'])
     add_quota(d1, pid, amount=5, comparison='target', proration_weekdays=FOUR_DAYS)
     _, row1 = checked_row(d1)
-    assert (row1['actual'], row1['amount']) == (0, 5)
+    assert row1['amount'] == 2
 
     d2 = copy.deepcopy(base)
     period(d2, '2026-09-28', WEEK[1])
@@ -351,17 +338,12 @@ def test_split_draft_parity_across_evaluate_cp_sat_generation_and_csv(working_da
         d2['shifts'].append(s)
         d2['focus_ids'].append(s['id'])
     d2['quota_context']['planned_publication_intervals'] = [('2026-09-27', '2026-09-28')]
-    earlier_ws = uid('issued-part-1')
-    d2['quota_context']['publications'] = [{'publication_id': uid('pub-1'), 'sequence': 1, 'workspace_id': earlier_ws}]
-    for start, end in (('08:00', '10:00'), ('11:00', '13:00')):
-        duty(d2, pid, '2026-09-27', start=start, end=end, workspace_id=earlier_ws)
-    e2 = copy.deepcopy(d2)
-    duty(d2, pid, '2026-09-27', start='14:00', end='16:00', workspace_id=earlier_ws)
     add_quota(d2, pid, amount=5, comparison='target', proration_weekdays=FOUR_DAYS)
     checked2, row2 = checked_row(d2)
-    assert (row2['actual'], row2['amount'], row2['difference']) == (3, 5, -2)
+    assert (row2['amount'], row2['proration']['earlier_days'], row2['proration']['earlier_amount']) == (3, 1, 2)
+    assert row1['amount'] + row2['amount'] == 5
     [rec2] = csv_records(checked2)
-    assert tuple(float(rec2[key]) for key in ('actual', 'amount', 'difference')) == (3, 5, -2)
+    assert (rec2['amount'], rec2['proration_earlier_days'], rec2['proration_earlier_amount']) == ('3', '1', '2')
 
     for engine in (cp_sat_generate, basic_generate):
         r1 = engine(copy.deepcopy(d1), 5, deterministic=True)
@@ -369,20 +351,21 @@ def test_split_draft_parity_across_evaluate_cp_sat_generation_and_csv(working_da
         assert r1['status'] == 'candidate_feasible' and r2['status'] == 'candidate_feasible'
         c1 = sum(1 for a in r1.get('additions') or () if a['participant']['person_id'] == pid)
         c2 = sum(1 for a in r2.get('additions') or () if a['participant']['person_id'] == pid)
-        assert (c1, c2, c1 + c2) == (3, 2, 5), (engine.__module__, c1, c2)
+        assert (c1, c2, c1 + c2) == (2, 3, 5), (engine.__module__, c1, c2)
 
     # Explicit exact workload split: Draft 1 -> 2; Draft 2 with Draft 1's 2 issued duties -> total 5, remaining 3.
     e1 = copy.deepcopy(d1)
-    add_quota(e1, pid, proration_weekdays=FOUR_DAYS, open_window_min_mode='eager_proportional_pacing',
-              **exact(5, rounding='up'))
-    bounds = {r['comparison']: r for r in evaluate(e1)['quota_report']['rows']}
-    assert bounds['minimum']['amount'] == bounds['maximum']['amount'] == 5
-    assert bounds['minimum']['proration']['window']['required_now'] == 2
+    add_quota(e1, pid, proration_weekdays=FOUR_DAYS, **exact(5, rounding='up'))
     for engine in (cp_sat_generate, basic_generate):
         r1 = engine(copy.deepcopy(e1), 5, deterministic=True)
         assert r1['status'] == 'candidate_feasible'
         assert sum(1 for a in r1.get('additions') or () if a['participant']['person_id'] == pid) == 2
 
+    earlier_ws = uid('issued-part-1')
+    e2 = copy.deepcopy(d2)
+    e2['quota_context']['publications'] = [{'publication_id': uid('pub-1'), 'sequence': 1, 'workspace_id': earlier_ws}]
+    for start, end in (('08:00', '10:00'), ('11:00', '13:00')):
+        duty(e2, pid, '2026-09-27', start=start, end=end, workspace_id=earlier_ws)
     add_quota(e2, pid, proration_weekdays=FOUR_DAYS, **exact(5, rounding='up'))
     checked_e2 = evaluate(e2)
     rows_e2 = {r['comparison']: r for r in checked_e2['quota_report']['rows']}
@@ -406,8 +389,8 @@ def test_a_minimum_counts_its_neighbours_work_instead_of_giving_days_away(workin
         duty(data, pid, '2026-09-27', start=start, end=f'{int(start[:2]) + 4}:00', workspace_id=earlier)
     add_quota(data, pid, amount=5, proration_weekdays=FOUR_DAYS)
     _, row = checked_row(data)
-    assert (row['actual'], row['amount'], row['status']) == (2, 5, 'below_minimum')
-    assert row['proration']['window']['carryover_remaining'] == 3
+    assert (row['actual'], row['amount'], row['status']) == (2, 4, 'below_minimum')
+    assert 'earlier_days' not in row['proration']
 
 
 def test_session_days_share_a_target_like_working_days(working_data):
@@ -426,8 +409,7 @@ def test_session_days_share_a_target_like_working_days(working_data):
         publications=[{'publication_id': uid('issued-part'), 'sequence': 1, 'workspace_id': uid('issued-first-part')}])
     add_quota(data, pid, amount=5, comparison='target', proration_basis='countable_session_days')
     _, row = checked_row(data)
-    assert (row['amount'], row['actual'], row['status']) == (5, 0, 'below_target')
-    assert not row.get('proration')
+    assert (row['amount'], row['proration']['earlier_days'], row['proration']['earlier_amount']) == (3, 1, 2)
 
 
 def test_night_shift_spillover_matches_conditions_across_weekday_and_draft_boundaries(working_data):
@@ -468,7 +450,7 @@ def test_night_shift_spillover_matches_conditions_across_weekday_and_draft_bound
     sun_placed['shifts'][0]['participants'] = copy.deepcopy(sun_night['participants'])
     checked = evaluate(sun_placed)
     [row] = checked['quota_report']['rows']
-    assert (row['amount'], row['actual'], row['status'], row['proration']['status']) == (2, 1, 'met', 'full')
+    assert (row['amount'], row['actual'], row['status'], row['proration']['status']) == (0, 0, 'met', 'zero')
     assert not any(f['code'].startswith('QUOTA_') for f in checked['findings'])
     for engine in (cp_sat_generate, basic_generate):
         res = engine(copy.deepcopy(sun_slice), 5, deterministic=True)
@@ -476,7 +458,7 @@ def test_night_shift_spillover_matches_conditions_across_weekday_and_draft_bound
         assert [row['shift_id'] for row in res.get('additions') or ()] == [sun_open['id']], engine.__module__
 
     # 3. Adjacent-draft boundary: Monday night (Mon 22:00 -> Tue 06:00) in published Draft 1 [Sun, Tue),
-    #    followed by Draft 2 [Tue, Sun). It counts once against either the exact bound or the target.
+    #    followed by Draft 2 [Tue, Sun). It counts once in Draft 1 / explicit combined period, and 0 in Draft 2's own target.
     earlier_ws = uid('issued-sun-mon')
     mon_night = {**copy.deepcopy(template), 'id': uid('mon-night'), 'workspace_id': earlier_ws,
                  'start': '2026-09-28T22:00:00+02:00', 'end': '2026-09-29T06:00:00+02:00',
@@ -498,8 +480,9 @@ def test_night_shift_spillover_matches_conditions_across_weekday_and_draft_bound
     d2_target = copy.deepcopy(d2_explicit)
     add_quota(d2_target, pid, amount=5, comparison='target', proration_weekdays=FOUR_DAYS)
     _, row_tgt = checked_row(d2_target)
-    assert (row_tgt['actual'], row_tgt['amount'], row_tgt['difference']) == (1, 5, -4)
-    assert 'earlier_days' not in row_tgt['proration']
+    # Sun + Mon are 2 earlier days carrying ceil(5 * 2/4) = 3; Draft 2 (Tue + Wed) carries 2; Mon night is NOT double-counted in Draft 2.
+    assert (row_tgt['actual'], row_tgt['amount'], row_tgt['proration']['earlier_days'],
+            row_tgt['proration']['earlier_amount']) == (0, 2, 2, 3)
 
 
 def test_planned_amount_rounds_the_running_total():
@@ -569,9 +552,9 @@ def split_department(data, pid, basis, *, people, clinics):
     del quota['definition']['scope']['person_id']
     data['_person_rows'] = index_person_rows(data)
     if basis == 'department_days':
-        return quota, audience, [5] * people
-    # Only the duty at the person's own clinic matches: 5 / 4 rounds up, including Sunday in the earlier rota.
-    return quota, audience, [2] * people
+        return quota, audience, [3] * people  # Three of the four days, after the two already given to Sunday.
+    # Only the duty at the person's own clinic matches: on Sunday the earlier rota has it, otherwise 5 / 4 rounds up.
+    return quota, audience, [2 if n % clinics % 4 else 0 for n in range(people)]
 
 
 def prorate_everyone(data, quota, audience):

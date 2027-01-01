@@ -8,8 +8,7 @@ from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
 from .conditions import both_readings, numbers_beside, reported_rule_id
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
-                     quota_loss_terms, quota_window_amount, adjusted_amount, adjustment_selector, adjusts_quota,
-                     required_quota_amount)
+                     quota_loss_terms, quota_window_amount, adjusted_amount, adjustment_selector, adjusts_quota)
 from .session_units import participant_session_units_exact
 from .fairness import quota_target_key
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
@@ -158,11 +157,10 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         weekends, kept_weekends = defaultdict(list), []
         context_hours, kept_terms = [], []  # `kept_terms`: of all work that stays, also in a session the run may fill
         # A restricted repair or round comparison cannot establish capacity for the full run.
-        required = required_quota_amount(row)
         check_shortfall = (structural_shortfalls is not None and data.get('_minimum_repair_people') is None
                            and '_round_breaches' not in data and row['comparison'] == 'minimum'
                            and row['severity'] == 'mandatory'
-                           and required > 0 and not rule.get('adjust_mode')  # another duty could lower it: no proof
+                           and row['amount'] > 0 and not rule.get('adjust_mode')  # another duty could lower it: no proof
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
         # Its own duties and those of the others, where this maximum and another replace or follow each other, and when they
         # end. `decides`: those of its own by which it holds: not the ones a looser number for a clinic would speak for alone.
@@ -170,7 +168,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         potential_by_session = {}
         potential_hours = Fraction(0)
         potential_weekends = 0
-        target = quota_window_amount(policy, required)
+        target = quota_window_amount(policy, row['amount'])
         # `adjusted`: 1 once the person has a duty that changes this number, then `changed` holds (None: no number).
         adjusted, changed = 0, target
         selector = adjustment_selector(data, rule) if 'override_amount' not in row.get('target_calculation', {}) else None
@@ -180,8 +178,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                         and adjusts_quota(selector, shift, participant, a, b)]
             if matching:
                 amount = adjusted_amount(rule, row['amount'])
-                changed = None if amount is None else Fraction(str(
-                    required_quota_amount(row, adjusted=amount, data=data, policy=policy)))
+                changed = None if amount is None else Fraction(str(amount))
                 if any(x == 1 if isinstance(x, int) else x.domain.min() == 1 for x in matching):
                     if changed is None:  # fixed work already takes the number away
                         if scored:

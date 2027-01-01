@@ -5058,30 +5058,6 @@
             "default": null,
             "title": "Accounting Calendar Id"
           },
-          "open_window_min_mode": {
-            "anyOf": [
-              {
-                "enum": [
-                  "open_window_carryover",
-                  "eager_proportional_pacing"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Open Window Min Mode"
-          },
-          "fte_periods": {
-            "items": {
-              "$ref": "#/$defs/QuotaFtePeriod"
-            },
-            "maxItems": 366,
-            "title": "Fte Periods",
-            "type": "array"
-          },
           "starts_on": {
             "format": "date",
             "title": "Starts On",
@@ -7659,35 +7635,6 @@
           "definition"
         ],
         "title": "PolicyInput",
-        "type": "object"
-      },
-      "QuotaFtePeriod": {
-        "additionalProperties": false,
-        "description": "Dated contractual fraction for the people selected by this quota.",
-        "properties": {
-          "starts_on": {
-            "format": "date",
-            "title": "Starts On",
-            "type": "string"
-          },
-          "ends_on": {
-            "format": "date",
-            "title": "Ends On",
-            "type": "string"
-          },
-          "fte_ratio": {
-            "maximum": 1,
-            "minimum": 0,
-            "title": "Fte Ratio",
-            "type": "number"
-          }
-        },
-        "required": [
-          "starts_on",
-          "ends_on",
-          "fte_ratio"
-        ],
-        "title": "QuotaFtePeriod",
         "type": "object"
       },
       "RelativeOperand": {
@@ -16760,22 +16707,6 @@
     },
     "additionalProperties": false,
     "properties": {
-      "open_window_min_mode": {
-        "anyOf": [
-          {
-            "enum": [
-              "open_window_carryover",
-              "eager_proportional_pacing"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Open Window Min Mode"
-      },
       "generation_controls": {
         "anyOf": [
           {
@@ -23101,30 +23032,6 @@
             "default": null,
             "title": "Accounting Calendar Id"
           },
-          "open_window_min_mode": {
-            "anyOf": [
-              {
-                "enum": [
-                  "open_window_carryover",
-                  "eager_proportional_pacing"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Open Window Min Mode"
-          },
-          "fte_periods": {
-            "items": {
-              "$ref": "#/$defs/QuotaFtePeriod"
-            },
-            "maxItems": 366,
-            "title": "Fte Periods",
-            "type": "array"
-          },
           "starts_on": {
             "format": "date",
             "title": "Starts On",
@@ -25387,35 +25294,6 @@
           "rule"
         ],
         "title": "PolicyDefinition",
-        "type": "object"
-      },
-      "QuotaFtePeriod": {
-        "additionalProperties": false,
-        "description": "Dated contractual fraction for the people selected by this quota.",
-        "properties": {
-          "starts_on": {
-            "format": "date",
-            "title": "Starts On",
-            "type": "string"
-          },
-          "ends_on": {
-            "format": "date",
-            "title": "Ends On",
-            "type": "string"
-          },
-          "fte_ratio": {
-            "maximum": 1,
-            "minimum": 0,
-            "title": "Fte Ratio",
-            "type": "number"
-          }
-        },
-        "required": [
-          "starts_on",
-          "ends_on",
-          "fte_ratio"
-        ],
-        "title": "QuotaFtePeriod",
         "type": "object"
       },
       "RelativeOperand": {
@@ -132781,22 +132659,6 @@
     "additionalProperties": false,
     "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
     "properties": {
-      "open_window_min_mode": {
-        "anyOf": [
-          {
-            "enum": [
-              "open_window_carryover",
-              "eager_proportional_pacing"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Open Window Min Mode"
-      },
       "invitation_days": {
         "default": 3,
         "maximum": 30,
@@ -132943,22 +132805,6 @@
         "additionalProperties": false,
         "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
         "properties": {
-          "open_window_min_mode": {
-            "anyOf": [
-              {
-                "enum": [
-                  "open_window_carryover",
-                  "eager_proportional_pacing"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Open Window Min Mode"
-          },
           "invitation_days": {
             "default": 3,
             "maximum": 30,

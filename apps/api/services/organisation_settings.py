@@ -87,9 +87,6 @@ def change(db, actor, command):
         db.info.get('_organisation_settings_cache', {}).pop(organisation.id, None)
         for name in changed:
             setattr(organisation, DETAILS[name], details[name])
-        if chosen.get('open_window_min_mode') != stored.get('open_window_min_mode'):
-            from apps.api.db import bump_snapshot_input_revisions
-            bump_snapshot_input_revisions(db, [organisation.id])
         if chosen != stored:
             if row is None:
                 db.add(m.OrganisationSettings(organisation_id=organisation.id, values=chosen))

@@ -22,7 +22,6 @@ def check_quota_planned(data, ids, spec):
     row = quota_row(data, rule, person)
     proration = row['proration']
     assert row['amount'] == context['amount'], row
-    assert proration['window']['required_now'] == context['required_now'], row
     assert (proration['planned_days'], proration['window_days']) == (context['planned_days'], amounts['window_days']), row
     assert (proration['working_days'], proration['full_working_days']) == (
         context['working_days'], context['full_working_days']), row
@@ -33,8 +32,6 @@ def check_quota_planned(data, ids, spec):
     row = quota_row(data, rule, person)
     proration = row['proration']
     assert row['amount'] == amounts['amount'], row
-    assert proration['window']['required_now'] == amounts['required_now'], row
-    assert proration['window']['source'] == 'rule'
     assert proration['basis'] == 'countable_session_days', row
     assert (proration['planned_days'], proration['window_days']) == (amounts['planned_days'], amounts['window_days']), row
     assert proration['working_days'] == proration['full_working_days'] == amounts['matching_days'], row

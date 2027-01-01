@@ -25,7 +25,7 @@ def test_prorated_minimum_never_exceeds_unscaled(fractional_data):
               window_alignment='rolling', metric='scheduled_hours', amount=2.5)
     checked, row = checked_row(data)
     assert row['amount'] == 2.5
-    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (10, 10)
+    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (9, 10)
     assert (row['actual'], row['status']) == (2.5, 'met')
     assert checked['valid']
     assert project_report(checked['quota_report'], pid)['rows'] == [row]
@@ -46,12 +46,8 @@ def test_partial_fractional_bounds_keep_their_original_ceiling(fractional_data, 
     add_quota(data, pid, starts_on='2026-09-27', ends_on='2026-10-11', window_alignment='rolling',
               comparison=comparison, metric=metric, amount=amount)
     checked, row = checked_row(data)
-    assert row['amount'] == amount
-    if comparison == 'minimum':
-        assert (row['proration']['working_days'], row['proration']['full_working_days']) == (10, 10)
-        assert row['proration']['window']['required_now'] == amount
-    else:
-        assert 'proration' not in row
+    assert row['amount'] == row['proration']['configured_amount'] == amount
+    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (9, 10)
     assert row['status'] == ('below_target' if metric == 'duties' else 'met')
     assert checked['valid']
 
@@ -71,7 +67,7 @@ def test_fractional_rate_target_caps_the_calculated_amount_and_preserves_overrid
     assert row['amount'] == expected
     assert row['target_calculation']['calculated_amount'] == 2.5
     if override is None:
-        assert 'proration' not in row and row['actual'] == 2.5
+        assert row['proration']['configured_amount'] == 2.5
     else:
         assert row['target_calculation']['override_amount'] == 4.25 and 'proration' not in row
 

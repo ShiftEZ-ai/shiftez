@@ -801,8 +801,6 @@ def _strictness_qualifier(kind, rule):
             rule.get('weekend_start'),
             rule.get('weekend_days'),
             # An explicit proration policy resolves amounts differently: never one scalar with a legacy copy.
-            rule.get('open_window_min_mode'),
-            json.dumps(rule.get('fte_periods'), sort_keys=True, default=str),
             rule.get('workload_mode'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
@@ -2538,7 +2536,6 @@ def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
         # Opt-in settings (never line settings in the catalogue): absent, a legacy line measures exactly what it
         # measured before they existed.
         omitted.update(f for f in QUOTA_PRORATION_FIELDS if settings.get(f) is None)
-        omitted.update(f for f in ('open_window_min_mode', 'fte_periods') if not settings.get(f))
         fields = [f for f in [*fields, *QUOTA_PRORATION_FIELDS] if f not in omitted]
     return {f: settings.get(f) for f in fields}
 

@@ -66,9 +66,7 @@ def test_admission_activates_opt_in_quota_fields_and_blocks_when_writes_toggled_
 def test_exact_version_applies_only_after_approval_and_retiring_it_restores_the_legacy_reading(h, writer):
     selected_calendar(h)
     who = h.seed['people'][0]
-    h.command('coordinator', 'availability.record', {'person_id': who, 'kind': 'recorded_leave',
-        'private_reason': 'Synthetic leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-08T00:00:00+02:00'})
-    w = h.workspace('Exact workload versions', WEEK['starts_on'], WEEK['ends_on'])
+    w = h.workspace('Exact workload versions', '2026-10-08', '2026-10-11')
     legacy = approve(h, propose(h, 'duties_per_period', [line(who=person(who), numbers={
         'min': {'value': 6}, 'max': {'value': 6}})], settings={'block_quota': WEEK})['record'])
     w = h.refresh_draft_baseline(w)

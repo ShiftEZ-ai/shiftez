@@ -56,13 +56,13 @@ def test_person_workload_reads_a_long_session_window_like_the_issued_report(h):
     issued = h.get('coordinator', f"/api/reports/{published['2026-10-01']}")['quotas']
     assert issued['complete'] is True
     [reference] = [row for row in issued['rows'] if row['policy_id'] == quota['id']]
-    assert (reference['amount'], reference['actual'], reference['status']) == (24, 2, 'below_target')
+    assert (reference['amount'], reference['actual'], reference['status']) == (3, 1, 'below_target')
     assert reference['proration'] == {
-        'configured_amount': 24.0, 'amount': 24, 'working_days': 2, 'full_working_days': 2,
+        'configured_amount': 24.0, 'amount': 3, 'working_days': 1, 'full_working_days': 2,
         'starts_on': '2026-05-01', 'ends_on': '2027-01-01', 'calendar_id': None, 'rounding': 'up',
         'basis': 'countable_session_days', 'planned_days': 61, 'window_days': 245,
     }
-    assert reference['display'] == '2 of 24 (2 of 2 matching session days, 61 of 245 planned days)'
+    assert reference['display'] == '1 of 3 (prorated: 1 of 2 matching session days, 61 of 245 planned days)'
 
     for key in ('this_rota', 'this_month'):
         [row] = [r for r in periods[key]['quotas'] if r['policy_id'] == quota['id']]

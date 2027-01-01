@@ -401,12 +401,11 @@
     "partial_bounds": {
       "ends_on": "2027-03-02",
       "configured": 6,
-      "required_now": 2,
-      "minimum_display": "0 of 6 (2 required now)",
-      "target_display": "0 of 6"
+      "amount": 2,
+      "display": "0 of 2 (prorated: 1 of 5 days)",
+      "codes": ["QUOTA_BELOW_MINIMUM", "QUOTA_BELOW_TARGET"]
     },
     "exact_workload": {
-      "leave": ["2027-03-02T00:00:00+02:00", "2027-03-08T00:00:00+02:00"],
       "configured": 6,
       "rounding": "nearest",
       "amount": 1,
@@ -447,7 +446,9 @@
       "planning_horizon": {
         "draft_ends_on": "2027-03-04",
         "configured_amount": 4,
-        "ineligible_display": "0 of 4 (0 of 0 eligible duty days, 3 of 7 planned days, configured amount retained) (0 required now)",
+        "amount": 2,
+        "ineligible_amount": 0,
+        "ineligible_display": "0 of 0 (prorated: 0 of 0 eligible duty days, 3 of 7 planned days)",
         "planned_days": 3,
         "window_days": 7
       }

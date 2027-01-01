@@ -1,24 +1,16 @@
 {
   "id": "A-QUOTA-PLANNED-01",
   "check": "check_quota_planned",
-  "revision": 3,
-  "title": "A full workload minimum with proportional pacing across drafts",
-  "intent": "An explicit half-time contract scales the minimum once. Planning progress changes only the amount due now.",
-  "pressure": "A 24-duty minimum becomes 12 during a half-time contract. Four duties are due after four weeks and eight after eight weeks, including the context draft.",
+  "revision": 2,
+  "title": "A workload minimum follows the planned part of a long window",
+  "intent": "The first draft and a later draft using it as context each carry their planned share of the minimum.",
+  "pressure": "A twelve-duty minimum spans three four-week periods. The first draft can meet its share with four duties. A later draft must count the earlier draft in both the plan and the available session days.",
   "covers": {
     "kind.block_quota": [
       "validator",
       "counterfactual"
     ],
     "kind.block_quota.proration_basis": [
-      "validator",
-      "counterfactual"
-    ],
-    "kind.block_quota.open_window_min_mode": [
-      "validator",
-      "counterfactual"
-    ],
-    "kind.block_quota.fte_periods": [
       "validator",
       "counterfactual"
     ]
@@ -209,20 +201,12 @@
             },
             "settings": {
               "block_quota": {
-                "proration_basis": "countable_session_days",
-                "open_window_min_mode": "eager_proportional_pacing",
-                "fte_periods": [
-                  {
-                    "starts_on": "2027-03-01",
-                    "ends_on": "2027-05-24",
-                    "fte_ratio": 0.5
-                  }
-                ]
+                "proration_basis": "countable_session_days"
               }
             },
             "numbers": {
               "min": {
-                "value": 24,
+                "value": 12,
                 "level": "mandatory"
               }
             }
@@ -395,12 +379,11 @@
       "workload"
     ],
     "validator": {
-      "amount": 12,
+      "amount": 4,
       "planned_days": 28,
       "window_days": 84,
       "matching_days": 4,
-      "person": "p0",
-      "required_now": 4
+      "person": "p0"
     },
     "counterfactual": {
       "on": "candidate_feasible",
@@ -423,11 +406,10 @@
     },
     "context_draft": {
       "workspace": "followup",
-      "amount": 12,
+      "amount": 4,
       "planned_days": 56,
-      "working_days": 8,
-      "full_working_days": 8,
-      "required_now": 8
+      "working_days": 4,
+      "full_working_days": 8
     }
   },
   "inputs": {

@@ -451,12 +451,8 @@ def department_settings(db, actor, command, settings):
     changed_print_min_scale = display.get('print_min_scale') != print_min_scale
     offline_ttl = value.offline_duties_ttl_hours
     changed_offline_duties_ttl = offline_ttl is not None and offline_ttl != offline_duties_ttl_hours(display)
-    display_changes = {key: val for key, was in published_change_settings(display).items()
+    published_changes = {key: val for key, was in published_change_settings(display).items()
                          if (val := getattr(value, key)) is not None and val != was}
-    if ('open_window_min_mode' in value.model_fields_set
-            and display.get('open_window_min_mode') != value.open_window_min_mode):
-        display_changes['open_window_min_mode'] = value.open_window_min_mode
-        changed_inputs = True
     score_check_enabled = (value.score_check_enabled if value.score_check_enabled is not None
                            else department.score_check_enabled)
     changed_score_check = department.score_check_enabled != score_check_enabled
@@ -504,8 +500,6 @@ def department_settings(db, actor, command, settings):
             if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool)
             else s.PRINT_MIN_SCALE_DEFAULT
         )
-    if 'open_window_min_mode' in display_changes:
-        previous['open_window_min_mode'] = display.get('open_window_min_mode')
     if offline_ttl is not None:
         previous['offline_duties_ttl_hours'] = offline_duties_ttl_hours(display)
     previous.update({key: was for key, was in published_change_settings(display).items() if getattr(value, key) is not None})
@@ -519,7 +513,7 @@ def department_settings(db, actor, command, settings):
         for key, val in org_values.items():
             setattr(organisation, key, val)
         organisation.revision += 1
-    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_cover_alerts or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or display_changes or changed_score_check or changed_agent_access:
+    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_cover_alerts or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes or changed_score_check or changed_agent_access:
         department.score_check_enabled = score_check_enabled
         department.agent_access_enabled = agent_access_enabled
         department.name = value.department_name
@@ -534,9 +528,9 @@ def department_settings(db, actor, command, settings):
         if changed_bulk:
             invalidate_limits(db, department.id)
         department.policy_retire_approvals_required = policy_approvals
-        if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or display_changes:
+        if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes:
             from .display_settings import append
-            append(db, actor, department, {**display, **display_changes,
+            append(db, actor, department, {**display, **published_changes,
                 **({'autoschedule_animation': animation} if changed_animation else {}),
                 **({'generation_controls': controls} if changed_controls else {}),
                 **({'print_min_scale': print_min_scale} if changed_print_min_scale else {}),

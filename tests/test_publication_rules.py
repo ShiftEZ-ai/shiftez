@@ -434,6 +434,17 @@ def through_the_row(policies, issued=None):
     return back
 
 
+@pytest.mark.parametrize('setting', [{}, {'shortage_only': False}, {'shortage_only': True}])
+def test_published_duty_range_preserves_shortage_setting(setting):
+    from packages.contracts.schemas import PolicyDefinition
+    quota = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'range', 'amount': 2, 'maximum_amount': 3,
+             'starts_on': '2026-10-04', 'ends_on': '2026-10-11', **setting}
+    definition = {'rule': quota, 'severity': 'mandatory'}
+    restored, = through_the_row([definition])
+    assert restored == definition
+    assert PolicyDefinition.model_validate(restored).rule.shortage_only is setting.get('shortage_only', False)
+
+
 def without_notes(value):
     if isinstance(value, dict):
         return {key: without_notes(item) for key, item in value.items() if key != 'note'}

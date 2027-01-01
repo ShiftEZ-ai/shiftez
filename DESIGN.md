@@ -1275,6 +1275,11 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Remember columns** in Paste from Excel saves a personal mapping for the current department, roles, record type
+    and mode. Matching clipboard headings in any order bring back editable suggestions with Update saved columns and
+    Forget columns. Missing, repeated or changed headings and changed fields require a fresh mapping. The saved view
+    keeps a layout fingerprint and field positions with their uses. Headings, cell contents, chosen records and blank
+    clearing stay out of the mapping. Each paste still needs Stage or Review.
   - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
     the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
     opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced

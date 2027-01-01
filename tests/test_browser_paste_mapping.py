@@ -1,0 +1,50 @@
+"""A personal layout can suggest fields in another paste, but it cannot stage any row."""
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser_bulk_sheet import CRED, ROUTE, _walk_in_staff_numbers, open_sheet
+
+pytestmark = pytest.mark.browser
+
+
+def test_remember_correct_and_forget_personal_paste_columns(browser, live_server, h):
+    _walk_in_staff_numbers(h)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
+    try:
+        main, _ = open_sheet(page)
+        paste = main.get_by_role('button', name='Paste from Excel')
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        text = dialog.get_by_label('Pasted', exact=True)
+        destination = dialog.locator('select[name="Cutoff goes to"]')
+        stage = dialog.get_by_role('button', name='Stage 1 change', exact=True)
+        forget = dialog.get_by_role('button', name='Forget columns')
+        paste.click()
+        text.fill('Staff number\tClinic\tCutoff\n10423\tWalk-in North\t31/12/2026')
+        expect(destination).to_have_value('')
+        destination.select_option('ends_on')
+        expect(stage).to_be_enabled()
+        dialog.get_by_role('button', name='Remember columns').click()
+        expect(forget).to_be_visible()
+        expect(main.locator('td.is-staged')).to_have_count(0)
+        stage.click()
+        expect(dialog).to_be_hidden()
+        expect(main.locator('td.is-staged')).to_have_count(1)
+
+        paste.click()
+        text.fill('Cutoff\tStaff number\tClinic\n30/11/2026\t10431\tWalk-in North\n30/11/2026\t10999\tWalk-in North')
+        expect(forget).to_be_visible()
+        expect(destination).to_have_value('ends_on')
+        expect(dialog.locator('.matrix-summary')).to_contain_text('1 not found')
+        expect(stage).to_be_enabled()
+        expect(main.locator('td.is-staged')).to_have_count(1)
+        destination.select_option('starts_on')
+        expect(dialog.get_by_role('button', name='Update saved columns')).to_be_visible()
+        forget.click()
+        expect(forget).to_have_count(0)
+        text.fill('Staff number\tClinic\tCutoff\n10431\tWalk-in North\t31/12/2026')
+        expect(destination).to_have_value('')
+        expect(dialog.locator('button[type=submit]')).to_be_disabled()
+        expect(main.locator('td.is-staged')).to_have_count(1)
+    finally:
+        context.close()

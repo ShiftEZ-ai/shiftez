@@ -65,6 +65,18 @@ def require_edit(row, actor):
             403 if row.scope == "department" else 404)
 
 
+def current_paste_roles(definition, actor):
+    paste = definition.get("paste")
+    return paste is None or paste.get("roles") == sorted(actor.roles)
+
+
+def current_paste(row, actor):
+    if "paste" not in row.definition:
+        return True
+    return (row.scope == "personal" and row.owner_id == actor.identity_id
+            and current_paste_roles(row.definition, actor))
+
+
 def view_record(row, actor, defaults=None):
     value = {**record(row), "can_edit": can_edit(row, actor)}
     value["definition"] = drop_removed_person_view_keys(value.get("definition"))
@@ -212,6 +224,7 @@ def view_command(db, actor, command):
     previous = None
     if command.kind != "table_view.create":
         row = scoped(db, m.TableView, command.target_id, actor)
+        require(current_paste(row, actor), "NOT_FOUND", "Saved view not found", 404)
         require_edit(row, actor)
         expected(row, command.expected_revision)
         previous = {key: getattr(row, key) for key in ('table_key', 'name', 'definition', 'scope')}
@@ -223,6 +236,20 @@ def view_command(db, actor, command):
         return {"deleted_view_id": row.id, "previous_view": previous}
     payload = {"scope": row.scope, **command.payload} if row is not None else command.payload
     value = s.TableViewInput.model_validate(payload)
+    if value.definition.paste:
+        from .bulk_selection import collection_readers
+        require_role(actor, *collection_readers(value.table_key.split("-", 2)[2]))
+        require(value.definition.paste.roles == sorted(actor.roles), "STALE_ROLES",
+                "Your access changed. Reopen the Bulk editor.", 409)
+        if row is None:
+            # Two tabs remembering the same layout must not produce ambiguous suggestions.
+            lock_department_views(db, actor)
+            existing = db.scalar(select(m.TableView.id).where(
+                m.TableView.department_id == actor.department_id, m.TableView.owner_id == actor.identity_id,
+                m.TableView.table_key == value.table_key, m.TableView.name == value.name))
+            require(not existing, "STALE_REVISION", "Columns already saved. Reopen Paste from Excel.", 409)
+        else:
+            require(row.name == value.name, "VIEW_LAYOUT_MISMATCH", "Choose the same column layout")
     if value.definition.label is not None:
         s.PersonLabel.model_validate(value.definition.label.model_dump(), context={'label_write': True})
     for conditions in value.condition_trees():
@@ -272,5 +299,5 @@ def list_views(db, actor, table_key):
     rows = list(db.scalars(select(m.TableView).where(visible, m.TableView.department_id == actor.department_id,
         m.TableView.table_key == table_key).order_by(m.TableView.name, m.TableView.id).limit(maximum + 1)))
     defaults = list_defaults(db, actor, table_key)
-    return {"views": [view_record(r, actor, defaults) for r in rows[:maximum]],
+    return {"views": [view_record(r, actor, defaults) for r in rows[:maximum] if current_paste(r, actor)],
             "partial": len(rows) > maximum, "defaults": defaults}

@@ -189,6 +189,7 @@ def check_outcomes(h, size, record_property, seed=0):
         assert replay['ids'] == ids
         assert replay['input_sha256'] == receipt['input_sha256']
         assert replay['workspace']['revision'] == receipt['workspace']['revision']
+    return result, len(effective)
 
 
 @pytest.mark.parametrize('seed', [0, 7])
@@ -202,6 +203,8 @@ def test_scale_department(pg, size, record_property, monkeypatch):
     # Time the real solve once. Preparation also calls evaluate, but only the
     # solution check receives the coverage reconciliation callback.
     evaluate_solution = cp_sat.evaluate
+    run_receipt = cp_sat._run_receipt
+    checks_started = None
     phases = {}
 
     def timed(name, operation, *args, **kwargs):
@@ -215,6 +218,13 @@ def test_scale_department(pg, size, record_property, monkeypatch):
             return timed('post_solve', evaluate_solution, data, *args, **kwargs)
         return evaluate_solution(data, *args, **kwargs)
 
+    def capture_receipt(snapshot, result, control, *args, **kwargs):
+        nonlocal checks_started
+        receipt = run_receipt(snapshot, result, control, *args, **kwargs)
+        # The outer run issues its receipt last, even if it attempted a nested repair.
+        checks_started = control.context.get('checks_started_seconds')
+        return receipt
+
     def instrument(module, attribute, phase):
         original = getattr(module, attribute)
         monkeypatch.setattr(module, attribute, lambda *a, **kw: timed(phase, original, *a, **kw))
@@ -223,8 +233,16 @@ def test_scale_department(pg, size, record_property, monkeypatch):
     instrument(cp_sat, '_prepare', 'prepare')
     instrument(solver_summary, 'summarise', 'summary')
     monkeypatch.setattr(cp_sat, 'evaluate', check)
-    check_outcomes(pg, size, record_property)
+    monkeypatch.setattr(cp_sat, '_run_receipt', capture_receipt)
+    result, effective_rules = check_outcomes(pg, size, record_property)
     assert {'generate', 'prepare', 'post_solve'} <= phases.keys()
+    record_property('effective_rules', effective_rules)
+    record_property('search_budget_seconds', result['time_limit_seconds'])
+    record_property('search_seconds', result['phase_timings']['search_seconds'])
+    # Both offsets use the solver's monotonic start. This includes the scoped
+    # post_solve evaluate call, summary and finalisation through the receipt.
+    assert checks_started is not None and 0 <= checks_started <= result['elapsed_seconds']
+    record_property('post_solve_total_wall_seconds', result['elapsed_seconds'] - checks_started)
     for name, samples in phases.items():
         record_property(f'{name}_calls', len(samples))
         record_property(f'{name}_wall_seconds', sum(wall for wall, _ in samples))

@@ -46,7 +46,7 @@ export function notifyPublishedImpact(message:string,result?:Impacts,kind:'grant
 }
 
 export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row&Impacts)=>void|Promise<void>,
-  options:{requireReason?:boolean;armed?:boolean;verb?:string;intro?:Node}={}){
+  options:{requireReason?:boolean;armed?:boolean;verb?:string;intro?:Node;ready?:()=>Promise<unknown>}={}){
   const requireReason=options.requireReason!==false;
   const d=formDialog(title,description,form=>{
     if(options.intro)form.append(options.intro);
@@ -56,7 +56,7 @@ export function coverConfirmation(title:string,description:string,label:string,r
     form.append(reason.wrap);
     let result:(Row&Impacts)|undefined;
     const save=configurationImpact(form,()=>read(reason.input.value.trim()),{cover:true,onSaved:reply=>{result=reply;}});
-    return async()=>{await save();if(result)await onSaved(result);};
+    return async()=>{if(options.ready)await options.ready();await save();if(result)await onSaved(result);};
   },label);
   if(options.armed){const submit=d.dialog.querySelector<HTMLButtonElement>('button[type=submit]');if(submit)armed(submit,`Confirm ${(options.verb||label).toLowerCase()}?`);}
   return d;
@@ -92,6 +92,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   });
   const output=el('div',{class:'configuration-impact-output','aria-live':'polite'});
   const many=()=>{const r=read();return Array.isArray(r)?r:[r];};
+  const changesDates=(c:Command)=>c.kind.startsWith('date_set.')||
+    (c.kind==='catalogue.create'||c.kind==='catalogue.update')&&c.payload?.catalogue==='date_sets';
   let captured='',previews:PreviewBinding[]=[],harmless=false;
   const show=(result:any,into:HTMLElement)=>{
     if(result.cover_preview&&result.published_impact)into.append(...coverLines(result));
@@ -186,6 +188,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
           setState('error',true);return;
         }
       }
+      if(results.some((r,i)=>changesDates(values[i])&&(!r?.source_fingerprint||r.partial!==false||!Array.isArray(r.impacts)))){
+        output.replaceChildren(note('The date check was incomplete. Check again before saving.','warning'));setState('error',true);return;}
       if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));setState('error',true);return;}
       captured=body;previews=results.map(({source_fingerprint})=>({source_fingerprint}));
@@ -236,7 +240,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   return async()=>{
     // The form's busy Save (dom.ts formInto) says the step it is on, as the status line here does: checking, then saving.
     const values=many(),submit=form.querySelector<HTMLButtonElement>('button[type=submit][aria-busy]');
-    const required=needsCover(values)||values.some(c=>c.kind==='catalogue.update'&&c.payload?.catalogue==='date_sets');
+    const required=needsCover(values)||values.some(changesDates);
     if(required&&(!previews.length||JSON.stringify(values)!==captured)){
       // Save before the impact was shown (or while it was still being worked out, as on a slow server right after the
       // last keystroke): work it out now. A harmless result for exactly these values saves on this same click; anything

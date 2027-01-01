@@ -1,11 +1,11 @@
-"""Exact-change-bound, rollback-only catalogue impact using the shared evaluator."""
+"""Exact-change-bound catalogue impact using the shared evaluator."""
 from .workspace_access import shared_clause, shared_scope
 from contextlib import contextmanager
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import require_permission, require_role
 from apps.api.catalogue_snapshot_sources import (
     capture_catalogue_sources, capture_issued_sources, capture_verified_baselines, catalogue_source_reader,
 )
@@ -171,7 +171,7 @@ def candidates(db, actor):
 
 def date_set_edit(command):
     return command.kind in date_sets.EDIT_SCHEMAS or (
-        command.kind == 'catalogue.update' and command.payload.get('catalogue') == 'date_sets')
+        command.kind in {'catalogue.create', 'catalogue.update'} and command.payload.get('catalogue') == 'date_sets')
 
 
 def _fingerprint_rows(db, actor, day, *, linked=False):
@@ -199,9 +199,11 @@ def source_fingerprint(db, actor, command, *, day=None):
     org = db.get(m.Organisation, actor.organisation_id)
     day = day or operational_day(db, actor)
     if date_set_edit(command):
-        source = scoped(db, m.DateSet, command.target_id, actor)
-        rows = {**_fingerprint_rows(db, actor, day, linked=True),
-                'actor': actor.identity_id, 'date_set_revision': source.revision, 'toolchain': current_toolchain_digest()}
+        rows = {'actor': actor.identity_id, 'toolchain': current_toolchain_digest()}
+        if command.kind != 'catalogue.create':
+            require_permission(actor, 'planning.read')
+            source = scoped(db, m.DateSet, command.target_id, actor)
+            rows.update(_fingerprint_rows(db, actor, day, linked=True), date_set_revision=source.revision)
     else:
         rows = _fingerprint_rows(db, actor, day)
     change = command.model_dump(mode="json", exclude={"expected_fingerprint"})
@@ -328,15 +330,20 @@ def preview_dates(db, actor, command):
         day = operational_day(db, actor, now=captured_at)
         token = _preview_token(db, actor, command, day)
         proposal = (date_sets.command(db, actor, command, preview_only=True) if command.kind in date_sets.EDIT_SCHEMAS
-                    else write_catalogue(db, actor, command, update=True, preview_only=True))
+                    else write_catalogue(db, actor, command, update=command.kind == 'catalogue.update', preview_only=True))
         proposed = proposal['record']
+        output = {'preview': True, 'committed': False, 'contract': 'catalogue-impact-v1',
+                  'source_fingerprint': token, 'before': before, 'proposed': proposed, 'scope_starts_on': day.isoformat()}
+        # References use server-assigned set IDs. No draft can reference a new set.
+        if before is None:
+            return {**output, 'workspace_count': 0, 'session_count': 0, 'partial': False,
+                    'inventory_only': True, 'impacts': [], 'scope': 'New date set in this department.',
+                    'message': 'No rotas use this set yet. Nothing has been saved.'}
         rows, totals = scope(db, actor, day=day, drafts_only=True)
         require(not totals['partial'], 'PREVIEW_INPUTS_INCOMPLETE',
                 'The shared drafts exceed the impact preview limit. Nothing has been saved.', 409)
         workspaces = _date_workspaces(db, actor, rows, before, proposed, captured_at)
-        output = {'preview': True, 'committed': False, 'contract': 'catalogue-impact-v1',
-                  'source_fingerprint': token, 'before': before, 'proposed': proposed, **totals,
-                  'cover_preview': True, 'inventory_only': False, 'scope_starts_on': day.isoformat(),
+        output = {**output, **totals, 'cover_preview': True, 'inventory_only': False,
                   'scope': 'Shared ongoing and future drafts in this department, including linked duties and quota periods.',
                   'message': 'Compares current and proposed dates after refreshing this set. Saving leaves draft baselines and publications unchanged.'}
         return evaluate_preview({'response': output, 'workspaces': workspaces, 'cover_at': captured_at},

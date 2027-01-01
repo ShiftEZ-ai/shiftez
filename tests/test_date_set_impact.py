@@ -1,5 +1,7 @@
 """A shared date change is evaluated against one current revision across linked drafts."""
 import json
+import re
+from contextlib import contextmanager
 from datetime import date
 from uuid import uuid4
 
@@ -8,12 +10,88 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts.schemas import DateSetRecord
 from .governance_support import identity
 from .test_catalogue_preview import apply, preview, state
 from .test_date_set_calendars import opening
 from .test_date_sets_api import date_set, entry, value
 from .test_requests_unified import leave
 from .unit_seed import fast_publish, fast_shift, fast_workspace
+
+
+@contextmanager
+def read_only_preview(h, *, no_rotas=False):
+    writes, scans = [], set()
+
+    def observe(conn, cursor, statement, params, context, many):
+        if statement.lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')):
+            writes.append(statement.split()[0])
+        if no_rotas:
+            scans.update(re.findall(r'\b(workspaces|shifts|workspace_baselines|publications)\b', statement))
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', observe)
+    try:
+        yield
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', observe)
+    assert not writes
+    assert not scans
+
+
+def create_dates():
+    return {'kind': 'catalogue.create', 'payload': {
+        'catalogue': 'date_sets', 'reason': 'First holiday calendar',
+        'value': {'name': 'Holidays', 'entries': [
+            {'name': 'Day off', 'repeat': 'yearly_gregorian', 'first_day': '2026-10-04', 'last_day': '2026-10-04'}]}}}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_first_set_preview_validates_without_writing_or_scanning_rotas(h):
+    fast_shift(h, fast_workspace(h))
+    cmd = create_dates()
+    assert not h.get('admin', '/api/date-sets')['date_sets']
+    original = state(h)
+    with read_only_preview(h, no_rotas=True):
+        result = preview(h, cmd)
+    assert state(h) == original and not h.get('admin', '/api/date-sets')['date_sets']
+    assert result['preview'] and not result['committed'] and not result['partial']
+    assert result['before'] is None and result['impacts'] == []
+    assert result['workspace_count'] == result['session_count'] == 0
+    proposed = DateSetRecord.model_validate(result['proposed'])
+    assert proposed.department_id == h.seed['department_id'] and proposed.revision == 1
+    assert proposed.active and proposed.entries[0].name == 'Day off'
+    saved = apply(h, cmd, result['source_fingerprint'])['record']
+    assert saved['department_id'] == proposed.department_id and saved['name'] == proposed.name
+    assert saved['entries'][0]['first_day'] == proposed.entries[0].first_day
+    listed, = h.get('admin', '/api/date-sets')['date_sets']
+    assert DateSetRecord.model_validate(listed) == DateSetRecord.model_validate(saved)
+
+
+def test_first_set_preview_rejects_unauthorized_invalid_and_stale_commands(h):
+    cmd = create_dates()
+    identity(h, 'another-admin', ['admin'])
+    for role in ('admin', 'coordinator', 'another-admin'):
+        h.client(role)
+    original = state(h)
+    with read_only_preview(h, no_rotas=True):
+        assert preview(h, cmd, 'coordinator', 403)['error']['code'] == 'FORBIDDEN'
+        invalid = create_dates()
+        invalid['payload']['value']['entries'][0]['first_day'] = '2026-02-31'
+        assert 'source_fingerprint' not in preview(h, invalid, status=422)
+        invalid = create_dates()
+        invalid['payload']['value']['department_id'] = str(uuid4())
+        assert 'source_fingerprint' not in preview(h, invalid, status=422)
+        token = preview(h, cmd)['source_fingerprint']
+    changed = create_dates()
+    changed['payload']['reason'] = 'Different reason'
+    assert apply(h, changed, token, 409)['error']['code'] == 'STALE_PREVIEW'
+    response = h.client('another-admin').post('/api/commands', headers={'idempotency-key': str(uuid4())},
+        json={**cmd, 'expected_fingerprint': token})
+    assert response.status_code == 409 and response.json()['error']['code'] == 'STALE_PREVIEW'
+    assert state(h) == original and not h.get('admin', '/api/date-sets')['date_sets']
+    other = date_set(h)
+    assert apply(h, cmd, token, 409)['error']['code'] == 'STALE_PREVIEW'
+    assert [row['id'] for row in h.get('admin', '/api/date-sets')['date_sets']] == [other['id']]
 
 
 def move(row, day='2026-10-12', **changes):
@@ -50,18 +128,8 @@ def test_combined_move_checks_both_ranges_and_only_the_selected_service_without_
     drafts = [old['workspace'], other['workspace']]
     before = [h.detail(w) for w in drafts]
     original = state(h)
-    writes = []
-
-    def observe(conn, cursor, statement, params, context, many):
-        if statement.lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')):
-            writes.append(statement.split()[0])
-
-    event.listen(h.app.state.engine, 'before_cursor_execute', observe)
-    try:
+    with read_only_preview(h):
         result = preview(h, move(row))
-    finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', observe)
-    assert not writes
     assert not result['committed'] and not result['partial']
     assert 'Family matter' not in json.dumps(result)
     assert state(h) == original and [h.detail(w) for w in drafts] == before
@@ -193,13 +261,32 @@ def test_adjustment_and_import_use_the_same_authority_and_stable_entry_ids(h):
         cmd = {'kind': kind, 'target_id': row['id'], 'expected_revision': row['revision'],
                'payload': {**payload, 'reason': 'Update shared dates'}}
         original = state(h)
-        result = preview(h, cmd)
+        with read_only_preview(h):
+            result = preview(h, cmd)
         assert result['before'] == row and state(h) == original
         if kind == 'date_set.adjust':
             assert [(f['code'], f['shift_id']) for f in result['impacts'][0]['introduced']] == [
                 ('CALENDAR_CLOSED', duty['shift_id'])]
         row = apply(h, cmd, result['source_fingerprint'])['record']
         assert row == result['proposed']
+
+
+def test_failed_import_and_file_changed_after_preview_do_not_append_entries(h):
+    row = date_set(h)
+    cmd = {'kind': 'date_set.import', 'target_id': row['id'], 'expected_revision': row['revision'],
+           'payload': {'reason': 'Review imported dates', 'format': 'csv',
+                       'content': 'name,first_day,last_day\nExtra,2026-10-04,2026-10-04\n'}}
+    h.client('coordinator')
+    original = state(h)
+    with read_only_preview(h):
+        assert preview(h, cmd, 'coordinator', 403)['error']['code'] == 'FORBIDDEN'
+        invalid = {**cmd, 'payload': {**cmd['payload'], 'content': 'wrong header\n'}}
+        assert preview(h, invalid, status=422)['error']['code'] == 'DATE_SET_IMPORT'
+        token = preview(h, cmd)['source_fingerprint']
+    changed = {**cmd, 'payload': {**cmd['payload'], 'content': cmd['payload']['content'].replace('Extra', 'Later')}}
+    assert apply(h, changed, token, 409)['error']['code'] == 'STALE_PREVIEW'
+    assert state(h) == original
+    assert h.get('admin', '/api/date-sets')['date_sets'][0]['entries'] == row['entries']
 
 
 def test_baseline_superseded_without_a_workspace_edit_invalidates_the_review(h):

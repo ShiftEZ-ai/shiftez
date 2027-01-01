@@ -191,11 +191,12 @@ export function importDateSet(ctx:Context,set:Row){
   input.addEventListener('change',()=>{const n=input.files?.[0]?.name.toLowerCase()||'';if(/\.(ics|ical)$/.test(n))format.input.value='ical';else if(n.endsWith('.csv'))format.input.value='csv';format.input.dispatchEvent(new Event('change'));});
   const intro=el('div',{class:'form-grid'},file.wrap,format.wrap,el('p',{class:'hint span-2'},'New entries are added; existing ones stay.'));
   attachHelp(format.wrap.querySelector('label'),helpButton('About the formats','CSV: a heading row with name, first_day and last_day (YYYY-MM-DD), and optionally repeat (once, yearly_gregorian, yearly_hijri) and last_day_of_month (true or false). iCalendar: all-day events; a plain yearly repeat becomes Every year (Gregorian).'));
-  confirmAction(`Import entries into ${labelOf(set)}`,'Every entry is checked first; nothing is added if one is not valid.',async reason=>{
-    const content=await file.text();
-    const current=setOf(ctx,set.id)||set,before=(current.entries||[]).length;
-    const result=await command('date_set.import',{format:format.input.value,content,reason},current.id,current.revision);
-    notify(`${plural((result.record?.entries||[]).length-before,'entry','entries')} imported into ${isolate(labelOf(current))}.`);await ctx.refresh();},'Import',intro);
+  const current=setOf(ctx,set.id)||set,before=(current.entries||[]).length;
+  coverConfirmation(`Import entries into ${labelOf(current)}`,'Every entry is checked before import.','Import',
+    reason=>({kind:'date_set.import',target_id:current.id,expected_revision:current.revision,
+      payload:{format:format.input.value,content:file.currentText(),reason}}),
+    async result=>{notify(`${plural((result.record?.entries||[]).length-before,'entry','entries')} imported into ${isolate(labelOf(current))}.`);await ctx.refresh();},
+    {intro,ready:file.text});
 }
 /** A separate set for the next year: once-only dates move one year on; yearly entries are not copied because they
  *  already repeat in the original set, which stays as it is. */

@@ -603,9 +603,12 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'date_sets':
         from .date_sets import check_write
         check_write(db, actor, value, row)
-        if preview_only and row:
-            # No generated history, revision stamp or trial DML. The proposal can
-            # now be overlaid on a single repeatable read of every linked draft.
+        if preview_only:
+            # Preserve the proposed record shape without flushing a trial row.
+            # A creation's server-generated id and timestamp are provisional.
+            if row is None:
+                return {"record": {**value.model_dump(mode='json'), 'department_id': actor.department_id,
+                                   'id': m.uid(), 'revision': 1, 'created_at': m.now().isoformat()}}
             return {"record": {**before, **value.model_dump(mode='json'), 'revision': row.revision + 1}}
     if kind == 'categories':
         code = rank_code(value.model_dump())

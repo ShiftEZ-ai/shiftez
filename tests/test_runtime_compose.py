@@ -79,6 +79,11 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
         assert service["read_only"] and service["cap_drop"] == ["ALL"]
         assert service["depends_on"] == {"db": {"condition": "service_healthy"}}
         assert service["environment"]["ROTA_ENV"] == "production"
+        assert service["environment"]["SHIFTEZ_RELEASE_ID"] == "${SHIFTEZ_RELEASE_ID:-}"
+        assert (
+            service["environment"]["SHIFTEZ_RELEASE_COMMIT"]
+            == "${SHIFTEZ_RELEASE_COMMIT:-}"
+        )
         binds = [mount for mount in service["volumes"] if isinstance(mount, dict)]
         assert len(binds) == (2 if name == "api" else 1)
         database_url_file = service["environment"]["DATABASE_URL_FILE"]

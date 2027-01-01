@@ -1247,7 +1247,7 @@ and a desktop window narrowed below it gets the same rule at once.
   - **Results**: count filters Changed (ok) · Skipped (neutral) · Refused (err) · Waiting for approval (warn) · No
     change (neutral); before → after; Resolve N (kept rows, `.bulk-staged-note`), Undo the whole change, Audit entry.
     A clean change skips Results: the toast (shared `notify`) carries Undo.
-  - **Requests → Import requests** (desktop) checks one XLSX, CSV or TSV sheet against the generated request template.
+  - **Requests → Import requests** (desktop, one-shot link `#requests?import=excel`) checks one XLSX, CSV or TSV sheet against the generated request template.
     Match unrecognised columns by position. Skipped rows come first. Choose each addition explicitly and enter any
     required private reason in the portal. Preview and Results keep the original row numbers. Requests and weekly
     changes go for approval, wishes are added directly, and one Undo covers the submission. A stale review returns

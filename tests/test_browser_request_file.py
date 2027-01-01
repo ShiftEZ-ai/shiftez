@@ -30,17 +30,21 @@ def bulk_response(response):
 
 @pytest.mark.parametrize(('role', 'viewport'), [('staff', PHONE), ('approver', None)])
 def test_file_intake_is_for_desktop_submitters_only(browser, live_server, role, viewport):
-    context, page = sign_in(browser, live_server, role, viewport, route='requests')
+    context, page = sign_in(browser, live_server, role, viewport, route='requests?import=excel')
     try:
+        expect(page).not_to_have_url(re.compile('import=excel'))
         expect(page.get_by_role('button', name='Import requests', exact=True)).to_have_count(0)
+        expect(page.get_by_role('region', name='Import requests', exact=True)).to_have_count(0)
     finally:
         context.close()
 
 
 def test_select_only_reviewed_rows_then_preview_submit_and_undo(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'staff', route='requests')
+    context, page = sign_in(browser, live_server, 'staff', route='requests?import=excel')
     try:
-        panel = open_import(page)
+        panel = page.get_by_role('region', name='Import requests', exact=True)
+        expect(panel).to_be_visible()
+        expect(page).not_to_have_url(re.compile('import=excel'))
         with page.expect_download() as template:
             panel.get_by_role('button', name='Download CSV template').click()
         assert template.value.path().read_text(encoding='utf-8-sig').splitlines() == [HEADER]

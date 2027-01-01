@@ -71,12 +71,14 @@ const pageState={shown:SIZE,loaded:'',loadedSession:-1};
 // shortcut: a change committed while that read was on its way can be missed until the next refresh; share only reads sent
 // after the refresh's change (the live activity a read was sent at) if a stale list is ever seen.
 let firstRead:{key:string;signal:AbortSignal;read:Promise<Page>}|null=null;
-// A New request link (Home's New request, #requests?new=1&type=…&duty=…) waits for the list: kept until Requests has
+// A new request or Excel import link waits for the list: kept until Requests has
 // loaded (then the form opens, after a Retry too) or the person leaves Requests (api.ts leavePage renews the signal).
-let wanted:{type:string;duty?:string;signal:AbortSignal}|null=null;
+let wanted:({type:string;duty?:string}|{file:true})&{signal:AbortSignal}|null=null;
 const wantedNow=()=>wanted?.signal===pageReadSignal()?wanted:null;
-/** What a failed Requests read leaves (app.ts adds it to the page's note): the New request form still to open. */
-export const requestsWaiting=()=>wantedNow()?'The new request form opens once Requests loads.':undefined;
+export const requestsWaiting=()=>{
+  const pending=wantedNow();
+  return pending?('file' in pending?'Import requests opens once Requests loads.':'The new request form opens once Requests loads.'):undefined;
+};
 // Filters from the address (#requests?type=swap&status=waiting): applied on top of the person's own filters, shown as
 // their own chips and never saved, so the saved view comes back once they are cleared.
 type RequestLink={type:string[];status:string[];person:string};
@@ -140,6 +142,11 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   if(person){const filters={...tableFilters(key)};if('person' in filters){delete filters.person;openFiltered(key,filters,tableSearch(key));}}
   let query=new URLSearchParams(hooks.query);
   const setQuery=(change:(q:URLSearchParams)=>void)=>{query=new URLSearchParams(query);change(query);hooks.setQuery(query);};
+  const mayImport=!person&&!phoneQuery.matches&&canCreateRequest(ctx)&&grants(me.roles,'request.create');
+  if(!person&&query.size===1&&query.get('import')==='excel'){
+    if(mayImport)wanted={file:true,signal:pageReadSignal()};
+    setQuery(q=>q.delete('import'));
+  }
   const creating=query.get('new')?query.get('type')||'':null;  // #requests?new=1&type=wish: the type is the new request's, not a filter
   // Taken from the address before the first await (a reload never replays it) and opened once, below (SW3-C-04).
   if(creating!==null){if(!person)wanted={type:creating,duty:query.get('duty')||undefined,signal:pageReadSignal()};
@@ -175,8 +182,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
   const headerNew=!person&&kinds.length?(phoneQuery.matches?opensForm(iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'}))
     :withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
-  const fromFile=!person&&!phoneQuery.matches&&canCreateRequest(ctx)&&grants(me.roles,'request.create')
-    ?withIcon(button('Import requests',()=>importRequests(()=>reload()),'secondary'),'upload'):null;
+  const openFile=()=>importRequests(()=>reload());
+  const fromFile=mayImport?withIcon(button('Import requests',openFile,'secondary'),'upload'):null;
   const head=!person?sectionHead('Requests','',fromFile,headerNew):null;
   if(head)target.append(head);
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
@@ -342,7 +349,11 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // #requests?new=1&type=swap&duty=<assignment>: Home's Offer swap opens the offer on that duty.
   const want=person?null:wantedNow();
   // Consumed by the first render to get here: an overlapping redraw of this page never opens a second sheet (SW3-C-04).
-  if(want&&wanted===want){wanted=null;if(kinds.length)open(want.type||undefined,want.duty);}
+  if(want&&wanted===want){
+    wanted=null;
+    if('file' in want){if(mayImport&&visit===sessionKey())void openFile();}
+    else if(kinds.length)open(want.type||undefined,want.duty);
+  }
 }
 
 /** A person's requests in their panel: a compact list (type, dates, status; schedule impact under it), newest 50 in the

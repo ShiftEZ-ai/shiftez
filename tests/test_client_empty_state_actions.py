@@ -213,18 +213,19 @@ process.exit(0);
     assert sd['title'] == 'No requests yet', sd
     assert 'with New request' not in sd['desc'], sd
     assert [b['text'] for b in sd['emptyBtns']] == ['New request'], sd
-    assert sd['headerBtns'] == [], sd
+    assert [b['text'] for b in sd['headerBtns']] == ['Import requests'], sd
+    assert 'secondary' in sd['headerBtns'][0]['cls'], sd
     assert sd['dialogTitle'] == 'New request', sd
-    assert sd['headerAfterLoad'] == ['New request'], sd
+    assert sd['headerAfterLoad'] == ['Import requests', 'New request'], sd
 
     # Populated desktop Requests built off-screen must not pollute old topbar and must keep "New request" after liftHeader.
     assert got['populatedOffscreen']['prevTopbarBeforeSwap'] == ['Previous action'], got['populatedOffscreen']
-    assert got['populatedOffscreen']['populatedHeaderAfterLift'] == ['New request'], got['populatedOffscreen']
+    assert got['populatedOffscreen']['populatedHeaderAfterLift'] == ['Import requests', 'New request'], got['populatedOffscreen']
 
     # Filtered-to-zero stays distinct on both desktop and phone (no empty-state New request button; header CTA available).
     assert got['filteredDesktop']['title'] == 'No matching requests', got['filteredDesktop']
     assert all(b['text'] != 'New request' for b in got['filteredDesktop']['emptyBtns']), got['filteredDesktop']
-    assert [b['text'] for b in got['filteredDesktop']['headerBtns']] == ['New request'], got['filteredDesktop']
+    assert [b['text'] for b in got['filteredDesktop']['headerBtns']] == ['Import requests', 'New request'], got['filteredDesktop']
     assert got['filteredPhone']['title'] == 'No matching requests', got['filteredPhone']
     assert all(b['text'] != 'New request' for b in got['filteredPhone']['emptyBtns']), got['filteredPhone']
 

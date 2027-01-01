@@ -15,9 +15,10 @@ window.addEventListener('rota-saved',e=>saved.push([e.detail.key===sent[0],e.det
 const row={shift_id:'s1',series_id:'series',occurrence_on:opening.from_on,calendar_id:opening.calendar_id,date_set_id:opening.date_set_id,
   start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',action:'close',reasons:[],
   participants:[{person_id:'p1',source:'recurring',fixed:false}]};
-const impact={closed_count:1,reopened_count:1,review_count:1,opening_impact:[row,{...row,shift_id:'s2',action:'reopen'},
+const omitted={...row,shift_id:null,series_id:'omitted',action:'review',reasons:['REOPEN_UNSAFE']};
+const impact={closed_count:1,reopened_count:1,review_count:3,opening_impact:[row,{...row,shift_id:'s2',action:'reopen'},
   {...row,shift_id:'s3',series_id:null,occurrence_on:null,action:'review',reasons:['SERIES_LINEAGE_UNKNOWN']},
-  {...row,shift_id:'s4',action:'unchanged',reasons:['CALENDAR_CLOSED']}]};
+  {...row,shift_id:'s4',action:'unchanged',reasons:['CALENDAR_CLOSED']},omitted,{...omitted,series_id:'other'}]};
 const good={workspace:{id:'A',revision:8},...(method==='opening'?impact:method==='manual'?{}:{applied_count:1,closed_shift_ids:['s1']})};
 let result=good;
 globalThis.fetch=async(path,o)=>{
@@ -302,6 +303,10 @@ const cases=[{},null,{error:{code:'TIMEOUT'}},{...good,error:{code:'TIMEOUT'}},
 if(method==='opening')cases.push({workspace:good.workspace},{...good,closed_count:'1'},{...good,reopened_count:0},
   {...good,preview:true,committed:false},{...good,review_count:2},{...good,opening_impact:null},
   {...good,closed_count:0,reopened_count:0,review_count:0,opening_impact:[]},
+  ...['close','reopen','unchanged'].map(action=>({...good,opening_impact:impact.opening_impact.map(
+    r=>r.action===action?{...r,shift_id:null}:r)})),
+  ...[omitted,{...omitted,series_id:null},{...omitted,occurrence_on:null},{...omitted,series_id:'other',shift_id:undefined}]
+    .map(r=>({...good,opening_impact:[...impact.opening_impact.slice(0,-1),r]})),
   ...[null,{...row,calendar_id:'other'},{...row,date_set_id:'other'},{...row,occurrence_on:opening.until_on},
     {...row,shift_id:'s2'},{...row,reasons:['SERIES_LINEAGE_UNKNOWN']},{...row,participants:[{}]},
     {...row,start:null},{...row,series_id:null}].map(r=>({...good,opening_impact:[r,...impact.opening_impact.slice(1)]})),
@@ -315,9 +320,25 @@ for(result of cases){
 }
 console.log(JSON.stringify({outcomes,saved,posts:sent.length}));
 """)
-    count = {'manual': 8, 'opening': 25}.get(method, 11)
+    count = {'manual': 8, 'opening': 32}.get(method, 11)
     assert got == {'outcomes': [['SAVE_UNCONFIRMED', 0, 'unconfirmed', 'SAVE_UNCONFIRMED']] * count,
                    'saved': [], 'posts': count}
+
+
+def test_restored_sessions_get_ids_while_each_protected_date_stays_in_review(client_modules):
+    got = run_api(client_modules, "const method='opening';" + CLOSURE + r"""
+opening.until_on='2026-10-06';
+result={workspace:good.workspace,closed_count:0,reopened_count:2,review_count:2,
+  opening_impact:[opening.from_on,'2026-10-05'].flatMap(day=>{
+    const span={occurrence_on:day,start:day+'T08:00:00Z',end:day+'T12:00:00Z'};
+    return [{...omitted,...span},{...row,...span,action:'reopen',shift_id:'created-'+day}];
+  })};
+const first=await submit();receipt='committed';revision=8;
+const checked=await api.settleUnconfirmed();
+console.log(JSON.stringify({first,checked,saved,held:held(),posts:sent.length}));
+""")
+    assert got == {'first': 'SAVE_UNCONFIRMED', 'checked': {'saved': 1, 'unsaved': 0},
+                   'saved': [[True, True, 8]], 'held': None, 'posts': 1}
 
 
 def test_ordinary_series_update_needs_no_opening_impact(client_modules):

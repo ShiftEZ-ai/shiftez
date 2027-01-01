@@ -903,24 +903,32 @@ const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
  *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
 type ClosureCheck={rota:string;revision?:number;policy:boolean;opening?:Record<string,unknown>};
-/** Opening reconciliation applies to existing shifts only. Each is reported once, including
- *  protected sessions left for review. An apply with no changes is refused by the server. */
+/** Restored sessions have a persisted ID on apply. A date never created and held for review
+ *  can only be identified by its series and occurrence date. */
 function validOpeningResult(result:Record<string,unknown>,opening:Record<string,unknown>):boolean{
   const {calendar_id,date_set_id,from_on,until_on}=opening;
   const text=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0;
   if(result.preview===true||result.committed===false)return false;
   if(!text(calendar_id)||!text(date_set_id)||!text(from_on)||!text(until_on)||!Array.isArray(result.opening_impact))return false;
-  const shifts=new Set<string>();
+  const shifts=new Set<string>(),omitted=new Set<string>();
   let closed=0,reopened=0,review=0;
   for(const row of result.opening_impact){
-    if(!text(row?.shift_id)||shifts.has(row.shift_id)||row.calendar_id!==calendar_id||row.date_set_id!==date_set_id)return false;
-    shifts.add(row.shift_id);
+    if(row?.calendar_id!==calendar_id||row.date_set_id!==date_set_id)return false;
     const day=row.occurrence_on;
     if(day!==null&&(!text(day)||!/^\d{4}-\d\d-\d\d$/.test(day)||day<from_on||day>=until_on))return false;
     if(row.series_id!==null&&!text(row.series_id)||!text(row.start)||!text(row.end)||!(Date.parse(row.start)<Date.parse(row.end))
       ||!Array.isArray(row.reasons)||!row.reasons.every(text)||!Array.isArray(row.participants)
       ||!row.participants.every((p:Record<string,unknown>)=>text(p?.person_id)&&typeof p.fixed==='boolean'
         &&(p.source===null||typeof p.source==='string')))return false;
+    if(row.shift_id===null){
+      if(row.action!=='review'||!day||!row.series_id)return false;
+      const occurrence=day+'|'+row.series_id;
+      if(omitted.has(occurrence))return false;
+      omitted.add(occurrence);
+    }else{
+      if(!text(row.shift_id)||shifts.has(row.shift_id))return false;
+      shifts.add(row.shift_id);
+    }
     if(row.action==='review'){
       if(!row.reasons.length)return false;
       review++;continue;

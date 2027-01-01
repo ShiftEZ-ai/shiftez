@@ -157,7 +157,7 @@ def test_the_health_popover_lists_the_current_check_after_a_must_fix_is_fixed_an
         h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': clinic['id'], 'starts_on': '2026-10-01'})
         h.lifecycle(h.detail(w)['workspace'], 'validate')
         page.evaluate("""async ({id, revision}) => {
-            const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+            const app = document.querySelector('script[type=module]').src;
             const {command} = await import(new URL('api.js', app));
             await command('workspace.validate', {reason: 'Routine rota check'}, id, revision);
         }""", {'id': w['id'], 'revision': h.detail(w)['workspace']['revision']})

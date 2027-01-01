@@ -8,8 +8,8 @@
 #   3. Snapshot Alembic schema revision -> run additive migration -> detect whether schema changed
 #   4. Zero-downtime api-next swap (infra/compose.yml swap profile) + api rollout
 #   5. Worker rollout + /health/ready + worker heartbeat + optional smoke check + optional soak
-#   6. Automatic rollback to prior verified digest ONLY when no schema migration was applied;
-#      if a migration ran, refuse incompatible image downgrade and fail loudly for roll-forward.
+#   6. Automatic rollback to prior verified digest ONLY when no schema migration was applied, or when the
+#      prior image itself accepts the exact migrated schema; otherwise refuse and fail loudly for roll-forward.
 #
 # Wrapped in main() with </dev/null on every docker/compose/curl/python call so piping
 # via `ssh ... bash -s -- ... < scripts/deploy_digest.sh` can never lose script stdin.
@@ -42,6 +42,9 @@ SERVICE_HEALTH_URL="${DEPLOY_SERVICE_HEALTH_URL:-}"
 CONFIRM_DESTRUCTIVE="${CONFIRM_DESTRUCTIVE:-}"
 NO_PULL=0
 
+# Only the agent check needs the synthetic account, never docker, curl or other smoke scripts.
+export -n AGENT_ACCESS_USERNAME AGENT_ACCESS_PASSWORD
+
 TARGET_SHA256=""
 PRIOR_SHA256=""
 PRIOR_SCHEMA_REV=""
@@ -50,6 +53,7 @@ API_NEXT_ACTIVE=0
 API_NEXT_HEALTHY=0
 PRIMARY_API_DISRUPTED=0
 MIGRATION_APPLIED=0
+PRIOR_ACCEPTS_SCHEMA=0
 SCHEMA_REV_BEFORE=""
 SCHEMA_REV_AFTER=""
 compose_base_args=()
@@ -104,8 +108,9 @@ cleanup_api_next() {
 }
 
 can_auto_rollback() {
-  (( MIGRATION_APPLIED == 0 )) || return 1
   [[ -n "${PRIOR_SHA256}" && "${PRIOR_SHA256}" != "${TARGET_SHA256}" ]] || return 1
+  (( PRIOR_ACCEPTS_SCHEMA == 0 )) || return 0
+  (( MIGRATION_APPLIED == 0 )) || return 1
   [[ -n "${PRIOR_SCHEMA_REV}" && -n "${SCHEMA_REV_AFTER}" && "${PRIOR_SCHEMA_REV}" == "${SCHEMA_REV_AFTER}" ]] || return 1
   return 0
 }
@@ -154,6 +159,30 @@ get_schema_revision() {
     "from alembic.runtime.migration import MigrationContext; from apps.api.db import make_engine; from apps.api.settings import secret_from_env; e = make_engine(secret_from_env('DATABASE_URL')); conn = e.connect(); print(','.join(sorted(MigrationContext.configure(conn).get_current_heads()))); conn.close(); e.dispose()"
 }
 
+# Runs in the PRIOR image, which knows only its own revision and what the migration recorded for it.
+# An image from before this check has the same function and accepts its own revision only.
+PRIOR_SCHEMA_CHECK='
+from sqlalchemy import text
+from apps.api.db import make_engine, transaction
+from apps.api.schema import require_current_schema
+from apps.api.settings import secret_from_env
+engine = make_engine(secret_from_env("DATABASE_URL"))
+with transaction(engine) as db:
+    require_current_schema(db)
+    head = db.scalar(text("SELECT version_num FROM alembic_version"))
+engine.dispose()
+print("accepted", head)
+'
+
+# Anything but the exact answer for the current revision counts as a refusal.
+prior_image_accepts_schema() {
+  local answer=""
+  [[ -n "${PRIOR_SCHEMA_REV}" && -n "${SCHEMA_REV_AFTER}" ]] || return 1
+  answer="$(APP_IMAGE_SHA256="${PRIOR_SHA256}" dc --profile ops run --rm -T --no-deps migration \
+    python -c "${PRIOR_SCHEMA_CHECK}" | tail -n 1)" || return 1
+  [[ "${answer}" == "accepted ${SCHEMA_REV_AFTER}" ]]
+}
+
 check_health_url() {
   [[ -n "${HEALTH_URL}" ]] || return 0
   local attempt=1
@@ -181,6 +210,13 @@ check_smoke() {
     --samples "${SMOKE_SAMPLES}" </dev/null
 }
 
+check_agent_access() {
+  [[ -n "${AGENT_ACCESS_BASE_URL:-}" ]] || return 0
+  AGENT_ACCESS_USERNAME="${AGENT_ACCESS_USERNAME:-}" AGENT_ACCESS_PASSWORD="${AGENT_ACCESS_PASSWORD:-}" \
+    "${PYTHON_BIN}" -m scripts.check_agent_access --base-url "${SMOKE_BASE_URL}" \
+      --expected-commit "${EXPECTED_COMMIT}" "$@" </dev/null
+}
+
 check_service_health_url() {
   [[ -n "${SERVICE_HEALTH_URL}" ]] || return 0
   local response="" code=""
@@ -190,9 +226,9 @@ check_service_health_url() {
     log "Service health URL probe failed (HTTP '${code:-err}')."
     return 1
   fi
-  if ! "${PYTHON_BIN}" -c 'import json, sys; sys.exit(json.loads(sys.argv[1])["status"] != "ready")' \
+  if ! "${PYTHON_BIN}" -c 'import json, sys; payload=json.loads(sys.argv[1]); sys.exit(payload.get("status") != "ready" or bool(payload.get("faults")))' \
     "${response%$'\n'*}" </dev/null 2>/dev/null; then
-    log "Service health URL did not report status 'ready'."
+    log "Service health URL did not report status 'ready' or reported non-empty faults."
     return 1
   fi
 }
@@ -257,17 +293,17 @@ rollback_to_prior() {
     fi
 
     if (( MIGRATION_APPLIED == 1 )); then
-      die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}) after database schema migration (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}). Skipping automatic rollback to sha256:${PRIOR_SHA256:-<none>} because /health/ready requires exact alembic_version match and the prior image is incompatible with the upgraded schema."
+      die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}) after database schema migration (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}). Skipping automatic rollback to sha256:${PRIOR_SHA256:-<none>} because the prior image does not accept the upgraded schema."
     fi
     if [[ -z "${PRIOR_SHA256}" || "${PRIOR_SHA256}" == "${TARGET_SHA256}" ]]; then
       die "Deployment failed (${reason}); no distinct prior verified digest available for automatic rollback."
     fi
-    die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}); prior digest sha256:${PRIOR_SHA256} recorded schema revision '${PRIOR_SCHEMA_REV:-<unknown>}' does not match current database revision '${SCHEMA_REV_AFTER:-<unknown>}'. Skipping automatic rollback because /health/ready requires exact alembic_version match."
+    die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}); prior digest sha256:${PRIOR_SHA256} recorded schema revision '${PRIOR_SCHEMA_REV:-<unknown>}' does not match current database revision '${SCHEMA_REV_AFTER:-<unknown>}'. Skipping automatic rollback because the prior image does not accept the current schema."
   fi
 
   cleanup_api_next
 
-  log "Schema revision unchanged and matches prior digest (${PRIOR_SCHEMA_REV}); rolling back api and worker to prior verified digest sha256:${PRIOR_SHA256}."
+  log "The prior digest runs on the current schema (${SCHEMA_REV_AFTER}); rolling back api and worker to prior verified digest sha256:${PRIOR_SHA256}."
   export APP_IMAGE_REPOSITORY
   export APP_IMAGE_SHA256="${PRIOR_SHA256}"
   export SWAP_IMAGE_SHA256="${PRIOR_SHA256}"
@@ -433,10 +469,20 @@ main() {
     die "service-health-url must be a valid http(s) URL without whitespace."
   fi
 
+  case "${DEPLOY_AGENT_ACCESS_REQUIRED-false}" in
+    true|false) ;;
+    *) die "DEPLOY_AGENT_ACCESS_REQUIRED must be true or false." ;;
+  esac
+  if [[ "${DEPLOY_AGENT_ACCESS_REQUIRED-false}" == true || -n "${!AGENT_ACCESS_@}" ]]; then
+    [[ -n "${SMOKE_BASE_URL}" && -n "${AGENT_ACCESS_BASE_URL:-}" ]] || \
+      die "Agent access requires both the smoke and agent origins."
+  fi
+
   if [[ -n "${SMOKE_BASE_URL}" ]]; then
     [[ "${SMOKE_BASE_URL}" =~ ^https?://[^[:space:]]+$ ]] || die "smoke-base-url must be a valid http(s) URL without whitespace."
     [[ -n "${EXPECTED_COMMIT}" ]] || die "expected-commit is required when smoke-base-url is set."
     [[ -f "${SMOKE_SCRIPT}" ]] || die "Smoke script not found: ${SMOKE_SCRIPT}"
+    check_agent_access --check-config || die "Agent access configuration check failed."
   fi
 
   local confirm_args=()
@@ -530,7 +576,16 @@ main() {
     log "Schema revision unchanged (${SCHEMA_REV_AFTER}); automatic rollback remains safe if post-swap checks fail."
   else
     MIGRATION_APPLIED=1
-    log "Schema migration applied (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}); automatic downgrade rollback disabled."
+    log "Schema migration applied (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>})."
+  fi
+  if [[ -n "${PRIOR_SHA256}" && "${PRIOR_SHA256}" != "${TARGET_SHA256}" ]] && ! can_auto_rollback; then
+    log "Asking the prior image whether it runs on the current schema."
+    if prior_image_accepts_schema; then
+      PRIOR_ACCEPTS_SCHEMA=1
+      log "The prior image accepts schema ${SCHEMA_REV_AFTER}; automatic rollback remains safe if post-swap checks fail."
+    else
+      log "The prior image does not accept schema ${SCHEMA_REV_AFTER:-<unknown>}; automatic rollback disabled."
+    fi
   fi
 
   # Zero-downtime swap: start api-next on the new digest while existing api keeps serving.
@@ -574,6 +629,7 @@ main() {
 
   check_health_url || rollback_to_prior "post-swap /health/ready probe failed"
   check_smoke || rollback_to_prior "post-swap synthetic smoke gate failed"
+  check_agent_access || rollback_to_prior "post-swap agent access check failed"
   soak_check || rollback_to_prior "post-cutover soak check failed"
 
   record_active_digest

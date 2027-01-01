@@ -33,6 +33,7 @@ def _run_node(client_modules, body: str, payload: dict | None = None):
         "  }\n"
         "  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.className = String(v); }\n"
         "  getAttribute(k) { return this.attrs[k] ?? null; }\n"
+        "  addEventListener() {}\n"
         "  append(...nodes) { this.children.push(...nodes); }\n"
         "}\n"
         "globalThis.Node = FakeNode;\n"
@@ -129,7 +130,14 @@ def test_rule_lines_table_keeps_check_reach_and_strength_badges_readable_without
         css,
     )
     assert label_match and 'white-space:normal' in label_match.group(1), 'column headings must wrap at spaces'
-    assert 'anywhere' not in label_match.group(1), 'column headings must not split short labels like Check mid-word'
+    assert 'overflow-wrap:normal' in label_match.group(1), 'column headings must not split a word (Whe/re)'
+    # The resize grip's room is the cell's own padding: a percentage width on the button is not counted in the column's
+    # least width, which then ends 24 px short of the heading's longest word.
+    head = re.search(r'\[data-table=rule-line-db\] \.dt-table th:has\(>\.dt-resize\):has\(>\.dt-sort\)\{([^}]*)\}', css)
+    assert head and 'padding-inline-end:var(--target-min)' in head.group(1)
+    # Every other table: a wrapped heading keeps whole words too, and one narrowed by hand ends in an ellipsis.
+    assert '.dt-wrap>.dt-sort .dt-column-label{white-space:normal;overflow-wrap:normal}' in css
+    assert '.dt-table th.dt-sized .dt-column-label{overflow:hidden;text-overflow:ellipsis;min-width:0}' in css
 
 
 def test_every_rule_catalogue_v2_column_is_accounted_for_in_table_layout_css():
@@ -187,6 +195,40 @@ def test_when_cell_only_keeps_atomic_day_and_time_ranges_unbroken(client_modules
     assert got['Conditions apply']['nowrap'] == []
     assert got['Sun, Thu · within 3 days of leave']['nowrap'] == []
     assert got['Sun–Sat 08:00–16:00 · within 3 days of leave']['nowrap'] == ['Sun–Sat', '08:00–16:00']
+
+
+def test_rule_weekday_buttons_keep_full_accessible_names_when_short_labels_are_visible(
+    client_modules,
+):
+    got = _run_node(
+        client_modules,
+        """
+        const {daysEditor}=cat;
+        const {node}=daysEditor({weekdays:[0,1,2,3,4,5,6]});
+        const buttons=[...node.children].filter(x=>x.tagName==='BUTTON');
+        const labels=buttons.map(x=>x.getAttribute('aria-label'));
+        const text=buttons.map(x=>x.children.join(''));
+        console.log(JSON.stringify(labels.map((label,i)=>({label,text:text[i]}))));
+        """,
+    )
+    assert got == [
+        {'label': 'Sunday', 'text': 'Sun'},
+        {'label': 'Monday', 'text': 'Mon'},
+        {'label': 'Tuesday', 'text': 'Tue'},
+        {'label': 'Wednesday', 'text': 'Wed'},
+        {'label': 'Thursday', 'text': 'Thu'},
+        {'label': 'Friday', 'text': 'Fri'},
+        {'label': 'Saturday', 'text': 'Sat'},
+    ]
+
+
+def test_staffing_cells_and_key_keep_date_ranges_and_status_marks_atomic():
+    css = _rule_lines_css()
+    rules_css = (ROOT / 'apps/web/public/assets/wb_rules.css').read_text(
+        encoding='utf-8'
+    )
+    assert '.wr-cell-number{white-space:nowrap' in rules_css
+    assert re.search(r'\.wr-sheet-key-item\{[^}]*white-space:nowrap', rules_css)
 
 
 def _extract_block(css: str, pattern: str) -> str:

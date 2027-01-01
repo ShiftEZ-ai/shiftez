@@ -20,7 +20,7 @@ pytestmark = pytest.mark.browser
 FIRST, DAYS, SESSIONS = date(2027, 3, 1), 31, 500
 # Every painted state of the save message beside the edited chip: a message shown for one frame is still recorded.
 WATCH = """([shift, person]) => { const seen = window.__seen = []; const look = () => {
-  const said = [...document.querySelectorAll('#toast-tray .toast')].some(t => /session saved/i.test(t.textContent));
+  const said = [...document.querySelectorAll('#toast-tray .toast:not([hidden])')].some(t => /session saved/i.test(t.textContent));
   const chip = document.querySelector(`#schedule-view .pchip[data-shift="${shift}"][data-person="${person}"]`);
   seen.push([said, chip?.getAttribute('aria-label') || '']); requestAnimationFrame(look); }; look(); }"""
 
@@ -73,13 +73,21 @@ def month(h, sessions=SESSIONS):
     return w, targets, names
 
 
+def drawn(shift):
+    """Where a session is drawn: a name of it, or what stands for the session (the new Month and Day, People)."""
+    return f"#schedule-view .pchip[data-shift='{shift}'], #schedule-view button[data-session~='{shift}'], #schedule-view .wl-session[data-session='{shift}'] button"
+
+
 def open_editor(page, target):
     """The session editor of a drawn chip, once its supervisor list is ready."""
     shift, person, _ = target
-    page.locator(f"#schedule-view .pchip[data-shift='{shift}'][data-person='{person}']").first.click()
+    page.locator(drawn(shift)).first.click()  # in the middle, as a person does, however short the name
     panel = page.locator('.wk-panel')
-    panel.get_by_text('Whole session', exact=True).click()
-    panel.get_by_role('button', name='Edit session', exact=True).click()
+    whole, edit = panel.get_by_text('Whole session', exact=True), panel.get_by_role('button', name='Edit session', exact=True)
+    expect(whole.or_(edit).first).to_be_visible(timeout=20000)
+    if whole.is_visible():  # a name opens the person on the session, the session itself its panel
+        whole.click()
+    edit.click()
     row = page.locator('.dock-panel form .nested-card').filter(
         has=page.locator(f'select[name="Participant"] option[value="{person}"]:checked'))
     box = row.get_by_label('Named supervisor', exact=True)
@@ -100,14 +108,19 @@ def save(page):
     assert answer.value.ok, answer.value.text()
 
 
-def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser, live_server, h):
+@pytest.mark.both_looks
+def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser, live_server, h, schedule_look):
+    # The new Month writes a session as one line; the new Week draws the name whose words this reads.
+    layout = 'week' if schedule_look == 'default' else 'month'
     w, (first, second, _), names = month(h)
     worker_up(h)
     h.live_worker = True
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
-                            route=f"schedule/month/{FIRST}?edit={w['id']}")
-    held, holding, asked = [], [False], []
-    page.on('request', lambda r: asked.append(r.post_data_json) if r.url.endswith('/api/planner/supervisor-options') else None)
+                            route=f"schedule/{layout}/{FIRST}?edit={w['id']}")
+    held, holding, asked, whole_reads = [], [False], [], []
+    rota_path = '/api/workspaces/' + w['id']
+    page.on('request', lambda r: asked.append(r.post_data_json) if r.url.endswith('/api/planner/supervisor-options')
+            else whole_reads.append(r.url) if r.method == 'GET' and r.url.split('?')[0].endswith(rota_path) else None)
 
     def refresh(route):
         if holding[0] and route.request.method == 'GET':
@@ -117,7 +130,7 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
 
     try:
         page.route('**/api/workspaces/**', refresh)
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator(drawn(first[0])).first.wait_for()
         box = open_editor(page, first)
         page.evaluate(WATCH, list(first[:2]))
         choose(page, box, names[first[2]])
@@ -137,6 +150,7 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         expect(footer.locator('[data-check-line]')).to_be_visible()
         expect(submit).to_have_attribute('aria-disabled', 'true')
         asked.clear()
+        whole_reads.clear()
         box = open_editor(page, second)
         assert len(asked) == 1
         # A choice not yet saved, the focus and the scroll are the person's: the check may not touch them.
@@ -152,15 +166,18 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         assert page.evaluate("""() => { const k = window.__kept; return k.form.isConnected && k.grid.isConnected
             && document.activeElement === k.focus && k.scroll.every(([n, top]) => n.scrollTop === top); }""")
         assert len(asked) == 1, 'the check that ended never asks the open session again'
-        # Done with the form: the held results are drawn, current, with no wait left.
+        assert whole_reads == [], 'applying the complete-check delta in place triggers no whole-rota read while busy'
+        # Done with the form: the held results are drawn, current, with no wait left and plannerMemo kept warm.
         page.locator('.dock-panel form').get_by_role('button', name='Cancel', exact=True).click()
         expect(footer.get_by_text('awaiting results')).to_have_count(0, timeout=15000)
         expect(footer.locator('.fix-stale')).to_have_count(0)
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
+        assert whole_reads == [], 'closing the next editor redraws from warm plannerMemo with zero whole-rota reads'
     finally:
         context.close()
 
 
+@pytest.mark.both_looks
 @pytest.mark.parametrize('order', ['save-reply-only', 'refresh-before-save-reply', 'quick-saves', 'leave-recorded'])
 def test_submit_opens_under_the_next_editor_only_for_the_inputs_on_screen(browser, live_server, h, order):
     """Save, open the next session, then the check ends. This page's own saves are the state on screen, so Submit opens:
@@ -191,13 +208,21 @@ def test_submit_opens_under_the_next_editor_only_for_the_inputs_on_screen(browse
     try:
         choose(page, open_editor(page, first), names[first[2]])
         if order == 'refresh-before-save-reply':
-            # The first save's check has ended, and the read of the checked rota is on its way when the next session is
-            # saved: that read answers with this save in it before the save's own reply arrives.
+            # The first save's check has ended without an in-place delta, so a read of the checked rota is on its way
+            # when the next session is saved: that read answers with this save in it before the save's own reply arrives.
+            def strip_first_delta(route):
+                response = route_fetch(route)
+                body = response.json()
+                if body.get('job', {}).get('status') == 'succeeded':
+                    body['job']['delta'] = None
+                route.fulfill(response=response, json=body)
             save(page)
             expect(form).to_have_count(0)
+            page.route('**/api/jobs/*/status', strip_first_delta)
             page.route('**' + rota + '*', lambda route: waiting.append(route))
             check()
             wait_held(page, waiting)
+            page.unroute('**/api/jobs/*/status')
             choose(page, open_editor(page, second), names[second[2]])
             page.route('**/api/commands', hold_reply)
             page.get_by_role('button', name='Save draft session', exact=True).click()

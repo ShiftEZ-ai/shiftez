@@ -1,4 +1,5 @@
 """Notifications speak to the reader and name the current navigation destination."""
+import re
 from datetime import date
 from types import SimpleNamespace as NS
 import pytest
@@ -7,6 +8,7 @@ from apps.api.services.availability import REQUEST_STAGE
 from apps.worker import main as worker
 from apps.api.errors import Problem
 from apps.api.services import swaps
+from apps.api.services.notification_names import SWAP_STEP
 
 
 class FakeDb:
@@ -26,6 +28,21 @@ def test_swap_text_addresses_the_reader():
     assert say('b').startswith('Dr A offered a duty to you. You can offer')
     assert say('c').startswith('Dr A offered a duty to Dr B.')
     assert 'Open Requests' not in say('a')
+
+
+def test_every_swap_message_is_right_for_you_and_for_a_name():
+    """"You confirms the exact pair" (issue 4276): the reader's name becomes "you", so no verb may follow it that only fits a name."""
+    row = NS(kind='exchange', proposer_person_id='a', recipient_person_id='b')
+    db = FakeDb(row, {'a': NS(display_name='Dr A'), 'b': NS(display_name='Dr B')})
+    for row.kind, steps in SWAP_STEP.items():
+        for step in steps:
+            for reader in 'ab':
+                said = worker.describe(db, NS(kind='swap', payload={'swap_id': 's'}, event_key=f'swap:s:{step}'), None, NS(person_id=reader))[1]
+                assert not re.search(r"(?:^|\. )You (?:is|was|has|does|\w+[^s\W]s)\b", said), said
+    event = NS(kind='swap', payload={'swap_id': 's'}, event_key='swap:s:counteroffer')
+    row.kind = 'exchange'
+    assert worker.describe(db, event, None, NS(person_id='a'))[1] == 'Dr B offered a duty in return. You need to confirm.'
+    assert worker.describe(db, event, None, NS(person_id='b'))[1] == 'You offered a duty in return. Confirmation from Dr A is still needed.'
 
 
 def test_declined_swap_notification_matches_request_status_wording():
@@ -49,6 +66,7 @@ def test_declined_swap_notification_matches_request_status_wording():
     ('published', 'Give-away published', 'The duty transfer from Dr A to Dr B is now in the published rota.'),
     ('withdraw', 'Give-away withdrawn', 'The give-away from Dr A to Dr B was withdrawn.'),
     ('reject', 'Give-away declined', 'The give-away from Dr A to Dr B was closed without changes.'),
+    ('superseded', 'Give-away ended', 'The give-away from Dr A to Dr B ended because the duty is now part of another agreed swap. The published duties have not changed.'),
     ('reopened', 'Give-away step undone', 'A step on the give-away from Dr A to Dr B was undone; the give-away is open again where it was before.'),
 ])
 def test_give_away_notifications_name_the_single_duty_transfer(step, title, message):
@@ -64,7 +82,7 @@ def test_give_away_acceptance_addresses_each_participant_and_requires_confirmati
     db = FakeDb(row, {'a': NS(display_name='Dr A'), 'b': NS(display_name='Dr B')})
     event = NS(kind='swap', payload={'swap_id': 's'}, event_key='swap:s:accept')
     assert worker.describe(db, event, None, NS(person_id='a'))[1] == (
-        'Dr B accepted the duty from you. Confirmation from you is still needed.')
+        'Dr B accepted the duty from you. You need to confirm.')
     assert worker.describe(db, event, None, NS(person_id='b'))[1] == (
         'You accepted the duty from Dr A. Confirmation from Dr A is still needed.')
 

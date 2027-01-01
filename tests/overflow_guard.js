@@ -8,9 +8,31 @@
 //   focus-ring    a control's focus ring (as drawn when focused from the keyboard) is cut by an ancestor that clips
 //   sticky-cut    a sticky-left element (a name column, a group label) left of its scroller's or the viewport's left edge:
 //                 it no longer sticks (maintenance: a phone's timeline group labels cut to "…stration")
+//   broken-word   a table heading breaks inside a word ("Whe/re"): the free text gives way, then the table scrolls
 // `allow` is a list of CSS selectors: an element matching one (or inside one) is not reported.
 // `focus`: also focus every visible control (the page must be in keyboard modality: press a key first).
-({allow, focus}) => {
+// Boxes are measured where they come to rest: focus opens the rail and a wider window closes the phone's menu, both over
+// 0.18 s, and part-way the menu cuts the ring of a link it is still making room for. So transitions of a size or place
+// are brought to their end, and the page's own handlers of that end have run. Animations (a spinner) go on.
+// `due`: whether the page still has something to fit to its room; waited for (a while: what is never fitted is measured).
+async ({allow, focus, due = () => false}) => {
+  const frame = () => new Promise(r => requestAnimationFrame(r));
+  const atRest = async (of = () => true) => {
+    for (let round = 0; round < 10; round++) {
+      const moving = document.getAnimations().filter(a => a instanceof CSSTransition && a.playState !== 'finished' &&
+        !/color|shadow|opacity|fill|stroke|filter|outline/.test(a.transitionProperty) && of(a.effect.target));
+      if (!moving.length) return;
+      const left = new Set(moving);
+      const ended = e => { for (const a of left) if (a.effect.target === e.target && a.transitionProperty === e.propertyName) left.delete(a); };
+      for (const type of ['transitionend', 'transitioncancel']) document.addEventListener(type, ended);  // after the page's own
+      for (const a of moving) a.finish();
+      for (let n = 0; n < 300 && [...left].some(a => a.playState !== 'idle' && a.effect.target.isConnected); n++) await frame();
+      for (const type of ['transitionend', 'transitioncancel']) document.removeEventListener(type, ended);
+    }
+    throw new Error('The layout never came to rest');
+  };
+  await atRest();
+  for (let n = 0; n < 300 && due(); n++) { await frame(); await atRest(); }
   const found = [], seen = new Set();
   const allowed = el => allow.some(s => el.closest(s));
   const where = el => {
@@ -122,6 +144,23 @@
     if (left < edge - .5) report('sticky-cut', el, `left ${Math.round(left)} < ${Math.round(edge)}`);
   }
 
+  // (f) headings that break inside a word: a word's letters lie on more than one line (vertical headings: column). A line
+  // may end at a space or after a hyphen or slash.
+  for (const [el, cs] of styles) {
+    if (!el.matches('th,[role=columnheader]')) continue;
+    const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = words.nextNode(); n; n = words.nextNode()) {
+      if (!styles.has(n.parentElement)) continue;
+      const upright = getComputedStyle(n.parentElement).writingMode.startsWith('vertical');
+      for (const {0: word, index} of n.data.matchAll(/[^\s\u00ad\u200b\-–—/]+/g)) {
+        const range = document.createRange();
+        range.setStart(n, index); range.setEnd(n, index + word.length);
+        const lines = [...range.getClientRects()].filter(r => r.width && r.height).map(r => upright ? r.left : r.top);
+        if (Math.max(...lines) - Math.min(...lines) > 4) report('broken-word', el, `${JSON.stringify(word)} on ${new Set(lines.map(Math.round)).size} lines`);
+      }
+    }
+  }
+
   // (d) focus rings cut by a clipping ancestor: each visible control is focused and its ring measured (outline +
   // offset, or a box-shadow spread), checked only for controls fully inside the clipping box (one scrolled partly out
   // of view is clipped on purpose).
@@ -142,6 +181,7 @@
       if (r0.bottom < 0 || r0.top > innerHeight || r0.right < 0 || r0.left > innerWidth) continue;
       el.focus({preventScroll: true});
       if (document.activeElement !== el || !el.matches(':focus-visible')) continue;
+      await atRest(moving => moving.contains(el));
       const ring = ringOf(getComputedStyle(el));
       if (ring <= .5) continue;
       const r = el.getBoundingClientRect();

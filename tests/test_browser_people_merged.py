@@ -48,12 +48,12 @@ def expect_tabs(tabs, names):
 # Side panel tabs per role.
 TABS = {
     'staff': [],
-    'admin': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'Access'],
-    'coordinator': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'admin': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History', 'Access'],
+    'coordinator': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
     'credentialer': ['Overview', 'Schedule'],
-    'approver': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
-    'auditor': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History'],
-    'programme_lead': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'approver': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'auditor': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History'],
+    'programme_lead': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
 }
 
 
@@ -183,8 +183,8 @@ def expect_contact_values(container, person, shown, *, links=False):
 def open_contact_details(panel):
     """The card's contacts are always shown reviewed: wait for the card itself."""
     expect(panel.locator('.pc')).to_be_visible()
-    expect(panel.locator('.pc .view-legend')).to_be_attached()
     expect(panel.locator('.pc .loading')).to_have_count(0)
+    expect(panel.locator('.pc > *').first).to_be_attached()
 
 
 @pytest.mark.parametrize('role', list(COLUMNS))
@@ -268,7 +268,7 @@ def test_staff_people_lists_only_department_colleagues_and_opens_every_card(brow
         expect(records.filter(has_text=outside['display_name'])).to_have_count(0)
         for person_id in sorted(expected):
             colleague = page.locator(f'#main .dt-body [data-row="{person_id}"]')
-            with page.expect_response(lambda reply: reply.url.endswith(f'/api/people/{person_id}/card')) as loaded:
+            with page.expect_response(lambda reply: f'/api/people/{person_id}/card?' in reply.url) as loaded:
                 colleague.locator('strong').first.click()
             assert loaded.value.ok
             person = loaded.value.json()['person']
@@ -543,10 +543,10 @@ def test_six_clinics_stay_one_line_until_the_column_wraps(browser, live_server, 
     """Clinical eligibility is one line by default (first two chips, then "+4" opening the numbered list), in both
     themes; the column menu's Wrap this column shows every chip."""
     person = contact(h)
-    clinics = [h.configure('services', {'name': f'Pill Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(6)]
+    clinics = [h.configure('services', {'name': f'Pill Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(12)]
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Eligibility), [{'person_id': person['id'], 'department_id': h.seed['department_id'], 'service_id': s,
-                                            'starts_on': date(2020, 1, 1)} for s in clinics])
+                                            'starts_on': date(2020, 1, 1)} for s in clinics[:6]])
     context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
         cell = row(page, person['display_name']).locator('td[data-col=services]')
@@ -563,6 +563,28 @@ def test_six_clinics_stay_one_line_until_the_column_wraps(browser, live_server, 
         expect(cell).to_have_class(re.compile('dt-wrap'))
         expect(cell.locator('.role-chip:visible')).to_have_count(6)
         expect(cell.locator('.pill-more')).to_be_hidden()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [1440, 390])
+def test_most_clinics_are_a_bar_and_a_count_that_name_what_is_missing(browser, live_server, h, width):
+    person = contact(h)
+    clinics = [h.configure('services', {'name': f'Pill Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(6)]
+    every = [s['id'] for s in h.get('coordinator', '/api/catalogues')['services']]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Eligibility), [{'person_id': person['id'], 'department_id': h.seed['department_id'], 'service_id': s,
+                                            'starts_on': date(2020, 1, 1)} for s in every if s != clinics[-1]])
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, route='people')
+    try:
+        count = f'{len(every) - 1}/{len(every)}'
+        share = page.locator('#main .dt-body [data-row]').filter(has_text=person['display_name']).locator('.clinic-share')
+        expect(share).to_have_text(count)
+        expect(share).to_have_accessible_name(f'{count} clinics. Missing: Pill Clinic 5')
+        bar = share.locator('.clinic-bar').evaluate('b => b.firstElementChild.getBoundingClientRect().width / b.getBoundingClientRect().width')
+        assert abs(bar - (len(every) - 1) / len(every)) < .02
+        share.click()
+        expect(page.get_by_role('dialog', name='All clinics').locator('li')).to_have_count(len(every) - 1)
     finally:
         context.close()
 

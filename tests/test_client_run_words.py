@@ -6,8 +6,8 @@ from .test_client_autoschedule_live import node
 
 
 def test_durations_read_as_people_read_them(client_modules):
-    out = node(client_modules, 'dom.js', "console.log(JSON.stringify([0,0.4,45,124,600,3300,3599,3900,7200,-5].map(m.duration)));")
-    assert out == ['0 s', '< 1 s', '45 s', '2 min 4 s', '10 min', '55 min', '59 min', '1 h 5 min', '2 h', '0 s']
+    out = node(client_modules, 'dom.js', "console.log(JSON.stringify([0,0.4,2.3,2.5,45,124,600,3300,3599,3900,7200,-5].map(m.duration)));")
+    assert out == ['0 s', '< 1 s', '2 s', '3 s', '45 s', '2 min 4 s', '10 min', '55 min', '59 min', '1 h 5 min', '2 h', '0 s']
 
 
 def test_a_scope_is_one_short_line_and_the_plurals_are_the_contracts(client_modules):

@@ -1,6 +1,8 @@
 """Interrupted streaming must release generator-owned transactions before returning."""
 import asyncio
+import logging
 from threading import Event
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -9,6 +11,7 @@ from starlette.requests import ClientDisconnect
 
 from apps.api import models as m
 from apps.api.db import WRITE_LOCK_KEY, transaction
+from apps.api.logging_setup import JsonFormatter
 from apps.api.streaming import ClosingStreamingResponse
 from packages.contracts import schemas as s
 
@@ -137,6 +140,65 @@ def test_stream_accepts_async_iterators_without_a_close_method():
     anyio.run(run)
 
 
+def test_stream_failure_is_logged_without_exception_text(caplog):
+    def rows():
+        yield "first"
+        private_input = "SYNTHETIC-PRIVATE-INPUT"
+        raise ValueError(private_input)
+
+    async def run():
+        response = ClosingStreamingResponse(rows())
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(_message):
+            pass
+
+        with pytest.raises(ValueError, match="SYNTHETIC-PRIVATE-INPUT"):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"},
+                            "state": {"correlation_id": "stream-correlation"}}, receive, send)
+
+    with caplog.at_level(logging.ERROR, logger="rota.api"):
+        anyio.run(run)
+    records = [record for record in caplog.records if record.message == "response_stream_failed"]
+    assert len(records) == 1
+    assert records[0].correlation_id == "stream-correlation"
+    assert records[0].error_code == "ValueError"
+    assert "SYNTHETIC-PRIVATE-INPUT" not in JsonFormatter().format(records[0])
+
+
+@pytest.mark.parametrize("state, correlation_id", [
+    (None, None),
+    (SimpleNamespace(correlation_id="attr-corr"), "attr-corr"),
+])
+def test_stream_failure_logs_and_reraises_with_none_or_attribute_state(state, correlation_id, caplog):
+    def rows():
+        yield "first"
+        private_input = "SYNTHETIC-PRIVATE-INPUT"
+        raise ValueError(private_input)
+
+    async def run():
+        response = ClosingStreamingResponse(rows())
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(_message):
+            pass
+
+        with pytest.raises(ValueError, match="SYNTHETIC-PRIVATE-INPUT"):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}, "state": state}, receive, send)
+
+    with caplog.at_level(logging.ERROR, logger="rota.api"):
+        anyio.run(run)
+    records = [record for record in caplog.records if record.message == "response_stream_failed"]
+    assert len(records) == 1
+    assert records[0].correlation_id == correlation_id
+    assert records[0].error_code == "ValueError"
+    assert "SYNTHETIC-PRIVATE-INPUT" not in JsonFormatter().format(records[0])
+
+
 @pytest.mark.postgres
 def test_interrupted_audit_csv_releases_postgres_read_transaction(pg):
     client = pg.client("auditor")
@@ -148,10 +210,10 @@ def test_interrupted_audit_csv_releases_postgres_read_transaction(pg):
     route = next(route for route in pg.app.routes if getattr(route, "path", None) == "/api/audit.csv")
     from starlette.requests import Request
     # Build the actual route's streaming body; request authentication uses its session cookie.
-    request = Request({"type": "http", "path": "/api/audit.csv", "headers": [(b"cookie", "; ".join(
+    request = Request({"type": "http", "method": "GET", "path": "/api/audit.csv", "headers": [(b"cookie", "; ".join(
         f"{key}={value}" for key, value in client.cookies.items()).encode())], "state": {}})
     response = route.endpoint(request, {"start": None, "end": None, "person_id": None, "action": [],
-        "actor_id": None, "target_id": None, "self_approved": False, "q": "", "collection_filter": s.CollectionFilter()})
+        "actor_id": None, "target_id": None, "self_approved": False, "group": None, "q": "", "collection_filter": s.CollectionFilter()})
 
     async def run():
         async def receive():

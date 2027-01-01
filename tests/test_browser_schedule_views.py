@@ -6,15 +6,17 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
+from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners, cover_cells  # noqa: F401
 from datetime import date, datetime, timedelta, timezone
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 
+from .test_browser import holding
 from .test_browser_schedule import at, checked, october, show, settled, today
 from .test_browser_qa_planner import clinic, settled as planner_settled
 
@@ -205,7 +207,7 @@ def test_staff_see_their_own_duties_without_planner_maths(browser, live_server, 
 def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live_server, h):
     """S-12 / S-13: Copy asks for the first day of the copies (date picker and presets), not a day offset; Exchange has
     one plain line and says Exchange. Both keep their typed reason (OD-17 is the owner's)."""
-    _, d = october(h)
+    _, d = october(h, '2026-10-29')  # room for a copy two weeks on
     before = len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')])
     context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
     try:
@@ -225,6 +227,9 @@ def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live
         expect(first).to_have_value('Wed 21 Oct 2026')
         dialog.get_by_role('button', name='+2 weeks', exact=True).click()
         expect(first).to_have_value('Wed 28 Oct 2026')
+        # That is the rota's last day: a day after it, which the server refuses, is not offered.
+        expect(first).to_have_attribute('max', '2026-10-28')
+        expect(dialog.get_by_role('button', name='Next month', exact=True)).to_have_count(0)
         expect(dialog.get_by_label('Day offset')).to_have_count(0)
         # OD-17: an undoable draft edit takes an optional note; left empty, the history records the routine reason.
         expect(dialog.get_by_label('Change reason', exact=True)).not_to_have_attribute('required', '')
@@ -237,6 +242,157 @@ def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live
         expect(swap.get_by_role('button', name='Exchange', exact=True)).to_be_visible()
         expect(swap.get_by_label('Change reason', exact=True)).not_to_have_attribute('required', '')
         expect(swap).not_to_contain_text('employee-consent')
+    finally:
+        context.close()
+
+
+def test_copying_past_a_supervisors_last_day_can_choose_another_day_and_save(browser, live_server, h):
+    """The copies carry the named supervisor. The default day is past that person's last day: the dialog says so, keeps
+    what was typed, and copies to an earlier day once that has been checked."""
+    _, d = october(h, '2026-10-29')
+    left = h.seed['people'][1]
+    with transaction(h.app.state.engine, write=True) as db:
+        shifts = select(m.Shift.id).where(m.Shift.workspace_id == d['id'])
+        for assignment in db.scalars(select(m.Assignment).where(m.Assignment.shift_id.in_(shifts), m.Assignment.person_id != left)):
+            assignment.supervisor_person_id = left
+        for membership in db.scalars(select(m.Membership).where(m.Membership.person_id == left)):
+            membership.ends_on = date(2026, 10, 20)
+    before = len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')])
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        view(page).locator('.wk-check').first.click()
+        expect(view(page).locator('.wk-check').first).to_be_checked()
+        bar = page.locator('#selection-bar')
+        expect(bar).to_contain_text('1')  # drawn after the tick
+        copy = bar.get_by_role('button', name='Copy', exact=True)
+        if copy.count():
+            copy.click()
+        else:
+            bar.get_by_role('button', name=re.compile('More')).click()
+            page.get_by_role('menuitem', name='Copy', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile(r'^Copy 1 session to'))
+        first = dialog.get_by_label('First day of the copies', exact=True)
+        save = dialog.get_by_role('button', name='Copy into draft', exact=True)
+        expect(first).to_have_value('Wed 21 Oct 2026')
+        dialog.get_by_label('Change reason', exact=True).fill('Synthetic copy note')
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                and r.request.post_data_json['kind'] == 'shift.copy') as refused:
+            save.click()
+        assert refused.value.status == 404
+        expect(dialog.get_by_role('alert').filter(has_text='A named supervisor in these sessions')).to_be_visible()
+        expect(save).to_be_disabled()
+        first.fill('2026-10-16')
+        dialog.get_by_role('button', name='Calculate draft impact', exact=True).click()
+        expect(save).to_be_enabled()
+        expect(dialog.get_by_label('Change reason', exact=True)).to_have_value('Synthetic copy note')
+        save_dialog(dialog, 'Copy into draft')
+        expect(dialog).to_have_count(0)
+        assert len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')]) == before + 1
+    finally:
+        context.close()
+
+
+def copy_first_session(page, h, d, change):
+    """Copy to… for the draft's first session, with a note. `change` alters the rota on the server as Save is sent, before
+    it arrives: the page cannot know of it yet. Returns the dialog, its Save and the note."""
+    show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+    view(page).locator('.wk-check').first.click()
+    expect(view(page).locator('.wk-check').first).to_be_checked()
+    bar = page.locator('#selection-bar')
+    expect(bar).to_contain_text('1')  # drawn after the tick
+    copy = bar.get_by_role('button', name='Copy', exact=True)
+    if copy.count():
+        copy.click()
+    else:
+        bar.get_by_role('button', name=re.compile('More')).click()
+        page.get_by_role('menuitem', name='Copy', exact=True).click()
+    dialog = page.get_by_role('dialog', name=re.compile(r'^Copy 1 session to'))
+    dialog.get_by_label('First day of the copies', exact=True).fill('2026-10-16')
+    note = dialog.get_by_label('Change reason', exact=True)
+    note.fill('First note')
+    pending = [change]
+
+    def meanwhile(route):
+        if pending and route.request.post_data_json['kind'] == 'shift.copy':
+            pending.pop()()
+        route.continue_()
+    page.route('**/api/commands', meanwhile)
+    return dialog, dialog.get_by_role('button', name='Copy into draft', exact=True), note
+
+
+def copies(h, d):
+    return len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')])
+
+
+def test_a_copy_edited_while_the_changed_rota_is_checked_is_not_saved_by_itself(browser, live_server, h):
+    """The check after the change finds nothing, so the retry would save. The note was edited since: it must not."""
+    person = h.seed['people'][0]
+    d = h.shift(h.workspace('Quiet draft', '2026-10-14', '2026-10-21'), *at(14), people=[person])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        dialog, save, note = copy_first_session(page, h, d, lambda: h.shift(d, *at(18), people=[person]))
+        before = copies(h, d)
+        with holding(page) as held:
+            held.hold('**/api/planner/preview')
+            save.click()
+            wait_held(page, held['**/api/planner/preview'])
+            note.fill('Second note')
+            with page.expect_response('**/api/planner/preview') as checked_again:
+                held.release('**/api/planner/preview')
+            assert checked_again.value.json()['validation']['findings'] == []
+        expect(dialog.get_by_role('alert').filter(has_text='you edited this meanwhile')).to_be_visible()
+        expect(dialog).to_contain_text('The earlier changes were not saved.')
+        expect(note).to_have_value('Second note')
+        expect(save).to_be_enabled()
+        assert copies(h, d) == before
+        with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'shift.copy') as sent:
+            save.click()
+        assert sent.value.post_data_json['payload']['reason'] == 'Second note'
+        expect(dialog).to_contain_text('The rota changed before this copy was checked, so nothing was saved.')
+        assert copies(h, d) == before
+        save.click()
+        expect(dialog).to_have_count(0)
+        assert copies(h, d) == before + 1
+    finally:
+        context.close()
+
+
+def test_a_copy_into_a_rota_sent_for_review_meanwhile_holds_the_dialog(browser, live_server, h):
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        def leave_draft():
+            with transaction(h.app.state.engine, write=True) as db:
+                row = db.get(m.Workspace, d['id'])
+                row.status, row.revision = 'submitted', row.revision + 1
+        dialog, save, note = copy_first_session(page, h, d, leave_draft)
+        before = copies(h, d)
+        save.click()
+        expect(dialog.get_by_role('alert').filter(has_text='This rota is no longer a draft')).to_be_visible()
+        expect(save).to_be_disabled()
+        expect(dialog.get_by_role('button', name='Calculate draft impact', exact=True)).to_be_disabled()
+        note.fill('Second note')
+        expect(save).to_be_disabled()
+        assert copies(h, d) == before
+    finally:
+        context.close()
+
+
+def test_a_copy_reviewed_after_the_rota_changed_saves_once_when_pressed_again(browser, live_server, h):
+    """The draft has an open place, so the check after the change has a finding to review."""
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        dialog, save, note = copy_first_session(page, h, d, lambda: h.shift(d, *at(18), people=[]))
+        before = copies(h, d)
+        save.click()
+        expect(dialog).to_contain_text('The rota changed before this copy was checked, so nothing was saved.')
+        assert copies(h, d) == before
+        expect(note).to_have_value('First note')
+        save.click()
+        expect(dialog).to_have_count(0)
+        assert copies(h, d) == before + 1
     finally:
         context.close()
 
@@ -320,6 +476,7 @@ def test_print_sheet_has_a_footer_and_recurring_updates_keep_help_out_of_the_way
         show(page, f"schedule/week/2026-10-14?edit={d['id']}")
         planner_tool(page, 'Update recurring sessions')
         form = page.get_by_role('dialog', name='Update recurring sessions')
+        expect(form).to_be_visible()
         expect(form.locator('.notice.warning')).to_have_count(0)
         expect(form.get_by_role('button', name='How dates carry over', exact=True)).to_be_visible()
     finally:
@@ -329,7 +486,7 @@ def test_print_sheet_has_a_footer_and_recurring_updates_keep_help_out_of_the_way
 def test_copy_keeps_its_size_limit_when_the_target_day_changes(browser, live_server, h):
     """S-12 (review maintenance): more than 100 selected sessions cannot be copied in one change, and choosing another target
     day (a preset, typing, the calendar) keeps saying so instead of clearing the limit."""
-    w = h.workspace('Big copy draft', '2026-10-18', '2026-10-25')
+    w = h.workspace('Big copy draft', '2026-10-18', '2026-11-09')  # room for the week's copies up to 2 Nov
     tz = timezone(timedelta(hours=2))
     with transaction(h.app.state.engine, write=True) as db:
         snapshot = record(db.get(m.AssignmentType, h.seed['type']))
@@ -403,10 +560,11 @@ def test_a_person_filter_hiding_every_session_says_hidden_by_filters(browser, li
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_booking(browser, live_server, h):
     """Review maintenance: "Checking…" only while a check runs. An approver reading a draft with no check (its read carries no
-    validation; nobody re-checks it for them) sees "Not checked yet", not a spinner that never stops. Coverage marks a
-    double booking with the one evaluator (clashesOf): an absence overlapping a session is not one."""
+    validation; nobody re-checks it for them) sees "Not checked yet", not a spinner that never stops. Coverage
+    marks an absence as "1 away", never as a double booking (the one evaluator, clashesOf)."""
     a = h.seed['people'][0]
     d = h.shift(h.workspace('Unchecked draft', '2026-10-18', '2026-10-25'), *at(20), people=[a])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': a, 'start': '2026-10-20T09:00:00+02:00',
@@ -430,9 +588,10 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
         expect(status).to_contain_text('Not checked yet')
         expect(status.locator('.spinner')).to_have_count(0)
         show(page, f"schedule/coverage/2026-10-18?edit={d['id']}")
-        cov = view(page, 'Coverage')
-        expect(cov.locator('button.cov-cell').first).to_be_visible()
-        expect(cov.locator('button.cov-cell.issue')).to_have_count(0)
+        cell = cover_cells(page, 'issue')  # who is away is known without a check, and named as that
+        expect(cell).to_have_count(1)
+        expect(cell).to_have_accessible_name(re.compile('1 away'))
+        expect(cell).not_to_have_accessible_name(re.compile('double.booked', re.IGNORECASE))
     finally:
         context.close()
 
@@ -782,7 +941,7 @@ def test_saved_people_name_descending_round_trips_and_undo_restores_it(browser, 
         dialog.get_by_role('button', name='Save view', exact=True).click()
         expect(dialog).to_have_count(0)
 
-    names = lambda: page.locator('.people-grid .person-group .pg-name strong').all_inner_texts()
+    names = lambda: page.locator('.people-grid .person-group .pg-name strong').all_text_contents()
     try:
         pick_view(page, 'People')
         new_view('Hours order (test)')

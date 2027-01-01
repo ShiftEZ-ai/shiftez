@@ -383,3 +383,24 @@ def test_legacy_unsupported_wish_approval_cannot_silently_schedule_or_accept_new
     assert h.command('staff', 'wish.create', payload(h, day='2026-10-06'), status=422)['error']['code'] == 'WISH_APPROVAL_UNSUPPORTED'
     save_settings(h, {})
     assert h.snapshot(h.workspace())['wishes'][0]['id'] == wish['id']
+
+
+def test_relaxing_a_workload_line_brings_what_it_counts_and_takes_a_higher_number(h):
+    """The window opens on the binding line: its measure and period as the rule's own page reads them, not the week relaxed."""
+    broad = line(numbers={'max': {'value': 1, 'level': 'mandatory'}}, measure='duties', period={'kind': 'calendar_week'})
+    current = approve(h, propose(h, 'workload_limit', [broad], catalogue_version=2)['record'])
+    workspace = h.shift(h.workspace())['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    response = h.client('coordinator').post(f"/api/policies/{current['id']}/relax", json={
+        'workspace_id': workspace['id'], 'person_id': h.seed['people'][0], 'binding_line_id': broad['id'], 'number': 'max',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})
+    assert response.status_code == 200, response.text
+    seed = response.json()
+    page = h.get('coordinator', '/api/rules/catalogue/workload_limit/detail?version=2')['entry']['rule']['definition']['rule']['lines'][0]
+    assert (page['measure'], page['period']['kind']) == ('duties', 'calendar_week')
+    for field in ('measure', 'period', 'settings'):
+        assert seed['line'][field] == seed['lines'][0][field] == page[field]
+    assert seed['adjustment']['amount'] == 1
+    adjusted = h.command('coordinator', 'workspace.rule_adjust', {**seed['adjustment'], 'amount': 2, 'reason': 'Cover this week'},
+                         workspace['id'], workspace['revision'])['workspace']
+    assert adjusted['rule_adjustments'][0]['amount'] == 2

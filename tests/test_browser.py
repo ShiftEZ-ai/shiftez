@@ -19,8 +19,8 @@ import pytest
 from playwright._impl._sync_base import SyncBase
 from playwright.sync_api import expect, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call
-from . import two_api_processes
 from .governance_support import identity
+from . import two_api_processes
 from packages.contracts.schemas import ROLE_NAMES
 from packages.domain.time import now as clock_now
 
@@ -112,22 +112,243 @@ def _live_server_env(h,origin):
             "ROTA_GENERATION_ENGINE":h.settings.generation_engine,**getattr(h,"server_env",{})}
 
 
-@pytest.fixture
-def live_server(h,monkeypatch,tmp_path,request):
-    """The real API over real HTTP (uvicorn) in its own process, as a deployment runs it, forked from this test worker
-    (which has already imported everything) instead of started as a new interpreter: no seconds of start-up per test.
-    Where fork does not exist (Windows) it is served from a thread of this worker instead.
-    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher.
-    API_PROCESSES=2 (two_api_processes) starts a second one on the same port: each request has its own connection, and
-    the system spreads the connections over both."""
-    import multiprocessing
-    import logging
+class _ReusableLiveServerApp:
+    """Dispatch requests to the app for the current test while Uvicorn stays alive."""
+
+    def __init__(self):
+        import asyncio
+        import threading
+
+        self._app = None
+        self._loop = None
+        self._loop_ready = threading.Event()
+        self._lock = threading.Lock()
+        self._asyncio = asyncio
+        self._tasks_before_app = set()
+
+    async def __call__(self, scope, receive, send):
+        self._loop = self._asyncio.get_running_loop()
+        self._loop_ready.set()
+        app = self._app
+        if app is None:
+            # The reusable Uvicorn process is ready before the first test app is installed.
+            from starlette.responses import JSONResponse
+            status = 200 if scope["type"] == "http" and scope["path"] in {"/health/live", "/health/ready"} else 503
+            await JSONResponse({"status": "unavailable"}, status_code=status)(scope, receive, send)
+            return
+        try:
+            await app(scope, receive, send)
+        except self._asyncio.CancelledError:
+            if self._app is not app:
+                return
+            raise
+
+    def run(self, coroutine):
+        if not self._loop_ready.wait(15):
+            raise RuntimeError("Reusable Uvicorn server did not expose its event loop")
+        return self._asyncio.run_coroutine_threadsafe(coroutine, self._loop).result(30)
+
+    def activate(self, app):
+        async def enter():
+            self._tasks_before_app = set(self._asyncio.all_tasks())
+            context = app.router.lifespan_context(app)
+            await context.__aenter__()
+            self._app = app
+            return context
+
+        with self._lock:
+            return self.run(enter())
+
+    def deactivate(self, app, context):
+        async def leave():
+            from apps.api import live
+
+            if self._app is app:
+                self._app = None
+            live.begin_draining()
+            current = self._asyncio.current_task()
+            pending = [task for task in self._asyncio.all_tasks()
+                       if task not in self._tasks_before_app and task is not current and not task.done()]
+            if pending:
+                _, pending = await self._asyncio.wait(pending, timeout=0.5)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await self._asyncio.gather(*pending, return_exceptions=True)
+            await context.__aexit__(None, None, None)
+            self._tasks_before_app.clear()
+
+        with self._lock:
+            self.run(leave())
+
+
+_BROWSER_PROCESS_CACHES = (
+    ("apps.api.oidc", "_JWKS_CACHE"),
+    ("apps.api.services.home", "_HOME_CACHE"),
+    ("apps.api.services.schedule_view", "_summaries"),
+    ("apps.api.services.schedule_view", "_schedule_etags"),
+    ("apps.api.services.schedule_view", "_operational_cache"),
+    ("apps.api.services.fairness", "_department_data_cache"),
+    ("apps.api.services.fairness", "_department_data_building"),
+    ("apps.api.services.fairness", "_eligibility_cache"),
+    ("apps.api.services.fairness", "_eligibility_building"),
+    ("apps.api.services.fairness", "_goals_building"),
+    ("apps.api.services.staffing", "_STAFFING_INDEX_CACHE"),
+    ("apps.api.services.staffing", "_WHY_SOURCE_CACHE"),
+    ("apps.api.services.staffing", "_WHY_RESULT_CACHE"),
+    ("apps.api.services.bulk_selection", "_ROWS_CACHE"),
+    ("apps.api.services.issues", "PLANS"),
+    ("apps.api.services.rule_catalogue", "_catalogue_cache"),
+    ("apps.api.services.rule_catalogue", "_catalogue_building"),
+    ("apps.api.services.rule_catalogue", "_baseline_catalogue_cache"),
+    ("apps.api.services.rule_masks", "_MASKS"),
+    ("apps.api.services.workspace_reads", "_SHARED_INPUTS_CACHE"),
+    ("apps.api.services.read_projection_warming", "_last_warmed"),
+    ("apps.api.services.common", "_PUBLICATION_LABELS"),
+    ("apps.api.services.duty_reminders", "_positions"),
+    ("apps.api.workspace_baselines", "_VERIFIED_BASELINES"),
+    ("apps.api.serialization", "_RECORD_PLAN"),
+    ("apps.api.serialization", "_SHIFT_LINK_PLAN"),
+)
+
+_BROWSER_PROCESS_CACHE_FUNCTIONS = (
+    ("apps.api.db", "_live_relationship_options"),
+    ("apps.api.db", "live_mentorship_clause"),
+    ("apps.api.schema", "supported_revision"),
+    ("apps.api.schema", "earlier_schema"),
+    ("apps.api.services.catalogue", "_referencing_tables"),
+    ("apps.api.services.catalogue", "_json_reference_columns"),
+    ("apps.api.services.schedule_view", "_revision_stamp_query"),
+    ("apps.api.workspace_baselines", "_review_adapter"),
+    ("packages.domain.conditions", "_is_date_field"),
+    ("packages.domain.conditions", "_bucket_descriptor"),
+    ("packages.domain.conditions", "_bucket_tree"),
+    ("packages.domain.conditions", "_choice_scope"),
+    ("packages.domain.conditions", "_own_bucket"),
+    ("packages.domain.date_sets", "_resolved_entry"),
+    ("packages.domain.participation", "_cached_presence_intervals"),
+    ("packages.domain.rule_lines", "_valid"),
+    ("packages.domain.rule_lines", "_sources"),
+    ("packages.domain.rule_lines", "_expanded"),
+    ("packages.domain.rule_conflicts", "_answer"),
+    ("packages.domain.rule_damage", "_judged"),
+    ("packages.domain.time", "_parsed"),
+    ("packages.domain.time", "local_midnight"),
+    ("packages.domain.time", "_local_stamp"),
+    ("packages.domain.time", "local_clock"),
+    ("packages.domain.time", "zone_info"),
+    ("packages.domain.time", "parse_date"),
+    ("packages.domain.validation", "_authority_intervals"),
+    ("packages.domain.validation", "_workload_windows"),
+)
+
+
+def _clear_browser_process_state():
+    """Drop tenant-keyed process state after an app is retired from the reusable server."""
+    for module_name, attribute in _BROWSER_PROCESS_CACHES:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        value = getattr(module, attribute, None)
+        clear = getattr(value, "clear", None)
+        if clear is not None:
+            clear()
+    for module_name, attribute in _BROWSER_PROCESS_CACHE_FUNCTIONS:
+        module = sys.modules.get(module_name)
+        clear = getattr(getattr(module, attribute, None), "cache_clear", None) if module is not None else None
+        if clear is not None:
+            clear()
+    from apps.api import auth, db, oidc
+    from threading import BoundedSemaphore
+    auth.PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
+    db._faults.clear()
+    db._engine_faults.clear()
+    db._quarantined.clear()
+    oidc._JWKS_CACHE.clear()
+    executor = oidc._PUBLIC_FETCHES
+    from concurrent.futures import ThreadPoolExecutor
+    shutdown = getattr(executor, "shutdown", None)
+    if shutdown is not None:
+        shutdown(wait=True, cancel_futures=True)
+    oidc._PUBLIC_FETCHES = ThreadPoolExecutor(max_workers=16, thread_name_prefix="public-json")
+
+
+def _restore_environment(snapshot):
+    """Restore the worker environment even when application code changed it directly."""
+    for key in tuple(os.environ):
+        if key not in snapshot:
+            del os.environ[key]
+    os.environ.update(snapshot)
+
+
+def _clear_app_list_cache(app):
+    """Clear the per-app catalogue cache before the app object is released."""
+    import inspect
+    seen, waiting = set(), [route.endpoint for route in app.routes
+                            if inspect.isfunction(getattr(route, "endpoint", None))]
+    while waiting:
+        function = waiting.pop()
+        if id(function) in seen:
+            continue
+        seen.add(id(function))
+        for name, cell in zip(function.__code__.co_freevars, function.__closure__ or ()):
+            value = cell.cell_contents
+            if name == "list_cache":
+                clear = getattr(value, "clear", None)
+                if clear is not None:
+                    clear()
+            elif inspect.isfunction(value):
+                waiting.append(value)
+
+
+def _start_reusable_live_server(startup_log):
+    """One Uvicorn listener with apps installed per test."""
+    import socket
     import threading
     import uvicorn
+
+    proxy = _ReusableLiveServerApp()
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    instance = uvicorn.Server(uvicorn.Config(
+        proxy, log_level="warning", access_log=False, timeout_graceful_shutdown=1,
+        headers=[("connection", "close")], lifespan="off", log_config=None))
+    thread = threading.Thread(target=instance.run, kwargs={"sockets": [sock]},
+                              name="reusable-live-server", daemon=True)
+    thread.start()
+    try:
+        _wait_for_live_server(origin, thread.is_alive, startup_log)
+        yield proxy, origin, thread, instance
+    finally:
+        instance.should_exit = True
+        thread.join(15)
+        if thread.is_alive():
+            instance.force_exit = True
+            thread.join(5)
+        sock.close()
+
+
+def _reusable_live_server_impl(tmp_path_factory):
+    """One Uvicorn listener per browser module, with apps installed per test."""
+    startup_log = tmp_path_factory.mktemp("reusable-live-server") / "startup.log"
+    yield from _start_reusable_live_server(startup_log)
+
+
+@pytest.fixture
+def live_server(h,monkeypatch,tmp_path,request):
+    """The real API over HTTP, reusing one Uvicorn listener while isolating each test's app and process state.
+    API_PROCESSES=2 gives each test two independent listeners on one port instead.
+    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
+    import logging
+    import threading
+    from sqlalchemy import event as sa_event
+    from sqlalchemy.orm import Session as SaSession
     from starlette.responses import JSONResponse
     from apps.api.main import create_app
     from apps.api.logging_setup import JsonFormatter
     from apps.api.settings import Settings
+    environment_before = dict(os.environ)
     # Keep each attempt outside pytest's retry basetemp: a recovered failure still needs its first server log.
     log_dir=Path(os.getenv("PW_API_LOG_DIR",str(tmp_path)))
     log_dir.mkdir(parents=True,exist_ok=True)
@@ -145,17 +366,12 @@ def live_server(h,monkeypatch,tmp_path,request):
         logging.getLogger("uvicorn").removeHandler(handler)
         handler.close()
     request.addfinalizer(close_log)
-    socks=two_api_processes.shared_port() if two_api_processes.wanted() else [socket.socket()]
-    sock=socks[0]
-    if len(socks)==1:sock.bind(("127.0.0.1",0))
-    origin=f"http://127.0.0.1:{sock.getsockname()[1]}"
-    for key,value in _live_server_env(h,origin).items():
-        monkeypatch.setenv(key,value)
-    forked="fork" in multiprocessing.get_all_start_methods()
-    backend="process" if forked else "thread"
-    def server():
-        _live_server_event(log_path,"before_create_app",backend=backend,pid=os.getpid())
-        app=create_app(Settings.from_env())
+    backend = "process" if two_api_processes.wanted() else "thread"
+
+    def make_app():
+        _live_server_event(log_path, "before_create_app", backend=backend, pid=os.getpid())
+        app = create_app(Settings.from_env())
+
         def without_job_worker(app):
             async def serve(scope, receive, send):
                 # An individual job pass can leave a heartbeat, but there's no worker polling for the next job.
@@ -164,58 +380,123 @@ def live_server(h,monkeypatch,tmp_path,request):
                 else:
                     await app(scope, receive, send)
             return serve
+
         if not getattr(h, "live_worker", False):
             app.add_middleware(without_job_worker)
-        if forked:
-            from apps.api import auth
-            diagnostic_log = logging.getLogger("rota.test_server")
-            auth._admit_activity = _observe_session_activity(auth._admit_activity, diagnostic_log)
-            diagnostic_log.info("browser_diagnostic_binding", extra={"database_backend": app.state.engine.dialect.name})
-        _live_server_event(log_path,"app_constructed",backend=backend,pid=os.getpid())
-        if delay_ms:=os.getenv("PW_API_DELAY_MS"):
+        _live_server_event(log_path, "app_constructed", backend=backend, pid=os.getpid())
+        if delay_ms := os.getenv("PW_API_DELAY_MS"):
             import asyncio
             import random
-            delay=int(delay_ms)/1000
+            delay = int(delay_ms) / 1000
+
             @app.middleware("http")
-            async def delay_api(request,call_next):
+            async def delay_api(request, call_next):
                 if request.url.path.startswith("/api/"):
-                    await asyncio.sleep(random.random()*delay)
+                    await asyncio.sleep(random.random() * delay)
                 return await call_next(request)
-        # Tell clients to discard each socket before it can race Uvicorn's idle close.
-        instance=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False,timeout_graceful_shutdown=1,
-                                               headers=[("connection","close")]))
-        _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())
         logging.getLogger("uvicorn").addHandler(handler)
-        logging.getLogger("rota.test_server").info("api_server_start",extra={"pid":os.getpid()})
-        return instance
-    process=None
-    if forked:
-        twins=[multiprocessing.get_context("fork").Process(target=lambda own=own:server().run(sockets=[own]),daemon=True)
-               for own in socks]
-        for twin in twins:twin.start()
-        process=twins[0]
-        alive=lambda:all(twin.is_alive() for twin in twins)
-        def stop():
-            for twin in twins:twin.terminate()
-            for twin in twins:
-                twin.join(15)
-                if twin.is_alive():twin.kill();twin.join()
-    else:
-        instance=server()
-        thread=threading.Thread(target=instance.run,kwargs={"sockets":[sock]},name="live-server",daemon=True)
-        thread.start()
-        alive=thread.is_alive
-        def stop():
-            instance.should_exit=True;thread.join(15)
-            instance.config.app.state.engine.dispose()
+        logging.getLogger("rota.test_server").info("api_server_start", extra={"pid": os.getpid()})
+        return app
+
+    if backend == "process":
+        if h.app.state.engine.dialect.name != "postgresql":
+            raise RuntimeError("Two API processes need PostgreSQL")
+        with two_api_processes.ports(shared=True) as sockets:
+            origin = f"http://127.0.0.1:{sockets[0].getsockname()[1]}"
+            for key, value in _live_server_env(h, origin).items():
+                monkeypatch.setenv(key, value)
+            with two_api_processes.listeners(make_app, sockets) as processes:
+                def alive():
+                    return all(process.is_alive() for process in processes)
+
+                _wait_for_live_server(origin, alive, log_path, process=processes[0])
+                yield origin
+                with log_path.open(encoding="utf-8") as lines:
+                    two_api_processes.require_both(lines, {process.pid for process in processes})
+        return
+
+    # Reuse the module-scoped Uvicorn listener for function-scoped tests (resolving dynamically preserves the
+    # 4-argument signature for module-scoped direct live_server.__wrapped__ callers and avoids pytest skipping
+    # default-valued fixture parameters).
+    reusable_server = None
+    owned_server = None
+    if getattr(request, "scope", None) == "function" and hasattr(request, "getfixturevalue"):
+        try:
+            reusable_server = request.getfixturevalue("_reusable_live_server")
+        except pytest.FixtureLookupError:
+            reusable_server = None
+    if reusable_server is None:
+        # Keep the startup log outside PW_API_LOG_DIR so tests inspecting API logs see only the per-test log file.
+        startup_dir = Path(tmp_path) / "reusable-live-server"
+        startup_dir.mkdir(parents=True, exist_ok=True)
+        owned_server = _start_reusable_live_server(startup_dir / f"startup-{uuid.uuid4().hex[:8]}.log")
+        reusable_server = next(owned_server)
+    proxy, origin, thread, _ = reusable_server
+    for key,value in _live_server_env(h,origin).items():
+        monkeypatch.setenv(key,value)
+    # Preserve process-isolated SQLite semantics: writes via the test harness engine (h.command/h.shift/process_one,
+    # including arbitrarily nested OptionEngine wrappers) and direct live.changed() calls on the test thread never
+    # pushed in-process live SSE notifications into the forked live_server subprocess, whereas HTTP writes handled by
+    # live_server's own app.state.engine on its server/threadpool threads (and PostgreSQL LISTEN/NOTIFY) still do.
+    from apps.api import live as live_updates
+    harness_engine = h.app.state.engine
+    harness_pool = harness_engine.pool
+    isolate_harness_live = harness_engine.dialect.name != "postgresql"
+    test_thread_id = threading.get_ident()
+    original_live_changed = live_updates.changed
+
+    def _drop_harness_sqlite_live_changes(session):
+        bind = session.get_bind()
+        engine = getattr(bind, "engine", bind)
+        if harness_pool is not None and getattr(engine, "pool", None) is harness_pool:
+            session.info.pop("_live_changes", None)
+
+    def _ignore_test_thread_live_changed(*args, **kwargs):
+        if threading.get_ident() == test_thread_id:
+            return
+        original_live_changed(*args, **kwargs)
+
+    if isolate_harness_live:
+        sa_event.listen(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
+        live_updates.changed = _ignore_test_thread_live_changed
+    app=None
+    context=None
+    activation_started=False
     try:
-        _wait_for_live_server(origin,alive,log_path,process=process)
+        app = make_app()
+        activation_started=True
+        context=proxy.activate(app)
+        _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())
+        _wait_for_live_server(origin,thread.is_alive,log_path)
         yield origin
-        if two_api_processes.wanted():
-            two_api_processes.require_both(log_path)
     finally:
-        stop()
-        for own in socks:own.close()
+        try:
+            if isolate_harness_live:
+                if live_updates.changed is _ignore_test_thread_live_changed:
+                    live_updates.changed = original_live_changed
+                sa_event.remove(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
+        finally:
+            try:
+                if app is not None and context is not None:
+                    proxy.deactivate(app, context)
+                elif activation_started:
+                    from apps.api import live
+                    if proxy._loop is not None:
+                        live.detach(proxy._loop)
+            finally:
+                try:
+                    if app is not None:
+                        _clear_app_list_cache(app)
+                        app.state.engine.dispose()
+                finally:
+                    try:
+                        _clear_browser_process_state()
+                    finally:
+                        try:
+                            _restore_environment(environment_before)
+                        finally:
+                            if owned_server is not None:
+                                next(owned_server, None)
 
 # A synthetic storage prefix of a previous web bundle (storage_names.ts), never a real one.
 PRIOR_APP="prior_app"
@@ -239,7 +520,7 @@ def _browser_boundary(stage, completed=None):
 
 
 @pytest.fixture
-def browser(chromium,request):
+def browser(chromium,request,schedule_look):
     """One Chromium per worker session; every test still gets fresh contexts, and any it leaves open are closed.
     PW_TRACE_DIR and PW_SCREENSHOT_DIR hold trace archives and failure screenshots."""
     folder=os.getenv("PW_TRACE_DIR")
@@ -261,7 +542,7 @@ def browser(chromium,request):
         from .ui_coverage import UICoverage
         coverage=UICoverage(coverage_folder,request.node.nodeid)
         request.addfinalizer(coverage.write)
-    clocked=Clocked(raw,coverage)
+    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None,schedule_look=schedule_look)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -287,6 +568,13 @@ def browser(chromium,request):
 # Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
+# Today's Schedule and Rules stay for phones and for `?look=today`: the tests written for them start there, as someone who
+# chose today's look in this browser (wb_switch.ts). `?look=new` still opens the new one. The Schedule's do unless they
+# pass todays_look=False or their schedule_look is 'default'; those of Rules when marked todays_rules.
+def todays(page):
+    return """(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
+  return read.call(this,key)??(String(key).endsWith('page:wb-look-%s')?'"today"':null);};})()"""%page
+
 
 class Clocked:
     """The worker's Browser whose every page reads the test calendar (conftest TEST_NOW) as the server does: Date and
@@ -294,14 +582,16 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser,coverage=None):
+    def __init__(self,browser,coverage=None,todays_rules=False,schedule_look='earlier'):
         self._browser=browser
         self.coverage=coverage
+        self.todays_rules=todays_rules
+        self.schedule_look=schedule_look
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=True,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
         if self.coverage is not None or coverage_inventory:
@@ -311,9 +601,12 @@ class Clocked:
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
         _track_requests(context)
+        _await_first_route(context)
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
+        if todays_look and self.schedule_look=='earlier':context.add_init_script(todays('schedule'))
+        if self.todays_rules:context.add_init_script(todays('rules'))
         return context
 
 
@@ -343,6 +636,27 @@ def _track_requests(context):
         page.on("framenavigated",navigated)
         page.on("close",lambda _:open_requests.difference_update(set(sent)))
     context.on("page",follow)
+
+
+def _await_first_route(context):
+    """The first route of a page or context returns before an open page knows of it: a request sent in those
+    milliseconds passes the route unseen (no "request" event either). One answer from the page closes that gap. A later
+    route, or a page opened after a context's route, has none."""
+    def asking(owner,pages):
+        route=owner.route
+        def ask_first(*args,**options):
+            first=not any(x._impl_obj._routes for x in {owner,context})
+            result=route(*args,**options)
+            if first:
+                for page in pages():
+                    try:
+                        page.evaluate("1")
+                    except PlaywrightError:
+                        pass  # The page has gone, or is on its way to a new document, which starts with the route.
+            return result
+        owner.route=ask_first
+    asking(context,lambda:context.pages)
+    context.on("page",lambda page:asking(page,lambda:[page]))
 
 
 def bundle_file(name):
@@ -506,7 +820,7 @@ class Traced:
 
 def new_context(browser,viewport=None,**options):
     """A fresh browser context in the department's locale and time zone."""
-    return browser.new_context(viewport=viewport or {"width":1440,"height":1000}, locale="en-GB", timezone_id="Etc/GMT-2",**options)
+    return browser.new_context(**{"viewport":viewport or {"width":1440,"height":1000},"locale":"en-GB","timezone_id":"Etc/GMT-2",**options})
 
 
 class Held:
@@ -614,14 +928,20 @@ def no_opening_hours(h):
 
 
 def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
-    """A signed-in page for `role`: signs in through the real login endpoint (the cookies the form would get) and opens
-    the app (optionally directly on `#route`, avoiding an unused Home load). The form itself is exercised by
-    sign_in_with_form and the account and session tests."""
+    """Open a signed-in page, reusing proved seeded session state when available.
+
+    Explicit credentials still use the real login endpoint. The form itself is exercised by
+    ``sign_in_with_form`` and the account and session tests.
+    """
+    from tests.browser_seed import storage_state
+    harness = getattr(browser, 'harness', None)
+    cookies = getattr(harness, 'browser_auth', {}).get(role, {})
+    seeded_state = None if credentials is not None else storage_state(origin, cookies, harness=harness, role=role)
+    if seeded_state is not None:
+        options.setdefault('storage_state', seeded_state)
     context=new_context(browser,viewport,**options)
-    from tests.browser_seed import authenticated
     try:
-        cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
-        if credentials is not None or not authenticated(context,origin,cookies):
+        if seeded_state is None:
             username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
             reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
             assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
@@ -751,6 +1071,39 @@ def whole_list_if_waiting(page):
         whole_list(page)
 
 
+def drawn_people(scope, name):
+    """The people of this name drawn on the Schedule. A card may say a short form ("S. 01"); its accessible name says it whole."""
+    return scope.locator(f':is(.pchip,.wl-line)[aria-label*="{name}"]')
+
+
+def drawn_duty(scope, shift, person):
+    """This person's place on this session. The new Month draws a session with several people as one line for them all."""
+    return scope.locator(f':is(.pchip,.wl-line)[data-shift="{shift}"][data-person="{person}"], .wl-line[data-shift="{shift}"]:not([data-person])')
+
+
+def month_day(scope, day):
+    """A day of Month ("2026-10-04"): a cell of today's grid, a card of the new page."""
+    said = f"{int(day[8:])} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(day[5:7]) - 1]} {day[:4]}"
+    return scope.get_by_role("gridcell", name=re.compile(rf"^{said} · ")).or_(scope.locator(f'.wl-day:has(.wl-day-head[data-day="{day}"])'))
+
+
+def year_day(scope, day):
+    """A day of Year ("2026-10-04"), by the date its name begins with."""
+    said = f"{int(day[8:])} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(day[5:7]) - 1]} {day[:4]}"
+    return scope.locator(f':is(.sd-yday[aria-label^="{said}"],.wl-yc[data-day="{day}"])')
+
+
+def day_bars(scope):
+    """The sessions of Day, each a bar on the hours."""
+    return scope.locator('button.sd-bar:not(.key),.wl-session')
+
+
+def cover_cells(scope, state=""):
+    """The cells of Coverage, all or in one state: "short", "over", "issue" (something must be fixed), "full"."""
+    new = {"": "", "short": ".short", "over": ".over", "issue": ".bad", "full": ".ok"}[state]
+    return scope.locator(f"button.cov-cell{'.' + state if state else ''},button.wl-cell{new}")
+
+
 # A draft session's person chip (planner_week.ts). The published chips around a draft (.sd-greychip) carry data-person
 # too, so a person reads the same everywhere (highlight, leaving marks): a check of a draft chip uses this, and a check
 # of a published one says .sd-greychip.
@@ -831,21 +1184,39 @@ def pick_calendar_layout(page, layout):
     close_popover(page)
 
 
+def config_section(page, section):
+    """Configuration's menu button for a section (its label or its kind), once its area is open: the menu folds the
+    areas that do not hold the section on screen."""
+    nav = page.get_by_role('navigation', name='Configuration sections')
+    expect(nav).to_be_visible()
+    # Found and pressed in one step: a redraw between the two would leave the press on a menu that is gone.
+    kind = page.evaluate("""section => {
+        const b = [...document.querySelectorAll('nav[aria-label="Configuration sections"] [data-section]')]
+            .find(b => b.dataset.section === section || b.firstChild.textContent === section);
+        const items = b?.closest('.config-area-items');
+        if (items?.hidden) items.previousElementSibling.click();
+        return b?.dataset.section || null; }""", section)
+    assert kind, f'no Configuration section {section!r} for this role'
+    return nav.locator(f'[data-section="{kind}"]')
+
+
 def open_config(page, section):
-    """Configuration › one section of its left navigation (settings pages carry no count)."""
+    """Configuration › one section of its menu (settings pages carry no count)."""
     navigate(page, 'configuration')
     shown = page.locator('.config-pane').first.element_handle()
-    page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name=section, exact=True).click()
+    config_section(page, section).click()
     # The section is drawn afresh even when it is the one shown: wait for the new pane, not the old one's heading.
     page.wait_for_function('pane => !pane.isConnected', arg=shown)
     expect(page.locator('.config-pane .section-head h2').first).to_have_text(section)
 
 
-def department_tab(page, name):
-    """Configuration › Department settings: open one of its tabs (General, Swaps, Announcements, Advanced)."""
-    tab = page.locator('.config-pane').get_by_role('tablist', name='Department settings').get_by_role('tab', name=name, exact=True)
-    tab.click()
-    expect(tab).to_have_attribute('aria-selected', 'true')
+def save_settings(page, reason='A fictional change', button='Save settings'):
+    """Save the settings section on screen: its save bar, then the dialog's reason and confirm."""
+    page.get_by_role('region', name='Unsaved changes').get_by_role('button', name=button, exact=True).click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label('Reason', exact=True).fill(reason)
+    dialog.get_by_role('button', name=button, exact=True).click()
+    expect(dialog).to_have_count(0)
 
 
 # Each built-in Schedule view as View settings chooses it: a layout over a range (Year opens from its own link).
@@ -861,9 +1232,46 @@ def keyboard_focus(locator):
     locator.focus()
 
 
+# The new Schedule (wb_schedule.ts) has a tab for each view and one settings panel with pages of its own. The helpers here
+# find both by their accessible names, so a test runs in either look. Its own names for today's views, rows and choices:
+NEW_LOOK_TABS = {"People": "People by rank", "Timeline": "People by rank"}
+NEW_LOOK_ROWS = {"Layers": "Leave, wishes, drafts", "Properties": "Order and style", "Person label": "Rank, codes and what else a name says"}
+NEW_LOOK_GROUPS = {"Range": "Period", "Show drafts": "Second draft"}
+NEW_LOOK_CHOICES = {"Calendar": "Grid", "Duty codes": "Codes", "Duties and hours": "Duties"}
+
+
+def new_look(panel):
+    """Whether a panel `toolbar` or `view_settings` gave belongs to the new Schedule."""
+    return "wb-panel" in (panel.get_attribute("class") or "").split()
+
+
+def expect_schedule_view(page, name, drafts=None, seconds=45):
+    """The Schedule shows this view: today's View settings button names it, on the new page its tab is the open one.
+    `drafts` is how a second draft is shown ("Off", "Side by side", "Overlay"), None where the test asks nothing of it."""
+    today = page.locator('.planner-toolbar:not(.wb-bar) button.dt-tool[aria-label^="View settings"]')
+    shown = page.locator(".wb-bar").get_by_role("tab", selected=True)
+    mode = {None: "", "Off": "$"}.get(drafts, rf" · {drafts}$")
+    expect(today.or_(shown).first).to_be_attached(timeout=seconds * 1000)
+    said = re.compile(rf"^(View settings: {re.escape(name)}{mode}|{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$))")
+    if today.count():  # a phone folds it with its other tools: its words are read, not looked at
+        expect(today).to_have_attribute("aria-label", said, timeout=seconds * 1000)
+    else:
+        expect(shown).to_have_accessible_name(said, timeout=seconds * 1000)
+    if drafts and page.locator(".wb-bar").count():
+        panel = view_settings(page.locator(".planner-toolbar"), "Layers")
+        expect(panel.get_by_role("radiogroup", name="Second draft").get_by_role("radio", name=drafts, exact=True)).to_be_checked()
+        close_popover(page)
+
+
 def view_settings(scope, row=None):
     """The toolbar's View settings popover, on its main page or (with `row`) on that setting's page."""
     panel = toolbar(scope, "View settings")
+    if new_look(panel):
+        if row:
+            panel.get_by_role("button", name=re.compile(rf"^{re.escape(NEW_LOOK_ROWS.get(row, row))}")).click()
+            panel = panel.page.locator(".wb-panel")
+            expect(panel).not_to_have_attribute("aria-label", "View settings")
+        return panel
     back = panel.get_by_role("button", name=re.compile("^Back to "))
     while back.count():
         back.first.click()
@@ -875,6 +1283,8 @@ def view_settings(scope, row=None):
 
 def choose_radio(panel, group, name):
     """A single choice in View settings: a row of radio buttons, or (Rows, Columns) the shared dropdown."""
+    if new_look(panel):
+        group, name = NEW_LOOK_GROUPS.get(group, group), NEW_LOOK_CHOICES.get(name, name)
     if group in ("Rows", "Columns"):
         box = panel.get_by_label(group, exact=True)
         box.select_option(label=name)
@@ -896,8 +1306,11 @@ def choose_layout(panel, name):
         choose_radio(panel, "Layout", name)
         return
     rows, cells = GRID_LAYOUTS[name]
-    choose_radio(panel, "Layout", "Calendar")
-    choose_radio(panel, "Rows", rows)
+    if new_look(panel) and rows == "People":  # a layout of its own there
+        choose_radio(panel, "Layout", "People")
+    else:
+        choose_radio(panel, "Layout", "Calendar")
+        choose_radio(panel, "Rows", rows)
     if cells:
         choose_radio(panel, "Cells show", cells)
 
@@ -905,6 +1318,18 @@ def choose_layout(panel, name):
 def pick_view(page, name):
     """Schedule views (Year … List) are a layout and range in View settings; other names are saved views."""
     bar = page.locator(".planner-toolbar")
+    bar.first.wait_for(state="attached")
+    if page.locator(".wb-bar").count():  # the new Schedule: each view is a tab; one without room is in All views
+        named = re.compile(rf"^{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$)")  # "…, only you, not saved"
+        tab = bar.get_by_role("tab", name=named)
+        if tab.count():
+            if tab.get_attribute("aria-selected") != "true":  # the open one opens its own menu instead
+                tab.click()
+        else:
+            toolbar(bar, "Saved views").get_by_role("menuitemradio", name=re.compile(rf"^{re.escape(NEW_LOOK_TABS.get(name, name))}")).click()
+        expect(bar.get_by_role("tab", name=named)).to_have_attribute("aria-selected", "true")
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
+        return
     if name in SCHEDULE_VIEWS:
         if name == "Year":
             view_settings(bar).get_by_role("button", name="Open the year overview", exact=True).click()
@@ -954,15 +1379,16 @@ def wait_until(page, done, failure, seconds=30):
     """Until `done()` is true: a state set by a Playwright event callback (a route, a response). Each call into the page
     lets Playwright deliver pending events; no fixed wait, and never without an end (a state that cannot arrive fails
     here with `failure` instead of hanging the shard). `failure` may be a function, read when the wait gives up, so the
-    message says the state as it is then."""
+    message says the state as it is then. The answer that ends the wait is the one asserted: asked again, a page still
+    settling may already say otherwise."""
     deadline = time.monotonic() + seconds
-    while not done() and time.monotonic() < deadline:
+    while not (reached := done()) and time.monotonic() < deadline:
         try:
             page.evaluate("0")
         except PlaywrightError as exc:  # the state awaited may be a navigation (a reload): its page answers again after it
             if 'Execution context was destroyed' not in str(exc):
                 raise
-    assert done(), failure() if callable(failure) else failure
+    assert reached, failure() if callable(failure) else failure
 
 
 def pause_clock(page, ahead_ms=1000):
@@ -974,6 +1400,24 @@ def pause_clock(page, ahead_ms=1000):
     page.clock.pause_at(now)
     page.clock.set_system_time(now)  # moves with the paused clock again
     page.clock.fast_forward(ahead_ms)
+
+
+def step_clock(page):
+    """Moves a paused page clock on by 10 ms, but never while an answer is on its way: however slow the server is, the
+    page's own time stands still until the page has what it asked for."""
+    if not _OPEN_REQUESTS[page.context]:
+        page.clock.run_for(10)
+
+
+def reads_settled_in_press(page):
+    """reads_settled() while a button is held down and the page's clock is paused (pause_clock): the clock moves by two
+    frames at a time, and only while no answer is on its way, so a slow server never makes the press outlast its limit."""
+    waiting=_OPEN_REQUESTS[page.context]
+    while True:
+        wait_until(page,lambda:not waiting,lambda:f"requests still open: {sorted(r.url for r in waiting)}")
+        page.clock.run_for(40)
+        if not waiting:
+            return
 
 
 def reads_settled(page, held=(), seconds=30):
@@ -989,6 +1433,15 @@ def reads_settled(page, held=(), seconds=30):
         page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         if not waiting():
             return
+
+
+def run_checks(page, count=7, held=()):
+    """Moves the page's clock on by `count` of its 10-second checks (7: past the check it makes once a minute), each one
+    answered before the next. One jump of over a minute runs past the page's own 60-second limit for a check that is
+    still on its way: the page then takes the connection for lost and rightly reads everything once more."""
+    for _ in range(count):
+        page.clock.run_for(10_000)
+        reads_settled(page, held)
 
 
 def wait_held(page, held, seconds=30, count=1):
@@ -1029,13 +1482,33 @@ def press_escape(page):
     page.keyboard.press("Escape")
 
 
+def unfold(page):
+    """A phone's Schedule keeps Search and its tools behind one button: open it (nothing to do elsewhere)."""
+    fold = page.locator('#main .dt-toolbar.folds > .dt-fold')
+    if fold.count() and fold.get_attribute('aria-expanded') == 'false':
+        fold.click()
+
+
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
-    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
+    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
+    # The new Schedule's tools open pages of one panel, and its saved views are among All views.
+    button = button.or_(scope.locator(".wb-tabs").get_by_role("button", name="All views", exact=True) if name == "Saved views" else
+                        scope.locator("button.wb-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])"))))
+    fold = scope.locator('.dt-fold[aria-expanded="false"]')  # a phone's Schedule: its tools open first, as a person does
+    # The width says whether this is a phone, as for the page itself. A missing button does not: a list that takes another's
+    # place has none for a moment.
+    phone = page.evaluate("matchMedia('(max-width:720px)').matches")
+    expect((button.or_(fold) if phone else button).first).to_be_visible()
+    if phone and not button.count():
+        fold.click()
+    workbench = "wb-ib" in button.get_attribute("class").split()
     if button.get_attribute("aria-expanded") != "true":
+        if workbench:
+            close_popover(page)  # the open page covers the tools
         button.click()
-    panel = page.get_by_role("dialog", name=name, exact=True)
+    panel = page.get_by_role("menu", name="All views", exact=True) if workbench and name == "Saved views" else page.get_by_role("dialog", name=name, exact=True)
     expect(panel).to_be_visible()
     return panel
 
@@ -1058,14 +1531,22 @@ def close_popover(page):
     """Escape closes the open toolbar popover (and any picker inside it)."""
     for _ in range(3):
         if not page.locator(".popover").count():
-            return
+            break
         page.keyboard.press("Escape")
     expect(page.locator(".popover")).to_have_count(0)
+    panel = page.locator(".wb-panel")  # the new Schedule's settings stay open beside it until they are closed
+    if panel.count() and panel.is_visible():
+        panel.get_by_role("button", name="Close", exact=True).click()
+        expect(panel).to_be_hidden()
 
 
 def set_layout(scope, name):
     """Choose a layout (Table/Cards/Board, or the planner's Calendar/People/Coverage/List) in the View settings popover."""
     panel = toolbar(scope, "View settings")
+    if new_look(panel):
+        choose_layout(panel, name)
+        close_popover(getattr(scope, "page", scope))
+        return
     radio = panel.get_by_role("radiogroup", name="Layout", exact=True).get_by_role("radio", name=name, exact=True)
     radio.click()
     expect(radio).to_have_attribute("aria-checked", "true")
@@ -1076,6 +1557,18 @@ def choose(scope, tool, menu, item):
     """Pick one entry of a toolbar menu, e.g. choose(page, "Group", "Group by", "Duty"). A list's Sort with keys already is
     a sort list (Sort › property, direction, + Add sort): its first key changes, and "No sorting" deletes the list."""
     panel = toolbar(scope, tool)
+    if new_look(panel):
+        if tool == "Sort":
+            used = panel.get_by_role("button", name=re.compile("^Remove "))
+            while used.count():
+                used.first.click()
+            if item != "No sorting":
+                panel.get_by_role("button", name=item, exact=True).click()
+        else:
+            field = panel.get_by_label(menu, exact=True)
+            field.select_option(label="None" if item in ("No grouping", "No subgroup") else item)
+        close_popover(getattr(scope, "page", scope))
+        return
     rows = panel.locator(".dt-sort-row")
     if tool == "Sort" and rows.count():
         if item == "No sorting":
@@ -1102,7 +1595,11 @@ def choose(scope, tool, menu, item):
 
 def sort_direction(scope, direction, row=0):
     """Set a sort key's direction ("Ascending" / "Descending") in the open or reopened Sort popover."""
-    toolbar(scope, "Sort").locator(".dt-sort-row").nth(row).get_by_label("Direction", exact=True).select_option(label=direction)
+    panel = toolbar(scope, "Sort")
+    if new_look(panel):  # each key in its own words: A–Z and Z–A, Fewest and Most
+        panel.get_by_role("radiogroup", name=re.compile(": direction$")).nth(row).get_by_role("radio").nth(1 if direction == "Descending" else 0).click()
+        return
+    panel.locator(".dt-sort-row").nth(row).get_by_label("Direction", exact=True).select_option(label=direction)
 
 
 def filter_by(scope, label, names):
@@ -1164,8 +1661,8 @@ def planner_tool(page, item):
     """Run an entry of the schedule's "Rota tools" menu (Rules & targets, recurring series…). Side by side lives in
     View settings › Layers (SR-05); Export… is the Print or export dialog, Print sheet… its Published sheet… (SR-11)."""
     if item in ("Compare rotas", "Compare side by side"):
-        view_settings(page.locator(".planner-toolbar"), "Layers").get_by_role("radiogroup", name="Show drafts").get_by_role("radio", name="Side by side", exact=True).click()
-        page.keyboard.press("Escape")
+        choose_radio(view_settings(page.locator(".planner-toolbar"), "Layers"), "Show drafts", "Side by side")
+        close_popover(page)
         return
     if item in ("Export…", "Print sheet…"):
         planner_tool(page, "Print or export…")
@@ -1179,13 +1676,29 @@ def planner_tool(page, item):
     page.get_by_role("menu", name=name, exact=True).get_by_role("menuitem", name=re.compile(rf"^{re.escape(item)}( |$)")).first.click()
 
 
+def bar_step(page, name):
+    """Press a step of the rota's top bar (Auto-schedule, How to read this schedule, Submit for review…): a phone's bar
+    keeps the name, the state, Undo and Add, and has the rest in Rota tools."""
+    step = page.locator(".planner-bar").get_by_role("button", name=name, exact=True, include_hidden=True)
+    expect(step).to_be_attached()
+    if step.is_visible() or not page.evaluate("matchMedia('(max-width:720px)').matches"):
+        page.get_by_role("button", name=name, exact=True).click()
+    else:  # a held step says why in the menu and waits: open it once the step can go on, as a person would again
+        expect(step).not_to_have_attribute("aria-disabled", "true")
+        planner_tool(page, name)
+
+
 def show_names(page, value):
     """How the schedule names people: View settings › Properties › Person label (the shared editor, view_settings.ts
     labelBody) with only this name format and nothing added but the title (Staff number: no name, the number alone)."""
     name = {"full": "Full name", "short": "F. Lastname", "code": "Short code", "number": "No name"}[value]
-    panel = view_settings(page.locator(".planner-toolbar"), "Properties")
-    panel.locator(".vs-row", has_text="Person label").click()
-    expect(panel.locator(".vs-back strong")).to_have_text("Person label")
+    panel = view_settings(page.locator(".planner-toolbar"))
+    if new_look(panel):
+        panel = view_settings(page.locator(".planner-toolbar"), "Person label")
+    else:
+        panel = view_settings(page.locator(".planner-toolbar"), "Properties")
+        panel.locator(".vs-row", has_text="Person label").click()
+        expect(panel.locator(".vs-back strong")).to_have_text("Person label")
     keep = {"title", "number"} if value == "number" else {"title"}
     if value == "number" and not panel.locator('.vs-prop[data-part="number"]').count():
         panel.get_by_label("Add to the name", exact=True).select_option("number")
@@ -1252,10 +1765,18 @@ def auto_result(panel):
 
 
 def open_scheduling(page):
-    """The auto-schedule panel opens from the planner header and stays open while the page re-renders."""
-    button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
-    if button.get_attribute("aria-expanded")!="true":
-        button.click()
+    """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
+    itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
+    still opens it (app.ts pressAuto, issue 4451)."""
+    button=page.locator(".planner-bar .auto-button")
+    expect(button).to_be_attached()
+    if not button.is_visible():  # a phone keeps it in Rota tools
+        if button.get_attribute("aria-expanded")!="true":
+            planner_tool(page,"Auto-schedule")
+    else:
+        button.hover()
+        if button.get_attribute("aria-expanded")!="true":
+            button.click()
     expect(page.locator("#auto-panel")).to_be_visible()
 
 
@@ -1284,6 +1805,8 @@ def row_action(row,item):
 
 def condition(scope,field,names,op="any"):
     """Add "Where <field> is any of / none of <names>" in the shared condition builder (an empty line is reused)."""
+    if scope.locator(".wb-filter").count() and not scope.locator(".cond-line").count():
+        add_filter(scope)  # the new Schedule's Filter starts without an empty line
     line=scope.locator(".cond-line").last
     if "Choose" not in line.locator(".pick-button").inner_text():
         add_filter(scope)
@@ -1342,7 +1865,7 @@ def save_dialog(dialog,label=None):
     def submit():
         if draft.count():
             draft.click()
-            expect(dialog.get_by_text("Not saved yet: review what this changes",exact=False)).to_be_visible(timeout=20000)
+            expect(dialog.get_by_text("Not saved yet.",exact=False)).to_be_visible(timeout=20000)
         (dialog.locator(".form-footer button[type=submit]") if label is None else dialog.get_by_role("button",name=label,exact=True)).click()
         armed=dialog.locator("button.armed")  # irreversible (publish): the same button asks "Confirm?" once more
         if armed.count():
@@ -1350,6 +1873,8 @@ def save_dialog(dialog,label=None):
     submit()
     # D-077: a draft edit saves on one press (the impact shown is optional), so there is no second Save to retry.
     expect(dialog).not_to_be_visible(timeout=60000)
+    # #4591: a same-day session edit parks its editor immediately while shift.update finishes in the background.
+    expect(dialog.page.locator("#save-state.saving, .wk-saving")).to_have_count(0, timeout=60000)
 
 
 def decide(page,label):
@@ -1358,7 +1883,8 @@ def decide(page,label):
     confirm). Both have an optional audit reason."""
     if label in {"Submit for review","Publish rota"}:
         submit=label=="Submit for review"
-        page.get_by_role("button",name="Submit for review…" if submit else "Publish…",exact=True).click()
+        if submit:bar_step(page,"Submit for review…")
+        else:page.get_by_role("button",name="Publish…",exact=True).click()
         dialog=page.get_by_role("dialog",name=re.compile("^Submit .* for review$" if submit else "^Publish "))
         # ME-25: the optional note (shown to the approver when submitting).
         dialog.get_by_label("Note for the approver (optional)" if submit else "Note (optional)",exact=True).fill("Independent UI acceptance review")
@@ -1372,13 +1898,13 @@ def decide(page,label):
     save_dialog(dialog,label)
 
 
-SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
+SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"billing":["configuration"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
 
 
 def test_every_permitted_surface_loads_without_javascript_errors(browser,live_server,h):
     scripts=[]
     assert set(SMOKE_PATHS)==set(ROLE_NAMES)
-    for role in ('programme_lead', 'installation_admin'):
+    for role in ('programme_lead', 'installation_admin', 'billing'):
         identity(h, role, [role])
     paths={role:list(surfaces) for role,surfaces in SMOKE_PATHS.items()}
     for role,surfaces in paths.items():
@@ -1388,8 +1914,9 @@ def test_every_permitted_surface_loads_without_javascript_errors(browser,live_se
             surfaces.append('today')
         context,page=sign_in(browser,live_server,role)
         page.on("pageerror",lambda error:scripts.append(str(error)))
-        navigate(page,"home")
-        expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
+        if role!="billing":  # its first page is Plan & billing: it has no Home
+            navigate(page,"home")
+            expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
         for surface in surfaces:
             navigate(page,surface)
             reads_settled(page)
@@ -1407,14 +1934,14 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     admin_context,admin=sign_in(browser,live_server,"admin");contexts.append(admin_context)
     admin.on("pageerror",lambda error:errors.append(str(error)))
     navigate(admin,"configuration")
-    admin.get_by_role("button",name="Ranks",exact=True).click()
+    config_section(admin, 'Ranks').click()
     admin.get_by_role("button",name="New rank",exact=True).click()
     save_dialog(fill_catalogue(admin,category))
-    admin.get_by_role("button",name="Locations",exact=True).click()
+    config_section(admin, 'Locations').click()
     admin.get_by_role("button",name="New location",exact=True).click()
     dialog=fill_catalogue(admin,location);dialog.get_by_label("Location type",exact=True).select_option(label="Outpatient room")
     save_dialog(dialog)
-    admin.get_by_role("button",name="Duty types",exact=True).click()
+    config_section(admin, 'Duty types').click()
     admin.get_by_role("button",name="New duty type",exact=True).click()
     dialog=fill_catalogue(admin,type_name)
     dialog.get_by_label(category,exact=True).first.check()
@@ -1491,7 +2018,12 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     dialog.get_by_label("Reason", exact=True).fill("Private synthetic evidence, not patient data")
     save_dialog(dialog,"Record leave")
     navigate(staff,"schedule/week/2026-10-04")
-    expect(staff.locator(".pchip.gap").first).to_be_visible(timeout=16000)  # open place on the read-only week grid
+    # Their own absence stands on their duty.
+    expect(staff.locator("#schedule-view").get_by_role("button",name=re.compile("Your duty overlaps unavailability$")).first).to_be_visible(timeout=16000)
+    # The staffing says what was planned.
+    expect(staff.locator("#schedule-view .pchip.gap:not(.lg-mark)")).to_have_count(0)
+    planned=h.get("staff","/api/publications/"+pub["id"]+"/coverage")["evaluation"]["coverage"]
+    assert [(r["scheduled"],r["places_open"]) for r in planned]==[(1,0)]
     assert "Private synthetic evidence" not in staff.locator("body").inner_text()
     staff.set_viewport_size({"width":390,"height":844});staff.screenshot(path=str(evidence/"staff-mobile-absence.png"),full_page=True)
     assert staff.evaluate("document.documentElement.scrollWidth<=window.innerWidth+2")

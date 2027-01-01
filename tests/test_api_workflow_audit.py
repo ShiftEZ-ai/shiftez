@@ -5,11 +5,12 @@ import uuid
 from datetime import date, datetime
 
 import pytest
-from sqlalchemy import event, insert
+from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .governance_support import identity
 from .test_rule_catalogue_api import approve, line, propose
 from .test_scheduling_facts_api import decide, workload
@@ -139,12 +140,12 @@ def test_catalogue_history_is_sql_paged_beyond_generic_ceiling_with_provenance(a
     def capture(conn, cursor, statement, parameters, context, many):
         if 'FROM policies' in statement and 'ORDER BY' in statement:
             statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         first = h.get('coordinator', url + '?limit=100')
         last = h.get('coordinator', url + '?page=41&limit=100')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert first['page'] == 1 and first['limit'] == 100 and first['has_more']
     assert len(first['policies']) == 100 and not last['has_more'] and len(last['policies']) == 6
     assert {p['id'] for p in first['policies']} <= set(ids)
@@ -228,7 +229,16 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
         ('succeeded', {'status': 'unsupported_rules'}, None, False, 'review_rules'),
         ('succeeded', {'status': 'implementation_error'}, None, False, 'report_problem'),
         ('succeeded', {'status': 'translation_error'}, None, False, 'report_problem'),
-        ('failed', None, 'WORKER_LEASE_EXPIRED', False, 'report_problem'),
+        ('failed', None, 'WORKER_LEASE_EXPIRED', False, 'run_again'),
+        ('failed', None, 'WORKER_ATTEMPTS_USED', False, 'do_first'),
+        ('failed', None, 'STALE_SCHEDULER', False, 'run_again'),
+        ('failed', None, 'ACCESS_REVOKED', False, 'do_first'),
+        ('failed', None, 'BASELINE_INVALID', False, 'do_first'),
+        ('failed', {'status': 'refused'}, 'SOLVER_RULE_INCOMPATIBLE', False, 'review_rules'),
+        ('failed', None, 'RANKED_TURNS_READ_ONLY', False, 'review_rules'),
+        ('failed', None, 'RuntimeError', False, 'report_problem'),
+        # The worker was lost, but the saved result names a fault that a new run meets again.
+        ('failed', {'status': 'implementation_error'}, 'WORKER_LEASE_EXPIRED', False, 'report_problem'),
         ('queued', None, None, False, None),
         ('running', None, None, False, None),
         ('succeeded', {'status': 'unsupported_rules'}, None, True, None),
@@ -253,11 +263,14 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
             if action:
                 recovery = detail['recovery']
                 assert recovery['action'] == action
-                permission = 'rule.propose' if action == 'review_rules' else 'feedback.triage'
-                assert recovery['owner_roles'] == list(s.PERMISSIONS[permission])
+                permission = {'review_rules': 'rule.propose', 'do_first': None}.get(action, 'feedback.triage')
+                assert recovery['owner_roles'] == list(s.PERMISSIONS[permission] if permission else ())
                 assert recovery['cause_code'] == (error or result['status'])
+                stop = s.job_stop('generation', s.job_stop_code(error, (result or {}).get('status')))
+                assert recovery['message'] == stop['message']
+                assert stop['advice'] == {'review_rules': 'do_first', 'report_problem': 'report'}.get(action, action)
                 assert recovery['link_target'] == ('#rules' if action == 'review_rules' else
-                    '#system/feedback' if role == 'workflow-maintainer' else None)
+                    '#system/feedback' if role == 'workflow-maintainer' and action != 'do_first' else None)
             if result is None:
                 assert detail['result'] is None
         with transaction(h.app.state.engine) as db:

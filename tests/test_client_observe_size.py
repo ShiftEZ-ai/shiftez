@@ -4,6 +4,7 @@ built off-page and not yet mounted is kept for when it is shown; a stopped watch
 import json
 import subprocess
 
+from .test_client_home_rota_strip import HOME_DOM
 from .test_client_toast_save import FAKE_DOM
 
 
@@ -48,6 +49,64 @@ console.log(JSON.stringify({built, removed, deliveryReleased, onlyLive: watched.
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {'built': True, 'removed': True, 'deliveryReleased': True, 'onlyLive': True}
+
+
+def test_a_late_answer_replaced_before_the_next_frame_leaves_the_observer(client_modules):
+    """Home's Rota card, by the real homePage(): its rotas answer while the skeleton shows, then the reviews answer, then
+    the skeleton gives way. The card is put on screen and drawn again at once, before any frame saw its first legend."""
+    script = HOME_DOM + r"""
+const frames = [], timers = [], held = {}, watched = new Set();
+N.prototype.replaceChildren = function (...nodes) { for (const node of [...this.kids]) node.remove(); this.append(...nodes); };
+let clock = 0;
+performance.now = () => clock;
+const real = globalThis.setTimeout, turn = async () => { for (let i = 0; i < 8; i++) await new Promise(done => real(done, 0)); };
+globalThis.setTimeout = (run, wait) => timers.push(wait < 1000 && run);  // not the limits of the reads
+globalThis.clearTimeout = id => { delete timers[id - 1]; };
+globalThis.requestAnimationFrame = run => frames.push(run);
+globalThis.ResizeObserver = class { observe(node) { watched.add(node); } unobserve(node) { watched.delete(node); } disconnect() {} };
+globalThis.fetch = path => new Promise(done => {
+  const answer = body => done(new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}}));
+  held[String(path).split('?')[0]] = answer;
+});
+""" + (f"const home = await import({json.dumps((client_modules / 'home.js').as_uri())});"
+       f"const dom = await import({json.dumps((client_modules / 'dom.js').as_uri())});") + r"""
+dom.setWeekStart(0, 'UTC');
+const day = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+const rota = {id: 'rota', name: 'Synthetic', status: 'submitted', starts_on: day(0), ends_on: day(7), base_publication_id: null};
+const main = document.createElement('main');
+document.body.append(main);
+const legends = () => [...watched].filter(node => node.classList.contains('view-legend') && node.getAttribute('aria-label') === 'Rota key');
+void home.homePage({
+  me: {identity_id: 'one', person_id: null, display_name: 'Synthetic', roles: ['approver'], staff_swap_access: true,
+       organisation: {id: 'org', name: 'Synthetic', timezone: 'UTC', week_start: 0}, department: {id: 'dept', name: 'Synthetic'}},
+  permits: (...keys) => keys.some(key => dom.hasAccess(['approver'], key)), navigate() {}, setWorkspace() {}, refresh: async () => {},
+  catalogues: {assignment_types: [], locations: [], services: [], people: [], categories: []},
+}, main, {openCatalogue() {}, selfApproved() {}, reviewCount() {}, auditWords: () => ({}), allowed: () => true, phone: false,
+  subscription: {current: () => true, open() {}}, readDutyCalendar: async () => ({events: [], pair_names: {}})});
+await turn();
+const out = {skeleton: !!main.querySelector('.home-rota .loading')};
+clock = 350;  // the skeleton is on screen
+held['/api/home/rotas']({workspaces: [rota], limit: 100, offset: 0, has_more: false});
+await turn();
+const [first] = legends();
+out.firstBuiltOffPage = legends().length === 1 && !first.isConnected;
+while (frames.length) frames.shift()(0);
+out.keptUntilShown = watched.has(first);
+held['/api/home']({attention: [], rotas: 1, review_rotas: [rota], my_requests: [], recent_changes: []});
+await turn();
+out.stillSkeleton = !!main.querySelector('.home-rota .loading') && !frames.length;
+for (const run of timers.splice(0)) if (run) run();  // the skeleton has been shown long enough
+await turn();
+out.drawnAgain = !first.isConnected && !!main.querySelector('.home-rota .view-legend');
+while (frames.length) frames.shift()(0);
+out.watched = legends().map(node => node.isConnected);
+console.log(JSON.stringify(out));
+process.exit(0);
+"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout.strip().splitlines()[-1]) == {'skeleton': True, 'firstBuiltOffPage': True, 'keptUntilShown': True,
+        'stillSkeleton': True, 'drawnAgain': True, 'watched': [True]}
 
 
 def test_observe_size_lets_go_of_boxes_that_left_the_page(client_modules):

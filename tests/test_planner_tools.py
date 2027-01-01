@@ -25,7 +25,9 @@ def test_compare_empty_rota_has_no_score_or_delta_and_keeps_stored_evidence(h, h
     for before, after, empty_side in ((empty, populated, 'before'), (populated, empty, 'after')):
         scores = h.get('coordinator', f"/api/workspaces/{before['id']}/compare?other_id={after['id']}")['scores']
         assert scores[empty_side] is None and scores['detail'] is None
-        assert scores['after' if empty_side == 'before' else 'before']['score'] is not None
+        scored = scores['after' if empty_side == 'before' else 'before']
+        # The score before the cap and the must-fix count too: the comparison says what the rota's footer says.
+        assert scored['score'] is not None and scored['uncapped_score'] >= scored['score'] and scored['blocking_count'] >= 0
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, empty['id']).validation == original
 
@@ -558,3 +560,23 @@ def test_preview_shared_reply_keeps_disclosed_leave_out_of_saved_validation_and_
     with transaction(h.app.state.engine) as db:
         assert NOTE not in str(db.get(m.Workspace, workspace['id']).validation)
         assert db.scalar(select(func.count()).select_from(m.ChangeSet)) == undo_count + 1
+
+
+def test_a_whole_month_of_a_large_department_compares(h, monkeypatch):
+    from apps.api.services import planner_tools
+    a, b = (h.shift(h.workspace(name))['workspace'] for name in ('Option A', 'Option B'))
+    real = planner_tools.workspace_content
+
+    def many(count):
+        def content(db, workspace):
+            found = copy.deepcopy(real(db, workspace))
+            first = found['shifts'][0]
+            found['shifts'] = [{**first, 'id': f"{workspace.id}-{n}"} for n in range(count)]
+            return found
+        return content
+    path = f"/api/workspaces/{a['id']}/compare?other_id={b['id']}"
+    monkeypatch.setattr(planner_tools, 'workspace_content', many(planner_tools.MAX_SHIFTS))
+    assert h.get('coordinator', path)['total'] == 0
+    monkeypatch.setattr(planner_tools, 'workspace_content', many(planner_tools.MAX_SHIFTS + 1))
+    refused = h.client('coordinator').get(path)
+    assert refused.status_code == 409 and refused.json()['error']['code'] == 'COMPARISON_LIMIT', refused.text

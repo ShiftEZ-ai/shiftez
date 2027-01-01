@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from apps.api import baseline_manifest, models as m
+from apps.api.baseline_manifest import MANIFEST_REFERENCE
 from apps.api.db import transaction
 from apps.api.workspace_baselines import SOURCE_KEYS
 from .api_reviewed_roles import TEAM
@@ -133,22 +134,94 @@ def test_generation_job_responses_scope_manifest_totals(world):
         stored = db.get(m.Job, queued["id"])
         whole = stored.input_snapshot["generation_manifest"]["generation"]["baseline_dependency_count"]
         assert whole >= len(records[here] | records[there])
+        assert stored.input_snapshot["baseline"][MANIFEST_REFERENCE]["dependency_count"] == whole
 
     expected = listed(h, "coordinator", drafts[here])[1]
-    page = h.get("coordinator", f"/api/jobs?workspace_id={drafts[here]['id']}")
-    listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
-    result = listed_job["result"]["generation_manifest"]
-    assert {key: result["baseline"]["manifest"].get(key) for key in result["baseline"]["manifest"]} == {
-        key: expected[key] for key in result["baseline"]["manifest"]}
-    assert result["generation"]["baseline_dependency_count"] == expected["dependency_count"]
-    assert result["generation"]["baseline_dependency_counts"] == {
-        "captured": expected["captured_count"], "live": expected["live_count"],
-        "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"]}
-    for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}/status"):
-        # A queued job has no result yet. A list row may expose only the launch metadata.
-        public = h.get("coordinator", path)["job"]["result"]
-        if public and "generation_manifest" in public:
-            assert public["generation_manifest"]["baseline"]["manifest"] == expected
+
+    def check_views(*, finished=False):
+        page = h.get("coordinator", f"/api/jobs?workspace_id={drafts[here]['id']}")
+        listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
+        result = listed_job["result"]["generation_manifest"]
+        assert {key: result["baseline"]["manifest"].get(key) for key in result["baseline"]["manifest"]} == {
+            key: expected[key] for key in result["baseline"]["manifest"]}
+        assert result["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+        assert result["generation"]["baseline_dependency_counts"] == {
+            "captured": expected["captured_count"], "live": expected["live_count"],
+            "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"]}
+        for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true"):
+            public = h.get("coordinator", path)["job"]["result"]
+            if finished:
+                assert public and "generation_manifest" in public, path
+            if public and "generation_manifest" in public:
+                assert public["generation_manifest"] == result
+                manifest = public["generation_manifest"]["baseline"]["manifest"]
+                assert {key: manifest.get(key) for key in manifest} == {key: expected[key] for key in manifest}
+                assert public["generation_manifest"]["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+        polled = (h.get("coordinator", f"/api/jobs/{queued['id']}/status")["job"]["result"] or {}).get("generation_manifest")
+        assert not polled or ("manifest" not in polled["baseline"]
+                              and "baseline_dependency_count" not in polled["generation"])
+
+    check_views()
+    assert h.process_jobs()
+    with transaction(owner) as db:
+        finished = db.get(m.Job, queued["id"])
+        assert finished.status == "succeeded", finished.error_code
+        assert finished.error_code is None
+        assert finished.input_snapshot["baseline"][MANIFEST_REFERENCE]["dependency_count"] == whole
+    check_views(finished=True)
+
+
+def test_a_queued_run_can_be_taken_up_by_a_v0_1_2_worker(world):
+    """That worker checks `baseline.manifest` without binding the organisation. Row security hides the manifest from it,
+    so a run that carried the key would fail with BASELINE_INVALID during an update."""
+    h, owner, _people, _records, drafts = world
+    if owner.dialect.name != "postgresql":
+        pytest.skip("row security is PostgreSQL's")
+    here = next(iter(drafts))
+    queued = h.command("coordinator", "job.create", {
+        "workspace_id": drafts[here]["id"], "kind": "generation"}, revision=drafts[here]["revision"])["job"]
+    with transaction(h.worker_engine) as db:
+        baseline = db.get(m.Job, queued["id"]).input_snapshot["baseline"]
+        assert "manifest" not in baseline
+        assert baseline[MANIFEST_REFERENCE]["manifest_hash"]
+        unbound = select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == baseline["id"])
+        assert db.scalar(unbound) is None, "an unbound worker sees no manifest"
+    with transaction(owner) as db:
+        assert db.scalar(unbound) is not None
+
+
+def test_corrupted_baseline_manifest_fails_generation_job_closed_under_rls(world):
+    from uuid import uuid4
+
+    h, owner, _people, _records, drafts = world
+    here = next(iter(drafts))
+    queued = h.command("coordinator", "job.create", {
+        "workspace_id": drafts[here]["id"], "kind": "generation"}, revision=drafts[here]["revision"])["job"]
+
+    with transaction(owner, write=True) as db:
+        manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
+            m.WorkspaceBaselineManifest.workspace_id == drafts[here]["id"]))
+        assert manifest is not None
+        db.add(m.WorkspaceBaselineDependency(
+            department_id=manifest.department_id,
+            manifest_id=manifest.id,
+            source="derived",
+            entity_kind="organisation",
+            entity_id=str(uuid4()),
+            entity_revision=1,
+            row_hash="f" * 64,
+            mode="derived",
+            field_scope=None,
+            history_id=None,
+        ))
+        db.flush()
+
+    assert h.process_jobs()
+    with transaction(owner) as db:
+        failed = db.get(m.Job, queued["id"])
+        assert failed.status == "failed"
+        assert failed.error_code == "BASELINE_INVALID"
+        assert failed.result is None
 
 
 def test_a_withdrawn_record_of_the_department_stays_in_its_evidence(world):

@@ -72,12 +72,10 @@ console.log(JSON.stringify({{
 
 
 def test_home_duty_chip_keeps_the_full_name_in_reading_order_and_opens_the_person(client_modules):
-    source = (client_modules / 'home.js').read_text(encoding='utf-8')
-    chip = _cut(source, r'\n(function personChip\(.*?\n\})\n')
     got = _node(EXTRA_DOM + f"""
 const {{el}} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
 const {{personRef, nameText, useNames, onPersonOpen}} = await import({json.dumps((client_modules / 'person_label.js').as_uri())});
-{chip}
+const {{personChip}} = await import({json.dumps((client_modules / 'home_today.js').as_uri())});
 const opened=[];
 onPersonOpen((id,name)=>opened.push([id,name]));
 const draw=parts=>{{
@@ -172,13 +170,14 @@ def test_audit_feed_links_linked_actors_and_keeps_unlinked_plain(client_modules)
     feed = _cut(app_js, r'\n(function auditFeed\(.*?\n\})\n')
     script = EXTRA_DOM + f"""
 const {{ AUDIT_ACTION_CATALOGUE }} = await import({json.dumps((client_modules / 'generated.js').as_uri())});
-const {{ el, isolate, badge }} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const {{ aOrAn, el, isolate, badge }} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
 const pl = await import({json.dumps((client_modules / 'person_label.js').as_uri())});
 const {{ personName, personRef }} = pl;
 const opened = [];
 pl.onPersonOpen((id, label) => opened.push([id, label]));
 const zone = () => 'UTC', toLocal = v => v, formatTime = v => v.slice(11, 16);
 const rovingList = () => {{}}, iconButton = () => el('button', {{}}), navigate = () => {{}};
+const auditReference = () => '';
 {words}
 {feed}
 const frag = auditFeed([

@@ -21,6 +21,10 @@ window.clearTimeout=id=>timers.delete(id);
 const tick=async ms=>{for(const [id,t] of [...timers])if(t.ms===ms){timers.delete(id);t.fn();}await settle();};
 const fail=(status=500)=>new Response(JSON.stringify({error:{code:'READ_ERROR',message:'Try again later.'}}),
   {status,headers:{'content-type':'application/json'}});
+// Until what a test waits for is there: never a number of turns. A command's body is hashed off the event loop (api.ts
+// bodyId), so on a busy machine any number of turns can pass first. `run` ends the script if it never comes; this says what.
+const until=async met=>{for(const end=performance.now()+15000;!met();await new Promise(r=>setImmediate(r)))
+  assert.ok(performance.now()<end,'Never came: '+met+'\n'+document.body.textContent);await settle();};
 const hold=()=>{let send;const promise=new Promise(resolve=>send=resolve);return {promise,send};};
 const retry=async(root,what)=>{
   const button=root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Retry loading '+what);
@@ -48,7 +52,7 @@ ctx.permits=(...ks)=>ks.some(k=>dom.hasAccess(ctx.me.roles,k));
 """ + case + """
 await settle();assert.deepEqual(failures,[]);process.exit(0);
 """
-    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(['node', '--expose-gc', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
 
 
@@ -131,9 +135,9 @@ mode='calendar';await retry(clash,'duplicate or overlapping requests');
 assert.match(clash.textContent,/already asked/);assert.doesNotMatch(clash.textContent,/No duty/);
 mode='empty';await retry(clash,'duties on these dates');clear(clash);
 assert.match(clash.textContent,/No duty/);assert.doesNotMatch(clash.textContent,/already asked/);
-mode='held';const until=named(main,'Request until');
-change(until,'2026-10-09');await tick(400);
-change(until,'2026-10-10');pending.send(fail());await settle();
+mode='held';const last=named(main,'Request until');
+change(last,'2026-10-09');await tick(400);
+change(last,'2026-10-10');pending.send(fail());await settle();
 assert.equal(clash.textContent,'');
 """)
 
@@ -160,6 +164,39 @@ check=async()=>null;read.forEach(f=>f());assert.equal(warn.textContent,'');await
 assert.equal(warn.hidden,true);clear(root);
 check=async()=>{throw new api.ApiError('PAGE_LEFT','Left',0);};read.forEach(f=>f());await tick(300);
 clear(root);
+""")
+
+
+def test_quota_counts_read_metric_and_period_from_canonical_block_settings(client_modules):
+    """The inspector uses settings.block_quota, while flat fields remain a legacy fallback."""
+    run(client_modules, r"""
+const {countFields}=await mod('rule_catalogue.js');
+const root=countFields({measures:['duties','scheduled_hours'],periods:['calendar_week','calendar_month','rolling']},
+  {numbers:{min:{value:1,level:'mandatory'}},settings:{block_quota:{metric:'duties',window_alignment:'calendar_month'} }},false,[]);
+main.append(root);await settle();
+assert.equal(named(root,'Measure').value,'duties');
+assert.equal(named(root,'Period').value,'calendar_month');
+""")
+
+
+def test_quota_period_round_trips_whole_blocks_and_rolling_windows(client_modules):
+    run(client_modules, r"""
+const {countFields}=await mod('rule_catalogue.js');
+const dates={starts_on:'2026-09-01',ends_on:'2026-12-01'};
+for(const [window,period] of [
+  [{window_alignment:'rolling'},{kind:'block'}],
+  [{window_days:null},{kind:'block'}],
+  [{window_alignment:'rolling',window_days:7},{kind:'rolling',days:7}],
+]){
+  const line={numbers:{min:{value:2}},settings:{block_quota:{metric:'duties',...window,...dates}}};
+  const read=[],root=countFields({measures:['duties'],periods:['block','rolling']},line,true,read);
+  main.append(root);
+  assert.equal(named(root,'Period').value,period.kind);
+  assert.equal(named(root,'Period days').required,period.kind==='rolling');
+  read.forEach(f=>f());
+  assert.equal(line.measure,'duties');
+  assert.deepEqual(line.period,{...period,...dates});
+}
 """)
 
 
@@ -197,6 +234,11 @@ mode='ok';change(modeField,'dates');await settle();
 assert.match(form.textContent,/Overtime rules cover/);assert.equal(text.value,'Keep this note');
 mode='hold';change(modeField,'dates');await settle();change(modeField,'weekly');
 held.send(fail());await settle();clear(form);assert.doesNotMatch(form.textContent,/Overtime rules cover/);
+mode='ok';change(modeField,'weekly');
+form.querySelectorAll('input[type=checkbox]').filter(n=>/^[0-6]$/.test(n.value)).forEach(n=>{n.checked=true;});
+const [from,to]=['Starting','Ending (included)'].map(n=>named(form,n));
+for(const [last,says] of [['11 Oct 2026',/11 Oct(?: 2026)?: no/],['12 Oct 2026',/ and 1 more day: no/],['13 Oct 2026',/ and 2 more days: no/]]){
+  change(from,'8 Oct 2026');change(to,last);await settle();assert.match(form.textContent,says,last);}
 assert.equal(sent,0);
 dialog.remove();main.replaceChildren();mode='none';api.readAfresh();
 const ineligible=await open();clear(ineligible);assert.ok(!ineligible.querySelector('input[value="overtime"]'));
@@ -261,7 +303,7 @@ assert.deepEqual(bulk.keptSelection(key(['a'])),['first','later']);
 
 def test_staged_work_reports_known_counts_recovers_and_drops_session_replies(client_modules):
     run(client_modules, r"""
-const bulk=await mod('bulk.js'),{stagedNotice}=await mod('bulk_change.js');
+const bulk=await mod('bulk.js'),{stagedNotice}=await mod('openers.js');
 let answer=()=>fail();
 globalThis.fetch=async()=>answer();
 const show=async(own,review)=>{
@@ -289,7 +331,7 @@ const {checkLines,checkBeforeProposing}=await mod('rule_catalogue.js');
 const line={id:'line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:1,level:'mandatory'}},settings:{}};
 const e={id:'workload_limit',catalogue_version:2},draft={on:true,lines:[line],day:'2026-10-08'};
 const effect=()=>lineEffect(e.id,{catalogue_version:2,line});
-const check=()=>checkLines(e,draft);
+const check=()=>checkLines(e,{...draft,reach_preview:false});
 const sent=[],checked={issues:[],warnings:[],duplicates:[],overlaps:[]};
 let drop='effect';
 globalThis.fetch=async(path,opts)=>{
@@ -308,9 +350,9 @@ const propose=()=>checkBeforeProposing([{e,body:draft}],()=>{retried=propose();}
 assert.equal(await propose(),null); // A proposal needs a fresh check even after a successful one.
 const toast=document.querySelector('.toast');
 assert.equal(lostEffect.code,'READ_UNAVAILABLE');
-assert.doesNotMatch(lostEffect.message,/save may have committed/i);
+assert.doesNotMatch(lostEffect.message,/may have been saved/i);
 assert.match(toast.textContent,/Nothing was proposed.*Connection lost/);
-assert.doesNotMatch(toast.textContent,/save may have committed/i);
+assert.doesNotMatch(toast.textContent,/may have been saved/i);
 drop='';
 toast.querySelector('.toast-action').click();
 assert.deepEqual(await retried,[checked]);
@@ -318,7 +360,7 @@ assert.deepEqual(sent.map(([endpoint])=>endpoint),['effect','check','effect','ch
 assert.deepEqual(sent[0],sent[2]);assert.deepEqual(sent[1],sent[3]);assert.deepEqual(sent[3],sent[4]);
 drop='commands';
 await assert.rejects(api.request('/api/commands',{method:'POST',body:JSON.stringify({kind:'rule.propose'})}),
-  {code:'NETWORK_UNCERTAIN',message:/save may have committed/i});
+  {code:'NETWORK_UNCERTAIN',message:/may have been saved/i});
 """)
 
 
@@ -352,7 +394,7 @@ await assert.rejects(lineEffect(entry.id,{catalogue_version:2,line}),{code:'RULE
 
 def test_catalogue_conversion_preview_retries_the_selected_date_and_ignores_older_replies(client_modules):
     run(client_modules, CLONE + r"""
-const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
 const entry={...RULE_CATALOGUE_V2.find(e=>e.id==='team_leads'),catalogue_version:2,legacy_leads:1,reach:{},people:0};
 ctx.me.roles=['coordinator'];ctx.me.catalogue_version=2;
 const earlier=hold(),sent=[];
@@ -368,7 +410,7 @@ await settle();
 const dialog=document.querySelector('dialog'),date=named(dialog,'Effective from');
 answer=()=>{throw new TypeError('No response');};
 change(date,'2026-11-01');await settle();
-assert.doesNotMatch(dialog.textContent,/save may have committed/i);
+assert.doesNotMatch(dialog.textContent,/may have been saved/i);
 answer=()=>json({duplicates:[],issues:[],lines:[],legacy_lead_conversion:null});
 await retry(dialog,'the conversion preview');
 earlier.send(fail());await settle();
@@ -381,4 +423,72 @@ change(date,'2026-12-01');await settle();
 assert.match(dialog.textContent,/Try again later/);
 assert.equal(dialog.querySelector('.read-failed'),null);
 assert.ok(sent.every(([path])=>path==='/api/rules/catalogue/team_leads/check'));
+""")
+
+
+def test_cached_read_restores_connection_and_clears_the_status_strip(client_modules):
+    run(client_modules, r"""
+const {globalStatusStrip}=await mod('status_strip.js');
+const strip=globalStatusStrip(ctx.me,'UTC',()=>{});main.append(strip);
+const health=[],sent=[];
+let clears=0;
+window.addEventListener('server-health',e=>health.push(e.detail));
+window.addEventListener('api-status-clear',()=>clears++);
+const path='/api/catalogues',tag='"v1"';
+const replies=[new Response('{}',{headers:{ETag:tag}}),null,new Response(null,{status:304}),
+  ...[429,503].map(status=>new Response('{}',{status,headers:{'Retry-After':'0'}})),new Response(null,{status:304})];
+globalThis.fetch=async(url,opts)=>{
+  sent.push([url,opts.headers.get('If-None-Match')]);
+  const reply=replies.shift();if(!reply)throw new TypeError('Connection lost');return reply;
+};
+const kept=await api.get(path);
+clears=0;
+await assert.rejects(api.get(path),{code:'READ_UNAVAILABLE'});
+assert.equal(api.serverHealth(),'down');assert.match(strip.textContent,/Connection lost/);
+for(const [attempts,done] of [[3,2],[6,3]]){
+  assert.equal(await api.get(path),kept);
+  assert.deepEqual([api.readsAsked(),api.readsDone()],[attempts,done]);
+  assert.deepEqual([api.serverHealth(),clears,strip.hidden],['ok',1,true]);
+  assert.deepEqual(health.splice(0),['down','ok']);
+  clears=0;
+}
+assert.deepEqual(sent,[[path,null],...Array(5).fill([path,tag])]);
+""")
+
+
+def test_late_and_quiet_revalidations_preserve_newer_status(client_modules):
+    run(client_modules, r"""
+const {globalStatusStrip}=await mod('status_strip.js');
+const strip=globalStatusStrip(ctx.me,'UTC',()=>{});main.append(strip);
+const path='/api/catalogues',late=hold(),same=()=>new Response(null,{status:304});
+globalThis.fetch=async()=>new Response('{}',{headers:{ETag:'"v1"'}});
+const kept=await api.get(path);
+globalThis.fetch=async url=>{if(url===path)return late.promise;throw new TypeError('Connection lost');};
+const older=api.get(path);
+await assert.rejects(api.get('/api/other'),{code:'READ_UNAVAILABLE'});
+late.send(same());
+assert.equal(await older,kept);
+assert.equal(api.serverHealth(),'down');assert.match(strip.textContent,/Connection lost/);
+const delayed=hold();
+globalThis.fetch=async url=>url===path?delayed.promise:fail(403);
+const beforeDenied=api.get(path);
+await assert.rejects(api.get('/api/restricted'),{status:403});
+delayed.send(same());
+assert.equal(await beforeDenied,kept);
+assert.match(strip.textContent,/restricted/);
+globalThis.fetch=async()=>same();
+assert.equal(await api.get(path,{quiet:true}),kept);
+assert.match(strip.textContent,/restricted/);
+const aborted=hold(),stop=new AbortController();
+globalThis.fetch=async()=>aborted.promise;
+const left=api.request(path,{signal:stop.signal});
+stop.abort();aborted.send(same());
+await assert.rejects(left,{code:'PAGE_LEFT'});
+assert.match(strip.textContent,/restricted/);
+const stale=hold();
+globalThis.fetch=async()=>stale.promise;
+const previous=api.request(path);
+api.clearSessionState();stale.send(same());
+await assert.rejects(previous,{code:'SESSION_CHANGED'});
+assert.match(strip.textContent,/restricted/);
 """)

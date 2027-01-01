@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, RedirectResponse
 
 from apps.api import models as m
-from apps.api.auth import SESSION_EXPIRED_MESSAGE, agent_roles, digest
+from apps.api.auth import ORGANISATION_PAUSED, SESSION_EXPIRED_MESSAGE, agent_roles, digest
 from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from apps.api.rate_limit import enforce
@@ -45,7 +45,7 @@ def resource_url(settings):
 
 def requested_resource(value):
     target = agent_clients.uri(value)
-    if target is None or target.query or target.scheme not in {"http", "https"}:
+    if target is None or target.query or target.fragment or target.scheme not in {"http", "https"}:
         return None
     return urlunsplit((target.scheme.lower(), target.netloc.lower(), target.path.rstrip("/"), "", ""))
 
@@ -125,9 +125,11 @@ def _consent(db, consent_id, actor, *, decide=False):
     owner = S.session_id == actor.session_id
     if not decide:
         owner = or_(owner, S.session_id.is_(None))
+    scope = (S.identity_id == actor.identity_id, S.department_id == actor.department_id,
+             S.organisation_id == actor.organisation_id)
     fields = {"used_at": moment} if decide else {"session_id": actor.session_id}
     consent = db.scalar(update(S).where(S.id == consent_id, S.expires_at > moment,
-                         S.used_at.is_(None), owner).values(**fields).returning(S))
+                         S.used_at.is_(None), owner, *scope).values(**fields).returning(S))
     require(consent is not None, "AGENT_CONSENT_EXPIRED", "This connection request has expired or is not available", 404)
     return consent
 
@@ -165,6 +167,8 @@ def _exchange(app, values, correlation_id):
                                          scope=values.get("scope"))
     if isinstance(response, dict):
         return JSONResponse(response, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    if isinstance(response, Problem) and response.code == ORGANISATION_PAUSED:
+        return _oauth_error("temporarily_unavailable", 503)  # invalid_grant would make the client discard its token
     return _oauth_error("invalid_grant")
 
 
@@ -236,7 +240,8 @@ def register(app, actor_for, admit_before_writer, peer_key):
                 prune_expired_consents(db, moment, batch=1)
                 consent = m.AgentConsent(client_id=client.id, redirect_uri=redirect, resource=resource_url(settings),
                                          scopes=list(scopes), challenge=values["code_challenge"], state=values.get("state"),
-                                         expires_at=moment + _CONSENT_TTL)
+                                         expires_at=moment + _CONSENT_TTL, organisation_id=actor.organisation_id,
+                                         department_id=actor.department_id, identity_id=actor.identity_id)
                 db.add(consent)
                 db.flush()
                 location = "/" + CONSENT_HASH + "/" + consent.id

@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, save_dialog, decide, wait_held, press_escape  # noqa: F401
+from .test_browser import browser, live_server, save_dialog, decide, expect_schedule_view, wait_held, press_escape, month_day  # noqa: F401
 from .test_browser_operator_governance_actions import issued_evidence
 from .test_browser_schedule import at, checked, october, overlapping, show, settled, sign_in, watch, hash_of
 
@@ -121,6 +121,7 @@ def test_start_after_it_is_the_default_and_reaches_a_published_rota(browser, liv
         context.close()
 
 
+@pytest.mark.both_looks
 def test_replace_from_a_date_trims_the_published_rota_on_publish(browser, live_server, h):
     pid = published_october(h)
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -166,9 +167,9 @@ def test_replace_from_a_date_trims_the_published_rota_on_publish(browser, live_s
         assert old['current'] and old['effective_until'] == '2026-10-12'
         # The schedule now shows the new rota from 12 Oct and the old one before it.
         show(page, 'schedule/month/2026-10-12?edit=none')
-        month = page.get_by_role('region', name='Month view')
-        cell = lambda day: month.get_by_role('gridcell', name=re.compile(rf'^{day} Oct 2026 · ')).locator('.pchip')
+        cell = lambda day: month_day(page, f'2026-10-{day:02}').locator('.pchip,.wl-line')
         expect(cell(4)).not_to_have_count(0)  # October rota
+        expect(month_day(page, '2026-10-12')).to_be_visible()
         expect(cell(12)).to_have_count(0)  # replaced day
         expect(cell(15)).not_to_have_count(0)  # Replacement rota
         assert not errors, errors
@@ -274,12 +275,23 @@ def test_competing_drafts_are_compared_side_by_side_from_publish(browser, live_s
         expect(changed).to_contain_text('Another draft covers these days')
         expect(changed).to_contain_text('Overlap draft · Draft')
         expect(changed.get_by_role('radiogroup')).to_have_count(0)  # no published overlap: nothing to choose
+        dialog.get_by_label('Note for the approver (optional)', exact=True).fill('Fictional note kept over Compare')
         changed.get_by_role('button', name='Compare', exact=True).click()
         expect(dialog).to_have_count(0)
         settled(page)
         assert hash_of(page).endswith(f"&mode=side&compare={d2['id']}"), hash_of(page)
-        expect(page.get_by_role('button', name=re.compile(r'^View settings: '))).to_have_accessible_name('View settings: Week · Side by side')
+        expect_schedule_view(page, 'Week', drafts='Side by side')
         expect(page.locator('#schedule-view').get_by_label('Compare with', exact=True)).to_have_value(d2['id'])
+        # Opened again, the window holds the note, which is still not saved: Escape asks, and Discard changes ends it.
+        for note in ('Fictional note kept over Compare', ''):
+            page.get_by_role('button', name='Submit for review…', exact=True).click()
+            expect(dialog.get_by_label('Note for the approver (optional)', exact=True)).to_have_value(note)
+            page.keyboard.press('Escape')
+            if note:
+                question = dialog.locator('.unsaved-bar')
+                expect(question).to_contain_text('Not saved. Close anyway?')
+                question.get_by_role('button', name='Discard changes', exact=True).click()
+            expect(dialog).to_have_count(0)
         assert not errors, errors
     finally:
         context.close()

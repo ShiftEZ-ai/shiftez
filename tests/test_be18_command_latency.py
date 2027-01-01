@@ -228,6 +228,73 @@ def test_pending_assignment_undo_invalidates_affected_coverage(h, monkeypatch, f
     assert settled['validation_current'] is True
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_waiting_session_is_counted_only_when_its_places_are_from_after_the_change(h, monkeypatch):
+    """The page shows open places beside the clock from these sessions alone; on every other waiting session the
+    coverage is the old check's. Whatever is counted equals what the finished check then finds."""
+    freeze_clock(monkeypatch)
+    h.policy({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'},
+             {'service_ids': [h.seed['services'][1]]})
+    w = h.workspace()
+    # Two on days of their own, and two at the same time that share the cover of their service.
+    for day, service in (('05', 0), ('06', 0), ('07', 1), ('07', 1)):
+        w = h.shift(w, f'2026-10-{day}T08:00:00Z', f'2026-10-{day}T12:00:00Z', people=[], service=service)['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    path = f'/api/workspaces/{w["id"]}'
+    first, second, shares, peer = h.get('coordinator', f'{path}?view=schedule')['shifts']
+    person = h.seed['people'][0]
+    worker_up(h)
+
+    def open_places(rows):
+        return {row['shift_id']: row['places_open'] for row in rows}
+
+    def state(reply=None):
+        """Counted sessions, the same in every answer, each with the open places a complete check finds now."""
+        schedule = h.get('coordinator', f'{path}?view=schedule')['workspace']['validation']
+        compact = h.get('coordinator', f'{path}?view=compact')['workspace']['validation']
+        counted = schedule['counted_shift_ids']
+        assert compact['counted_shift_ids'] == counted and set(counted) <= set(schedule['stale_shift_ids'])
+        if reply:
+            assert reply['validation']['counted_shift_ids'] == counted
+        with transaction(h.app.state.engine) as db:
+            now = open_places(planning.revalidate(db, db.get(m.Workspace, w['id']), store=False)['coverage'])
+        shown = open_places(schedule['coverage'])
+        assert {sid: shown[sid] for sid in counted} == {sid: now[sid] for sid in counted}
+        return set(counted), set(schedule['stale_shift_ids']), shown
+
+    def assign(shift, *people):
+        nonlocal w
+        saved = edit(h, w, shift, [{'person_id': p, 'start': shift['start'], 'end': shift['end']} for p in people])
+        w = saved['workspace']
+        return state(saved)
+
+    def step(kind):
+        nonlocal w
+        saved = h.command('coordinator', f'workspace.{kind}', {'reason': 'Try it again'}, w['id'], w['revision'])
+        w = saved['workspace']
+        return state(saved)
+
+    counted, waiting, shown = assign(first, person)
+    assert counted == waiting == {first['id']} and shown[first['id']] == 0
+    counted, waiting, shown = assign(second, person)  # a second edit before the check answered
+    assert counted == waiting == {first['id'], second['id']} and shown[second['id']] == 0
+    counted, waiting, shown = assign(first)  # taken off again
+    assert counted == waiting == {first['id'], second['id']} and shown[first['id']] == 1
+    for kind in ('undo', 'redo'):
+        counted, waiting, _ = step(kind)
+        assert first['id'] not in counted and second['id'] in counted and waiting == {first['id'], second['id']}, kind
+    counted, waiting, _ = assign(shares, person)
+    # The session that only shares their cover is counted again with this save, so its places hold too (`state`).
+    assert {shares['id'], peer['id']} <= waiting & counted
+    # A rule or a catalogue changed after the edits: nothing counted before it holds.
+    h.configure('assignment_types', {'name': 'Added later', 'starts_on': '2020-01-01', 'definition': {'requirements': []}})
+    counted, waiting, _ = state()
+    assert not counted and waiting
+    assert process_one(h.app.state.engine)
+    settled = h.get('coordinator', f'{path}?view=schedule')['workspace']['validation']
+    assert 'counted_shift_ids' not in settled and '_counted_sessions' not in settled
+
+
 def test_new_edit_supersedes_obsolete_check_and_old_claim_cannot_store(h):
     w = h.workspace()
     typ = optional_type(h)
@@ -479,6 +546,34 @@ def test_review_transitions_refuse_retained_partial_evidence(h, state, action, r
         workspace.validation = {**workspace.validation, 'scope': 'command_changes', 'display_pending': True}
     refused = h.command(role, f'workspace.{action}', {'reason': 'Review this rota'}, w['id'], w['revision'], status=409)
     assert refused['error']['code'] == 'CHECK_NOT_CURRENT'
+
+
+@pytest.mark.parametrize('role, running', [('coordinator', True), ('coordinator', False), ('approver', True)])
+def test_a_rota_its_coordinator_reopens_starts_its_check_by_itself(h, role, running):
+    """Its review's check is gone. A return by an approver leaves none queued: the worker would refuse it."""
+    w = h.refresh_draft_baseline(h.workspace())
+    w = h.shift(w, typ=optional_type(h))['workspace']
+    w = h.lifecycle(w, 'submit')['workspace']
+    if running:
+        worker_up(h)
+    w = h.lifecycle(w, 'reopen', role=role)['workspace']
+    starts = running and role == 'coordinator'
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, w['id']).validation is None
+        jobs = db.scalars(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.kind == 'validation')).all()
+        assert [job.status for job in jobs] == (['queued'] if starts else [])
+    if not running:
+        return
+    # The coordinator's own Check rota joins the one that waits, or starts it.
+    same = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
+                     revision=w['revision'])['job']
+    assert not jobs or same['id'] == jobs[0].id
+    assert process_one(h.app.state.engine)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, w['id'])
+        assert db.get(m.Job, same['id']).status == 'succeeded'
+        assert row.status == 'draft' and row.revision == w['revision']
+        assert row.validation['fingerprint'] == h.snapshot(w)['fingerprint'] and 'score' in row.validation
 
 
 def test_without_worker_assignment_edit_still_stores_complete_check(h):

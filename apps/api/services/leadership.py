@@ -166,3 +166,81 @@ def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadCo
                'segments': json_value(segments), 'people': json_value(people)}
     return s.LeadContext(**context, context_hash=snapshot_hash({'context': context, 'shift': shift,
                                                               'fingerprint': fingerprint}))
+
+
+def qualified_lead_marks(db, department_id, shifts, *, publications=None, workspace_id=None):
+    """Clear `team_lead` on duties whose named lead no longer qualifies under the rota check rule.
+
+    Only duties with at least one `team_lead` participant incur any snapshot work.
+    Never mutates `shifts`, stored assignments, or publication snapshots.
+    """
+    from packages.domain.recurrence import inactive
+    if not any(not inactive(shift) and any(p.get('team_lead') for p in shift.get('participants', ()))
+               for shift in shifts):
+        return shifts
+    department = db.get(m.Department, department_id)
+    if department is None:
+        return shifts
+    organisation = db.get(m.Organisation, department.organisation_id)
+    if organisation is None:
+        return shifts
+    by_workspace = {}
+    for index, shift in enumerate(shifts):
+        if inactive(shift) or not any(p.get('team_lead') for p in shift.get('participants', ())):
+            continue
+        wid = shift.get('workspace_id') or workspace_id
+        if wid:
+            by_workspace.setdefault(wid, []).append((index, shift))
+    if not by_workspace:
+        return shifts
+    workspaces = {row.id: row for row in db.scalars(
+        select(m.Workspace).where(
+            m.Workspace.department_id == department_id,
+            m.Workspace.id.in_(list(by_workspace)),
+        ).options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
+    )}
+    if not workspaces:
+        return shifts
+    pub_by_workspace = {pub.workspace_id: pub for pub in (publications or ())}
+    missing_pubs = [wid for wid, ws in workspaces.items()
+                    if ws.status == 'superseded' and wid not in pub_by_workspace]
+    if missing_pubs:
+        for pub in db.scalars(select(m.Publication).where(
+                m.Publication.department_id == department_id,
+                m.Publication.workspace_id.in_(missing_pubs))):
+            pub_by_workspace[pub.workspace_id] = pub
+    from .workspace_reads import cached_shared_inputs
+    shared = cached_shared_inputs(db, organisation)
+    updated = list(shifts)
+    for wid, items in by_workspace.items():
+        workspace = workspaces.get(wid)
+        if workspace is None:
+            continue
+        ws_shifts = [shift for _, shift in items]
+        operational = workspace.status in ('published', 'superseded')
+        data = domain_snapshot(
+            db, workspace, operational=operational,
+            own_shifts=ws_shifts,
+            shared_inputs=shared,
+            include_fairness=False, include_objectives=False,
+            include_manifest=False, include_external=False,
+        )
+        # Superseded publications are not loaded as own_publication by domain_snapshot;
+        # restore their issued leadership policies and ownership receipts when present.
+        if workspace.status == 'superseded':
+            pub = pub_by_workspace.get(wid)
+            evidence = (pub.snapshot or {}).get('leadership') if pub is not None else None
+            if (isinstance(evidence, dict) and evidence.get('format') == 1
+                    and evidence.get('workspace_id') == workspace.id):
+                data = {
+                    **data,
+                    'type_lead_ownership': json_value(evidence['type_lead_ownership']),
+                    'policies': [p for p in data['policies']
+                                 if p['definition']['rule']['kind'] != 'team_lead_requirement'
+                                 and p['definition']['rule'].get('id') != 'team_leads']
+                                + json_value(evidence['policies']),
+                }
+        checked = leadership.with_qualified_lead_marks(data, ws_shifts)
+        for (index, _), projected in zip(items, checked):
+            updated[index] = projected
+    return updated

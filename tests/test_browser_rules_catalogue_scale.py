@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, sign_in, pause_clock  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 LINES = 1000
 
 
@@ -104,6 +104,31 @@ def test_ticking_or_opening_one_rule_leaves_the_other_rows_as_they_are(browser, 
         assert other.evaluate('row => row.isConnected')
         # The rule's tri-state box follows the tick in place.
         expect(main.locator('li.rt-item').filter(has_text='Duties per week').locator('.rt-row > .dt-check-hit > input.bulk-check')).to_have_js_property('indeterminate', True)
+    finally:
+        context.close()
+
+
+def test_a_long_rules_far_lines_wait_until_they_are_near(browser, live_server, h):
+    """All 1,000 lines are in the page (find and Tab reach them; in Chrome a screen reader has a line's words once it is
+    near) and only those near the view are laid out. One scrolled to shares the rule's columns with the first, and paper has every line."""
+    big_rule(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    laid_out = 'rows => rows.filter(r => r.querySelector(".rt-ln-num").checkVisibility({contentVisibilityAuto: true})).length'
+    place = 'row => Math.round(row.querySelector(".rt-ln-num").getBoundingClientRect().left)'
+    try:
+        navigate(page, 'rules')
+        main = page.locator('#main')
+        main.get_by_role('button', name='Duties per week lines').click()
+        lines = main.locator('li.rt-ln')
+        expect(lines).to_have_count(LINES)
+        assert lines.evaluate_all(laid_out) < 200
+        last = lines.last
+        last.scroll_into_view_if_needed()
+        expect(last).not_to_have_class(re.compile('rt-far'))
+        assert last.evaluate(place) == lines.first.evaluate(place)
+        assert lines.evaluate_all(laid_out) < 400
+        page.emulate_media(media='print')
+        assert lines.evaluate_all(laid_out) == LINES
     finally:
         context.close()
 

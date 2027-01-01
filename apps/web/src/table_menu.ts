@@ -1,4 +1,4 @@
-import {el,icon,popover,menuItem,handOver,refocusItem,announce,type Child} from './dom.js';
+import {el,icon,popover,menuItem,handOver,refocusItem,announce,deferPopoverRefresh,type Child} from './dom.js';
 import {observeSize} from './loading.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -180,14 +180,26 @@ export function columnHeader(m:ColumnMenu):HTMLButtonElement{
   };
   fills.set(b,fill);
   const open=()=>{let pane:HTMLElement|null=null,shut=()=>{};
+    const applyColRefresh=(next:HTMLElement)=>{
+      const again=fills.get(next);if(!pane||!again)return false;
+      if(pane.dataset.colView==='filter')return true;
+      const at=pane.contains(document.activeElement)?document.activeElement!.textContent:null;
+      pane.replaceChildren();again(pane,shut);refocusItem(pane,at);return true;
+    };
+    const flushColRefresh=()=>{
+      if(!pane||!pane.isConnected||!m.keep)return false;
+      const next=document.querySelector<HTMLElement>(m.keep);
+      if(!next||!applyColRefresh(next)){shut();return false;}
+      return true;
+    };
     popover(b,(panel,close)=>{pane=panel;shut=close;panel.classList.add('dt-col-pop');fill(panel,close);},{label:`${m.label} column`,placement:'below',
       // D-057: a redraw replacing this heading hands the open menu to the same column's new heading, its items those of
       // the column as it is now and the focus on the same item; no such heading, it closes.
       keep:m.keep?()=>{
         const next=document.querySelector<HTMLElement>(m.keep!),again=next&&fills.get(next);if(!pane||!again)return null;
         if(pane.dataset.colView==='filter')return next;
-        const at=pane.contains(document.activeElement)?document.activeElement!.textContent:null;
-        pane.replaceChildren();again(pane,shut);refocusItem(pane,at);return next;}:undefined});};
+        if(deferPopoverRefresh(pane,flushColRefresh))return next;
+        return applyColRefresh(next)?next:null;}:undefined});};
   b.addEventListener('click',e=>{if(m.compact)e.stopPropagation();open();});
   b.addEventListener('contextmenu',e=>{e.preventDefault();if(m.compact)e.stopPropagation();if(b.getAttribute('aria-expanded')!=='true')open();});
   if(m.compact)b.addEventListener('keydown',e=>e.stopPropagation());
@@ -215,7 +227,7 @@ export function gripHeadingName(h:Element,label=h.textContent?.trim()||''){
  *  reordered (moving a matrix's days would misread it). */
 type Sizing={reset:(key:string)=>(()=>void)|undefined;move:(key:string)=>{left:boolean;right:boolean;go:(by:-1|1)=>void}|undefined};
 const sizings=new WeakMap<HTMLTableElement,Sizing>();
-export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean}={}):Sizing{
+export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean;/** Keeps the widths under this name, whatever columns are drawn (days that change with the period). */store?:string;/** What each heading's grip is called, where the headings alone repeat (one Wed a week). */names?:readonly string[]}={}):Sizing{
   const had=sizings.get(table);if(had)return had;
   const head=table.tHead?.rows[0];
   const none:Sizing={reset:()=>undefined,move:()=>undefined};
@@ -226,7 +238,7 @@ export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean}={}):Siz
   if(!cols.length){sizings.set(table,none);return none;}
   const bodyRows=[...table.tBodies].flatMap(b=>[...b.rows]);
   const flat=[head,...bodyRows].every(r=>[...r.cells].every(c=>c.colSpan===1&&c.rowSpan===1&&c.tagName==='TD'||r===head))&&head.cells.length===cols.length;
-  const store='rota.cols.'+(table.className||'table')+':'+cols.map(c=>c.key).join('|');
+  const store='rota.cols.'+(o.store||(table.className||'table')+':'+cols.map(c=>c.key).join('|'));
   let kept:{w:Record<string,number>;o:string[]}={w:{},o:[]};
   try{const x=JSON.parse(localStorage.getItem(store)||'null');if(x&&typeof x==='object')kept={w:x.w&&typeof x.w==='object'?x.w:{},o:Array.isArray(x.o)?x.o:[]};}catch{/* nothing kept */}
   const write=()=>{try{if(Object.keys(kept.w).length||kept.o.length)localStorage.setItem(store,JSON.stringify(kept));else localStorage.removeItem(store);}catch{/* not kept */}};
@@ -240,7 +252,7 @@ export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean}={}):Siz
   const setOrder=(order:string[])=>{kept.o=order.join()===cols.map(c=>c.key).join()?[]:order;write();arrange(order);};
   for(const c of cols){
     gripHeadingName(c.th,c.label);
-    c.th.append(columnGrip({label:`${c.label} column`,width:()=>kept.w[c.key],keep:w=>{if(w)kept.w[c.key]=w;else delete kept.w[c.key];write();},size:w=>sizeColumn(table,c.key,w)}));
+    c.th.append(columnGrip({label:`${o.names?.[at.get(c.th)!]||c.label} column`,width:()=>kept.w[c.key],keep:w=>{if(w)kept.w[c.key]=w;else delete kept.w[c.key];write();},size:w=>sizeColumn(table,c.key,w)}));
     if(kept.w[c.key])sizeColumn(table,c.key,kept.w[c.key]);
     if(reorder){c.th.dataset.reorder='';headerReorder(c.th,to=>{const k=keys(),from=k.indexOf(c.key),at=k.indexOf(to.dataset.col!);if(from<0||at<0)return;k.splice(from,1);k.splice(at,0,c.key);setOrder(k);});}
   }

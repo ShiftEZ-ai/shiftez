@@ -39,7 +39,8 @@ def test_signin_brand_and_deployment_icon(browser, live_server, tmp_path, width,
         name = brand.locator('strong')
         expect(name).to_have_text(s.BRANDING_DEFAULTS['app_name'])
         expect(name).to_be_visible()
-        expect(brand.locator('img')).to_have_count(0)
+        expect(brand.locator('img')).to_have_count(1)  # no wordmark: the emblem
+        expect(brand.locator('img')).to_have_attribute('src', re.compile(r'/brand/emblem\.png$'))
         centre = name.evaluate('n => {const r=n.getBoundingClientRect();return r.x+r.width/2;}')
         for container in (brand, card):
             box = container.bounding_box()

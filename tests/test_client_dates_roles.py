@@ -266,3 +266,30 @@ console.log(JSON.stringify({
     assert got['timedDescribedBy'] is None
     assert got['timedHasAriaDescription'] is False
     assert got['anyAriaDescription'] == 0
+
+
+@pytest.mark.parametrize('zone,value,expected', [
+    ('Africa/Cairo', '2027-04-29T22:00:00Z', True),     # 01:00: the clock change skipped midnight
+    ('Africa/Cairo', '2027-04-29T22:30:00Z', False),
+    ('Africa/Cairo', '2027-04-30T21:00:00Z', True),
+    ('America/Havana', '2025-11-02T04:00:00Z', True),   # the first of two midnights
+    ('America/New_York', '2027-03-14T07:00:00Z', False),  # 03:00 after a skipped 02:00
+])
+def test_a_local_day_starts_at_midnight_or_the_first_time_after_a_skipped_one(client_modules, zone, value, expected):
+    assert run(client_modules, 'dom.js', 'm.startsDay(input.value,input.zone)', {'value': value, 'zone': zone}) is expected
+
+
+def test_whole_days_over_a_skipped_midnight_read_as_dates(client_modules):
+    spans = [['2027-04-29T22:00:00Z', '2027-04-30T21:00:00Z'], ['2027-04-28T22:00:00Z', '2027-04-29T22:00:00Z'],
+             ['2027-04-28T22:00:00Z', '2027-04-30T21:00:00Z'], ['2027-04-29T22:00:00Z', '2027-04-30T06:00:00Z']]
+    assert run(client_modules, 'dom.js', "input.map(([a,b])=>m.spanLabel(a,b,'Africa/Cairo'))", spans) == [
+        '30 Apr 2027', '29 Apr 2027', '29–30 Apr 2027', '30 Apr 2027 01:00–09:00']
+
+
+@pytest.mark.parametrize('raw,expected', [
+    ('30/04/2027 00:30', 'has a time: enter only the day'), ('2027-04-30T00:30:00', 'has a time: enter only the day'),
+    ('next week 00:30', 'not recognised'), ('31/04/2027', 'not recognised')])
+def test_a_pasted_day_with_a_time_says_to_enter_only_the_day(client_modules, raw, expected):
+    field = {'key': 'start', 'label': 'From', 'kind': 'date', 'editable': True}
+    assert run(client_modules, 'sheet_paste.js', '[m.readValue(input.field,input.raw),m.unreadWhy(input.field,input.raw)]',
+               {'field': field, 'raw': raw}) == [None, expected]

@@ -1,4 +1,5 @@
 import copy
+import time
 from fractions import Fraction
 from uuid import uuid4
 
@@ -334,8 +335,8 @@ def test_valid_schedule_survives_timeout_while_improving(h, monkeypatch):
 
 
 @pytest.mark.parametrize('completion_status,expected', [
-    (cp_model.UNKNOWN, 'needs_more_time'), (cp_model.INFEASIBLE, 'translation_error')])
-def test_uncompleted_score_is_never_retained_as_a_candidate(h, monkeypatch, completion_status, expected):
+    (cp_model.UNKNOWN, 'candidate_feasible'), (cp_model.INFEASIBLE, 'translation_error')])
+def test_an_unfinished_score_is_never_shown_and_a_contradicted_one_drops_the_candidate(h, monkeypatch, completion_status, expected):
     original_solve, completions = SolverControl.solve, []
 
     def incomplete(self, solver, model, tier):
@@ -351,8 +352,16 @@ def test_uncompleted_score_is_never_retained_as_a_candidate(h, monkeypatch, comp
     data['generation_options'] = {'shortlist_width': 0}
     result = generate(data, 5)
     assert completions and result['status'] == expected
-    assert result['weighted_status'] == 'UNKNOWN'
-    assert not result['additions'] and not result['removals']
+    assert result['score_completed'] is False and result['score'] is None and not result['optimality_proven']
+    if completion_status == cp_model.INFEASIBLE:
+        assert result['weighted_status'] == 'UNKNOWN'
+        assert not result['additions'] and not result['removals']
+    else:
+        assert result['validation']['valid'] and result['solver_status'] == 'FEASIBLE'
+        after = copy.deepcopy(data)
+        for row in result['additions']:
+            next(s for s in after['shifts'] if s['id'] == row['shift_id'])['participants'].append(row['participant'])
+        assert evaluate(after)['valid']
 
 
 def test_solver_respects_configurable_rest_across_editing_scope(h):
@@ -391,6 +400,33 @@ def test_rest_and_coverage_conflict_has_a_source_linked_sufficient_set(h):
     # Changing the configured rest requirement really makes this known case feasible.
     rest['definition']['rule']['hours'] = 8
     assert generate(data, 5)['status'] == 'candidate_feasible'
+
+
+def test_outer_deadline_preserves_partial_conflict_diagnostics(h):
+    person = h.seed['people'][0]
+    h.policy({'kind': 'min_rest', 'hours': 12})
+    workspace = h.shift(h.workspace(), start='2026-10-04T16:00:00+02:00',
+                        end='2026-10-05T00:00:00+02:00', people=[])
+    workspace = h.shift(workspace['workspace'], start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])
+    data = h.snapshot(workspace['workspace'])
+    data['people'] = {person: data['people'][person]}
+
+    control = None
+
+    def outer_deadline_cancelled():
+        # The worker's cancellation event is observed after the hard deadline
+        # expires, while explanation has already retained its partial receipt.
+        return control is not None and control._stage == 'explaining'
+
+    control = SolverControl(cancelled=outer_deadline_cancelled)
+    result = generate(data, 5, _control=control, _hard_deadline=time.monotonic() - 0.001)
+
+    assert result['status'] == 'requirements_conflict', result
+    assert result['conflict']
+    assert result['conflict']['explanation_status'] == 'UNKNOWN'
+    assert result['conflict']['timing']['stop_reason'] == 'deadline'
+    assert result['diagnostics'] and result['diagnostics'][-1] == result['conflict']
 
 
 def test_unsupported_rule_is_rejected_before_search(h):

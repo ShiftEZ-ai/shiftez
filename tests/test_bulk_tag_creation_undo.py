@@ -1,11 +1,12 @@
 """Tag creation Undo compensates exactly its own initial memberships."""
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
 from apps.api.db import transaction
 from apps.api.services import tags
+from . import once_a_minute
 from .governance_support import retire_rule
 from .test_bulk import preview
 from .test_bulk_single_commands import undo as undo_command
@@ -55,11 +56,11 @@ def test_tag_creation_undo_removes_only_initial_members_and_syncs_people(tag_h, 
         statement = args[2].lstrip().upper()
         if statement.startswith(("DELETE FROM TAGS ", "DELETE FROM TAG_MEMBERS ")):
             deletions.append(statement)
-    event.listen(h.app.state.engine, "before_cursor_execute", deleting)
+    once_a_minute.listen(h.app.state.engine, deleting)
     try:
         undo_command(h, "coordinator", undo)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", deleting)
+        once_a_minute.remove(h.app.state.engine, deleting)
     assert deletions and "DELETE FROM TAG_MEMBERS " in deletions[0]
     assert "DELETE FROM TAGS " in deletions[-1]
     with transaction(h.app.state.engine) as db:
@@ -135,11 +136,11 @@ def test_bulk_tag_creation_undo_batches_policy_provenance_and_reference_queries(
     def queried(*args):
         if args[2].lstrip().upper().startswith("SELECT"):
             queries.append(args[2])
-    event.listen(h.app.state.engine, "before_cursor_execute", queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         undone = h.command("coordinator", **result["undo"])
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert undone["counts"]["changed"] == 40
     assert sum("FROM policies" in query for query in queries) <= 2
     assert sum("FROM definition_history" in query for query in queries) <= 4

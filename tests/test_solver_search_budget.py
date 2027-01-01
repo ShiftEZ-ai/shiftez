@@ -256,6 +256,22 @@ def test_prepared_state_compression_preserves_legacy_envelope_bytes(h):
     assert solver_resume.compress_state(state) == legacy
 
 
+@pytest.mark.parametrize('piece', [1, 3, 1000])
+def test_a_large_preparation_is_encoded_in_pieces_of_the_same_json(monkeypatch, piece):
+    state = {'key': 'a "key"', 'model': 'x: "\\n\t\u2028 عيادة \U0001f3e5"\n' * 5, 'empty': {}, 'none': None, '': [],
+             'prepared': {'rows': [[1, 'a'], {'b': 2.5}, None, True, 'é'], 'field': {'json': '{"a":[1,2]}' * 3},
+                          'choices': {'mapping': {'p|s': {'variable': 3}, 7: False}}}}
+    monkeypatch.setattr(solver_resume, 'JSON_PIECE', piece)
+    pieces = list(solver_resume._json_pieces(state))
+    assert ''.join(pieces) == json.dumps(state, ensure_ascii=False, separators=(',', ':'))
+    if piece < 1000:
+        assert max(map(len, pieces)) < len(json.dumps(state)) / 4
+        encoded, dumps = [], json.dumps
+        monkeypatch.setattr(solver_resume.json, 'dumps', lambda *args, **kwargs: encoded.append(dumps(*args, **kwargs)) or encoded[-1])
+        solver_resume.compress_state(state)
+        assert max(map(len, encoded)) < len(dumps(state)) / 4
+
+
 def test_prepared_state_compression_roundtrip_and_legacy_raw_support(monkeypatch):
     state = {'key': 'bound-to-input', 'model': 'variables { domain: 0 domain: 1 }\n' * 200,
              'prepared': {'mapping': [['label', 'عيادة تجريبية'], ['values', list(range(20))]]}}
@@ -550,11 +566,13 @@ def test_stop_during_preparation_is_resumable(h):
     assert result['additions'] == result['removals'] == []
 
 
-@pytest.mark.cpu_budget
-def test_department_preparation_cache_measurement(h, monkeypatch, request):
+# Every run checks the reuse on a fortnight; the nightly lane also checks and times it on a whole department's month.
+@pytest.mark.parametrize('seed,people,days,clinics,sessions', [
+    (11, 40, 14, 2, 70), pytest.param(7, 150, 28, 9, 532, marks=pytest.mark.cpu_budget)], ids=['fortnight', 'month'])
+def test_department_continuation_reuses_its_preparation(h, monkeypatch, request, seed, people, days, clinics, sessions):
     from tests.scheduler_departments import department
-    data, _ = department(h, 7, people=150, days=28, rules='full', leave_rate=.05, clinics=9)
-    assert len(data['people']) == 150 and len(data['shifts']) == 532
+    data, _ = department(h, seed, people=people, days=days, rules='full', leave_rate=.05, clinics=clinics)
+    assert len(data['people']) == people and len(data['shifts']) == sessions
     saved = []
     started = time.perf_counter()
     first = cp_sat.generate(data, .001, workers=1, checkpoint=store_checkpoints(saved))

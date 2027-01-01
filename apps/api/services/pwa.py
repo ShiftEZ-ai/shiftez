@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from PIL import Image, ImageOps
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, or_, select, true, update
 from sqlalchemy.orm import defer
 
 from apps.api import live, models as m
@@ -20,13 +20,41 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
 from packages.contracts import duty_reminder_settings as reminder_store
-from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED, duty_reminders_active
+from packages.contracts.notification_audiences import COVER_ALERT_EVENT_ID, TIMED_DUTY_UNCONFIRMED, duty_reminders_active
 from packages.domain.time import aware
 from . import branding, notifications, pwa_transport as transport
 from .common import expected, history
 
 DETAIL = {value: index for index, value in enumerate(s.PWA_DETAIL_LEVELS)}
 CATALOGUE = {event['id']: event for event in s.PWA_NOTIFICATION_EVENTS}
+_DEFAULT_PREFERENCES = s.NotificationPreferences().model_dump(mode='json')
+
+
+def _email_enabled(raw):
+    settings = s.EmailSettings.model_validate(raw or {})
+    return settings.smtp_enabled or settings.m365_enabled
+
+
+def _status_config(db, department_id, identity_id):
+    """Fetch policy, personal preferences, and department email settings in one SQL round-trip."""
+    P, Pref = m.NotificationPolicyVersion, m.NotificationPreferenceVersion
+    pol = (select(P.revision.label('pol_rev'), P.definition.label('pol_def'))
+           .where(P.department_id == department_id).order_by(P.revision.desc()).limit(1).subquery())
+    pref = (select(Pref.revision.label('pref_rev'), Pref.definition.label('pref_def'))
+            .where(Pref.department_id == department_id, Pref.identity_id == identity_id)
+            .order_by(Pref.revision.desc()).limit(1).subquery())
+    row = db.execute(
+        select(m.Department.email_settings, pol.c.pol_rev, pol.c.pol_def, pref.c.pref_rev, pref.c.pref_def)
+        .select_from(m.Department).outerjoin(pol, true()).outerjoin(pref, true())
+        .where(m.Department.id == department_id)
+    ).one_or_none()
+    email_raw, pol_rev, pol_def, pref_rev, pref_def = row if row else (None, None, None, None, None)
+    policy_value = s.NotificationPolicy.model_validate(pol_def or {}).model_dump(mode='json')
+    pref_val = preference_value(pref_def)
+    email = _email_enabled(email_raw)
+    policy_stub = SimpleNamespace(revision=pol_rev) if pol_rev is not None else None
+    pref_stub = SimpleNamespace(revision=pref_rev) if pref_rev is not None else None
+    return (policy_value, policy_stub), (pref_val, pref_stub), email
 
 
 def latest(db, cls, department_id=None, identity_id=None, *, at=None):
@@ -68,8 +96,8 @@ def preferences(db, department_id, identity_id):
 
 
 def email_configured(db, department_id):
-    settings = s.EmailSettings.model_validate(db.get(m.Department, department_id).email_settings or {})
-    return settings.smtp_enabled or settings.m365_enabled
+    raw = db.scalar(select(m.Department.email_settings).where(m.Department.id == department_id))
+    return _email_enabled(raw)
 
 
 def readiness(db, department_id, settings, *, policy_value=None, system_value=None):
@@ -104,7 +132,9 @@ NOTICE_KINDS = (s.DUTY_REMINDER_EVENT_ID,)
 def preference_value(definition):
     """A stored personal definition as every reader sees it: the settings schema only. No reminder consent is read
     from version JSON (packages/contracts/duty_reminder_settings.py)."""
-    return s.NotificationPreferences.model_validate(definition or {}).model_dump(mode='json')
+    if not definition:
+        return deepcopy(_DEFAULT_PREFERENCES)
+    return s.NotificationPreferences.model_validate(definition).model_dump(mode='json')
 
 
 def stored_format(cls, definition):
@@ -114,12 +144,17 @@ def stored_format(cls, definition):
     return reminder_store.strip(REMINDER_SETTINGS[cls], definition)
 
 
+def without_reminder(cls, definition):
+    """What Undo brings back of a version: the reminder settings are not part of it."""
+    return reminder_store.strip(REMINDER_SETTINGS[cls], definition)
+
+
 def _keep_reminder(cls, definition, source):
     """Gated C only (behind the activation constant): Undo keeps the latest version's reminder settings and channels
     verbatim, so a restored old version never opts anyone back in. A never calls it: A writes only the legacy shape."""
     fields, events = REMINDER_SETTINGS[cls]
     source = source or {}
-    result = reminder_store.strip(REMINDER_SETTINGS[cls], definition)
+    result = without_reminder(cls, definition)
     for key in fields:
         if key in source:
             result[key] = deepcopy(source[key])
@@ -156,10 +191,13 @@ def _offered(event_id):
     return event_id != s.DUTY_REMINDER_EVENT_ID or duty_reminders_active()
 
 
-def effective_events(db, actor):
-    value, row = policy(db, actor.department_id)
-    pref, pref_row = preferences(db, actor.department_id, actor.identity_id)
-    email = email_configured(db, actor.department_id)
+def effective_events(db, actor, *, policy_result=None, pref_result=None, email=None):
+    if policy_result is None and pref_result is None and email is None:
+        policy_result, pref_result, email = _status_config(db, actor.department_id, actor.identity_id)
+    value, row = policy_result if policy_result is not None else policy(db, actor.department_id)
+    pref, pref_row = pref_result if pref_result is not None else preferences(db, actor.department_id, actor.identity_id)
+    if email is None:
+        email = email_configured(db, actor.department_id)
     active = duty_reminders_active()
     events = []
     for event in s.PWA_NOTIFICATION_EVENTS:
@@ -194,14 +232,16 @@ def effective_events(db, actor):
 
 
 def installation_rows(db, actor, limit=100, offset=0):
-    rows = list(db.scalars(select(m.PushInstallation).where(m.PushInstallation.identity_id == actor.identity_id)
-        .order_by(m.PushInstallation.created_at.desc(), m.PushInstallation.id).offset(offset).limit(limit + 1)))
-    subscriptions = list(db.scalars(select(m.PushSubscriptionVersion).where(
-        m.PushSubscriptionVersion.installation_id.in_([i.id for i in rows]),
-        m.PushSubscriptionVersion.state == 'active'))) if rows else []
-    active = {sub.installation_id: sub for sub in subscriptions}
+    I, S = m.PushInstallation, m.PushSubscriptionVersion
+    rows = list(db.execute(select(I.id, I.revision, I.label, I.platform, I.state, I.state_reason, I.last_reconciled_at)
+        .where(I.identity_id == actor.identity_id)
+        .order_by(I.created_at.desc(), I.id).offset(offset).limit(limit + 1)))
+    shown = rows[:limit]
+    active = {row.installation_id: row for row in db.execute(
+        select(S.installation_id, S.id, S.vapid_key_id, S.last_accepted_at)
+        .where(S.installation_id.in_([i.id for i in shown]), S.state == 'active'))} if shown else {}
     result = []
-    for install in rows[:limit]:
+    for install in shown:
         sub = active.get(install.id)
         result.append({'id': install.id, 'revision': install.revision, 'label': install.label, 'platform': install.platform,
             'state': install.state, 'state_reason': install.state_reason, 'last_reconciled_at': install.last_reconciled_at,
@@ -223,9 +263,8 @@ def public_policy(value, revision):
 
 
 def status(db, actor, settings, limit=100, offset=0):
-    value, row = policy(db, actor.department_id)
+    (value, row), pref_result, email = _status_config(db, actor.department_id, actor.identity_id)
     revision = row.revision if row else 1
-    email = email_configured(db, actor.department_id)
     # One read of the server-wide settings answers both the switch and readiness, so the two never disagree.
     server = system(db)[0]
     return s.PwaStatus(enabled=value['push_enabled'], system_enabled=server.enabled,
@@ -233,7 +272,8 @@ def status(db, actor, settings, limit=100, offset=0):
         policy_revision=revision, email_available=email, email_configured=email,
         public_key=transport.public_key(settings), key_id=settings.vapid_key_id or None,
         policy=public_policy(value, revision), **installation_rows(db, actor, limit, offset),
-        preferences=effective_events(db, actor), unread=unread(db, actor)).model_dump(mode='json')
+        preferences=effective_events(db, actor, policy_result=(value, row), pref_result=pref_result, email=email),
+        unread=unread(db, actor)).model_dump(mode='json')
 
 
 def _save_version(db, actor, cls, definition, command, reason, *, personal=False, global_config=False):
@@ -260,6 +300,13 @@ def _save_version(db, actor, cls, definition, command, reason, *, personal=False
     return row
 
 
+def _email_ready(db, actor, definition):
+    """No department setting, saved or brought back, turns email on before the department has email."""
+    require(email_configured(db, actor.department_id)
+            or not any(c.get('email') == 'on' for c in (definition.get('event_defaults') or {}).values()),
+            'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
+
+
 def update_policy(db, actor, command):
     require_role(actor, 'admin')
     value = s.NotificationPolicyInput.model_validate(command.payload)
@@ -269,9 +316,7 @@ def update_policy(db, actor, command):
             'DUTY_REMINDERS_INACTIVE', 'Duty reminders are not available yet. Reload this page to save.', 409)
     definition = value.model_dump(mode='json', exclude={'department_id', 'expected_revision', 'reason'})
     current = policy(db, actor.department_id)[0]
-    if not email_configured(db, actor.department_id):
-        require(not any(c['email'] == 'on' for c in definition['event_defaults'].values()),
-                'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
+    _email_ready(db, actor, definition)
     if 'duty_reminder_range' not in value.model_fields_set:
         definition['duty_reminder_range'] = current['duty_reminder_range']
     if active and s.DUTY_REMINDER_EVENT_ID not in definition['event_defaults'] and (
@@ -351,6 +396,8 @@ def rollback(db, actor, command):
     require(row is not None and row.department_id == actor.department_id and
             (not personal or row.identity_id == actor.identity_id), 'NOT_FOUND', 'Configuration version not found', 404)
     restored = row.definition
+    if not personal:
+        _email_ready(db, actor, without_reminder(cls, restored))
     if duty_reminders_active():
         current = latest(db, cls, actor.department_id, actor.identity_id if personal else None)
         restored = _keep_reminder(cls, row.definition, current.definition if current else {})
@@ -477,54 +524,117 @@ def detail_cap(policy_value, pref):
     return min([policy_value['lock_screen_detail'], pref['detail'] or policy_value['lock_screen_detail']], key=DETAIL.get)
 
 
+def _alert_date(db, source, identity, note):
+    """Only structured duty dates are eligible; never project arbitrary source strings."""
+    if not source or not identity:
+        return None
+    if source.kind == COVER_ALERT_EVENT_ID:
+        return source.payload['duty_date']
+    from zoneinfo import ZoneInfo
+    try:
+        department = db.get(m.Department, source.department_id) if db and source.department_id else None
+        organisation = db.get(m.Organisation, department.organisation_id) if department else None
+        zone = ZoneInfo(organisation.timezone) if organisation and organisation.timezone else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        zone = None
+    if zone is None:
+        return None
+    structured = None
+    if source.kind == s.DUTY_REMINDER_EVENT_ID:
+        structured = source.payload['duty_start']
+    elif source.kind == 'request' and source.payload.get('request_id'):
+        row = db.get(m.RequestRecord, source.payload['request_id'])
+        structured = row.start if row else None
+    elif source.kind == 'event':
+        row = db.get(m.EventOccurrence, note.source_id) if note and note.source_id else None
+        structured = row.start if row else None
+    if structured:
+        try:
+            return aware(structured).astimezone(zone).date().isoformat()
+        except (TypeError, ValueError):
+            return None
+    changes = (source.payload.get('person_changes') or {}).get(identity.person_id) or {}
+    duties = changes.get('added') or changes.get('removed') or changes.get('goes_on') or []
+    if duties and isinstance(duties[0], dict):
+        try:
+            return aware(duties[0]['start']).astimezone(zone).date().isoformat()
+        except (ValueError, KeyError, TypeError):
+            pass
+    return None
+
+
+def alert_words(db, policy_value, detail, event_id, source, identity, note):
+    """The title and text of an alert at a lock-screen level: one wording for a push and for a tab's desktop alert."""
+    if detail == 'generic' or event_id not in CATALOGUE:
+        return branding.settings(db)['short_name'], policy_value['generic_message']
+    date = _alert_date(db, source, identity, note) if detail == 'event_date' else None
+    return CATALOGUE[event_id]['label'], (date + ' · ' if date else '') + policy_value['generic_message']
+
+
 def queue_for_event(db, event):
     value, policy_row = policy(db, event.department_id)
     if not value['push_enabled'] or not system(db)[0].enabled or not push_enabled_at_enqueue(db, event):
         return 0
-    notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id)))
+    notes = db.execute(select(m.Notification.id, m.Notification.identity_id).where(
+        m.Notification.outbox_id == event.id)).all()
     if not notes:
         return 0
-    identities = {i.id: i for i in db.scalars(select(m.Identity).where(m.Identity.id.in_([n.identity_id for n in notes])))}
-    subs = db.execute(select(m.PushSubscriptionVersion, m.PushInstallation).join(m.PushInstallation,
+    identities = {
+        row.id: row for row in db.execute(select(
+            m.Identity.id, m.Identity.person_id, m.Identity.disabled).where(
+                m.Identity.id.in_({n.identity_id for n in notes}))).all()
+    }
+    subs = db.execute(select(m.PushSubscriptionVersion.id, m.PushInstallation.identity_id).join(m.PushInstallation,
         m.PushInstallation.id == m.PushSubscriptionVersion.installation_id).join(m.PushEnrollment,
         m.PushEnrollment.installation_id == m.PushInstallation.id).where(
             m.PushInstallation.identity_id.in_(identities), m.PushEnrollment.department_id == event.department_id,
             m.PushInstallation.state == 'enabled', m.PushSubscriptionVersion.state == 'active')).all()
-    prefs = preference_rows(db, event.department_id, identities)
+    if not subs:
+        return 0
+    prefs = {
+        row.identity_id: row for row in db.execute(
+            _preference_query(event.department_id, identities).with_only_columns(
+                m.NotificationPreferenceVersion.identity_id, m.NotificationPreferenceVersion.revision,
+                m.NotificationPreferenceVersion.definition)).all()
+    }
     existing = set(db.execute(select(m.PushDelivery.notification_id, m.PushDelivery.subscription_id).where(
         m.PushDelivery.source_outbox_id == event.id)).all())
     indexed = {}
-    for sub, install in subs:
-        indexed.setdefault(install.identity_id, []).append((sub, install))
+    for sub_id, identity_id in subs:
+        indexed.setdefault(identity_id, []).append(sub_id)
     count, children, deliveries = 0, [], []
     from apps.api.auth import roles_of
     roles = roles_of(db, event.department_id, identities)
     expires = aware(event.created_at) + timedelta(seconds=value['delivery']['ttl_seconds'])
     if event.kind in TIMED_DUTY_UNCONFIRMED:
         expires = min(expires, aware(event.payload['duty_start']))
-    for note in notes:
-        identity = identities[note.identity_id]
+    for note_id, identity_id in notes:
+        identity = identities[identity_id]
         event_id = classify_event(event, identity, roles.get(identity.id, ()))
         if event_id not in CATALOGUE or identity.disabled:
             continue
+        sub_ids = indexed.get(identity.id)
+        if not sub_ids:
+            continue
         pref_row = prefs.get(identity.id)
-        pref = preference_value(pref_row.definition if pref_row else {})
+        pref = preference_value(pref_row.definition if pref_row else None)
         if not channel_allowed(db, event.department_id, identity.id, event_id, 'push', policy_value=value, pref_value=pref):
             continue
-        for sub, install in indexed.get(identity.id, []):
-            if (note.id, sub.id) in existing:
+        for sub_id in sub_ids:
+            if (note_id, sub_id) in existing:
                 continue
-            child = m.Outbox(id=m.uid(), department_id=event.department_id, kind='push', event_key=f'push:{note.id}:{sub.id}',
+            child = m.Outbox(id=m.uid(), department_id=event.department_id, kind='push', event_key=f'push:{note_id}:{sub_id}',
                              payload={}, next_attempt_at=m.now())
             children.append(child)
             deliveries.append(m.PushDelivery(department_id=event.department_id, outbox_id=child.id, source_outbox_id=event.id,
-                notification_id=note.id, identity_id=identity.id, subscription_id=sub.id, event_id=event_id,
+                notification_id=note_id, identity_id=identity.id, subscription_id=sub_id, event_id=event_id,
                 policy_revision=policy_row.revision if policy_row else 1,
                 preference_revision=pref_row.revision if pref_row else None, detail_cap=detail_cap(value, pref),
                 expires_at=expires))
             count += 1
-    db.add_all(children); db.flush()
-    db.add_all(deliveries); db.flush()
+    if children:
+        db.add_all(children); db.flush()
+        db.add_all(deliveries); db.flush()
     return count
 
 
@@ -649,20 +759,28 @@ def versions(db, actor, cls, limit, offset):
 
 
 def destination(db, actor, notification_id, *, kinds=None):
-    rows = notifications._rows(db, actor, m.Notification.id == notification_id, *notifications.shown(kinds), limit=1)
+    rows = notifications._rows(db, actor, m.Notification.id == notification_id, *notifications.shown(db, actor, kinds), limit=1)
     require(bool(rows), 'NOT_FOUND', 'Notification not found in this department', 404)
     note = db.get(m.Notification, notification_id)
     require(notification_reaches(db, note, viewer=actor), 'NOT_FOUND', 'This notification destination is no longer available', 404)
+    source = db.get(m.Outbox, note.outbox_id)
+    value, alerts, pref = policy(db, actor.department_id)[0], True, None
     if rows[0]['kind'] == s.DUTY_REMINDER_EVENT_ID:
         # A tab raises a toast or desktop alert without a push subscription. Only a reminder whose original start,
         # lead and consent still hold is due; a desktop alert also needs this person's push choice for it.
         due = notification_reaches(db, note)
         rows[0]['reminder_due'] = due
-        source = db.get(m.Outbox, note.outbox_id)
-        value = policy(db, actor.department_id)[0]
-        if (due and value['push_enabled'] and system(db)[0].enabled and push_enabled_at_enqueue(db, source)
-                and channel_allowed(db, actor.department_id, actor.identity_id, source.kind, 'push', policy_value=value)):
-            rows[0]['tab_alert'] = value['generic_message']
+        pref = preferences(db, actor.department_id, actor.identity_id)[0]
+        alerts = (due and value['push_enabled'] and system(db)[0].enabled and push_enabled_at_enqueue(db, source)
+                  and channel_allowed(db, actor.department_id, actor.identity_id, source.kind, 'push',
+                                      policy_value=value, pref_value=pref))
+    if alerts:
+        # What a tab's desktop alert says, at the level this person allows now.
+        identity = db.get(m.Identity, actor.identity_id)
+        pref = pref if pref is not None else preferences(db, actor.department_id, actor.identity_id)[0]
+        detail = detail_cap(value, pref)
+        rows[0]['tab_alert_title'], rows[0]['tab_alert'] = alert_words(
+            db, value, detail, classify_event(source, identity, actor.roles), source, identity, note)
     # Reuse the inbox's access-redacted link projection; the frontend already routes these links.
     return {'notification_id': notification_id, 'department_id': actor.department_id, 'url': '/#inbox', 'notification': rows[0]}
 
@@ -682,6 +800,8 @@ def preference_rows(db, department_id, identity_ids):
 
 def reach_channels(db, department, identity_ids, settings):
     """Classify the setup of each channel in one recipient query, for each publication event kind."""
+    if not identity_ids:
+        return {}
     from .email_messages import recipient_address
 
     policy_value, _ = policy(db, department.id)
@@ -775,8 +895,13 @@ def notification_reaches(db, note, *, viewer=None):
         return bool(occurrence and identity.id in event_delivery.targets(db, occurrence, current_only=True))
     from apps.worker.main import recipients_of
     from apps.api.auth import department_roles
+    from .archive_effect import withheld
+    from .last_word import in_its_place
     publication_id = source.payload.get('publication_id')
     publication = db.get(m.Publication, publication_id) if source.kind == 'publication' and publication_id is not None else None
-    if source.kind == 'publication' and (publication is None or not publication.current):
+    if source.kind == 'publication' and (publication is None or withheld(db, source)):
+        return False
+    # That duties are withdrawn stays true when an independent rota takes the days: only one made from this rota says more.
+    if publication is not None and not publication.current and (not source.payload.get('withdrawn') or in_its_place(db, publication)):
         return False
     return identity.id in recipients_of(db, source, publication, {identity.id: roles}, identities={identity.id: identity})

@@ -45,7 +45,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import func, or_, select  # noqa: E402
-from apps.api import models as m  # noqa: E402
+from apps.api import live, models as m  # noqa: E402
 from apps.api.auth import Actor, current_roles  # noqa: E402
 from apps.api.db import allow_long_idle, make_engine, transaction  # noqa: E402
 from apps.api.serialization import record  # noqa: E402
@@ -206,6 +206,7 @@ def propose(db, actor, preview, args, group_rules):
     if not chosen and not changes:
         return "Nothing to group."
     out = group_rules(db, actor, SimpleNamespace(payload=payload))
+    live.announce(db, actor.department_id, "policy.group")
     return out["message"] + (f" {out['calendar_entries']} academic calendar entries added." if out["calendar_entries"] else "")
 
 
@@ -275,6 +276,8 @@ def undo(db, actor, args, policy_transition):
         for row, ended_on in rows:
             end_relationship(db, actor, SimpleNamespace(kind="eligibility.end", target_id=row.id, expected_revision=row.revision,
                                                         payload={"ends_on": ended_on, "reason": args.reason}))
+        if rows:
+            live.announce(db, actor.department_id, "eligibility.end")
         print(f"Ended {len(rows)} clinic permissions on their earlier dates again.")
         return
     restored = 0
@@ -283,6 +286,8 @@ def undo(db, actor, args, policy_transition):
         restored += 1
     retired, active, pending = undo_all(db, actor.department_id, args.only_reason, lambda p: policy_transition(
         db, actor, SimpleNamespace(kind="policy.retire", target_id=p.id, expected_revision=p.revision, payload={"reason": args.reason})))
+    if restored or retired or pending:
+        live.announce(db, actor.department_id, "policy.retire")
     print(f"Retired {retired} rules that replaced others (the rules they replaced apply again) and restored {restored} ended rules. "
           f"Active rules now {active}.")
     if pending:
@@ -297,6 +302,8 @@ def open_eligibility(db, actor, args):
     for g in gaps:
         extend_eligibility(db, actor, SimpleNamespace(target_id=g["id"], expected_revision=g["revision"], payload={
             "ends_on": None, "reason": f"{OPENED_REASON.format(g['ends_on'])} {args.reason}"}))
+    if gaps:
+        live.announce(db, actor.department_id, "eligibility.extend")
     print(f"Opened {len(gaps)} clinic permissions until changed. Undo: --undo --eligibility --only-reason \"{args.reason}\"")
 
 
@@ -337,6 +344,7 @@ def activate(engine, args, create_job, activate_policies, policy_transition, Set
                                         payload={"reason": args.reason, "check_job_ids": jobs, "acknowledge_unresolved": args.acknowledge_unresolved})
                         for p in waiting]
             out = activate_policies(db, actor, commands, require_checks=settings.generation_engine == "cp_sat")
+            live.announce(db, actor.department_id, "policy.activate")
             print(f"Activated {len(out['records'])} rules; the rules they replace are retired (retire one to undo it).")
     else:
         print("No proposed grouped rules.")
@@ -352,6 +360,8 @@ def activate(engine, args, create_job, activate_policies, policy_transition, Set
                     target_id=p.id, expected_revision=p.revision, payload={"reason": reason[:300] + f": {args.reason}"}))
                 if not retirement_pending(result):
                     retired.append(c["name"])
+            if ended:
+                live.announce(db, actor.department_id, "policy.retire")
             print(f"Retired {len(retired)} rules that have ended or copy another rule ({', '.join(retired) or 'none'}); --undo restores them.")
             if pending := len(ended) - len(retired):
                 print(f"{pending} retirement approvals need another authorised person.")
@@ -405,6 +415,7 @@ def run_as(db, role, department, command, correlation_id, settings):
                         detail={"receipt_id": receipt_id, "payload_fields": sorted(command.payload), "baseline": True,
                                 **({"approval": result["approval"]} if result.get("approval") else {})},
                         correlation_id=correlation_id))
+    live.announce(db, department.id, command.kind, command.payload, result, target_id=command.target_id)
     db.flush()
     return result
 
@@ -412,7 +423,6 @@ def run_as(db, role, department, command, correlation_id, settings):
 def baseline(engine, args):
     """Dry run (default: everything, then rolled back), --propose (propose, activate and retire in rounds until nothing
     is left, then open clinic permissions) or --undo."""
-    from apps.api import live
     from apps.api.services.catalogue import eligibility_gaps
     from apps.api.services.policies import ENDED_REASON, OPENED_REASON, duplicate_groups, grouping_proof
     from apps.api.settings import Settings
@@ -472,8 +482,6 @@ def baseline(engine, args):
             for g in gaps:
                 run("credentialer", {"kind": "eligibility.extend", "target_id": g["id"], "expected_revision": g["revision"],
                                      "payload": {"ends_on": None, "reason": f"{OPENED_REASON.format(g['ends_on'])} {reason}"}})
-            if made_total or ended_total or gaps or pending:
-                live.signal(db, department.id)
             after = active_count(db, department.id)
             print(f"Baseline ({correlation}{'' if args.propose else ', dry run'}): active rules {before} -> {after}; {made_total} rules proposed by "
                   f"'{BASELINE['proposer'][1]}' and activated by '{BASELINE['approver'][1]}', {ended_total} ended rules retired, "
@@ -499,8 +507,6 @@ def baseline_undo(db, department, args, run):
         run("approver", {"kind": "policy.restore", "target_id": p.id, "expected_revision": p.revision, "payload": {"reason": args.reason}})
     retired, active, pending = undo_all(db, department.id, args.only_reason, lambda p: run(
         "approver", {"kind": "policy.retire", "target_id": p.id, "expected_revision": p.revision, "payload": {"reason": args.reason}}))
-    from apps.api import live
-    live.signal(db, department.id)
     print(f"Baseline undo: {len(opened)} clinic permissions ended on their earlier dates, {len(ended)} ended rules restored, "
           f"{retired} rules retired (the rules they replaced apply again). Active rules now {active}.")
     if pending:

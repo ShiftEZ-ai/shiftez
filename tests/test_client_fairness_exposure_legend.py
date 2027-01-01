@@ -165,24 +165,18 @@ def test_capped_exposure_heatmap_discloses_omitted_people_without_second_legend(
     assert got['legendCount'] == 1
     assert got['fxLegendCount'] == 0
     assert got['afterKey'] == []
-    assert got['capText'] == (
-        'The 30 × 30 people with the most sessions together (of 35 × 35); '
-        'choose Rows or Columns to see others.'
-    )
+    assert got['capText'] == 'Most together: 30 × 30 of 35 × 35'
     assert got['helpLabel'] == 'About Exposure'
     assert got['rowsPopoverOpened'] is True and got['colsPopoverOpened'] is True
 
 
-def test_capped_staff_exposure_heatmap_points_only_to_columns_picker(client_modules):
+def test_capped_staff_exposure_heatmap_offers_only_the_columns_picker(client_modules):
     got = _run_fairness(client_modules, planner=False, row_count=1, col_count=35)
     assert got['heatRows'] == 1 and got['heatCols'] == 30
     assert got['legendCount'] == 1
     assert got['fxLegendCount'] == 0
     assert got['afterKey'] == []
-    assert got['capText'] == (
-        'The 1 × 30 people with the most sessions together (of 1 × 35); '
-        'choose Columns to see others.'
-    )
+    assert got['capText'] == 'Most together: 1 × 30 of 1 × 35'
     assert got['pickerLabels'] == ['Columns: everyone']
     assert got['rowsPopoverOpened'] is False and got['colsPopoverOpened'] is True
 

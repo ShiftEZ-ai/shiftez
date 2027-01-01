@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.serialization import CHECK_SUMMARY
+from apps.api.serialization import CHECK_SUMMARY, score_summary
 from tests.test_series_reconciliation import template
 
 
@@ -33,12 +33,13 @@ def test_an_edit_reply_carries_the_check_once_as_a_summary(h):
                'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
                'participants': [], 'attributes': {}}
     reply = _post(h, 'shift.create', payload, revision=w['revision'], key=key)
-    assert set(reply['validation']) <= set(CHECK_SUMMARY) and reply['validation']['error_count'] >= 1  # the open place
+    assert set(reply['validation']) <= {*CHECK_SUMMARY, 'score'} and reply['validation']['error_count'] >= 1  # the open place
     assert 'validation' not in reply['workspace']
     # The full check is on the rota, the same evaluation.
     stored = h.get('coordinator', '/api/workspaces/' + w['id'])['workspace']['validation']
     assert stored['evaluated_at'] == reply['validation']['evaluated_at'] and stored['findings']
-    assert reply['validation'] == {k: stored[k] for k in CHECK_SUMMARY if k in stored}
+    # With the score the page draws: the reply is all it reads of its own save.
+    assert reply['validation'] == {**{k: stored[k] for k in CHECK_SUMMARY if k in stored}, 'score': score_summary(stored['score'])}
     assert stored['score'] is not None
     # The receipt keeps the summary, and a retry with the same key gets exactly the reply.
     with transaction(h.app.state.engine) as db:
@@ -54,8 +55,8 @@ def test_an_edit_reply_carries_the_check_once_as_a_summary(h):
                    w['id'], reply['workspace']['revision'])
     detail = h.detail(w)
     assert detail['shifts'] == before and 'validation' not in undone['workspace']
-    assert undone['validation'] == {k: detail['workspace']['validation'][k]
-                                    for k in CHECK_SUMMARY if k in detail['workspace']['validation']}
+    restored = detail['workspace']['validation']
+    assert undone['validation'] == {**{k: restored[k] for k in CHECK_SUMMARY if k in restored}, 'score': score_summary(restored['score'])}
     again = _post(h, 'workspace.undo', {'reason': 'A repeated Undo must not redo the edit'},
                  w['id'], undone['workspace']['revision'], status=409)
     assert again['error']['code'] == 'NO_UNDO' and h.detail(w)['shifts'] == before
@@ -86,4 +87,4 @@ def test_create_reply_retains_stored_validation_and_replays_one_result(h):
 def test_a_lifecycle_reply_summarises_the_check_on_its_rota(h):
     w = h.shift(h.workspace())['workspace']
     reply = _post(h, 'workspace.validate', {'reason': 'Check'}, w['id'], w['revision'])
-    assert set(reply['validation']) <= set(CHECK_SUMMARY) and 'validation' not in reply['workspace']
+    assert set(reply['validation']) <= {*CHECK_SUMMARY, 'score'} and 'validation' not in reply['workspace']

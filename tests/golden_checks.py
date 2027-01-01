@@ -82,7 +82,10 @@ def scenario_coverage(spec, receipt):
 
 
 def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None, resume_state=None):
-    """Vary both input order and the actual CP-SAT seed, with one worker."""
+    """Vary both input order and the actual CP-SAT seed, with one worker.
+
+    The budget is solver work, not real time: each search stage gets a small part of it, and a pause of the test
+    process within one stage would otherwise end that stage early and return an unfinished rota."""
     data = copy.deepcopy(data)
     rng = Random(seed)
     for key in ('shifts', 'policies', 'memberships', 'eligibilities', 'grants', 'availability'):
@@ -90,17 +93,22 @@ def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, chec
     items = list(data['people'].items())
     rng.shuffle(items)
     data['people'] = dict(items)
-    constructor = cp_model.CpSolver
 
-    def seeded_solver():
-        solver = constructor()
-        solver.parameters.random_seed = seed
-        return solver
+    class SeededSolver(cp_model.CpSolver):
+        def solve(self, *args, **kwargs):
+            self.parameters.random_seed = seed  # a work budget otherwise fixes its own seed
+            return super().solve(*args, **kwargs)
 
     # Test-only injection: the production API does not expose a random-seed setting.
-    with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal,
-                        checkpoint=checkpoint, resume_state=resume_state)
+    with patch('packages.domain.cp_sat.cp_model.CpSolver', SeededSolver):
+        result = generate(data, 5, workers=1, deterministic=True, feasibility_only=feasibility_only,
+                          diagnostic_proposal=diagnostic_proposal, checkpoint=checkpoint, resume_state=resume_state)
+    # An unfinished search proves nothing about the best rota: say so here, not as a wrong count in a check.
+    # Finished: the best rota or a conflict is proven, or the inputs were refused before any search ("failed").
+    stop = result['search_stop']['reason']
+    assert stop in {'optimal', 'model_proven', 'conflict', 'failed'}, (
+        'the search did not finish', result['status'], result.get('solver_status'), stop)
+    return result
 
 
 def shift(data, id_):
@@ -207,6 +215,7 @@ def retime(data, sid, start):
 def check_rest(data, ids, spec):
     sid, pid, rid = ids['early'], ids['p0'], ids['rest']
     expected = spec['expect']
+    directional_rid = ids.get('directional_rest')
     assert ids['rest_tag'] not in data['tags']
     programme, tag = ids['programme'], ids['programme_tag']
     current_scope = data['_current_safety_scope_inputs']
@@ -223,10 +232,14 @@ def check_rest(data, ids, spec):
     place(broken, sid, [pid])
     retime(broken, sid, expected['boundary']['one_over_start'])
     assert expected_findings(broken, ids, expected['validator'], 'rest')
+    if directional_rid:
+        assert expected_findings(broken, ids, expected['validator'], 'directional_rest')
     at = copy.deepcopy(broken)
     retime(at, sid, expected['boundary']['at_start'])
     assert evaluate(at)['valid'], evaluate(at)
     assert not finding(at, 'MIN_REST', sid, pid, rid)
+    if directional_rid:
+        assert not finding(at, 'MIN_REST', sid, pid, directional_rid)
     assert (datetime.fromisoformat(shift(at, sid)['start']) -
             datetime.fromisoformat(shift(at, ids['night'])['end'])) == timedelta(hours=expected['boundary']['hours'])
     assert datetime.fromisoformat(shift(at, sid)['start']) - datetime.fromisoformat(shift(broken, sid)['start']) == timedelta(minutes=1)
@@ -235,6 +248,8 @@ def check_rest(data, ids, spec):
         on = feasible(data, solve(data, seed))
         assert pid not in {p['person_id'] for p in shift(on, sid)['participants']}
         off_data = disabled(data, rid)
+        if directional_rid:
+            off_data = disabled(off_data, directional_rid)
         off = feasible(off_data, solve(off_data, seed))
         # Re-enable only for the independent validator, after obtaining the off-rule candidate.
         off['policies'] = copy.deepcopy(data['policies'])
@@ -244,15 +259,21 @@ def check_rest(data, ids, spec):
         programme_on = feasible(programme_data, solve(programme_data, seed))
         assert pid not in {p['person_id'] for p in shift(programme_on, sid)['participants']}
         programme_off_data = disabled(programme_data, ids['programme_rest'])
+        if directional_rid:
+            programme_off_data = disabled(programme_off_data, directional_rid)
         programme_off = feasible(programme_off_data, solve(programme_off_data, seed))
         programme_off['policies'] = copy.deepcopy(programme_data['policies'])
         hits = expected_findings(programme_off, ids, expected['counterfactual'], 'programme_rest')
         assert hits, 'programme authority scenario not sensitive'
         programme_bound.update((f['person_id'], f['shift_id']) for f in hits)
         assert shift(on, ids['night'])['participants'] == shift(data, ids['night'])['participants']
-    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness',
-                           'programme_authority', 'tag_member_authority'},
-            'bindings': {'rest': len(rest_bound), 'programme_rest': len(programme_bound)}}
+    assertions = {'counterfactual', 'boundary', 'validator', 'seed_robustness',
+                  'programme_authority', 'tag_member_authority'}
+    if directional_rid:
+        assertions.add('directional')
+    return {'assertions': assertions,
+            'bindings': {'rest': len(rest_bound), 'programme_rest': len(programme_bound),
+                         **({'directional_rest': len(rest_bound)} if directional_rid else {})}}
 
 
 @register_check
@@ -532,9 +553,17 @@ def check_published_eligibility(data, ids, spec):
     return {'assertions': {'publication', 'ancestor_closure', 'seed_robustness'}, 'bindings': {'cover': len(bound)}}
 
 
+def published_must(h, publication):
+    """How many problems the published rota itself has to have fixed, as its own page counts them."""
+    from packages.domain.rota_summary import rota_summary
+    return rota_summary(h.get('coordinator', f'/api/publications/{publication}/coverage')['evaluation'], compact=True)['issues']['blocking']
+
+
 @register_check
 def check_published_leave_cover(data, ids, spec):
     h, expected = spec['_harness'], spec['expect']['publication']
+    from .test_older_problems_stop import switch_older_problems
+    switch_older_problems(h, True)
     first, second = expected['starts_at']
     end_first, end_second = expected['ends_at']
     present = h.seed['people'][:2]
@@ -567,12 +596,30 @@ def check_published_leave_cover(data, ids, spec):
     fix = h.get('approver', url + '/fix-list')
     assert fix['summary']['must'] > 0
     assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (3, 4)
+
+    # With the setting off the change goes on beside them, and every one of them is still named and counted.
+    withdrawn = h.command('coordinator', 'publication.changes.withdraw', {'reason': 'Send it with the other setting'},
+                          target=pub, revision=h.get('coordinator', pending)['workspace']['revision'])['workspace']
+    switch_older_problems(h, False)
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the scheduled change'},
+                     target=pub, revision=withdrawn['revision'])['workspace']
+    errors = [f for f in finding_observations(h.get('approver', f"/api/workspaces/{sent['id']}/review")['workspace']['validation'])
+              if f['severity'] == 'error']
+    assert {'UNAVAILABLE', 'SCOPED_COVERAGE_GAP'} <= {f['code'] for f in errors} and all(f['already_published'] for f in errors)
+    fix = h.get('approver', f"/api/workspaces/{sent['id']}/fix-list")
+    assert fix['summary']['must'] == 0
+    assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (3, 4)
+    older = [cause for cause in fix['causes'] if cause.get('already_published')]
+    assert older and {'UNAVAILABLE', 'SCOPED_COVERAGE_GAP'} <= {row['code'] for cause in older for row in cause['evidence']}
+    assert published_must(h, pub) > 0
     return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
 
 
 @register_check
 def check_published_amendment_eligibility(data, ids, spec):
     h, expected = spec['_harness'], spec['expect']['publication']
+    from .test_older_problems_stop import switch_older_problems
+    switch_older_problems(h, True)
     draft = data['workspace']
     person, colleague = h.seed['people'][:2]
     rota = h.shift(draft, expected['starts_at'], expected['ends_at'],
@@ -599,6 +646,23 @@ def check_published_amendment_eligibility(data, ids, spec):
         assert bound
     fix = h.get('approver', url + '/fix-list')
     assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (1, 2)
+
+    # With the setting off the rota is approved again as it now is, and what is open stays open in the published rota.
+    switch_older_problems(h, False)
+
+    def approve(workspace):
+        reopened = h.lifecycle(h.detail(workspace)['workspace'], 'reopen')['workspace']
+        return h.lifecycle(h.lifecycle(reopened, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    approved = approve(approved)
+    [eligibility] = [row for row in data['eligibilities']
+                     if row['person_id'] == colleague and row['service_id'] == h.seed['services'][0]]
+    h.command('credentialer', 'eligibility.end', {'ends_on': expected['eligibility_ends_on'],
+        'reason': 'Synthetic credential expires before the issued duty'}, eligibility['id'], eligibility['revision'])
+    assert h.lifecycle(approved, 'publish', status=409)['error']['code'] == 'STALE_INPUTS'
+    fix = h.get('approver', url + '/fix-list')
+    assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (0, 2)
+    issued = h.lifecycle(approve(approved), 'publish')['publication_id']
+    assert published_must(h, issued) > 0
     return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
 
 

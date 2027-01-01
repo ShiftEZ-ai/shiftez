@@ -158,7 +158,7 @@ def test_retire_route_dialog_shows_fallback_route_and_blocked_swap_setting(clien
         'after_retirement': {'kind': 'blocked_swap_setting', 'routes': [], 'proposed_replacements': []},
     }
     blocked = _run_retire_dialog(client_modules, route, blocked_impact)
-    assert 'Selected for swap amendments in Department settings.' in blocked['impactText']
+    assert 'Selected for swap amendments in Configuration › Swaps.' in blocked['impactText']
 
 
 def test_home_rule_changes_row_names_changes_reach_and_navigation(client_modules):

@@ -4,11 +4,12 @@ from time import perf_counter
 import re
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
 from apps.api.services import catalogue_preview
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .governance_support import second_department
 from .test_backend_scale import scale_department
@@ -181,7 +182,7 @@ def test_one_row_announcement_toggle_avoids_rota_work_at_department_scale(pg, mo
         return reply, work.copy()
 
     engine = pg.app.state.engine
-    event.listen(engine, "before_cursor_execute", sql)
+    once_a_minute.listen(engine, sql)
     try:
         created, create_work = measure("create", lambda: pg.configure("department_content", content(), role="coordinator"))
         row = created["record"]
@@ -193,7 +194,7 @@ def test_one_row_announcement_toggle_avoids_rota_work_at_department_scale(pg, mo
             expected_fingerprint=checked["source_fingerprint"]))
         undone, undo_work = measure("undo", lambda: pg.command("coordinator", **applied["undo"]))
     finally:
-        event.remove(engine, "before_cursor_execute", sql)
+        once_a_minute.remove(engine, sql)
 
     assert checked["counts"]["ready"] == applied["counts"]["changed"] == undone["counts"]["changed"] == 1
     scheduling_work = rota_tables | {"candidates", "snapshot_inputs", "domain_snapshot", "evaluate"}

@@ -1,12 +1,13 @@
 """Undo returns exactly the rota an edit replaced, after any generated run of edits. Profiles: tests/rota_strategies.py."""
 import time
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 import pytest
 
 from packages.contracts.schemas import ParticipantInput
 from packages.domain.input_manifest import shift_input
+from packages.domain.time import aware
 from tests.rota_strategies import profile
 
 pytestmark = pytest.mark.invariant(guards=(
@@ -33,6 +34,28 @@ def content(rows):
 
 def command(h, workspace, kind, payload, target=None):
     return h.command('coordinator', kind, payload, target, workspace['revision'], hydrate_validation=False)['workspace']
+
+
+def double_booked(rows):
+    """Every person with two duties at once: {(person, the two duties)}."""
+    active = [row for row in rows if not row['cancelled']]
+    people = lambda row: {p['person_id'] for p in row['participants']}
+    return {(person, frozenset((a['id'], b['id']))) for n, a in enumerate(active) for b in active[:n]
+            if aware(a['start']) < aware(b['end']) and aware(b['start']) < aware(a['end']) for person in people(a) & people(b)}
+
+
+def update(h, workspace, rows, payload):
+    """The rota after a duty is changed. The server refuses a change that puts a person on two duties at once, also with a
+    reason, and changes nothing. (A new duty may overlap: the draft then shows the conflict.)"""
+    changed = [{**row, **payload, 'id': row['id']} if row['id'] == payload['shift_id'] else row for row in rows]
+    if double_booked(changed) <= double_booked(rows):
+        return command(h, workspace, 'shift.update', payload)
+    refused = h.command('coordinator', 'shift.update', payload, None, workspace['revision'], status=422)
+    assert refused['error']['code'] == 'EDIT_INVALID', refused
+    assert {finding['code'] for finding in refused['error']['details']['findings']} == {'TIME_OVERLAP'}, refused
+    after = h.detail(workspace)
+    assert content(after['shifts']) == content(rows) and after['workspace']['revision'] == workspace['revision']
+    return workspace
 
 
 def apply(h, workspace, rows, edit):
@@ -70,7 +93,7 @@ def apply(h, workspace, rows, edit):
         payload.update(start=f'{day}T{start}:00+02:00', end=f'{day}T{end}:00+02:00')
         for p in payload['participants']:
             p.update(start=payload['start'], end=payload['end'])
-    return command(h, workspace, 'shift.update', payload)
+    return update(h, workspace, rows, payload)
 
 
 @pytest.fixture
@@ -88,6 +111,8 @@ def patient(h):
     return h
 
 
+@example([('create', DAYS[3], CLOCKS[0], [0]), ('create', DAYS[0], CLOCKS[0], [0]), ('move', 1, DAYS[0], CLOCKS[0])])
+@example([('create', DAYS[0], CLOCKS[0], [0]), ('create', DAYS[0], CLOCKS[0], [0, 1]), ('staff', 1, [0], True), ('move', 0, DAYS[0], CLOCKS[1])])
 @settings(profile(6), suppress_health_check=list(HealthCheck))  # each example has its own rota in one database
 @given(st.lists(EDITS, min_size=1, max_size=5))
 def test_undo_walks_back_through_every_earlier_state(patient, edits):

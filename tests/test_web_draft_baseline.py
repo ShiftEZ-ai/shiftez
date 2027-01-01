@@ -109,9 +109,22 @@ console.log(JSON.stringify({order:m.nearestGaps(gaps,'2026-03-01','2026-03-08').
     assert out['shown'] == 2 and out['same'] == '2026-01-01', out  # never sorts the caller's list
 
 
+def test_days_an_archived_published_rota_keeps_are_cut_out_of_the_uncovered_dates(client_modules):
+    out = node(client_modules, """const m=await mod('draft_baseline.js');
+const gap={starts_on:'2026-10-01',ends_on:'2026-10-20',suggested_name:'Rota 1–19 Oct 2026'},cut=(...t)=>
+  m.withoutDays([gap],t.map(([starts_on,ends_on])=>({starts_on,ends_on}))).map(g=>[g.starts_on,g.ends_on,g.suggested_name||null]);
+console.log(JSON.stringify({none:cut(),beside:cut(['2026-09-20','2026-10-01'],['2026-10-20','2026-10-25']),
+  middle:cut(['2026-10-04','2026-10-11']),start:cut(['2026-09-25','2026-10-05']),two:cut(['2026-10-04','2026-10-06'],['2026-10-15','2026-10-30']),
+  all:cut(['2026-10-01','2026-10-20']),same:gap.ends_on}));""")
+    whole = ['2026-10-01', '2026-10-20', 'Rota 1–19 Oct 2026']
+    assert out == {'none': [whole], 'beside': [whole], 'middle': [['2026-10-01', '2026-10-04', None], ['2026-10-11', '2026-10-20', None]],
+                   'start': [['2026-10-05', '2026-10-20', None]],
+                   'two': [['2026-10-01', '2026-10-04', None], ['2026-10-06', '2026-10-15', None]], 'all': [], 'same': '2026-10-20'}, out
+
+
 def test_draft_dialogs_use_the_shared_controls():
     forms, app = (WEB / 'forms.ts').read_text(encoding='utf-8'), (WEB / 'app.ts').read_text(encoding='utf-8')
-    new_rota = forms[forms.index('Draft creation freezes'):forms.index("'Create draft');")]
+    new_rota = forms[forms.index('Draft creation freezes'):forms.index("'Create draft',e=>")]
     refresh = app[app.index('async function refreshDraftBaseline('):app.index('async function captureDraftBaseline(')]
     for part in (new_rota, refresh):
         assert not re.search(r"class:'[^']*\b(choice|baseline-)", part)  # design-system helpers only
@@ -119,6 +132,7 @@ def test_draft_dialogs_use_the_shared_controls():
     # Routine fields first; the baseline is the last, quiet section, its custom scope behind Advanced.
     assert new_rota.index('form.append(baseline)') > new_rota.index('automate.wrap,context!.wrap);')
     assert "el('summary',{},'Advanced')" in new_rota
+    assert 'withoutDays<' in new_rota and 'list.archived_days' in new_rota
     assert "nearestGaps(" in new_rota and 'GAPS_SHOWN' in new_rota
     # Refresh: no boilerplate description, no hash shown, an empty required reason and the shared select.
     assert "formDialog('Refresh draft baseline',message" in refresh and "previousReason===undefined?'':" in refresh
@@ -237,3 +251,47 @@ console.log(JSON.stringify({rows:[row('types','t'),row('people','p'),row('member
     # Every kind the server can list has words of its own: never a raw key, never the fallback.
     assert not [kind for kind, title in out['kinds'].items() if title == 'Record' or '_' in title], out['kinds']
     assert len(set(out['kinds'].values())) == len(kinds), out['kinds']
+
+
+def test_draft_baseline_helpers_preserve_unknown_stored_values(client_modules):
+    out = node(client_modules, """const m=await mod('draft_baseline.js');
+const manifest={dependency_count:13,captured_count:6,live_count:3,safety_overlay_count:1,derived_count:2};
+const groups=m.reviewGroups([{source:'future_source',status:'future_status',snapshot_hash:'a',department_hash:'b',
+  draft_hash:'a',safety:false,mandatory:false,decision_group:'future_group'}]);
+console.log(JSON.stringify({
+  source:m.evidenceSourceLabel('future_source'),
+  mode:m.evidenceModeLabel('future_mode'),
+  summary:m.evidenceSummary({total:13,manifest},false),
+  status:m.changeLabel({source:'future_source',status:'future_status'}),
+  groupName:groups[0].name,
+  plan:m.refreshPlan({changes:[{status:'future_status'}],unknown_sources:['future_source']}),
+}));""")
+    assert out['source'] == 'Future_source'
+    assert out['mode'] == 'future_mode'
+    assert out['summary'] == {
+        'count': '13 rows',
+        'split': 'All rows: 6 captured · 3 live · 1 safety overlay · 2 derived · 1 other',
+    }
+    assert out['status'] == 'future_status'
+    assert out['groupName'] == 'Future_group'
+    assert out['plan']['count'] == 1 and out['plan']['missing'] == 'Future_source' and out['plan']['apply'] is True
+
+
+def test_a_department_change_is_said_in_a_line_before_its_table(client_modules):
+    """#4627: "1 department change" opens with what changed, by kind and way, never with field names; what only this draft
+    changed is not the department's."""
+    def field(key, before, after):
+        return {'field': key, 'label': key, 'baseline': before, 'department': after, 'draft': before, 'baseline_known': True}
+    def record(catalogue, name, *fields):
+        return {'catalogue': catalogue, 'key': catalogue, 'id': name, 'name': name, 'fields': list(fields)}
+    changes = [
+        {'source': 'duties', 'status': 'department', 'catalogue_changes': [
+            record('recurring_series', 'Monday clinic', field('name', None, 'Monday clinic')),
+            record('recurring_series', 'Friday clinic', field('name', None, 'Friday clinic')),
+            record('locations', 'Old room', field('name', 'Old room', None)),
+            record('assignment_types', 'Ward round', field('definition.minimum_staff', 1, 2))]},
+        {'source': 'rules', 'status': 'draft', 'rule_changes': [{'id': 'r', 'name': 'Own', 'baseline': ['a'], 'department': ['b'], 'draft': ['c'], 'baseline_known': True}]},
+        {'source': 'receipts', 'status': 'department'}]
+    out = node(client_modules, f"const m=await mod('draft_baseline.js');console.log(JSON.stringify(m.departmentChangeLines({json.dumps(changes)},(list,n)=>n+' '+list)));")
+    assert out == ['2 recurring_series added: Monday clinic, Friday clinic', '1 locations removed: Old room',
+                   '1 assignment_types changed: Ward round', 'Scheduler version changed']

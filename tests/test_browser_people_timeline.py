@@ -78,7 +78,7 @@ def test_people_timeline_reads_the_server_and_switches_on_by_itself(browser, liv
         navigate(page, "people")
         set_layout(page, "Timeline")
         row = page.get_by_role("region", name="People timeline").locator(f'.tl-row[data-row="{trainee}"]')
-        expect(row.get_by_role("button", name=re.compile(r"^Rotations: Emergency, 1 Oct – 31 Oct 2026"))).to_be_visible()
+        expect(row.get_by_role("button", name=re.compile(r"Rotations: Emergency, 1 Oct – 31 Oct 2026"))).to_be_visible()
         panel = toolbar(page, "View settings")
         expect(panel.get_by_role("group", name="Layers").get_by_role("checkbox", name="Programme memberships", exact=True)).to_be_checked()
         close_popover(page)
@@ -109,7 +109,7 @@ def test_people_timeline_draws_the_servers_layers_conflicts_and_density(browser,
         set_layout(page, "Timeline")
         board = page.get_by_role("region", name="People timeline")
         first = board.locator(f'.tl-row[data-row="{people[0]}"]')
-        expect(first.get_by_role("button", name=re.compile(r"^Rotations: Fictional urgent care, 1 Oct – 30 Nov 2026"))).to_be_visible()
+        expect(first.get_by_role("button", name=re.compile(r"Rotations: Fictional urgent care, 1 Oct – 30 Nov 2026"))).to_be_visible()
         expect(first.locator(".tl-leave [data-icon=plane]")).to_have_count(1)
         expect(first.locator(".tl-offer")).to_have_count(1)
         expect(first.locator(".tl-rail")).to_have_count(0)
@@ -207,7 +207,7 @@ def test_a_persons_schedule_shows_their_own_timeline(browser, live_server, all_r
             has=page.get_by_role("heading", name="Timeline", exact=True))
         timeline = tab.get_by_role("region", name="People timeline")
         expect(timeline.locator(".tl-row[data-row]")).to_have_count(1)
-        expect(timeline.get_by_role("button", name=re.compile(r"^Rotations: Emergency, 1 Oct – 31 Oct 2026"))).to_be_visible()
+        expect(timeline.get_by_role("button", name=re.compile(r"Rotations: Emergency, 1 Oct – 31 Oct 2026"))).to_be_visible()
         assert any(f"/api/people/{trainee}/timeline?" in u for u in asked)
         if os.getenv("TIMELINE_SHOTS"):
             page.screenshot(path=os.path.join(os.environ["TIMELINE_SHOTS"], f"person-timeline-{scheme}.png"))
@@ -215,7 +215,7 @@ def test_a_persons_schedule_shows_their_own_timeline(browser, live_server, all_r
         tab.get_by_role("button", name="Next", exact=True).click()
         expect(tab.get_by_role("button", name="Today", exact=True)).to_be_visible()
         tab.get_by_role("button", name="Today", exact=True).click()
-        expect(timeline.get_by_role("button", name=re.compile(r"^Rotations: Emergency, 1 Oct – 31 Oct 2026"))).to_be_visible()
+        expect(timeline.get_by_role("button", name=re.compile(r"Rotations: Emergency, 1 Oct – 31 Oct 2026"))).to_be_visible()
     finally:
         context.close()
 

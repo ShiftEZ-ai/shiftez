@@ -320,7 +320,7 @@ def test_prepublication_distribution_uses_draft_eligible_audience(h):
     workspace = h.shift(h.workspace(start='2026-10-04', end='2026-10-11'), typ=typ,
                         people=[person])['workspace']
     first, last = date(2026, 10, 1), date(2026, 11, 1)
-    rule = fairness_service.metric_rule('duties', [], [])
+    rule = fairness_service.metric_rule('duties', [], [], weekend_days=None)
     client = h.client('coordinator')
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, client.cookies['rota_session'])
@@ -511,6 +511,25 @@ def test_workload_goal_drill_counts_its_rota_measure_and_dated_scope(h, measure,
     draft = h.workspace('Unpublished workload rota', '2026-10-18', '2026-10-25')
     h.get('staff', url.replace(w['id'], draft['id']), status=403)
     h.get('coordinator', url.replace(w['id'], draft['id']), status=422)
+
+
+def test_goals_say_how_they_share_and_planners_read_days_available_without_a_reason(h):
+    """A light load is no proof of spare time: planners read how many of the rota's days each person is here for, never why
+    not, and staff read nothing of it. The count changes no share: the default Fair share goal divides equally."""
+    from tests.test_fairness import leave
+    a, b, c = h.seed['people']
+    leave(h, c, 5, 8)
+    published = session(h, h.workspace('Rota with leave', '2026-10-04', '2026-10-11'), 4, [a, b])
+    h.publish(published)
+    url = '/api/fairness/goals?workspace_id=' + published['id']
+    body = h.get('coordinator', url)
+    [workload] = [g for g in body['goals'] if g['metric'] == 'workload']
+    assert workload['share_by'] == 'equal' and len({p['expected'] for p in workload['people']}) == 1
+    assert body['rota_days_available'] == {a: 7, b: 7, c: 4}
+    text = json.dumps(body)
+    assert 'recorded_leave' not in text and 'private_reason' not in text
+    own = h.get('staff', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')
+    assert own['goals'] and own['rota_days_available'] == {}
 
 
 def test_compare_detail_per_component_goal_and_person(h):

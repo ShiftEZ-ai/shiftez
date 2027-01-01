@@ -22,9 +22,7 @@ def test_removing_the_named_supervisor_is_refused_with_the_next_step(browser, li
         open_session(page)
         page.get_by_role('button', name='Edit session', exact=True).click()
         form = page.locator('.dock-panel')
-        # Save before the people list has loaded says "Load the people list before saving." and sends nothing; the
-        # person pickers are enabled once it has (people_picker.ts).
-        expect(form.locator('select[name="Participant"]').first).to_be_enabled()
+        # The people list can still be on its way here: Save waits for it (needed_read.ts, #4510).
         with holding(page) as held:
             # The form recalculates its draft impact by itself 0.9 s after a change (draft_impact.ts). A refused preview
             # landing first makes Save send nothing and point at that refusal again (H-03), so the Save under test would
@@ -39,7 +37,12 @@ def test_removing_the_named_supervisor_is_refused_with_the_next_step(browser, li
             error = refused.value.json()['error']
             assert error['code'] == 'EDIT_INVALID'
             assert 'SUPERVISION_PAIRING' in {f['code'] for f in error['details']['findings']}
-            # DL-048: what is wrong and what to do, in place of the server's generic sentence.
+            # #4591 + DL-048: the refusal rolls back with a lasting toast in plain English, and Open again restores the full guidance.
+            toast = page.locator('#toast-tray .toast').filter(has_text='was not saved')
+            expect(toast).to_be_visible()
+            expect(toast).to_contain_text('This session has no named, qualified supervisor.')
+            expect(toast).not_to_contain_text(error['message'])
+            toast.get_by_role('button', name='Open again', exact=True).click()
             expect(form).to_contain_text(SAID)
             expect(form).not_to_contain_text(error['message'])
             assert h.detail(w) == before

@@ -32,7 +32,7 @@ def test_audit_query_treats_all_pattern_characters_literally(both, prefix):
     endpoint = next(route.endpoint for route in h.app.routes if getattr(route, 'path', None) == '/api/audit')
     audit_query = inspect.getclosurevars(endpoint).nonlocals['audit_query']
     token = h.client('auditor').cookies.get('rota_session')
-    filters = dict(start=None, end=None, actor_id=None, action=[prefix], self_approved=False,
+    filters = dict(start=None, end=None, actor_id=None, action=[prefix], group=None, self_approved=False,
                    q='', person_id=None, target_id=None, collection_filter=s.CollectionFilter())
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, token, settings=h.settings)

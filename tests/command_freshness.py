@@ -2,7 +2,7 @@
 
 The requests come from api_command_cases.py, where a new command kind must have one (test_api_declaration_guards.py), so
 each later command is checked here as well. The cases are spread over the same files as the authorisation sweep."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 import uuid
 
@@ -13,7 +13,7 @@ from .api_command_cases import CASES
 from .api_command_sweep import cases, request_body
 from .api_command_world import _release, postgres_worlds, sqlite_worlds
 from .api_refusal_sweep import headers
-from .cache_freshness import Freshness, empty, revisions_rise
+from .cache_freshness import EMPTIED, Freshness, empty, held, revisions_rise
 from .conftest import Harness, postgres_database
 from .unit_seed import _backup_sqlite
 
@@ -50,11 +50,18 @@ def standing_rotas(h):
     return h.seed
 
 
+def forget_process_caches(app):
+    """Forget every answer that this process remembers."""
+    for name in EMPTIED:
+        cache = held(app, name)
+        cache.cache_clear() if hasattr(cache, 'cache_clear') else cache.clear()
+
+
 @contextmanager
-def standing_template(request, folder, database):
+def standing_template(database, folder, source, worker_url):
     """The migrated seed with the standing rotas, in the form that sqlite_worlds() or postgres_worlds() starts from."""
+    template, seed = source
     if database == 'sqlite':
-        template, seed = request.getfixturevalue('database_template')
         path = folder / 'standing.db'
         _backup_sqlite(template, path)
         h = Harness(f'sqlite:///{path}', seed)
@@ -64,12 +71,9 @@ def standing_template(request, folder, database):
             _release(h)
         yield path, seed
         return
-    if os.getenv('ROTA_ALLOW_TEST_ROLES') != 'yes':
-        pytest.fail('The production-shaped database role needs ROTA_ALLOW_TEST_ROLES=yes')
-    template, seed = request.getfixturevalue('postgres_template')
-    source = make_url(template)
-    with postgres_database(request.getfixturevalue('postgres_worker_url'), 'rota_template_' + uuid.uuid4().hex, source.database) as url:
-        scoped = make_url(url).update_query_dict(source.query).render_as_string(hide_password=False)
+    parsed = make_url(template)
+    with postgres_database(worker_url, 'rota_template_' + uuid.uuid4().hex, parsed.database) as url:
+        scoped = make_url(url).update_query_dict(parsed.query).render_as_string(hide_password=False)
         h = Harness(scoped, seed)
         try:
             seed = standing_rotas(h)
@@ -78,14 +82,43 @@ def standing_template(request, folder, database):
         yield scoped, seed
 
 
+@contextmanager
+def seeded_worlds(database, folder, source, worker_url=None):
+    """Seed one world. What it yields opens a copy of that world: a database, app and engine for one case."""
+    with standing_template(database, folder, source, worker_url) as template:
+        made = sqlite_worlds(folder, *template) if database == 'sqlite' else postgres_worlds(worker_url, template)
+        with made as world:
+            @contextmanager
+            def fresh():
+                with world() as current:
+                    forget_process_caches(current.api.app)  # an earlier case's answers belong to another copy with the same ids
+                    yield current
+            yield fresh
+
+
+SEEDED = pytest.StashKey[dict]()  # database -> what seeded_worlds() yielded, for this test process
+
+
 @pytest.fixture(scope='module')
 def worlds(request, tmp_path_factory):
-    folder, database = tmp_path_factory.mktemp('worlds'), getattr(request, 'param', 'sqlite')
-    with standing_template(request, folder, database) as template:
-        made = (sqlite_worlds(folder, *template) if database == 'sqlite'
-                else postgres_worlds(request.getfixturevalue('postgres_worker_url'), template))
-        with made as world:
-            yield world
+    """Opens a fresh copy of the seeded world, which each test process builds once per database, for all files.
+
+    The session holds the world, not this fixture: beside a parameter that is no fixture (`parameters`) pytest gives
+    this one the scope of a single case, whatever is declared here, and each file that imports it has its own."""
+    database, seeded = getattr(request, 'param', 'sqlite'), request.session.stash.setdefault(SEEDED, {})
+    if database not in seeded:
+        if database == 'sqlite':
+            source = request.getfixturevalue('database_template'),
+        else:
+            if os.getenv('ROTA_ALLOW_TEST_ROLES') != 'yes':
+                pytest.fail('The production-shaped database role needs ROTA_ALLOW_TEST_ROLES=yes')
+            source = request.getfixturevalue('postgres_template'), request.getfixturevalue('postgres_worker_url')
+        stack = ExitStack()
+        seeded[database] = stack.enter_context(seeded_worlds(database, tmp_path_factory.mktemp('worlds'), *source))
+        # Registered after the session fixtures it is made from, so it is closed before their databases are dropped.
+        request.session.addfinalizer(stack.close)
+        request.session.addfinalizer(lambda: seeded.pop(database))
+    return seeded[database]
 
 
 def parameters(file):

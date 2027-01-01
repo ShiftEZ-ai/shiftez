@@ -41,6 +41,7 @@ PEER_LEAVE_REASON = "SYNTHETIC_PEER_PRIVATE_LEAVE_REASON_92b"
 SIBLING_LEAVE_REASON = "SYNTHETIC_SIBLING_DEPT_LEAVE_REASON_93c"
 ORG2_LEAVE_REASON = "SYNTHETIC_OTHER_ORG_LEAVE_REASON_94d"
 COMPETING_WISH_REASON = "SYNTHETIC_COMPETING_WISH_DETAIL_95e"
+CLOSURE_REASON = "SYNTHETIC_CAPACITY_CLOSURE_REASON_95f"
 PEER_PRIVATE_CONTACT = "peer-private-96f@synthetic.invalid"
 ORG2_CONTACT = "org2-private-97g@synthetic.invalid"
 SIBLING_NOTICE_TEXT = "SYNTHETIC_SIBLING_DEPARTMENT_NOTICE_98h"
@@ -154,6 +155,7 @@ _PREFIX_COMMAND_KINDS: frozenset[str] = frozenset({
     "table_view.create",
     "table_view.delete",
     "table_view.set_default",
+    "table_view.set_tabs",
     "table_view.update",
     "trainee_note.create",
     "trainee_note.delete",
@@ -281,8 +283,9 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
 
     # Ensure every role in ROLE_NAMES has an active sign-in in the local department.
     identity(h, "programme_lead", ["programme_lead"], person=person)
-    if s.INSTALLATION_ADMIN_ROLE not in h.seed["identities"]:
-        identity(h, s.INSTALLATION_ADMIN_ROLE, [s.INSTALLATION_ADMIN_ROLE])
+    for role in (s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE):
+        if role not in h.seed["identities"]:
+            identity(h, role, [role])
 
     # Non-member: live signed-in session whose only binding is subsequently revoked.
     nonmember_id = identity(h, "sec_sweep_nonmember", ["staff"], person=peer)
@@ -331,6 +334,12 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     # Workspaces, shifts, publication, job.
     workspace = h.shift(h.workspace("Synthetic security rota"), people=[person])["workspace"]
     shift_id = h.detail(workspace)["shifts"][0]["id"]
+    # A colleague's place on that session, closed for a reason that only the planners' closures route may tell.
+    session = h.detail(workspace)["shifts"][0]
+    closed = h.client("coordinator").post("/api/capacity-slot-absence-closures", json={
+        "shift_id": shift_id, "person_id": peer, "closure_scope": "person_capacity", "reason": CLOSURE_REASON,
+        "effective_start": session["start"], "effective_end": session["end"]})
+    assert closed.status_code == 200, closed.text
     other_draft = h.workspace("Synthetic comparison rota")
     publication_id = h.publish(workspace)["publication_id"]
 
@@ -625,13 +634,21 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "catalogue_id": "people_per_session",
             "sequence_id": sequence_id,
             "consent_id": MISSING_ID,
+            "blueprint_id": MISSING_ID,
+            "floor_id": MISSING_ID,
             "image_id": MISSING_ID,
             "observation_id": MISSING_ID,
             "token": MISSING_TOKEN,
             "kind": "services",
             "flag_key": "pilot_planner",
+            "version": "0.0.1",
             "object_id": service_id,
         }
+        ids["audit_event_id"] = db.scalar(
+            select(m.AuditEvent.id).where(m.AuditEvent.department_id == dept_id,
+                                          m.AuditEvent.actor_id == h.seed["identities"]["operator"])
+            .order_by(m.AuditEvent.seq)
+        )
 
     staged_row = h.command("coordinator", "bulk.stage", {
         "reason": "Synthetic staged bulk absence",
@@ -648,6 +665,17 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         },
     })["staged"]
     ids["staged_id"] = staged_row["id"]
+    with transaction(owner, write=True) as db:
+        bulk_job = m.BulkJob(
+            organisation_id=h.seed["organisation_id"], department_id=dept_id,
+            requested_by=h.seed["identities"]["coordinator"], idempotency_key="synthetic-security-bulk-job",
+            total_items=1, chunk_size=1, total_chunks=1, request_payload={"items": []},
+            expires_at=m.now() + timedelta(days=1), result_summary={"chunks": []})
+        db.add(bulk_job)
+        db.flush()
+        ids["bulk_job_id"] = bulk_job.id
+    ids["organisation_id"] = h.seed["organisation_id"]
+    ids["grant_id"], ids["decision"] = m.uid(), "approve"  # no support request exists: a known route, an unknown record
 
     return SecurityWorld(
         h=h,

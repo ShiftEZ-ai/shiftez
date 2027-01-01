@@ -2,17 +2,20 @@
 from datetime import datetime, timedelta, timezone
 import re
 from hashlib import sha256
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, func, insert, select
+from sqlalchemy import func, insert, select
 
 from apps.api import models as m
 from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.services.conditional_reads import revision_etag
+from apps.api.services.job_reads import currency_stamp
 from apps.api.services.job_slots import expired_validation
 from apps.api.version import build
 from apps.worker.main import process_one
+from . import once_a_minute
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -40,11 +43,11 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
         if 'FROM jobs' in statement:
             statements.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         response = h.client('coordinator').get('/api/jobs?workspace_id=' + workspace['id'])
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert response.status_code == 200
     jobs = response.json()['jobs']
     assert [job['id'] for job in jobs] == [f'retained-run-{index:03}' for index in range(104, 4, -1)]
@@ -76,8 +79,12 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
         (workspace['revision'], workspace['status']),
         (department.revision, organisation.revision, organisation.input_revision,
          organisation.availability_revision, h.settings.generation_engine, build()['release'], tuple(stamp)))
-    expected_tag = revision_etag('jobs-page', expected_tag,
-        [(job['id'], job['revision'], job['attempts'], *digests) for job in jobs])
+    with transaction(h.app.state.engine) as db:
+        actor = SimpleNamespace(department_id=department.id, organisation_id=organisation.id)
+        currency = currency_stamp(db, actor, {workspace['id']})
+        assert [row[0] for row in currency[1:]] == [workspace['id']]
+    expected_tag = revision_etag('jobs-page-2', expected_tag,
+        [(job['id'], job['revision'], job['attempts'], *digests) for job in jobs], currency)
     assert response.headers['etag'] == expected_tag
 
     cached_statements = []
@@ -85,12 +92,12 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
         if 'FROM jobs' in statement:
             cached_statements.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture_cached)
+    once_a_minute.listen(h.app.state.engine, capture_cached)
     try:
         cached = h.client('coordinator').get('/api/jobs?workspace_id=' + workspace['id'],
             headers={'If-None-Match': response.headers['etag']})
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture_cached)
+        once_a_minute.remove(h.app.state.engine, capture_cached)
     assert cached.status_code == 304
     assert len(cached_statements) == 1
     assert not re.search(r'\bSELECT\s+(?:DISTINCT\s+)?jobs\.', cached_statements[0], re.I)

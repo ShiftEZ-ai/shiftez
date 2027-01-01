@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
@@ -18,8 +18,8 @@ from packages.domain import conditions
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
-from . import bulk_selection, leave_types, training
-from .leave_disclosure import leave_wording
+from . import bulk_selection, former_staff, leave_types, training
+from .leave_disclosure import availability_kind, leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
 
 
@@ -190,9 +190,9 @@ def _light_data(db, actor, start, end, person_ids, group_by, layers):
             lo, hi = local_midnight(start, organisation.timezone), local_midnight(end, organisation.timezone)
             data["scheduling_facts"] += protected_facts(db, [dep], list(person_ids), lo, hi, organisation.timezone)
     if "duty_density" in layers:
-        from .schedule import current_publications
+        from .schedule import running_publications
         from .schedule_view import published_shifts
-        publications = current_publications(db, [dep], start, end, light=True)
+        publications = running_publications(db, dep, start, end, zone=organisation.timezone, light=True)
         data["shifts"] = published_shifts(db, publications, organisation.timezone, start, end,
             shift_ids=select(m.Assignment.shift_id).where(m.Assignment.person_id.in_(person_ids)))
         data["types"] = {row.id: record(row) for row in db.scalars(select(m.AssignmentType).where(m.AssignmentType.department_id == dep))}
@@ -231,26 +231,35 @@ def _stored_findings(db, actor, start, end, ids, zone):
     organisation = db.get(m.Organisation, actor.organisation_id)
     current_toolchain = digest(toolchain(quota_policy_limit()))
     publications = current_publications(db, [actor.department_id], start, end, light=True)
-    revisions = dict(db.execute(select(m.Workspace.id, m.Workspace.content_revision).where(
-        m.Workspace.id.in_([p.workspace_id for p in publications]))).all()) if publications else {}
-    checks = dict(db.execute(select(m.Publication.id, m.Publication.validation).where(
-        m.Publication.id.in_([p.id for p in publications]))).all()) if publications else {}
-    findings = []
+    if not publications:
+        return []
+    revisions, stamps = former_staff.publication_manifest_stamps(
+        db, [p.id for p in publications], department_id=actor.department_id)
+    fresh = []
     for publication in publications:
-        check = checks[publication.id] or {}
-        manifest = check.get("input_manifest") or {}
-        dirty = manifest.get("dirty_hint") or {}
+        dirty, recorded_toolchain = stamps.get(publication.id, (None, None))
+        dirty = dirty if isinstance(dirty, dict) else {}
         current = {"input_revision": organisation.input_revision,
                    "availability_revision": organisation.availability_revision,
                    "content_revision": revisions.get(publication.workspace_id)}
         # Compare the publication counters; the manifest also carries draft-specific evidence.
         recorded = {key: value for key, value in dirty.items() if key in current}
-        if (not currency_match(recorded, current)
-                or manifest.get("components", {}).get("toolchain") != current_toolchain):
-            continue
+        if currency_match(recorded, current) and recorded_toolchain == current_toolchain:
+            fresh.append(publication)
+    if not fresh:
+        return []
+    checks = former_staff.publication_checks(
+        db, [p.id for p in fresh],
+        fields=(("change_findings", "findings"),),
+        person_ids=ids,
+        department_id=actor.department_id,
+    )
+    findings = []
+    for publication in fresh:
+        check = checks.get(publication.id) or {}
         # An amendment retains earlier findings as issued evidence. Its current
         # stamp covers the findings that the amendment actually checked.
-        for finding in check.get("change_findings", check.get("findings", [])):
+        for finding in check.get("change_findings", check.get("findings", [])) or ():
             if finding.get("person_id") not in ids:
                 continue
             if finding.get("start") and finding.get("end"):
@@ -266,14 +275,15 @@ _STAFF_PREFILL_FIELDS = ("starts_on", "ends_on", "assignment_type_ids", "service
                          "start_time", "end_time", "rule_id")
 
 
-def _contract(model, value):
-    """The value's contract fields, or None: a row stored in another shape loses only this explanation."""
-    if isinstance(value, dict):
-        value = {key: value[key] for key in model.model_fields if key in value}
-    try:
-        return model.model_validate(value).model_dump(mode="json", exclude_unset=True)
-    except ValidationError:
-        return None
+_STAFF_CAUSE, _STAFF_HINTS = TypeAdapter(s.PublicFindingCause), TypeAdapter(s.PublicFixHints)
+
+
+def _staff_hint(hint, person_id):
+    """A hint in another shape stays as it is: the contract leaves it out and logs that."""
+    if not isinstance(hint, dict) or not isinstance(hint.get("prefill"), dict):
+        return hint
+    prefill = {key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]}
+    return {"action": hint.get("action"), "matching_series": [], "prefill": {**prefill, "person_id": person_id}}
 
 
 def staff_timeline_findings(db, actor, findings):
@@ -284,15 +294,16 @@ def staff_timeline_findings(db, actor, findings):
         shown.pop("leave", None)  # The leave item itself carries its own type here.
         if not finding["code"].startswith("QUOTA_"):
             continue
-        if cause := _contract(s.FindingCause, finding.get("cause")):
-            shown["cause"] = cause
-        hints = finding.get("fix_hints")
-        hints = [_contract(s.FindingFixHint, {"action": hint.get("action"), "matching_series": [], "prefill": {
-            **{key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]},
-            "person_id": actor.person_id}}) for hint in (hints if isinstance(hints, list) else ())
-            if isinstance(hint, dict) and isinstance(hint.get("prefill"), dict)]
-        if hints := [hint for hint in hints if hint]:
-            shown["fix_hints"] = hints
+        cause = finding.get("cause")
+        if isinstance(cause, dict):
+            cause = {key: cause[key] for key in s.FindingCause.model_fields if key in cause}
+        if cause is not None and (cause := _STAFF_CAUSE.validate_python(cause)):
+            shown["cause"] = cause.model_dump(mode="json", exclude_unset=True)
+        hints = finding.get("fix_hints") or []
+        if isinstance(hints, list):
+            hints = [_staff_hint(hint, actor.person_id) for hint in hints]
+        if hints := _STAFF_HINTS.validate_python(hints):
+            shown["fix_hints"] = [hint.model_dump(mode="json", exclude_unset=True) for hint in hints]
     return result
 
 
@@ -384,7 +395,9 @@ def _evaluate_rota_eligibility(data, person_ids):
 
 
 def _rota_eligibility(db, workspace, person_ids):
-    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False)
+    # Only the rota's own sessions are evaluated: neighbouring duties and the input manifest are never read.
+    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
+                           include_external=False, include_manifest=False)
     eligible, sessions = _evaluate_rota_eligibility(data, person_ids)
     return eligible, {"workspace_id": workspace.id, "sessions": sessions, "basis": "qualified"}
 
@@ -414,7 +427,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     def area_filter(ids):
         nonlocal preloaded
         require(bucket is not None, 'TIMELINE_BUCKET', 'Choose a bucket to filter by work area', 422)
-        preloaded = whereabouts.read_work(db, actor, ids, start, end, str(zone), selected_sources, workspace_id)
+        preloaded = whereabouts.read_work(db, actor, ids, start, end, str(zone), selected_sources, workspace_id, bucket=bucket)
         return preloaded[0]
     # A conflict read is a projection of the last stored publication check.  It does not need the full domain
     # snapshot; the explicit write/preview paths remain the only callers of the evaluator.
@@ -522,15 +535,18 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         if row["person_id"] not in ids:
             continue
         cohort = data["cohorts"].get(row["cohort_id"], {})
-        label = name("rotation_types", row.get("rotation_type_id"), "") or name("services", row.get("service_id"), "Rotation")
+        scope_ids = row.get("include_service_ids") or ([row["service_id"]] if row.get("service_id") else [])  # noqa: E501
+        label = name("rotation_types", row.get("rotation_type_id"), "") or ", ".join(
+            name("services", service_id, "") for service_id in scope_ids) or "Rotation"
         name("cohorts", row["cohort_id"], "Cohort")
         name("programmes", cohort.get("programme_id"), "Programme")
-        if row.get("service_id"):
-            name("services", row["service_id"], "Clinic")
+        for service_id in (*scope_ids, *(row.get("exclude_service_ids") or ())):
+            name("services", service_id, "Clinic")
         if row.get("mentor_id"):
             name("people", row["mentor_id"], "Supervisor")
         append(row, "rotation", "rotations", label, details={key: row.get(key) for key in
-            ("rotation_type_id", "service_id", "cohort_id", "department_available", "mentor_id")})
+            ("rotation_type_id", "service_id", "include_service_ids", "exclude_service_ids", "cohort_id",  # noqa: E501
+             "department_available", "mentor_id")})
     linked_attachments = set(db.scalars(select(m.RotationAttachment.mentorship_id).where(
         m.RotationAttachment.rotation_id.in_({row["id"] for row in rotations if row["person_id"] in ids})))) if led is not None and "attachment" in layers else set()
     for row in data["mentorships"] if "attachment" in layers else ():
@@ -565,7 +581,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"])
             wording.pop("note", None)
             label = "Protected time" if kind == "protected_time" else wording.pop("label")
-            append(row, kind, "availability", label, "recorded", {"availability_kind": row["kind"],
+            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(department, actor, row["person_id"], row["kind"]),
                 "counts_as_unavailable": row["counts_as_unavailable"], **wording})
         if "time_away" in layers:
             for row in data["availability"]:
@@ -651,7 +667,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         append(row, "pending", "requests", "Leave request" if row["kind"] == "leave" else
             row["kind"].replace("_", " ").capitalize(), "submitted",
             {"request_kind": row["kind"], "rotation_id": row.get("rotation_id"),
-             **({"availability_kind": row["details"]["availability_kind"]} if (row.get("details") or {}).get("availability_kind") else {})})
+             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"])} if (row.get("details") or {}).get("availability_kind") else {})})
 
     density = defaultdict(Counter)
     if "duty_density" in layers:
@@ -685,7 +701,9 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     counts["conflict"] = sum(len(person["conflicts"]) for person in people.values())
     return {"start": start.isoformat(), "end": end.isoformat(), "timezone": str(zone), "total": total,
         "offset": offset, "limit": limit, "has_more": offset + len(people) < total, "group_by": group_by,
-        "sort_by": sort_by, "sort_direction": sort_direction, "names": names, "people": list(people.values()),
+        "sort_by": sort_by, "sort_direction": sort_direction,
+        "names": {kind: dict(sorted(entries.items())) for kind, entries in names.items()},
+        "people": list(people.values()),
         "rota_eligibility": rota_eligibility,
         "choices": training.rotation_choices(db, actor), "can_note": actor.permits("programme_lead"),
         "note_person_ids": sorted(note_person_ids),

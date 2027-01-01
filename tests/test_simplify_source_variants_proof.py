@@ -1,5 +1,6 @@
 """Strict conversion proof for source variants reconstructed from facts."""
 from copy import deepcopy
+from datetime import date, timedelta
 
 import pytest
 
@@ -10,7 +11,7 @@ from packages.domain.rule_lines import bound_policies
 from packages.domain.rule_migration_proof import strict_expanded, strict_proof
 from packages.domain.rule_map import rule_map
 from packages.domain.solver_rules import compatibility_issues
-from packages.domain.validation import finding_observations, named_people, evaluate
+from packages.domain.validation import aware, evaluate, finding_observations, named_people, policy_applies
 from .test_rule_catalogue_v2_proof import fixture, source, uid
 
 
@@ -298,3 +299,40 @@ def test_binding_reconstruction_matches_fact_projection_when_both_are_available(
     fact_snapshot['scheduling_facts'] = deepcopy(proposal['scheduling_facts'])
     fact_snapshot.pop('source_bindings', None)
     assert strict_expanded(binding_snapshot, fact_snapshot)['equal']
+
+
+def number_by_day(data, people):
+    """{person: the number that holds on each day of October}, from the copies every check reads."""
+    data = deepcopy(data)
+    data['policies'] = active_rules(data['policies'], context=data)
+    shift, days = data['shifts'][0], [date(2026, 10, 1) + timedelta(days=n) for n in range(31)]
+    start, end = aware(shift['start']), aware(shift['end'])
+
+    def holds(policy, person, day):
+        rule = policy['definition']['rule']
+        if rule['kind'] == 'block_quota' and not rule['starts_on'] <= str(day) < rule['ends_on']:
+            return False
+        a, b = start + (day - start.date()), end + (day - start.date())
+        return policy_applies(data, policy, person, {**shift, 'start': a.isoformat(), 'end': b.isoformat()}, a, b)
+    return {person: [[p['definition']['rule'].get('amount') or p['definition']['rule'].get('maximum') for p in data['policies'] if holds(p, person, day)] for day in days]
+            for person in people}
+
+
+@pytest.mark.parametrize('everybody', [False, True], ids=['a rule of two people', 'a rule of everybody'])
+@pytest.mark.parametrize('body', [
+    {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 12, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'},
+    {'kind': 'max_duties', 'maximum': 12, 'window': 'week'}], ids=['a quota', 'a limit a week'])
+def test_the_rules_number_holds_on_the_days_of_nobodys_own_row_in_every_state(h, body, everybody):
+    """Older rows with dates that become personal entries: before, after the whole conversion, and while its records are still
+    missing (#4887). The third person has rows for the whole month."""
+    base = fixture(h, people=22, sessions=3)
+    first, second, third = people = list(base['people'])[:3]
+    scope = {} if everybody else {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': people}]}}
+    rows = [{'person_id': person, 'amount': amount, 'starts_on': f'2026-{a}', 'ends_on': f'2026-{b}'} for person, amount, a, b in (
+        (first, 8, '10-01', '10-08'), (second, 9, '10-08', '10-15'), (third, 7, '10-01', '10-15'), (third, 6, '10-15', '11-01'))]
+    before, after, proposal = facts_only_snapshot(base, legacy_policy(603, body, scope=scope, rows=rows, department_id=base['workspace']['department_id']))
+    after.pop('_catalogue_v2_materialized', None)
+    materialized = {**deepcopy(after), 'policies': bound_policies(after['policies'], after), '_catalogue_v2_materialized': True}
+    expected = {first: [[8]] * 7 + [[12]] * 24, second: [[12]] * 7 + [[9]] * 7 + [[12]] * 17, third: [[7]] * 14 + [[6]] * 17}
+    for state, data in (('before', before), ('converted', after_snapshot(before, proposal)), ('records missing', after), ('materialized', materialized)):
+        assert number_by_day(data, people) == expected, state

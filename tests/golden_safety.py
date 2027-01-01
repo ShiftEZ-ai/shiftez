@@ -151,9 +151,35 @@ def check_safety(data, ids, spec):
                     p['person_id'] for p in shift(candidate, ids[session_key])['participants']}
         feasible(with_lines, solve(with_lines, seed))
         off_data = disabled(data, rid)
+        if ids.get('succession'):
+            # The directional advisory is a separate witness. Disable it here so the mandatory transition's
+            # counterfactual remains sensitive to the existing allocation preference.
+            off_data = disabled(off_data, ids['succession'])
         off = feasible(off_data, solve(off_data, seed))
         off['policies'] = data['policies']
         hits = matching_errors(off, rid, resolve(expected['counterfactual'], ids))
         bound.update((row['shift_id'], row['person_id'], row['start'], row['end']) for row in hits)
-    return {'assertions': {'boundary', 'validator', 'counterfactual', 'seed_robustness', 'safety'},
-            'bindings': {rule_key: len(bound)}}
+    assertions = {'boundary', 'validator', 'counterfactual', 'seed_robustness', 'safety'}
+    bindings = {rule_key: len(bound)}
+    succession_rid = ids.get('succession')
+    if succession_rid:
+        # Keep the directional shape rule independent from the mandatory transition witness. The fixed first duty
+        # and an assignment to the next duty should produce the same warning in validation that CP-SAT avoids.
+        succession_data = disabled(data, rid)
+        succession_data = disabled(succession_data, ids['bait'])
+        broken_succession = deepcopy(succession_data)
+        place(broken_succession, ids['next'], [ids['p0']])
+        findings = finding_observations(evaluate(broken_succession))
+        assert any(row['code'] == 'SHIFT_SUCCESSION' and row['rule_id'] == succession_rid
+                   for row in findings), findings
+        compliant = deepcopy(succession_data)
+        place(compliant, ids['next'], [ids['p1']])
+        assert not any(row['code'] == 'SHIFT_SUCCESSION' and row['rule_id'] == succession_rid
+                       for row in finding_observations(evaluate(compliant)))
+        for seed in expected['seed_robustness']['seeds']:
+            candidate = feasible(succession_data, solve(succession_data, seed))
+            assert not any(row['code'] == 'SHIFT_SUCCESSION' and row['rule_id'] == succession_rid
+                           for row in finding_observations(evaluate(candidate)))
+        assertions.add('directional_succession')
+        bindings['succession'] = 1
+    return {'assertions': assertions, 'bindings': bindings}

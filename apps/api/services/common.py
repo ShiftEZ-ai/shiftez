@@ -1,13 +1,59 @@
 from sqlalchemy import or_, select, update
 from sqlalchemy import inspect
+from collections import OrderedDict
 from copy import deepcopy
 from datetime import timedelta
+from threading import Lock
 from types import SimpleNamespace
+from weakref import WeakKeyDictionary
 from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import TYPED_LEAVE_TEXT, record
 from packages.domain.time import local_midnight
+
+
+SQL_IN_READ_CHUNK_SIZE = 5_000
+
+def sql_in_read_chunk_size(db=None):
+    """Return a safe, large batch size for read-only IN queries.
+
+    Write workers keep their configured batch size. Read queries can use one
+    statement for ordinary pages while staying below SQLite/PostgreSQL bind limits.
+    """
+    return SQL_IN_READ_CHUNK_SIZE
+
+
+def chunked_ids(values, size=None, *, db=None):
+    """Yield bounded ID batches, respecting the configured write chunk size."""
+    values = list(dict.fromkeys(values))
+    if not values:
+        return
+    explicit_size = size is not None
+    if size is None:
+        settings = db.get_bind().get_execution_options().get("rota_write_settings") if db is not None else None
+        size = getattr(settings, "bulk_chunk_size", 500)
+    if not explicit_size and db is not None and db.get_bind().dialect.name == "sqlite":
+        # bulk_chunk_size is a write/worker setting. SQLite 3.32+ accepts up to
+        # 32,766 bound parameters, so ordinary reads use an explicit size when
+        # they need large IN lists rather than shrinking all callers here.
+        size = min(size, 500)
+    size = max(1, int(size))
+    for index in range(0, len(values), size):
+        yield values[index:index + size]
+
+
+def query_in_chunks(db, query, column, values, *, size=None):
+    """Execute a query with an IN predicate in dialect-safe batches and concatenate rows."""
+    if size is None:
+        size = sql_in_read_chunk_size(db)
+    rows = []
+    for batch in chunked_ids(values, size, db=db):
+        rows.extend(db.execute(query.where(column.in_(batch))))
+    return rows
+
+# A statement takes 65,535 values. One rota holds at most 1,500 sessions, but any number of rotas can lie around it.
+NAMED_PER_READ = 10_000
 
 CATALOGUES = {
     "contact_types": m.ContactType,
@@ -24,10 +70,11 @@ CATALOGUES = {
     "mentorships": m.Mentorship,
     "programme_calendar_entries": m.ProgrammeCalendarEntry,
     "rotation_templates": m.RotationTemplate,
+    "rotation_type_service_grants": m.RotationTypeServiceGrant,
 }
 # Training records: admins, coordinators and programme leads keep them (commands.command_roles, catalogue.write_catalogue).
 PROGRAMME_CATALOGUES = frozenset({"rotation_types", "programmes", "cohorts", "rotations", "programme_memberships", "mentorships",
-                                  "programme_calendar_entries", "rotation_templates"})
+                                  "programme_calendar_entries", "rotation_templates", "rotation_type_service_grants"})
 
 
 def is_department_content_write(kind, payload):
@@ -58,8 +105,13 @@ def neutral_notification_title(title):
     """A stored publication title ("<rota> · swap A ↔ B published") without the names; the outcome is kept."""
     if not title or SWAP_SUFFIX not in title:
         return title
-    outcome = next((end for end in (" published", " was replaced") if title.endswith(end)), "")
+    outcome = next((end for end in (" published", " was replaced", " changed") if title.endswith(end)), "")
     return neutral_rota_name(title) + outcome
+
+
+def shortened(text, room):
+    """`text` within `room` letters; one that was cut says so ("…")."""
+    return text if len(text) <= room else text[:room - 1].rstrip() + "…"
 
 
 def rota_names(db, roles, person_id, labels):
@@ -80,9 +132,45 @@ def rota_names(db, roles, person_id, labels):
         base, row = neutral_rota_name(name), swaps.get(workspace_id)
         if row is None:
             return base
-        direction = "→" if row.kind == "give" else "↔"
-        return f"{base}{SWAP_SUFFIX}{people.get(row.proposer_person_id, 'colleague')} {direction} {people.get(row.recipient_person_id, 'colleague')}"[:160]
+        # Words, not an arrow: they keep who gives before who takes in whatever letters the names are written.
+        direction = "to" if row.kind == "give" else "with"
+        giver, taker = (people.get(pid, 'colleague') for pid in (row.proposer_person_id, row.recipient_person_id))
+        # At most 160 letters: the rota's name gives way first, down to 20, then the longer of the two people's names.
+        room = 160 - len(f"{SWAP_SUFFIX} {direction} ") - min(len(base), 20)
+        giver, taker = (shortened(giver, max(room // 2, room - len(taker))), shortened(taker, max(room // 2, room - len(giver))))
+        swap = f"{SWAP_SUFFIX}{giver} {direction} {taker}"
+        return shortened(base, 160 - len(swap)) + swap
     return {workspace_id: label(workspace_id, name) for workspace_id, name in labels.items()}
+
+
+# What the list of published rotas shows from each stored copy. A database guard keeps the copy from ever changing, and
+# reading it takes about 50 ms for a large rota, so each is read once per process.
+_PUBLICATION_LABELS = WeakKeyDictionary()  # engine -> {(department, publication): (name, has a quota report)}
+_PUBLICATION_LABELS_LOCK = Lock()
+_PUBLICATION_LABELS_LIMIT = 2_000
+
+
+def publication_labels(db, department_id, publication_ids):
+    """{publication_id: (stored name, has a quota report)}. The caller has already chosen what this reader may see."""
+    with _PUBLICATION_LABELS_LOCK:
+        kept = _PUBLICATION_LABELS.setdefault(db.get_bind().engine, OrderedDict())
+        found = {}
+        for ident in publication_ids:
+            if (department_id, ident) in kept:
+                kept.move_to_end((department_id, ident))
+                found[ident] = kept[department_id, ident]
+    missing = [ident for ident in publication_ids if ident not in found]
+    if missing:
+        read = {ident: (name, quotas) for ident, name, quotas in db.execute(select(m.Publication.id,
+            m.Publication.snapshot["workspace"]["name"].as_string(),
+            m.Publication.snapshot["quota_report"].as_string().is_not(None)).where(
+            m.Publication.department_id == department_id, m.Publication.id.in_(missing)))}
+        found.update(read)
+        with _PUBLICATION_LABELS_LOCK:
+            kept.update({(department_id, ident): label for ident, label in read.items()})
+            while len(kept) > _PUBLICATION_LABELS_LIMIT:
+                kept.popitem(last=False)
+    return found
 
 
 def visible_rota_name(db, actor, workspace_id, name):
@@ -112,8 +200,8 @@ def scoped(db, cls, object_id, actor, *, options=(), include_withdrawn=False, de
             require(db.scalar(select(cls.id).where(cls.id == row.id, visible)) is not None,
                     "NOT_FOUND", "Record not found", 404)
     if isinstance(row, m.Workspace):
-        from .workspace_access import require_visible
-        require_visible(db, actor, row)
+        from .workspace_access import check_visible
+        check_visible(db, actor, row)
     if isinstance(row, m.Job) and row.kind in {'merge_preview', 'merge_apply'}:
         require(row.requested_by == actor.identity_id, 'NOT_FOUND', 'Record not found', 404)
     return row
@@ -218,7 +306,7 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
 
 
 def _history_snapshot(row):
-    return record(row, exclude=("private_reason",) if isinstance(row, m.Availability) else ())
+    return record(row, exclude=TYPED_LEAVE_TEXT if isinstance(row, m.Availability) else ())
 
 
 def history_version(db, actor, kind, object_id, revision=None):
@@ -253,15 +341,15 @@ def materialise_defaults(row):
 UNDO_GRACE_SECONDS = 10
 
 
-def supersede_outbox(db, actor, keys, *, prefixes=()):
+def supersede_outbox(db, actor, keys, *, prefixes=(), states=("queued", "retry")):
     """An inverse can cancel only undispatched events, retaining their outbox evidence."""
     keys = {keys} if isinstance(keys, str) else set(keys)
     with db.no_autoflush:
         stored = list(db.scalars(select(m.Outbox).where(m.Outbox.department_id == actor.department_id,
             or_(m.Outbox.event_key.in_(keys), *(m.Outbox.event_key.startswith(prefix) for prefix in prefixes)),
-            m.Outbox.state.in_(["queued", "retry"])))) if keys or prefixes else []
+            m.Outbox.state.in_(states)))) if keys or prefixes else []
     rows = [row for row in [*stored, *db.new] if isinstance(row, m.Outbox)
-        and row.department_id == actor.department_id and row.state in (None, "queued", "retry")
+        and row.department_id == actor.department_id and row.state in (None, *states)
         and (row.event_key in keys or row.event_key.startswith(tuple(prefixes)))]
     for row in rows:
         row.state = "superseded"

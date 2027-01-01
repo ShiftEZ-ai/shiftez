@@ -22,7 +22,7 @@ def test_rotation_board_removal_and_undo_restore_the_attachment(browser, live_se
         if viewport['width'] < 720:  # a phone shows the agenda; the timeline is one tap away
             page.get_by_role('button', name='Show the timeline', exact=True).click()
         board = page.get_by_role('region', name='Rotation timeline')
-        bar = board.get_by_role('button', name=re.compile('^Synthetic attachment rotation,'))
+        bar = board.get_by_role('button', name=re.compile(r'\bSynthetic attachment rotation, \d+ \w+ – '))
         expect(bar).to_be_visible()
         bar.click()
         panel = page.locator('.dock-panel')

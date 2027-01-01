@@ -26,10 +26,15 @@ class Problem(Exception):
         self.details = details
 
 
+def constraint_name(error):
+    """The refused constraint's own name, where the driver gives one."""
+    return getattr(getattr(error.orig, 'diag', None), 'constraint_name', None)
+
+
 def unique_violation(error):
     original = error.orig
     if (getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)) == '23505':
-        return getattr(getattr(original, 'diag', None), 'constraint_name', None)
+        return constraint_name(error)
     if getattr(original, 'sqlite_errorcode', None) == SQLITE_CONSTRAINT_UNIQUE:
         return _SQLITE_UNIQUE_NAMES.get(str(original).removeprefix('UNIQUE constraint failed: '))
     return None
@@ -77,6 +82,60 @@ def require_supervision_writer():
             'Weekly rounds and individual spread settings are read-only in this version. Keep the existing rule unchanged.', 409)
 
 
+def _holds_supervision_format(item):
+    if ('strict_weekly_group' in item or 'strict_weekly_rounds' in item
+            or 'weekly_rounds' in item or 'rejected_rounds' in item or '_rounds_pending' in item):
+        return True
+    if item.get('name') in ('requested_work_at_source', 'requested_cover_at_source', 'weekly_staffing') and 'proven_optimal' in item:
+        return True
+    settings = item.get('settings')
+    return isinstance(settings, dict) and ('holder' in settings or 'within' in settings
+                                           or settings.get('mode') in ('levelled', 'maximum_gap'))
+
+
+def _holds_ranked_turn_format(item):
+    from packages.contracts.schemas import RANKED_TURNS
+    goal = item.get('balance_goal')
+    reports = (item.get('ranked_turns'), item.get('rejected_turns'))
+    return bool(item.get('kind') == 'balance_goal' and item.get('aim') == RANKED_TURNS
+                or isinstance(goal, dict) and goal.get('aim') == RANKED_TURNS
+                or any(isinstance(report, dict) and {'decision', 'pools'} <= report.keys() for report in reports)
+                or item.get('_ranked_pending') is True and {'engine_version', 'findings'} <= item.keys())
+
+
+def _holds_overtime_line_format(item):
+    if item.get('overtime_pins'):
+        return True
+    rows = item.get('per_person')
+    return isinstance(rows, list) and any(
+        isinstance(row, dict) and isinstance(row.get('settings'), dict)
+        and row['settings'].get('required_policy_ids') is not None for row in rows)
+
+
+# An object holds one of these formats only when it has at least one of these keys of its own.
+_FORMAT_KEYS = frozenset({
+    'strict_weekly_group', 'strict_weekly_rounds', 'weekly_rounds', 'rejected_rounds', '_rounds_pending', 'proven_optimal',
+    'settings', 'aim', 'balance_goal', 'ranked_turns', 'rejected_turns', '_ranked_pending', 'overtime_pins', 'per_person'})
+_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
+def may_hold_new_format(value):
+    """One quick pass over a whole frozen run or rota. A match still needs the exact checks, which leave some records out."""
+    plain, scalars = _FORMAT_KEYS.isdisjoint, _SCALARS
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if not plain(item) and (_holds_supervision_format(item) or _holds_ranked_turn_format(item)
+                                    or _holds_overtime_line_format(item)):
+                return True
+            item = item.values()
+        elif not isinstance(item, (list, tuple)):
+            continue
+        stack.extend([child for child in item if type(child) not in scalars])
+    return False
+
+
 def incompatible_supervision(value):
     """Reject incompatible writes, including preserved decisions, trial saves and Undo.
 
@@ -90,14 +149,7 @@ def incompatible_supervision(value):
     while stack:
         item = stack.pop()
         if isinstance(item, dict):
-            if ('strict_weekly_group' in item or 'strict_weekly_rounds' in item
-                    or 'weekly_rounds' in item or 'rejected_rounds' in item or '_rounds_pending' in item):
-                return True
-            if item.get('name') in ('requested_work_at_source', 'requested_cover_at_source', 'weekly_staffing') and 'proven_optimal' in item:
-                return True
-            settings = item.get('settings')
-            if isinstance(settings, dict) and ('holder' in settings or 'within' in settings
-                    or settings.get('mode') in ('levelled', 'maximum_gap')):
+            if _holds_supervision_format(item):
                 return True
             catalogue_entry = 'family' in item and 'numbers' in item
             stack.extend(v for k, v in item.items()
@@ -110,8 +162,46 @@ def incompatible_supervision(value):
 
 
 def require_compatible_supervision(value):
+    if not may_hold_new_format(value):
+        return
     if incompatible_supervision(value):
         require_supervision_writer()
+    # Every persisted write path calls this guard; ranked fair turns use it with their own switch.
+    if ranked_turn_format(value):
+        require_ranked_turn_writer()
+
+
+def require_ranked_turn_writer():
+    from packages.contracts import schemas
+    require(schemas.CANDIDATE_TIER_WRITES, 'RANKED_TURNS_READ_ONLY',
+            'Ranked fair turns are switched off in this version. No ranked rule can be added or changed, and drafts '
+            'cannot be scheduled or changed while one is active. To continue, retire it in '
+            'Rules, then use Refresh draft baseline on each open draft.', 409)
+
+
+def ranked_turn_format(value):
+    """Whether a value holds the ranked fair turns format, recognised by its schema shapes only.
+
+    A Fair share rule with the strict aim, a catalogue line or rule setting choosing it, a ranked
+    turn report, or a validation result still waiting for one. Other keys of the same name (an
+    objective list's tiers, a pending flag outside a validation result) are not matched, and neither is
+    the record of a retired rule: retiring one is how a department leaves the format.
+    """
+    from packages.contracts import schemas
+    if schemas.CANDIDATE_TIER_WRITES:
+        return False
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if _holds_ranked_turn_format(item):
+                return True
+            retired = item.get('status') == 'retired'
+            stack.extend(v for k, v in item.items() if isinstance(v, (list, tuple, dict))
+                         and not (retired and k == 'definition'))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
 
 
 def incompatible_overtime_lines(value):
@@ -123,12 +213,7 @@ def incompatible_overtime_lines(value):
     while stack:
         item = stack.pop()
         if isinstance(item, dict):
-            if item.get('overtime_pins'):
-                return True
-            rows = item.get('per_person')
-            if isinstance(rows, list) and any(
-                    isinstance(row, dict) and isinstance(row.get('settings'), dict)
-                    and row['settings'].get('required_policy_ids') is not None for row in rows):
+            if _holds_overtime_line_format(item):
                 return True
             stack.extend(v for v in item.values() if isinstance(v, (list, tuple, dict)))
         elif isinstance(item, (list, tuple)):
@@ -137,7 +222,7 @@ def incompatible_overtime_lines(value):
 
 
 def require_compatible_overtime_lines(value):
-    require(not incompatible_overtime_lines(value), 'OVERTIME_LINE_LIMITS_READ_ONLY',
+    require(not may_hold_new_format(value) or not incompatible_overtime_lines(value), 'OVERTIME_LINE_LIMITS_READ_ONLY',
             'Separate overtime limits for each line are read-only in this version. Keep the existing rule unchanged.', 409)
 
 

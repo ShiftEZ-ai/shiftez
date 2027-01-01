@@ -9,9 +9,10 @@ import mimetypes
 from anyio import CancelScope
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
+from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityResponder
 from starlette.responses import FileResponse
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
-from packages.web_assets import versioned_asset
+from packages.web_assets import PRECOMPRESSED, versioned_asset
 
 
 async def background_io(function, *args):
@@ -78,28 +79,57 @@ class IndependentStaticFiles(StaticFiles):
             raise HTTPException(404)
         headers = Headers(scope=scope)
         versioned = versioned_asset(path)
-        compressed = False
+        compressed = None
         media_type = mimetypes.guess_type(full_path)[0]
-        if versioned and self.precompressed and 'range' not in headers and accepts_gzip(headers.get('accept-encoding', '')):
-            zipped, zipped_stat = await background_io(self.lookup_path, path + '.gz')
-            if zipped_stat is not None and stat.S_ISREG(zipped_stat.st_mode):
-                full_path, result, compressed = zipped, zipped_stat, True
+        if versioned and self.precompressed and 'range' not in headers:
+            for encoding in accepted_encodings(headers.get('accept-encoding', '')):
+                zipped, zipped_stat = await background_io(self.lookup_path, path + PRECOMPRESSED[encoding])
+                if zipped_stat is not None and stat.S_ISREG(zipped_stat.st_mode):
+                    full_path, result, compressed = zipped, zipped_stat, encoding
+                    break
         response = IndependentFileResponse(full_path, stat_result=result, media_type=media_type)
         if versioned:
             response.headers['Vary'] = 'Accept-Encoding'
             if self.cache_seconds:
                 response.headers['Cache-Control'] = f'public, max-age={self.cache_seconds}, immutable'
         if compressed:
-            response.headers['Content-Encoding'] = 'gzip'
+            response.headers['Content-Encoding'] = compressed
         if self.is_not_modified(response.headers, Headers(scope=scope)):
             return NotModifiedResponse(response.headers)
         return response
 
 
-def accepts_gzip(value):
+class AcceptAwareGZipMiddleware(GZipMiddleware):
+    """RFC-compliant Accept-Encoding negotiation (respects q=0 and case-insensitive tokens)."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        if "gzip" in accepted_encodings(headers.get("Accept-Encoding", "")):
+            responder = GZipResponder(
+                self.app,
+                self.minimum_size,
+                compresslevel=self.compresslevel,
+                thread_minimum_size=self.thread_minimum_size,
+                exclude_content_types=self.exclude_content_types,
+            )
+        else:
+            responder = IdentityResponder(
+                self.app,
+                self.minimum_size,
+                exclude_content_types=self.exclude_content_types,
+            )
+        await responder(scope, receive, send)
+
+
+def accepted_encodings(value):
+    """The precompressed encodings an Accept-Encoding header allows, the most wanted first, then the smallest."""
     qualities = {}
     for item in value.lower().split(','):
         encoding, *parameters = item.strip().split(';')
+        encoding = encoding.strip()
         quality = 1.0
         for parameter in parameters:
             key, _, raw = parameter.strip().partition('=')
@@ -109,4 +139,5 @@ def accepts_gzip(value):
                 except ValueError:
                     quality = 0
         qualities[encoding] = quality
-    return 0 < qualities.get('gzip', qualities.get('*', 0)) <= 1
+    wanted = {encoding: qualities.get(encoding, qualities.get('*', 0)) for encoding in PRECOMPRESSED}
+    return sorted((encoding for encoding in PRECOMPRESSED if 0 < wanted[encoding] <= 1), key=lambda e: -wanted[e])

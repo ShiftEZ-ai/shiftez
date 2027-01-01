@@ -207,7 +207,7 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
                              cancelled=lambda: update.get('cancel', False))
     expected = {
         'completed': ('candidate_feasible', 'FEASIBLE', True),
-        'capped': ('needs_more_time', 'UNKNOWN', False),
+        'capped': ('candidate_feasible', 'FEASIBLE', False),  # a schedule already found is delivered without a score
         'no_incumbent': ('needs_more_time', 'UNKNOWN', False),
         'cancelled': ('cancelled', 'UNKNOWN', False),
     }
@@ -229,6 +229,9 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
         for addition in result['additions']:
             next(s for s in after['shifts'] if s['id'] == addition['shift_id'])['participants'].append(addition['participant'])
         assert result['score'] == score.schedule_score(after, evaluate(after))['score']
+    elif case == 'capped':
+        assert result['validation']['valid'] and result['additions'] and result['score'] is None
+        assert progress[-1]['stage'] == 'ready' and progress[-1]['shared_validation_passed']
     else:
         assert result['additions'] == result['removals'] == []
         assert result['score'] is None and 'validation' not in result

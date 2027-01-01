@@ -1,13 +1,19 @@
 """Non-browser proof: configured snapshot reuse preserves DB, result and login isolation."""
 from contextlib import closing
+from datetime import timedelta
 import sqlite3
 import importlib
 import pytest
+from sqlalchemy import select
 from types import SimpleNamespace
 
+from apps.api import models as m
+from apps.api.db import transaction
+import packages.domain.time as clock
+from packages.domain.time import aware
+
 from tests.conftest import sqlite_harness
-from tests.browser_seed import capture_state
-from tests.browser_seed import authenticated
+from tests.browser_seed import capture_state, authenticated, storage_state
 
 
 def test_seed_reuse_clones_data_and_never_overwrites_composed_setup(tmp_path, database_template, scenario_cache):
@@ -40,6 +46,41 @@ def test_seed_reuse_clones_data_and_never_overwrites_composed_setup(tmp_path, da
     second.close()
 
 
+def test_a_copy_keeps_the_age_of_waiting_work_and_signs_of_life(tmp_path, database_template, scenario_cache, monkeypatch):
+    """A check that waited 30 s when the seed was built has waited 30 s in every copy, not "too long to start"."""
+    def build(h):
+        w = h.workspace('Fictional waiting rota')
+        with transaction(h.app.state.engine, write=True) as db:
+            for status in ('queued', 'succeeded'):
+                db.add(m.Job(department_id=h.seed['department_id'], kind='validation', workspace_id=w['id'], status=status,
+                             requested_by=h.seed['identities']['coordinator'], input_fingerprint='f' * 64, input_snapshot={},
+                             created_at=m.now() - timedelta(seconds=30)))
+            db.add(m.WorkerHeartbeat(worker_id='synthetic', started_at=m.now(), last_seen_at=m.now()))
+        return w['id']
+
+    def ages(h):
+        with transaction(h.app.state.engine) as db:
+            seen = {job.status: job.created_at for job in db.scalars(select(m.Job))}
+            seen['worker'] = db.scalar(select(m.WorkerHeartbeat.last_seen_at))
+            return {name: round((m.now() - aware(at)).total_seconds(), -1) for name, at in seen.items()}
+
+    fixtures = []
+    for name in ('one', 'two'):
+        (tmp_path / name).mkdir()
+        fixtures.append(sqlite_harness(tmp_path / name, database_template))
+    try:
+        first, second = map(next, fixtures)
+        assert scenario_cache(first, build)
+        assert ages(first) == {'queued': 30, 'succeeded': 30, 'worker': 0}
+        monkeypatch.setattr(clock, '_offset', clock._offset + timedelta(minutes=10))
+        scenario_cache(second, build)
+        assert ages(second) == {'queued': 30, 'succeeded': 630, 'worker': 0}
+        assert [job['status'] for job in second.get('coordinator', '/api/jobs?status=queued')['jobs']] == ['queued']
+    finally:
+        for fixture in fixtures:
+            fixture.close()
+
+
 def test_auth_reuse_validates_real_session_and_clears_invalid_cookies():
     calls = []
     context = SimpleNamespace(add_cookies=lambda v: calls.append(v), clear_cookies=lambda: calls.append('clear'))
@@ -49,6 +90,16 @@ def test_auth_reuse_validates_real_session_and_clears_invalid_cookies():
     context.request.get = lambda url: SimpleNamespace(ok=False)
     assert not authenticated(context, 'http://fixture', {'session': 'expired'})
     assert calls[-1] == 'clear'
+
+
+def test_storage_state_requires_a_proved_seeded_session(monkeypatch):
+    import tests.browser_seed as browser_seed
+
+    monkeypatch.setattr(browser_seed, 'auth_cache_valid', lambda harness, auth: False)
+    assert storage_state('http://fixture', {'rota_session': 'stale'}, harness=object(), role='admin') is None
+    state = storage_state('http://fixture', {'rota_session': 'synthetic'})
+    assert state == {'cookies': [{'name': 'rota_session', 'value': 'synthetic', 'url': 'http://fixture'}],
+                     'origins': []}
 
 
 @pytest.mark.parametrize('module,name', [('test_browser_bulk_changes','permission_overlap'),

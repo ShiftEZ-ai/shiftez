@@ -7,6 +7,11 @@ import math
 import re
 from pathlib import Path
 
+import pytest
+
+from .test_theme_colour_tokens_guard import _strip_css_comments
+
+pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / 'apps/web/public'
 SHEETS = {href: (PUBLIC / href.lstrip('/')).read_text(encoding='utf-8')
@@ -39,17 +44,26 @@ def test_the_two_dark_token_blocks_are_identical():
     assert declarations(explicit) == declarations(system)
 
 
+def hex_colours(text, start=0):
+    """[(line, colours)] from `start` on. A comment holds none: an issue number such as "(#4569)" is no colour."""
+    found = []
+    for n, line in enumerate(_strip_css_comments(text[start:]).splitlines(), text[:start].count('\n') + 1):
+        # A mask's opaque stop is not a colour anyone sees (mask-image only reads alpha).
+        literal = [h for h in HEX.findall(line) if not ('mask-image' in line and h == '#000')]
+        if literal:
+            found.append((n, literal))
+    return found
+
+
 def test_no_hex_colour_outside_the_token_blocks():
     tokens_end = CSS.index('/* ---------- Base ---------- */')
-    offenders = []
-    for path, text in SHEETS.items():
-        start = tokens_end if path == '/assets/app.css' else 0
-        for n, line in enumerate(text[start:].splitlines(), text[:start].count('\n') + 1):
-            # A mask's opaque stop is not a colour anyone sees (mask-image only reads alpha).
-            literal = [h for h in HEX.findall(line) if not ('mask-image' in line and h == '#000')]
-            if literal:
-                offenders.append(f'{path}:{n}: {", ".join(literal)}')
+    offenders = [f'{path}:{n}: {", ".join(literal)}' for path, text in SHEETS.items()
+                 for n, literal in hex_colours(text, tokens_end if path == '/assets/app.css' else 0)]
     assert not offenders, 'use a token from the :root blocks instead:\n' + '\n'.join(offenders)
+
+
+def test_an_issue_number_in_a_comment_is_no_colour():
+    assert hex_colours('/* scrolled the\n   window away (#4569). */\n.a{color:#4569}/* #abc */\n.b{color:var(--ink)}') == [(3, ['#4569'])]
 
 
 def test_badges_have_one_tone_vocabulary():
@@ -406,3 +420,25 @@ def test_audit_log_kind_chips_use_shared_badge_tones_only():
     extra_badge_classes = set(re.findall(r'\.badge\.([a-z0-9-]+)', ALL_CSS)) - allowed - {'qualifier', 'rc-level', 'rt-att'}
     assert not extra_badge_classes, f'unexpected off-palette badge classes in CSS: {sorted(extra_badge_classes)}'
     assert '.audit-row .role-chip' not in ALL_CSS and '.ov-changes .role-chip' not in ALL_CSS
+
+
+def waiting_styles(sheets):
+    """(sheet, selector, declarations) of every rule for something that waits for an answer."""
+    return [(name, s.strip(), b) for name, css in sheets.items()
+            for s, b in re.findall(r'([^{}]*(?:\[aria-busy|\.page-behind)[^{}]*)\{([^{}]*)\}', _strip_css_comments(css))]
+
+
+def pale(rules):
+    return [(name, s) for name, s, b in rules if re.search(r'(?<![-\w])opacity\s*:', b)]
+
+
+def test_what_waits_for_an_answer_stays_readable():
+    """#4700: a view, list or count still on screen while the next answer is read turns grey, never pale. In every
+    stylesheet there is, those loaded with a page of their own and later ones too."""
+    sheets = {p.name: p.read_text(encoding='utf-8') for p in (PUBLIC / 'assets').glob('*.css')}
+    assert {'app.css', 'wb_schedule.css', 'wb_rules.css'} <= set(sheets)
+    rules = waiting_styles(sheets)
+    assert not pale(rules)
+    for part in ('.schedule-view[aria-busy="true"]', '.dt-body[aria-busy="true"]', '.page-behind :is(.fix-pills', '.wg-pbody[aria-busy=true]'):
+        assert any(part in s and 'filter:grayscale(1)' in b for _, s, b in rules), part
+    assert pale(waiting_styles({'later.css': '.later[aria-busy=true] .name{opacity:.6}'})) == [('later.css', '.later[aria-busy=true] .name')]

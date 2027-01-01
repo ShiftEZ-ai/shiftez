@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from time import perf_counter
 
 import pytest
-from sqlalchemy import MetaData, Table, event, select
+from sqlalchemy import MetaData, Table, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, effective_roles
@@ -18,6 +18,7 @@ from packages.contracts import schemas as s
 from tests.governance_support import identity, second_department
 from tests.migration_support import current_seed_columns
 from tests.test_data_safety import session_limits_database
+from . import once_a_minute
 
 pytestmark = pytest.mark.postgres
 
@@ -38,7 +39,7 @@ def undo(h, result):
     return h.command('admin', action['kind'], action['payload'], action.get('target_id'), action.get('expected_revision'))
 
 
-@pytest.mark.parametrize('role', s.ROLE_NAMES)
+@pytest.mark.parametrize('role', s.DEPARTMENT_MEMBER_ROLES)
 def test_each_role_sees_only_configured_types_and_no_history_values(pg, role):
     person = pg.seed['people'][1]
     identity(pg, 'contact_reader', [role])
@@ -182,7 +183,7 @@ def test_open_contact_defaults_require_a_chosen_role_when_restricted(pg):
     assert [c['value'] for c in pg.get('installation_contact_reader', card)['contacts']] == ['5550100']
 
 
-@pytest.mark.parametrize('role', s.ROLE_NAMES)
+@pytest.mark.parametrize('role', s.DEPARTMENT_MEMBER_ROLES)
 def test_seeded_pager_dials_directly_without_one_tap(pg, role):
     identity(pg, f'pager_reader_{role}', [role])
     person = pg.seed['people'][1]
@@ -227,6 +228,48 @@ def test_contact_override_cache_is_person_specific(pg):
     ('pager', '*4417#', '+15550100', None),
     ('pager', '1' * 16, '', None),
     ('phone', '555;911', '', None),
+    ('phone', '+44 (0)20 7946 0018', '', 'tel:+442079460018'),
+    ('phone', '0044 (0)20 7946 0018', '', 'tel:00442079460018'),
+    ('phone', '(0)20 7946 0018', '', 'tel:02079460018'),
+    ('phone', '+44 20 (0)7946 0018', '', None),
+    ('phone', '+39 (0)6 555 0100', '', None),  # Italian numbers keep their 0
+    ('phone', '+1 202 555 0100 ext. 12', '', 'tel:+12025550100;12'),
+    ('phone', '+1 202 555 0100 (x12)', '', 'tel:+12025550100;12'),
+    ('phone', '+1 202 555 0100 #12', '', None),
+    ('phone', '202 555 0100 / 202 555 0101', '', None),
+    ('phone', '+44 20 7946 0018 020 7946 0019', '', None),
+    ('phone', 'ext 12', '', None),
+    # Two numbers, or a range: read as one, each would dial a wrong number.
+    ('phone', '4321 - 8765', '', None),
+    ('phone', '43 - 21', '', None),
+    ('phone', '+1 202 555 0100 - 12', '', None),
+    ('phone', '1234\n5678', '', None),
+    ('phone', '+44 (0)20\n7946\t0018', '', None),
+    ('phone', '4321-4325', '', None),
+    ('phone', '202 555 0100-0105', '', None),
+    ('phone', '4321-4325 8765', '', None),
+    ('phone', '4321- 8765', '', None),
+    ('phone', '4321 -8765', '', None),
+    ('phone', '4321\t8765', '', None),
+    ('phone', '4321--8765', '', None),
+    ('phone', '4321 .. 8765', '', None),
+    ('phone', '020 7946 0018 8765', '', None),  # more digits than one number has without a country code
+    ('phone', '+44 (020) 7946 0018', '', None),
+    ('phone', '0044 (020) 7946 0018', '', None),
+    # One number: hyphens inside it, a break only before or after it, an extension on the next line, a short internal one.
+    ('phone', '555-0123', '', 'tel:5550123'),
+    ('phone', '6123-4567', '', 'tel:61234567'),
+    ('phone', '4325-4321', '', 'tel:43254321'),
+    ('phone', '020-7946-0123', '', 'tel:02079460123'),
+    ('phone', '202-205-0123', '', 'tel:2022050123'),
+    ('phone', '\n1234 5678\n', '', 'tel:12345678'),
+    ('phone', '+1 202 555 0100\next. 12', '', 'tel:+12025550100;12'),
+    ('phone', '(020) 7946 0018', '', 'tel:02079460018'),
+    ('phone', '+39 (06) 555 0100', '', 'tel:+39065550100'),
+    ('phone', '020.7946.0018', '', 'tel:02079460018'),
+    ('phone', '0000 7946 00180', '', 'tel:0000794600180'),
+    ('phone', '123', '', 'tel:123'),
+    ('phone', '2222', '', 'tel:2222'),
     ('email', 'synthetic@example.test', '', 'mailto:synthetic@example.test'),
 ])
 def test_dial_targets(kind, value, line, target):
@@ -263,12 +306,12 @@ def test_directory_150_people_uses_batched_contact_queries(pg):
             statements.append(statement)
         with transaction(pg.app.state.engine) as db:
             people = [record(p) for p in db.scalars(select(m.Person).limit(count))]
-            event.listen(pg.app.state.engine, 'before_cursor_execute', listened)
+            once_a_minute.listen(pg.app.state.engine, listened)
             begin = perf_counter()
             try:
                 result = visible_people(db, actor, people)
             finally:
-                event.remove(pg.app.state.engine, 'before_cursor_execute', listened)
+                once_a_minute.remove(pg.app.state.engine, listened)
             print(f'contacts people={count} queries={len(statements)} elapsed={perf_counter()-begin:.4f}s')
         assert len(result) == count
         counts.append(len(statements))
@@ -568,6 +611,7 @@ def test_preview_and_bulk_undo_respect_current_contact_visibility(pg):
     result = pg.command('coordinator', 'catalogue.bulk_update', {'catalogue': 'people',
         'items': [{'id': person, 'revision': before['revision']}], 'set': {'title': 'Synthetic title'},
         'reason': 'Synthetic bulk edit'}, key=key)
+    assert {'work_email', 'work_phone', 'work_extension', 'pager'} <= result['previous_values'][0].keys()
     assert result['previous_values'][0]['work_phone'] == '5550183'
     pg.configure('contact_types', {**{k: typ[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, typ['id'], typ['revision'])
@@ -609,3 +653,21 @@ def test_explicit_removal_empties_typed_contacts_and_keeps_their_history(pg):
         assert record(db.get(m.PersonContact, saved['id'])) == {**saved, 'value': '', 'revision': saved['revision'] + 1}
         version = db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == saved['id'])).one()
         assert version.snapshot['value'] == '5550184'
+
+
+@pytest.mark.parametrize('value,read', [
+    ('4321 / 8765', [('4321', 'tel:4321'), ('8765', 'tel:8765')]),
+    ('4321,8765;9000', [('4321', 'tel:4321'), ('8765', 'tel:8765'), ('9000', 'tel:9000')]),
+    ('4321 - 8765', [('4321', 'tel:4321'), ('8765', 'tel:8765')]),
+    ('43-21', None),
+    ('4321-4325', None),  # maybe a range
+    ('4321- 8765', None),
+    ('43-21 / 9000', [('43-21', None), ('9000', 'tel:9000')]),
+    ('4321', None),  # one extension has its own target
+])
+def test_several_extensions_are_read_only_where_they_are_surely_apart(value, read):
+    typ = SimpleNamespace(one_tap=False, action_off=False, kind='extension', dial={'line': '', 'join': 'wait'})
+    parts = contacts.dial_parts(typ, value)
+    assert (parts and [(p['value'], p['dial_target']) for p in parts]) == read
+    if '-' in value:
+        assert contacts.dial_target(typ, value) is None  # the whole value never becomes a number either

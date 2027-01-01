@@ -1,20 +1,23 @@
 /** People › a person › Quotas & offers: the person's own workload quotas,
  *  personal targets and overtime offers are data on the person, not copies of a rule. Each change is a proposal another
  *  person approves (person.workload.* / person.overtime.*), audited, with Undo; the server resolves what applies. */
-import {el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,weekdayNames,type Child,CAPABILITY} from './dom.js';
-import {previewBulk} from './bulk_change.js';
+import {previewBulk,ruleReview} from './openers.js';
+import {formButton,el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,weekdayNames,type Child,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
-import {QUOTA_AMOUNT_MAX,RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleCatalogueEntry,type RuleLine} from './generated.js';
-import {namer,treeText,daysText,hasConvertedLimits,convertedLimitNotice,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,quotaAdjustmentIssues,wire,countingEndText,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
+import {QUOTA_AMOUNT_MAX,type RuleCatalogueEntry,type RuleLine} from './generated.js';
+import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
+import {daysEditor,countFields,numberFields,settingsPopover,quotaAdjustmentIssues,wire,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
+import {validEditor} from './counting_window.js';
+import {namer,treeText,daysText,hasConvertedLimits,convertedLimitNotice,overtimeCapWords,validText,numbersText,measureText,periodText,newLine,countingEndText} from './rule_words.js';
 import {conditionBuilder,SESSION_FIELDS} from './conditions.js';
-import {ruleConditionFields,catalogueEntryOf} from './forms.js';
-import {ruleReview} from './rule_review.js';
+import {ruleConditionFields,catalogueEntryOf} from './form_facts.js';
 import {GOAL_METRICS,GOAL_PERIODS} from './balance_goal.js';
 import {profileSection,profileRow} from './person_profile.js';
-import {levelWords} from './rule_view.js';
+import {levelWords} from './rule_numbers.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
+import {ambiguousCountText} from './terms.js';
 import {mayDecide} from './independence.js';
 import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 
@@ -55,7 +58,7 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
       l.who?.conditions.length?`When ${treeText(l.who,names,'')}`:'',f.kind!=='overtime_offer'&&l.where?.conditions.length?treeText(l.where,names,''):'',
       f.kind!=='overtime_offer'?daysText(l):'',f.kind!=='overtime_offer'?prorationDetail(l):'',limits.length?`Needs ${limits.map(id=>labelOf(ctx.catalogues.policies?.find(r=>r.id===id))||'a required limit').join(', ')}`:'',
       f.kind==='overtime_offer'&&f.status==='active'&&f.on!==false&&!effective(f)?'Not effective today: review its dates, conditions and required limits.':'',
-      ...((f.counting_attention||[]) as {counting_end:string;validity_end:string|null}[]).map(a=>'⚠ '+countingEndText(a)),l.note,f.reason].filter(Boolean).join(' · ');};
+      ...((f.counting_attention||[]) as {kind:string;counting_end:string;validity_end:string|null}[]).map(a=>'⚠ '+(a.kind==='ambiguous_count'?ambiguousCountText('Maximum'):countingEndText(a))),l.note,f.reason].filter(Boolean).join(' · ');};
   const when=(f:Row)=>el('span',{},validText(f.data.line));
   const decide=(f:Row,action:string,title:string,text:string,label:string,said:string)=>{
     const kind=`${FAMILY[f.kind]}.${action}`;
@@ -77,13 +80,13 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
   // Converted records are decided with the department simplification; a change replaces them through a proposal.
   const activeRow=(f:Row)=>row(f,state(f),
     propose&&!pendingFor(f)?button('Change…',()=>change(ctx,p,f,after,f.kind,goalFor(f)),'ghost small',{'aria-label':`Change ${what(f)}`}):'',
-    approve&&!f.migration_proposal_id&&!pendingFor(f)?button('Undo',()=>decide(f,'undo','Undo this approval','The record stops applying. Its approved predecessor, if any, applies again.','Undo','Approval undone.'),'ghost small',{'aria-label':`Undo ${what(f)}`}):'',
-    approve&&!f.migration_proposal_id&&!f.data.line.source_default&&!pendingFor(f)?button('Retire',()=>decide(f,'retire','Retire this record','It stops applying; it stays in the history.','Retire','Retired.'),'ghost small',{'aria-label':`Retire ${what(f)}`}):'');
+    approve&&!f.migration_proposal_id&&!pendingFor(f)?formButton('Undo',()=>decide(f,'undo','Undo this approval','The record stops applying. Its approved predecessor, if any, applies again.','Undo','Approval undone.'),'ghost small',{'aria-label':`Undo ${what(f)}`}):'',
+    approve&&!f.migration_proposal_id&&!f.data.line.source_default&&!pendingFor(f)?formButton('Retire',()=>decide(f,'retire','Retire this record','It stops applying; it stays in the history.','Retire','Retired.'),'ghost small',{'aria-label':`Retire ${what(f)}`}):'');
   const waitingRow=(f:Row)=>row(f,statusBadge('proposed',f.replaces_id?'Change waiting':'Waiting'),
-    approve&&mayDecide(ctx.me,'rule.activate',mine(f))?button('Approve',()=>ruleReview({...f,name:what(f)},true,true,async()=>redraw(),(kind,id)=>labelOf(ctx.catalogues[kind]?.find(r=>r.id===id)),ctx.me.organisation.timezone,
+    approve&&mayDecide(ctx.me,'rule.activate',mine(f))?formButton('Approve',()=>ruleReview({...f,name:what(f)},true,true,async()=>redraw(),(kind,id)=>labelOf(ctx.catalogues[kind]?.find(r=>r.id===id)),ctx.me.organisation.timezone,
       false,[],what(f),detail(f),ctx,FAMILY[f.kind]),'secondary small',{'aria-label':`Approve ${what(f)}`}):'',
     mine(f)&&propose?button('Withdraw',async()=>{await command(`${FAMILY[f.kind]}.undo`,{reason:WITHDRAWN},f.id,f.revision);after('Proposal withdrawn.');},'ghost small',{'aria-label':`Withdraw ${what(f)}`})
-      :permits(ctx,CAPABILITY.APPROVER,CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!mine(f)?button('Decline',()=>decide(f,'decline','Decline this change','Nothing changes; the proposal stays in the history.','Decline','Declined.'),'ghost small',{'aria-label':`Decline ${what(f)}`}):'');
+      :permits(ctx,CAPABILITY.APPROVER,CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)&&!mine(f)?formButton('Decline',()=>decide(f,'decline','Decline this change','Nothing changes; the proposal stays in the history.','Decline','Declined.'),'ghost small',{'aria-label':`Decline ${what(f)}`}):'');
   const historyRow=(f:Row)=>row(f,statusBadge(f.status),
     approve&&f.status==='retired'&&f.approved_by&&!f.migration_proposal_id&&!f.request_id&&!laterFor(f)&&(!f.replaces_id||facts.history.some(x=>x.id===f.replaces_id))
       ?button('Restore',()=>decide(f,'undo','Restore this record','It applies again, as approved before.','Restore','Restored.'),'ghost small',{'aria-label':`Restore ${what(f)}`}):'');
@@ -116,7 +119,7 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
   const goals=facts.effective.filter(g=>g.definition?.rule.kind==='balance_goal'&&g.definition.rule.aim==='target'&&!facts.active.concat(facts.proposed).some(f=>f.data.goal_ref?.policy_id===g.policy_id&&(f.data.goal_ref?.line_id??null)===(g.template_line?.id??null)));
   target.append(
     profileSection('Quotas & targets',propose?el('span',{class:'row-buttons'},button('Add quota',()=>change(ctx,p,null,after),'ghost small',{'aria-label':'Add a personal quota'}),
-      ...(goals.length?[button('Add target',()=>addTarget(ctx,p,goals,after),'ghost small',{'aria-label':'Add a personal target'})]:[])):null,
+      ...(goals.length?[formButton('Add target',()=>addTarget(ctx,p,goals,after),'ghost small',{'aria-label':'Add a personal target'})]:[])):null,
       list(quotas,activeRow,'None. The department’s workload rules apply.'),
       told.length?el('ul',{class:'ph-rows','aria-label':'Department rules that also apply'},...told.map(x=>profileRow(String(x.name),String(x.applies_to),'','')))
         :named.length?el('p',{class:'muted'},`Also applies: ${named.join(', ')}.`):''),
@@ -172,8 +175,9 @@ function change(ctx:Context,p:Row,f:Row|null,after:(message:string)=>void,kind='
       form.append(cap.wrap,el('div',{class:'field span-2'},el('label',{},'Required overtime limits'),caps.wrap),volunteer.wrap);
       reads.push(()=>{base.settings={...base.settings,allocation_overtime:{...base.settings?.allocation_overtime,required_policy_ids:caps.values(),volunteer_required:volunteer.input.checked}};});
     }else if(!linked){
-      const edit=button('Settings…',()=>settingsPopover(ctx,e as Entry,edit,base.settings||{},true,value=>{base.settings=value;},
-        0,undefined,kind==='workload'?validateQuota:undefined),'secondary small');
+      const edit=button('Settings…',()=>{for(const r of reads)r();  // the measure decides which settings apply
+        return settingsPopover(ctx,e as Entry,edit,base.settings||{},true,value=>{base.settings=value;},
+          0,undefined,kind==='workload'?validateQuota:undefined,false,{},base.measure);},'secondary small');
       form.append(el('div',{class:'span-2'},edit));}
     if(linked)form.append(el('p',{class:'span-2 muted'},'Scope, period and strength come from the approved Fair-share goal.'));
     const enabled=check('Enabled',f?.on!==false);enabled.input.disabled=!!base.source_default;enabled.wrap.classList.add('span-2');form.append(enabled.wrap);

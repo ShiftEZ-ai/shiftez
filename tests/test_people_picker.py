@@ -430,3 +430,30 @@ def test_a_removed_session_is_a_stale_revision_never_the_not_found_of_a_supervis
     now = h.detail(workspace)
     assert not now['shifts'] and now['workspace']['revision'] > workspace['revision']
     assert refused(workspace['revision'], 409) == 'STALE_REVISION'
+
+
+@pytest.mark.parametrize('ended,refused', [('supervisor', True), ('participant', False), ('assignment_type', False),
+                                           ('location', False), ('service', False)])
+def test_only_a_named_supervisor_makes_a_copy_to_a_later_day_not_found(h, ended, refused):
+    """The Copy dialog says that a named supervisor can't be kept on the new day when the rota itself is still there.
+    That holds while everything else that has ended by that day is copied, with its findings, and never not found."""
+    person, supervisor, _ = h.seed['people']
+    workspace = h.shift(h.workspace(), people=[person])['workspace']
+    session = h.detail(workspace)['shifts'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.Assignment).where(m.Assignment.shift_id == session['id'])).supervisor_person_id = supervisor
+        rows = {'assignment_type': [db.get(m.AssignmentType, session['assignment_type_id'])],
+                'location': [db.get(m.Location, session['location_id'])],
+                'service': [db.get(m.Service, service) for service in session['service_ids']]}.get(ended)
+        if rows is None:
+            left = supervisor if ended == 'supervisor' else person
+            rows = db.scalars(select(m.Membership).where(m.Membership.person_id == left)).all()
+        assert rows
+        for row in rows:
+            row.ends_on = date(2026, 10, 5)
+    reply = h.command('coordinator', 'shift.copy', {'workspace_id': workspace['id'], 'shift_ids': [session['id']],
+        'offset_days': 1, 'reason': 'Synthetic copy'}, revision=workspace['revision'], status=404 if refused else 200)
+    if refused:
+        assert reply['error']['code'] == 'NOT_FOUND'
+    else:
+        assert len(h.detail(workspace)['shifts']) == 2

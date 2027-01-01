@@ -147,6 +147,7 @@ globalThis.document = {{
   createTextNode: text => new FakeText(text),
   getElementById: () => null,
   querySelector: () => null,
+  querySelectorAll: () => [],
 }};
 globalThis.location = {{ hash: '#rules' }};
 globalThis.window = {{ addEventListener() {{}}, dispatchEvent() {{}}, setTimeout, clearTimeout }};

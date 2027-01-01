@@ -19,7 +19,8 @@ class UICoverage:
     def __init__(self, folder, nodeid):
         self.folder = Path(folder)
         self.nodeid = nodeid
-        self.rows = {kind: {} for kind in ('inventory', 'actions', 'visits')}
+        self.rows = {kind: {} for kind in ('inventory', 'pressed', 'actions', 'visits')}
+        self.reached = {}  # The full walk's counts, by case.
         self.roles = {}
         self.awaiting_account = {}
 
@@ -64,7 +65,7 @@ class UICoverage:
         self.folder.mkdir(parents=True, exist_ok=True)
         filename = hashlib.sha256(self.nodeid.encode()).hexdigest() + '.json'
         rows = {kind: list(entries.values()) for kind, entries in self.rows.items()}
-        (self.folder / filename).write_text(json.dumps({'node': self.nodeid, **rows}), encoding='utf-8')
+        (self.folder / filename).write_text(json.dumps({'node': self.nodeid, 'reached': self.reached, **rows}), encoding='utf-8')
 
 
 @cache

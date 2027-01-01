@@ -1,7 +1,7 @@
 """Writers without definition history either invalidate catalogues or have an absolute expiry."""
 from types import SimpleNamespace
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from apps.api import main, models as m
 from apps.api.db import transaction
@@ -33,10 +33,8 @@ def test_closure_without_definition_history_refreshes_a_warm_catalogue(h):
     assert next(row for row in after['closures'] if row['id'] == created['id'])['reason'] == created['reason']
 
 
-def test_reminder_metadata_refreshes_at_absolute_120_seconds_despite_cache_hits(h, monkeypatch):
+def test_a_reminder_without_a_revision_or_history_shows_at_the_next_read(h):
     row = notice(h, {'roles': ['staff']})
-    clock = SimpleNamespace(seconds=1000)
-    monkeypatch.setattr(main, 'time', SimpleNamespace(monotonic=lambda: clock.seconds))
     path = '/api/catalogues?include=department_content'
     before = h.get('coordinator', path)
     initial = next(item for item in before['department_content'] if item['id'] == row['id'])
@@ -48,14 +46,34 @@ def test_reminder_metadata_refreshes_at_absolute_120_seconds_despite_cache_hits(
     assert reminded['reminded'] > 0 and reminded['record']['last_reminded_at'] is not None
     assert revisions_and_history(h) == (stamp, history)
 
-    for elapsed in (60, 119):
-        clock.seconds = 1000 + elapsed
-        unchanged = h.get('coordinator', path + '&known=' + before['_versions']['department_content'])
-        assert 'department_content' not in unchanged
-        assert unchanged['_versions'] == before['_versions']
-
-    clock.seconds = 1120
     after = h.get('coordinator', path + '&known=' + before['_versions']['department_content'])
     current = next(item for item in after['department_content'] if item['id'] == row['id'])
-    assert current['last_reminded_at'] is not None
-    assert after['_versions']['department_content'] != before['_versions']['department_content']
+    assert current['last_reminded_at'] == reminded['record']['last_reminded_at']
+    # One reminder sends the list once: the next read finds nothing new.
+    repeat = h.get('coordinator', path + '&known=' + after['_versions']['department_content'])
+    assert repeat == {'_versions': after['_versions']}
+
+
+def test_a_change_outside_the_application_shows_after_120_seconds_despite_cache_hits(h, monkeypatch):
+    """No command leaves a list behind its stamp. A row changed directly in the database does: the age limit covers it."""
+    clock = SimpleNamespace(seconds=1000)
+    monkeypatch.setattr(main, 'time', SimpleNamespace(monotonic=lambda: clock.seconds))
+    path = '/api/catalogues?include=locations'
+    before = h.get('coordinator', path)
+    stamp, history = revisions_and_history(h)
+    location = h.seed['locations'][0]
+    with h.app.state.engine.begin() as connection:
+        connection.execute(update(m.Location.__table__).where(m.Location.__table__.c.id == location)
+                           .values(name='Synthetic repaired name'))
+    assert revisions_and_history(h) == (stamp, history)
+
+    # A hit never extends the limit.
+    for elapsed in (60, 119):
+        clock.seconds = 1000 + elapsed
+        assert h.get('coordinator', path + '&known=' + before['_versions']['locations']) == {
+            '_versions': before['_versions']}
+
+    clock.seconds = 1120
+    after = h.get('coordinator', path + '&known=' + before['_versions']['locations'])
+    assert next(row for row in after['locations'] if row['id'] == location)['name'] == 'Synthetic repaired name'
+    assert after['_versions']['locations'] != before['_versions']['locations']

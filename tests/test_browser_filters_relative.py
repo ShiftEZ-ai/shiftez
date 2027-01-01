@@ -697,7 +697,7 @@ def test_select_all_and_a_group_box_give_way_to_no_relative_value(browser, live_
 
 CLIENT_CHECKS = r"""
 const [dir] = process.argv.slice(1);
-globalThis.document = {cookie: ''};
+globalThis.document = {cookie: '', addEventListener() {}};
 let refuse = false;
 globalThis.fetch = async (path, init) => refuse
   ? new Response(JSON.stringify({error: {code: 'UNAVAILABLE', message: 'Resolving is unavailable', details: null}}), {status: 503, headers: {'Content-Type': 'application/json'}})
@@ -706,6 +706,7 @@ globalThis.fetch = async (path, init) => refuse
 const lowerHere = String.prototype.toLocaleLowerCase;
 String.prototype.toLocaleLowerCase = function (locale) { return lowerHere.call(this, locale ?? 'tr'); };
 const c = await import(new URL('conditions.js', dir));
+const tableView = await import(new URL('table_view.js', dir));
 const out = {};
 const typed = (field, op, value) => ({field, op, values: [], value});
 out.text_dotted_capital_is_i = c.lineMatches(typed('name', 'is', {kind: 'absolute', value: 'i'}), ['İ'], 'text');
@@ -714,6 +715,12 @@ out.text_capital_contains_i = c.lineMatches(typed('name', 'contains', {kind: 'ab
 out.legacy_tag_is_not_upper = c.lineMatches({field: 'tags', op: 'none', values: ['NIGHT']}, ['NIGHT']);
 out.typed_tag_is_not_lower = c.lineMatches(typed('tags', 'none', {kind: 'absolute', value: ['night']}), ['NIGHT']);
 out.typed_tag_is_upper = c.lineMatches(typed('tags', 'any', {kind: 'absolute', value: ['Night']}), ['NIGHT']);
+out.tag_uuid_matches_display_name = c.lineMatches({field: 'tags', op: 'any', values: ['tag-primary']}, ['Lead Primary'], undefined, undefined, ['tag-primary']);
+out.tag_uuid_matches_when_display_name_is_only_payload = c.lineMatches({field: 'tags', op: 'any', values: ['tag-backup']}, [], undefined, undefined, ['tag-backup']);
+const peopleRow = {tags: ['Lead Primary'], tag_ids: ['tag-primary']};
+out.people_table_uuid_tag = tableView.holds({conditions: [{field: 'tags', op: 'any', values: ['tag-primary']}]},
+  field => field === 'tags' ? peopleRow.tags : [], undefined, undefined,
+  field => field === 'tags' ? peopleRow.tag_ids : undefined);
 out.typed_all_of_nothing = c.lineMatches(typed('tags', 'all', {kind: 'absolute', value: []}), ['a']);
 out.empty_reads_raw_values = c.lineMatches({field: 'category_ids', op: 'empty', values: []}, ['No current rank'], undefined, undefined, []);
 out.not_empty_reads_raw_values = c.lineMatches({field: 'category_ids', op: 'not_empty', values: []}, ['No current rank'], undefined, undefined, []);
@@ -748,6 +755,8 @@ def test_the_client_reads_literal_operands_tags_empties_and_failures_as_the_serv
     out = _json.loads(subprocess.run([node, '--input-type=module', '-e', CLIENT_CHECKS, folder.as_uri() + '/'],
                                      capture_output=True, text=True, check=True, timeout=20).stdout)
     assert out['legacy_tag_is_not_upper'] is False and out['typed_tag_is_not_lower'] is False and out['typed_tag_is_upper'] is True, out
+    assert out['tag_uuid_matches_display_name'] is True and out['tag_uuid_matches_when_display_name_is_only_payload'] is True, out
+    assert out['people_table_uuid_tag'] is True, out
     assert out['typed_all_of_nothing'] is False, out
     # Lowered as the server's lower() does, whatever the browser's language (#470 #3).
     assert out['text_dotted_capital_is_i'] is False and out['text_dotted_capital_is_i_dot'] is True, out
@@ -949,6 +958,7 @@ def test_my_clinics_follow_a_permission_change_without_a_reload(browser, live_se
 
 
 
+@pytest.mark.todays_rules
 def test_a_rule_line_for_one_person_named_by_a_typed_value_reads_with_their_name(browser, live_server, h):
     """Reader handoff: a catalogue line whose who names one person by a typed operand ({kind: absolute}) reads with that
     person's name and lists them under Who (the shared literal reader), as a plain value does."""

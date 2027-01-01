@@ -1,4 +1,5 @@
 """Completion expiry keeps only resumable decisions until a checked candidate is available."""
+import json
 from copy import deepcopy
 from math import isfinite
 from weakref import ref
@@ -37,11 +38,13 @@ def test_score_completion_expiry_is_bounded_reported_and_resumes_to_public_valid
         patch.setattr(SolverControl, 'solve', expire)
         partial = cp_sat.generate(snapshot, 2, progress=updates.append, checkpoint=store_checkpoints(saved),
                                   deterministic=deterministic)
-    assert completions and partial['status'] == 'needs_more_time'
+    assert completions and partial['status'] == 'candidate_feasible' and partial['validation']['valid']
     assert partial['score_completion_seconds'] == allowance
-    assert not partial['additions'] and not partial['removals'] and 'validation' not in partial
+    assert partial['score_completed'] is False and partial['score'] is None and not partial['optimality_proven']
+    assert partial['solver_status'] == 'FEASIBLE' and updates[-1]['stage'] == 'ready'
+    assert updates[-1]['shared_validation_passed'] and updates[-1]['best_score'] is None
     assert saved[0]['has_solution'] and saved[0]['hint']
-    assert saved[0]['result']['status'] == 'candidate_with_gaps' and saved[0]['result']['checkpointed']
+    assert saved[0]['result'] == json.loads(json.dumps(partial))
     initial_hint = deepcopy(saved[0]['hint'])
 
     def rebuilt(*args, **kwargs):

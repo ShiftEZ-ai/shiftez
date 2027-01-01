@@ -1,32 +1,48 @@
 """Atomic test-department provisioning through the governed command bus."""
 from dataclasses import replace
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.settings import new_department_display_settings, new_department_session_limits
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
+
+from . import billing
 from .access import live_role_holder, require_sign_in, sign_in_identities
 from .common import history_many
 from .independence import person_key, today
 from .leave_types import seed as seed_leave_types
+from .organisations import new_department_defaults
 from .test_classification import is_test_identity
 
 
-def require_test_deployment(settings):
+def is_test_deployment(settings):
     # DEV and STG deliberately run strict ROTA_ENV=production with ROTA_DEPLOYMENT=dev or stg; production stays refused.
-    allowed = settings.deployment in {'dev', 'stg'} or (
+    return settings.deployment in {'dev', 'stg'} or (
         settings.environment in {'development', 'test'} and settings.deployment in {'development', 'test'})
-    require(allowed, 'TEST_DEPLOYMENT_REQUIRED', 'Test departments can only be created on DEV, STG or test deployments', 403)
+
+
+def require_test_deployment(settings):
+    require(is_test_deployment(settings), 'TEST_DEPLOYMENT_REQUIRED', 'Test departments can only be created on DEV, STG or test deployments', 403)
 
 
 def require_test_administrator(db, identity):
     require(is_test_identity(identity, db), 'FIRST_ADMIN_NOT_TEST',
             'The first administrator must have a test account', 409)
+
+
+def possible_first_admins(db, actor, settings):
+    """The sign-ins `prepare` accepts as a new department's first administrator."""
+    own = person_key(db, actor.identity_id)
+    rows = db.execute(select(m.Identity.id, m.Identity.display_name)
+        .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(
+            sign_in_identities(actor, settings), is_test_identity(m.Identity), m.Identity.disabled.is_(False),
+            or_(m.Account.id.is_(None), m.Account.accepted_at.is_not(None)))
+        .order_by(func.lower(m.Identity.display_name), m.Identity.id)).all()
+    return [{'id': row.id, 'display_name': row.display_name} for row in rows if person_key(db, row.id) != own]
 
 
 def prepare(db, actor, command, settings):
@@ -72,7 +88,10 @@ def prepare(db, actor, command, settings):
 
 
 def preview(db, actor, command, settings):
-    return prepare(db, actor, command, settings)[-1]
+    review = prepare(db, actor, command, settings)[-1]
+    if review['would_create']:
+        billing.require_room(db, actor, new_departments=1)
+    return review
 
 
 def create(db, actor, command, settings):
@@ -85,13 +104,12 @@ def create(db, actor, command, settings):
             'The department preview changed. Preview again before confirming', 409)
     # The command bus serializes writers before this name check; all steps commit together or roll back.
     department = m.Department(organisation_id=actor.organisation_id, name=value.name,
-        generation_defaults=s.GenerationOptions().model_dump(mode='json'),
-        wish_settings=s.WishSettings().model_dump(mode='json'), bulk_settings=s.BulkSettings().model_dump(mode='json'),
-        display_settings=new_department_display_settings(),
-        **new_department_session_limits())
+                              **new_department_defaults())
     db.add(department)
     db.flush()
     seed_leave_types(db, department.id)
+    from .accounts import revoke_links_on_grant
+    revoke_links_on_grant(db, identity.id, department.id, 'admin')
     binding = m.RoleBinding(department_id=department.id, identity_id=identity.id, role='admin',
                             starts_on=today(db, department.id))
     db.add(binding)

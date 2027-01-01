@@ -9,12 +9,13 @@ from datetime import date, datetime, timezone
 from threading import Barrier, Event, Thread
 
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, authenticate
 from apps.api.db import transaction
 from apps.api.services import fairness as fairness_service
+from . import once_a_minute
 
 FIRST, LAST = date(2026, 10, 1), date(2026, 11, 1)
 PERIOD = '&starts_on=2026-10-01&ends_on=2026-11-01'
@@ -32,8 +33,8 @@ def statements(engine):
 
     def listener(_conn, _cursor, statement, *_args):
         seen.append(statement)
-    event.listen(engine, 'before_cursor_execute', listener)
-    return seen, lambda: event.remove(engine, 'before_cursor_execute', listener)
+    once_a_minute.listen(engine, listener)
+    return seen, lambda: once_a_minute.remove(engine, listener)
 
 
 @pytest.fixture(autouse=True)

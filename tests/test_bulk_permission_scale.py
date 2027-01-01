@@ -1,4 +1,5 @@
 """Bulk role checks scale with distinct contexts while object authority stays per row."""
+import gc
 import json
 from time import perf_counter, process_time
 from types import SimpleNamespace
@@ -74,6 +75,7 @@ def measured(operation):
             return original_objects(*args, **kwargs)
         monkeypatch.setattr(commands, "command_roles", roles)
         monkeypatch.setattr(commands, "_authorize_result", authorize_object)
+        gc.collect()  # Exclude earlier fixtures' garbage; collection stays enabled during the operation.
         cpu, wall = process_time(), perf_counter()
         result = operation()
         metrics = {"cpu_seconds": process_time() - cpu, "wall_seconds": perf_counter() - wall,

@@ -7,6 +7,7 @@ import re
 import pytest
 from playwright.sync_api import Error as PlaywrightError, expect
 
+from packages.contracts.schemas import job_stop
 from .browser_acceptance_support import shot
 from .test_browser import PAGE_LOAD_MS, SCHEDULE_VIEWS, browser, choose_layout, choose_radio, close_popover, live_server, navigate, route_fetch, sign_in, view_settings  # noqa: F401
 from .test_browser_autoschedule_live import STEP, rota, start_run
@@ -76,7 +77,8 @@ def test_a_run_with_nothing_to_apply_says_why(browser, live_server, h):
         page.get_by_role('button', name='Auto-schedule', exact=True).click()
         panel = page.locator('#auto-panel')
         expect(panel).to_contain_text('Nothing to apply')
-        expect(panel).to_contain_text('failed the final rule check (120 must fix), so it was not offered. Run auto-schedule again')
+        expect(panel).to_contain_text('failed the final rule check (120 must fix), so it was not offered. '
+                                      + job_stop('generation', 'translation_error')['next'])
         shot(page, 'nothing-to-apply-why-1440-light', full_page=False)
     finally:
         context.close()

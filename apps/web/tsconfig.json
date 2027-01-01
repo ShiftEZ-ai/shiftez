@@ -4,7 +4,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"], "strict": true,
     "noUnusedLocals": false, "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true, "outDir": "dist/assets", "rootDir": "src",
-    "sourceMap": false, "skipLibCheck": true, "forceConsistentCasingInFileNames": true
+    "sourceMap": false, "removeComments": true, "skipLibCheck": true, "forceConsistentCasingInFileNames": true
   },
   "include": ["src/**/*.ts"]
 }

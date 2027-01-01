@@ -37,19 +37,18 @@ def test_bulk_session_creation_checks_the_draft_once(request, database, count, m
     assert sum(metrics['sql'].values()) <= 300, metrics
     assert sum(len(row['issues']) for row in result['items']) <= count * 3, metrics
     replies = [reply for item in result['items'] for reply in item['results']]
-    for field in ('health', 'issues', 'fix_list', 'fix_list_delta'):
+    for field in ('health', 'issues', 'fix_list_delta'):
         assert sum(field in reply for reply in replies) == 1, field
-    # Compact transport retains the full canonical cause identities and acknowledgement evidence.
+    assert 'fix_list' not in result and not any('fix_list' in reply for reply in replies)
+    # The delta names the canonical causes the batch changed; their evidence stays on the whole list.
     canonical_list = h.client('coordinator').get(f"/api/workspaces/{workspace['id']}/fix-list").json()
     saved = {cause['id']: cause for cause in canonical_list['causes']}
-    for cause in replies[0]['fix_list']['causes']:
-        canonical = saved.pop(cause['id'])
+    fixes = replies[0]['fix_list_delta']
+    assert fixes['causes'] and {cause['id'] for cause in fixes['causes']} == {*fixes['new'], *fixes['changed']}
+    for cause in fixes['causes']:
+        canonical = saved[cause['id']]
         assert cause['evidence_hash'] == canonical['evidence_hash']
         assert cause['finding_keys'] == canonical['finding_keys']
-        assert len(cause['evidence']) == len(canonical['evidence'])
-        for actual, expected in zip(cause['evidence'], canonical['evidence']):
-            assert all(actual.get(key) == expected.get(key) for key in (
-                'code', 'severity', 'shift_id', 'finding_key', 'sessions', 'detail', 'rule_name', 'reason'))
-    assert not saved
+    assert fixes['summary']['must'] == canonical_list['summary']['must']
     # The fixed allowance includes the 768-session draft's existing issue/impact metadata.
     assert metrics['reply_bytes'] <= 3_000_000 + count * 20_000, metrics

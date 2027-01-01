@@ -75,6 +75,7 @@ def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browse
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(browser, live_server, h):
     """Filter clears, rule-detail returns and warm source switches reuse kept explained-rule and captured catalogue
     reads without redundant refetches, and a real rule write invalidates them for one fresh read."""
@@ -194,8 +195,8 @@ def test_department_settings_reads_the_app_manifest_once_across_rebuilds(browser
                                   else branding if r.url.endswith('/api/admin/branding') else []).append(r.url))
     live_pulse(page, 'catalogue', moved)
     try:
-        navigate(page, 'configuration/department')
-        expect_loaded(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
+        expect_loaded(page, 'configuration/name-and-logo')
         page.locator('#main .brand-installed .icon-previews').wait_for()
         assert len(manifest) == 1, manifest
         drawn = page.locator('#main .brand-installed .icon-previews').element_handle()

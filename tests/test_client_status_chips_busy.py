@@ -53,13 +53,14 @@ out.stoppedWithFlag = inspectPills(f.fixPills({
     assert out['idle'][0]['label'] == 'Ready to submit · score 82.5'
     assert out['idle'][1]['label'] == '2 could improve'
 
+    # Not "Ready", no score and no green beside a check that runs or has not answered: only what could improve stays.
+    for key in set(out) - {'idle'}:
+        assert [pill['label'] for pill in out[key]] == ['2 could improve'], (key, out[key])
     for key in ('activeRunning', 'activeQueued', 'activeUnlabelled'):
-        assert len(out[key]) == 2
         for pill in out[key]:
             assert pill['busy'] == 'true' and pill['spinner'] == 1, (key, out[key])
 
     for key in ('staleWithFlag', 'succeededWithFlag', 'failedWithFlag', 'cancelledWithFlag', 'stoppedWithFlag'):
-        assert len(out[key]) == 2
         for pill in out[key]:
             assert pill['busy'] is None and pill['spinner'] == 0, (key, out[key])
 
@@ -203,7 +204,7 @@ def test_schedule_rota_health_clears_stale_checking_flag_when_idle_stale_or_stal
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     snippet = cut(
         source,
-        r'\n(\s*const activeSummary = .*?\n\s*const idleSummary = .*?\n\s*const withWords = .*?\n\s*rotaHealth = .*?TERMS\.needsCheck\);)\n',
+        r'\n(\s*const activeSummary = .*?\n\s*const idleSummary = .*?\n\s*const withWords = .*?\n\s*rotaHealth = .*?: needsCheck\(\);)\n',
     )
     got = node(r"""
 const seen = {};
@@ -225,16 +226,22 @@ const w = {archived_at: null};
 const outdated = false, reading = false;
 let wholeBusy = null, rotaHealth = null;
 const checkJob = {status: 'running'}, checkSync = false, provisional = {status: 'running'};
-for (const kind of ['counts', 'stale', 'stalled', 'checking', 'provisional', 'waiting']) {
-  const passed = [];
+// Year reads no sessions: `holds` is its compact read's answer (checkHolds).
+for (const name of ['counts', 'counts out of date', 'counts out of date reader', 'stale', 'stalled', 'checking', 'provisional', 'waiting']) {
+  const passed = [], kind = name.split(' ')[0], holds = name === 'counts';
+  const draft = !name.endsWith('reader');  // someone who may check this draft
   const health = s => { passed.push(s); return el('div', {class: 'fix-pills'}); };
 """ + snippet + r"""
-  seen[kind] = passed.map(s => ({checking: s.checking, stale: !!s.stale, check_status: s.check_status ?? null}));
+  seen[name] = passed.map(s => ({checking: s.checking, stale: !!s.stale, check_status: s.check_status ?? null}));
+  if (name.startsWith('counts out of date')) seen[name].push(rotaHealth.check === validate ? 'a button' : rotaHealth.check.tag);
 }
 console.log(JSON.stringify(seen));
 """)
     assert got == {
         'counts': [{'checking': False, 'stale': False, 'check_status': 'failed'}],
+        # Who may check the draft gets "Needs a check" to press; a reader gets it as words.
+        'counts out of date': [{'checking': False, 'stale': True, 'check_status': 'failed'}, 'a button'],
+        'counts out of date reader': [{'checking': False, 'stale': True, 'check_status': 'failed'}, 'span'],
         'stale': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
         'stalled': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
         'checking': [{'checking': True, 'stale': False, 'check_status': 'running'}],

@@ -2,7 +2,7 @@
 import pytest
 from playwright.sync_api import expect
 from tests.outbox_support import process_one_after_undo as process_one
-from .test_browser import condition, department_tab, browser, live_server, sign_in, navigate, open_config  # noqa: F401
+from .test_browser import condition, browser, live_server, sign_in, navigate, open_config  # noqa: F401
 from .governance_support import identity
 from .test_announcement_receipts import counts, notes, notice
 from .test_browser_collection_toolbars import choose_view
@@ -17,9 +17,8 @@ def test_coordinator_announces_to_a_rank_and_only_they_are_told(browser, live_se
     identity(h, 'colleague', ['staff'], other)
     rank = h.configure('categories', {'name': 'Night registrar', 'starts_on': '2020-01-01'})['record']
     h.command('coordinator', 'membership.create', {'person_id': me, 'category_id': rank['id'], 'starts_on': '2020-01-01'})
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
     try:
-        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog')
         form.get_by_label('Title', exact=True).fill('North clinic closed Thursday')
@@ -59,9 +58,8 @@ def test_coordinator_can_target_a_colleague_with_access_and_no_rank(browser, liv
     recipient = h.configure('people', {'display_name': 'Unranked recipient'})['record']
     identity(h, 'recipient', ['staff'], recipient['id'])
     title = 'Message for one colleague'
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
     try:
-        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog')
         form.get_by_label('Title', exact=True).fill(title)
@@ -82,9 +80,8 @@ def test_must_acknowledge_survives_edits_and_staff_acknowledge_on_home_and_in_th
     other = next(p for p in h.seed['people'] if p != h.get('staff', '/api/me')['person_id'])
     identity(h, 'colleague', ['staff'], other)
     title = 'Fire drill procedure updated'
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
     try:
-        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog')
         form.get_by_label('Title', exact=True).fill(title)
@@ -124,8 +121,8 @@ def test_must_acknowledge_survives_edits_and_staff_acknowledge_on_home_and_in_th
         context.close()
     context, page = sign_in(browser, live_server, 'colleague')
     try:
-        navigate(page, 'inbox')
         # Signing in opens Home, which may mark this notice read while acknowledgement is still due.
+        navigate(page, 'inbox')
         choose_view(page.locator('#main'), 'All notifications')
         ack = page.get_by_role('button', name='I acknowledge: Important: ' + title, exact=True)
         ack.click()
@@ -187,14 +184,13 @@ def test_staff_acknowledge_a_required_notice_from_the_inbox_on_a_phone(browser, 
 def test_announcement_send_time_and_reminders_are_department_settings_with_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
-        department_tab(page, 'Announcements')
+        open_config(page, 'Reminders & alerts')
         pane = page.locator('.config-pane')
         expect(pane.get_by_label('Announcements reach inboxes at', exact=True)).to_have_value('07:00')
-        expect(pane.get_by_label('Remind people who have not read after (days)', exact=True)).to_have_value('')
+        expect(pane.get_by_label('Remind people who have not read after', exact=True)).to_have_value('')
         pane.get_by_label('Announcements reach inboxes at', exact=True).fill('06:30')
-        pane.get_by_label('Remind people who have not read after (days)', exact=True).fill('3')
-        pane.get_by_label('Hours between reminders', exact=True).fill('48')
+        pane.get_by_label('Remind people who have not read after', exact=True).fill('3')
+        pane.get_by_label('Wait between reminders', exact=True).fill('48')
         pane.get_by_role('button', name='Save settings', exact=True).click()
         page.get_by_role('dialog').get_by_label('Reason', exact=True).fill('Remind unread notices')
         page.get_by_role('dialog').get_by_role('button', name='Save settings', exact=True).click()
@@ -204,7 +200,7 @@ def test_announcement_send_time_and_reminders_are_department_settings_with_undo(
         assert (department['announcement_send_time'], department['announcement_auto_reminder_days'],
                 department['announcement_reminder_interval_hours']) == ('06:30', 3, 48)
         undo.click()
-        expect(pane.get_by_label('Remind people who have not read after (days)', exact=True)).to_have_value('')
+        expect(pane.get_by_label('Remind people who have not read after', exact=True)).to_have_value('')
         department = h.get('admin', '/api/me')['department']
         assert (department['announcement_send_time'], department['announcement_auto_reminder_days'],
                 department['announcement_reminder_interval_hours']) == ('07:00', None, 24)
@@ -217,9 +213,8 @@ def test_announcement_form_toggle_help_matches_history_preserving_switch_off(bro
         'name': 'Room move notice', 'description': 'Use room 4 today.', 'starts_on': '2026-10-04',
         'kind': 'announcement', 'importance': 'normal', 'active': True,
     })['record']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
     try:
-        navigate(page, 'inbox')
         page.get_by_role('button', name='New announcement', exact=True).click()
         form = page.get_by_role('dialog', name='New announcement', exact=True)
         expect(form).to_contain_text('Switch off to hide it from everyone while keeping it in history.')

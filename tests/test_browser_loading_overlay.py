@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import wait_held, browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_person_profile import open_person
 from .test_browser_rule_catalogue import flag
 
@@ -57,7 +57,10 @@ def test_a_slow_read_draws_nothing_over_the_page_then_one_line(browser, live_ser
             open_person(page, where)  # the docked person panel opens, its body waiting
         else:
             page.evaluate(f"location.hash = '{where}'")
-        expect(page.locator('.loading:not(.sk-wait)').first).to_be_visible()
+        wait_held(page, held)
+        expect(page.locator(('.dock-panel ' if surface == 'panel' else '') + '.loading:not(.sk-wait)').first).to_be_visible()
+        if surface == 'home':
+            expect(page.locator('#main')).to_be_focused()  # Home draws around its skeletons, then takes the focus
         focused = page.evaluate('document.activeElement?.outerHTML?.slice(0, 80)')
         page.clock.fast_forward(3200)
         assert page.locator('.loading .sk-slow, .loading .spinner').count() == 0  # the moving skeleton alone

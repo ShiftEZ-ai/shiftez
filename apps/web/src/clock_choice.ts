@@ -10,10 +10,10 @@ const choiceError=(issue:Issue)=>issue.kind==='ambiguous'?`Choose which ${issue.
 
 // Ordinary duties use the organisation zone; existing series keep their own zone.
 function clockField(f:Field,initial?:string,locked=false,seriesId?:string,dayLabel:(day:string)=>string=formatDay){
-  if(locked&&initial)return {read:async()=>initial,order:(_message:string)=>{}};
-  const {input,wrap}=f,shown=el('div',{'aria-live':'polite'}),time=wrap.querySelector<HTMLInputElement>('.datetime-box input[role=spinbutton]')!;
+  if(locked&&initial)return {read:async()=>initial,order:(_message:string,_offer?:HTMLElement)=>{}};
+  const {input,wrap}=f,shown=el('div',{'aria-live':'polite'}),offered=el('div',{'aria-live':'polite'}),time=wrap.querySelector<HTMLInputElement>('.datetime-box input[role=spinbutton]')!;
   const choice=el('input',{type:'hidden',value:initial?String(Date.parse(initial)):''});
-  wrap.append(choice,shown);
+  wrap.append(choice,shown,offered);
   const original=dateValue(input);
   let suggested:{local:string;instant:string}|undefined;
   const priorStamp=()=>suggested?.instant||(dateValue(input)===original?initial:undefined);
@@ -73,18 +73,23 @@ function clockField(f:Field,initial?:string,locked=false,seriesId?:string,dayLab
     if(prior&&Math.floor(Date.parse(stamp)/60000)===Math.floor(Date.parse(prior)/60000))return prior;
     return stamp;
   };
-  return {read,order(message:string){orderError=message;validate();}};
+  return {read,order(message:string,offer?:HTMLElement){orderError=message;validate();offered.replaceChildren(...(offer?[offer]:[]));}};
 }
 
 export function clockRange(start:Field,end:Field,prior?:{start?:string|null;end?:string|null},locked=false,seriesId?:string,dayLabel:(day:string)=>string=formatDay){
   const from=clockField(start,prior?.start||undefined,locked,seriesId,dayLabel),until=clockField(end,prior?.end||undefined,locked,seriesId,dayLabel);
   let generation=0;
   const order='The session must end after it starts.';
+  /** A night duty typed as "20:00 to 07:00" on one day: the end is meant on the next one, and one press puts it there. */
+  const nextDay=()=>{const [day,time]=dateValue(end.input).split('T'),next=shiftDay(day,1);
+    if(day!==dateValue(start.input).slice(0,10)||end.input.max&&next>end.input.max.slice(0,10)||end.input.readOnly||end.input.disabled)return undefined;
+    return button(`Ends the next day · ${dayLabel(next)}`,()=>{setDateValue(end.input,next+'T'+time);
+      end.input.dispatchEvent(new Event('input',{bubbles:true}));end.input.dispatchEvent(new Event('change',{bubbles:true}));end.input.focus();},'secondary small');};
   async function read(){
     const version=generation,values=[dateValue(start.input),dateValue(end.input)];
     const [a,b]=await Promise.all([from.read(),until.read()]);
     if(version!==generation||values[0]!==dateValue(start.input)||values[1]!==dateValue(end.input))throw new Error('Check the session times again.');
-    if(Date.parse(a)>=Date.parse(b)&&!(a===prior?.start&&b===prior?.end)){until.order(order);throw new Error(order);}
+    if(Date.parse(a)>=Date.parse(b)&&!(a===prior?.start&&b===prior?.end)){until.order(order,nextDay());throw new Error(order);}
     until.order('');
     return {start:a,end:b};
   }
@@ -133,7 +138,7 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
           if(current.start!==stamps.start||current.end!==stamps.end||body!==JSON.stringify(proposal({...values(),[day]:stamps})))
             throw new Error('The times changed. Check them again.');
           if(result.invalid_duration_dates?.includes(day)||result.unresolved_times?.some(i=>i.occurrence_on===day))
-            throw new Error('These times do not fit the duty duration. Adjust the start or end, or exclude the date.');
+            throw new Error([result.invalid_duration_reasons?.[day]||'These times do not fit the duty type.','Adjust the start or end, or exclude the date.'].join(' '));
           const evaluated=result.occurrences.find(o=>o.occurrence_on===day);
           if(!evaluated||Date.parse(evaluated.start)!==Date.parse(stamps.start)||Date.parse(evaluated.end)!==Date.parse(stamps.end))
             throw new Error('This occurrence was not checked with those times. Review the current pattern.');
@@ -141,17 +146,17 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
           close();form.dispatchEvent(new Event('change',{bubbles:true}));
         }catch(e){error.replaceChildren(note((e as Error).message,'warning'));}
       },'primary'));
-    },{label:'Choose time for '+dayLabel(day)});
+    },{label:'Choose time for '+dayLabel(day),edits:true});
   }
   function draw(p?:SeriesOverlapPreview){
     if(!p){previous='';if(blocked)reason('Check the occurrence times before saving.');box.replaceChildren();return;}
     const chosen=values(),issues=p.unresolved_times||[],invalid=p.invalid_duration_dates||[];
     const clockDates=new Set(issues.map(i=>i.occurrence_on)),dates=new Set([...clockDates,...invalid]),n=clockDates.size;
     const summary=[n?`${n} ${n===1?'date falls':'dates fall'} on a clock change. Choose a time for each or exclude it.`:'',
-      invalid.length?'The session duration is invalid. Change the weekly hours or exclude the affected dates.':''].filter(Boolean).join(' ');
+      invalid.length?'Some dates do not fit the duty type. Change the weekly hours or exclude them.':''].filter(Boolean).join(' ');
     reason(summary);
     const saved=new Set(p.conflicts.filter(c=>!unsaved(c,'this')).map(c=>c.occurrence_on||c.date));
-    const key=JSON.stringify([p.occurrences,issues,invalid,chosen,[...saved]]);
+    const key=JSON.stringify([p.occurrences,issues,invalid,p.invalid_duration_reasons,chosen,[...saved]]);
     if(key===previous)return;previous=key;
     const list=el('ul',{class:'impact-list'});
     const occurrences=new Map(p.occurrences.map(o=>[o.occurrence_on,o]));
@@ -160,7 +165,7 @@ export function seriesClockEditor(form:HTMLFormElement,zone:string,days:()=>Seri
     const dayLabel=(day:string)=>formatDay(day,zone,spansYears);
     for(const day of daysShown){
       const own=issues.filter(i=>i.occurrence_on===day),row=occurrences.get(day),affected=dates.has(day);
-      const words=own.length?[...new Set(own.map(i=>(day===i.time.date?'':i.field+' time '+dayLabel(i.time.date)+' ')+issueWords(i.time)))].join(' · '):invalid.includes(day)?'the session duration is invalid. Change the weekly hours or exclude this date.'
+      const words=own.length?[...new Set(own.map(i=>(day===i.time.date?'':i.field+' time '+dayLabel(i.time.date)+' ')+issueWords(i.time)))].join(' · '):invalid.includes(day)?(p.invalid_duration_reasons?.[day]||'This date does not fit the duty type.')+' Change the weekly hours or exclude this date.'
         :row?`${formatTime(row.start,zone)}–${formatTime(row.end,zone)}`
         :'';
       const line=el('li',{class:affected?'notice warning':''},el('span',{},`${dayLabel(day)} · ${words}`));

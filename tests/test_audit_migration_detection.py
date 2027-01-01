@@ -1,12 +1,12 @@
 """maintenance: SQLAlchemy backfills use the same review/confirmation gate as SQL."""
 from contextlib import closing
 import sqlite3
-from types import SimpleNamespace
 
 import pytest
 
 from migrations import safety
 from scripts import manage
+from .test_migration_classes import script_directory
 
 
 UPDATES = (
@@ -43,8 +43,7 @@ def test_equivalent_updates_require_review_and_exact_production_confirmation(tmp
     assert safety.findings(path)
     assert bool(safety.unreviewed(path)) is not reviewed
     assert safety.needs_confirmation(path)
-    graph = SimpleNamespace(iterate_revisions=lambda *args: [SimpleNamespace(revision='9999_backfill', path=path)],
-                            get_current_head=lambda: '9999_backfill')
+    graph = script_directory(path)
     monkeypatch.setattr(manage.ScriptDirectory, 'from_config', lambda config: graph)
     monkeypatch.setenv('ROTA_ENV', 'production')
     database = tmp_path / 'unversioned.db'

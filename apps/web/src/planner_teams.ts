@@ -1,4 +1,5 @@
 import {request} from './api.js';
+import {dutyRole} from './terms.js';
 import type {LeadContext,LeadContextFailure,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 
 /** A named association from the checked plan or the recorded assignment; never inferred from rank or leadership. */
@@ -6,6 +7,9 @@ export const supervisedBy=(row:{supervision?:StaffingSupervisionPlan|null;superv
   const plan=row.supervision,id=plan?.proposal?.supervisor_person_id||row.supervisor_person_id;
   return id?plan?.choices.find(x=>x.supervisor_person_id===id)?.display_name||name(id):'';
 };
+/** Whether a gap stays on the session with this person alone, as far as the server knows. While a supervisor is still to be
+ *  chosen, or was chosen here since, it does not: the check of the assignment says it. */
+export const leavesGap=(c:{fills?:unknown;supervision?:StaffingSupervisionPlan|null;[key:string]:unknown})=>c.fills===false&&!c.supervision?.choice_required;
 
 /** Supervision teams on one session (SSOT for every Schedule view, the session panel and the legacy shift card).
  *  A team is only what is recorded: a participant whose `supervisor_person_id` names someone on the same session sits
@@ -17,7 +21,7 @@ export type TeamEntry<T extends Paired>={p:T;
   /** Distinct trainees beneath this participant. */trainees:number};
 /** Supervises on this session (the S mark, every view): recorded as its supervisor, or anyone on the session names them
  *  as theirs (the tree hangs them beneath), whatever their own participation says. */
-export const supervises=(p:Paired,participants:readonly Paired[])=>p.participation==='supervisor'||
+export const supervises=(p:Paired,participants:readonly Paired[])=>dutyRole(p)==='supervisor'||
   participants.some(x=>x.person_id!==p.person_id&&x.supervisor_person_id===p.person_id);
 /** The session's participants in team order: each supervisor once, their named trainees right beneath them. Partial
  *  attendance rows of one person stay separate entries (their own times); a supervisor with two rows heads the team once.

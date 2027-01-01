@@ -1,50 +1,84 @@
 /** The one client mapping of the published-rota change contract (maintenance, build/contracts/maintenance: replace / swap / mark
  *  absent / move / add / cancel on a published rota, its one hidden change list (D12), urgent routing (D5) and staff
  *  "Can't make it" (D13)). Every screen imports from here, so when the contract changes only this file moves. */
-import {command,get,pageReadSignal,request} from './api.js';
+import {ApiError,command,get,pageReadSignal,request} from './api.js';
 import {notify,toLocal} from './dom.js';
 import type {Context} from './forms.js';
 import {fillOptions} from './candidates.js';
 import type {Row} from './types.js';
-import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,type AbsenceReportInput,type PublicationChangeReach} from './generated.js';
+import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,ABSENCE_OPEN_POINT_KINDS,type AbsenceReportInput,type DutyHandover,type PublicationChangeReach} from './generated.js';
 
-export type ChangeKind='replace'|'swap'|'absence'|'cancel'|'move'|'add';
+export type AbsenceOpenPointKind=typeof ABSENCE_OPEN_POINT_KINDS[number];
+/** One mandatory open point that a standalone absence leaves open, ordered supervision -> team_lead -> skill -> place (#4952). */
+export interface AbsenceOpenPoint{id:string;point_kind:AbsenceOpenPointKind;label:string;code:string;sentence:string;
+  shift_id?:string|null;shift_ids?:string[];person_id?:string|null;person_name?:string|null;
+  start?:string|null;end?:string|null;rule_id?:string|null;rule_name?:string|null;
+  duty_label?:string|null;evidence_hash:string;finding_key:string;}
+
+export type ChangeKind='replace'|'swap'|'absence'|'cancel'|'move'|'add'|'supervise';
 export type ChangeStatus='draft'|'submitted'|'approved'|'published'|'withdrawn';
 export type Urgency='urgent'|'routine';
 /** One change of a publication's list. The changed sessions (and the changed people's other duties) are what is checked,
  *  never the whole published rota (D11). */
 export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assignment_id?:string|null;person_id?:string|null;
-  target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;status:ChangeStatus;workspace_id:string;created_at:string;
+  target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;handover?:DutyHandover|null;status:ChangeStatus;workspace_id:string;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
+  /** The new person's role on the duty, decided by the server from their rank and skills; null when nobody comes to it. */
+  role?:'staff'|'trainee'|'supervisor'|null;
+  /** Who supervises that person, when they are a trainee there. */
+  supervisor_person_id?:string|null;
+  /** The person who left worked overtime there, and the new one does not. */
+  overtime_left?:boolean;
+  /** Swap and Move: who comes to each session, with their own role there and who supervises them. */
+  joined?:{person_id:string;role:'staff'|'trainee'|'supervisor';supervisor_person_id?:string|null;
+    /** Several may since the rota changed: the planner has not chosen one yet. */
+    supervisor_open?:boolean}[];
   /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
   must_fix?:Row[];
+  /** Open points left by an absence-only change, ordered supervision -> team_lead -> skill -> place (#4952). */
+  absence_open_points?:AbsenceOpenPoint[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */
   urgency?:Urgency|null;submitted_at?:string|null;
   /** SW-06 (maintenance): a sent change an approver returned — who, when and why. Still `submitted` until the coordinator takes
    *  the set back (withdraw), which makes it editable and undoable again. */
   returned?:{by_name?:string|null;at:string;reason:string}|null;
+  /** Another change of this rota was published first: this one goes on, on the session as it is now (`session_changed`), had
+   *  been sent and must be sent again (`send_again`), or ended (`ended`: why, and its sessions as they are now). */
+  session_changed?:boolean;send_again?:boolean;
+  ended?:{code:string;message:string;at:string;dismissed?:boolean;sessions:{id:string;start:string;end:string;person_ids:string[]}[]};
   reach?:PublicationChangeReach}
 /** Whether an urgent approval route is configured (D5): Urgent is offered only when `active`. */
 export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
-export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute}
+export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute;
+  /** Every problem that stops the list from being sent, at its published session: also one of somebody no change touches. */
+  stopping?:Row[];
+  /** Open points left by an absence-only change, ordered supervision -> team_lead -> skill -> place (#4952). */
+  absence_open_points?:AbsenceOpenPoint[];
+  /** Whether an absence alone can be sent before somebody covers it (department Setting 2, #4952). */
+  absence_can_publish_uncovered?:boolean}
 export interface ChangeCommand{kind:ChangeKind;shift_id:string;assignment_id?:string;person_id?:string;target_shift_id?:string;
-  target_assignment_id?:string;absence_reason?:string;reason:string}
+  target_assignment_id?:string;supervisor_person_id?:string|null;supervisors?:Record<string,string>;absence_reason?:string;reason:string;handover?:DutyHandover}
 /** A change's reply: the hidden workspace (its revision binds the next change), the scoped check (summary) and the
  *  findings it added. */
-export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute}
+export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute;stopping?:Row[];absence_open_points?:AbsenceOpenPoint[];absence_can_publish_uncovered?:boolean}
+
+/** What a refused swap or move asks (SUPERVISOR_CHOICE_REQUIRED): each trainee who comes, and who may supervise them. */
+export type SupervisorQuestion={shift_id:string;person_id:string;supervisor_person_ids:string[]};
+export const supervisorQuestions=(error:unknown):SupervisorQuestion[]=>error instanceof ApiError&&error.code==='SUPERVISOR_CHOICE_REQUIRED'
+  ?(error.details as {choices?:SupervisorQuestion[]}|undefined)?.choices||[]:[];
 
 const at=(publication:string)=>`/api/publications/${encodeURIComponent(publication)}`;
 /** Kept out of shared helpers: the hidden workspace's revision is the change list's (expected_revision). */
 const revisionOf=(set:{workspace?:Row|null})=>set.workspace?.revision as number|undefined;
 
-export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes');
+export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes',{fresh:true});
 /** One change; the server creates or reuses the publication's hidden draft (D12). The first change needs no revision. */
 export const makeChange=(publication:string,change:ChangeCommand,set?:{workspace?:Row|null})=>
   command<ChangeReply>('publication.change',{...change},publication,set?revisionOf(set):undefined);
 export const undoChange=(publication:string,id:string,set:{workspace?:Row|null},reason='Undo')=>
-  command<{workspace:Row;changes:PublishedChange[]}>('publication.change.undo',{change_id:id,reason},publication,revisionOf(set));
+  command<{workspace:Row;changes:PublishedChange[];stopping?:Row[]}>('publication.change.undo',{change_id:id,reason},publication,revisionOf(set));
 /** Sends changes for approval: omitted ids send every unsent change; a subset must be urgent (D12). */
 export const submitChanges=(publication:string,o:{ids?:string[];urgency:Urgency;reason:string},set:{workspace?:Row|null})=>
   command<{workspace:Row;changes:PublishedChange[]}>('publication.changes.submit',{...(o.ids?{change_ids:o.ids}:{}),urgency:o.urgency,reason:o.reason},publication,revisionOf(set));
@@ -53,7 +87,7 @@ export const submitChanges=(publication:string,o:{ids?:string[];urgency:Urgency;
 export const withdrawChanges=(publication:string,set:{workspace?:Row|null},reason='Withdrawn by the coordinator')=>
   command<ChangeSet>('publication.changes.withdraw',{reason},publication,revisionOf(set));
 /** A session's slot (type, place, start, end, services): how the server pairs an issued session with its copy. */
-const slot=(r:Row)=>[r.assignment_type_id,r.location_id,Date.parse(r.start),Date.parse(r.end),[...(r.service_ids||[])].sort().join(',')].join('|');
+export const slot=(r:Row)=>[r.assignment_type_id,r.location_id,Date.parse(r.start),Date.parse(r.end),[...(r.service_ids||[])].sort().join(',')].join('|');
 /** Who can take over (or join) a published session: `publication.changes.prepare` makes (or reuses) the hidden draft and
  *  returns its sessions; the issued session and person are found in it by slot (as the server pairs them), then the
  *  ordinary fill-options answers for that copy (candidates carry `override_allowed`). The change itself still names the

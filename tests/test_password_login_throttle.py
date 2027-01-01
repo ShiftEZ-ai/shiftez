@@ -240,7 +240,7 @@ def test_consecutive_account_delay_spans_windows_and_many_addresses(throttle_sto
             moment[0] += timedelta(seconds=h.settings.password_login_window_seconds + 1)
     key = auth.login_account_bucket_keys(username, h.settings)[0]
     for failures in range(100, 113):
-        wait = min(86400, 60 * 2 ** (failures - 100))
+        wait = min(auth.MAX_ACCOUNT_WAIT_SECONDS, 60 * 2 ** (failures - 100))
         for index in range(3):
             blocked = attempt(f"blocked-{failures}-{index}")
             assert (blocked.status, blocked.code, blocked.message, blocked.details) == (

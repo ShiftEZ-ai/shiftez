@@ -11,7 +11,7 @@ from apps.api.errors import Problem, require
 from apps.api.identity_store import pending_owner
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
-from . import accounts, auth_configuration
+from . import accounts, auth_configuration, organisation_settings
 from .independence import today
 from .people import current_department_member
 
@@ -56,6 +56,7 @@ def plan(db, actor, rows, settings):
         file_names[username.casefold()].add(username)
         file_emails[str(user.get("email") or "").casefold()].add(username)
 
+    domains = organisation_settings.effective(db, actor.organisation_id).invitation_email_domains
     ledger = {}
     for row in rows:
         person_id, username, email = row.person_id, row.username, row.email.casefold()
@@ -86,6 +87,8 @@ def plan(db, actor, rows, settings):
             and user.get("displayname") == labels[person_id] and pending_owner(user, pending_for(actor.department_id, row))
         )):
             ledger[person_id] = {"status": "conflict", "code": "SIGN_IN_TAKEN"}
+        elif not organisation_settings.invitable(domains, email):
+            ledger[person_id] = {"status": "conflict", "code": "INVITATION_DOMAIN"}
         else:
             ledger[person_id] = {"status": "ready"}
     return labels, ledger

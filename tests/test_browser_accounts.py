@@ -50,6 +50,7 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         expect(profile.locator(f'option[value="{shared}"]')).to_have_count(0)
         profile.click()
         picker = page.get_by_role("listbox", name="Their staff profile")
+        expect(picker.get_by_role("option")).not_to_have_count(0)
         expect(picker.get_by_role("option", name=re.compile("Fictional Shared Profile"))).to_have_count(0)
         search = page.get_by_role("combobox", name="Search Their staff profile")
         search.fill("Caf\u00e9 Profile")
@@ -115,6 +116,7 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         page.get_by_role("button", name="Set password", exact=True).click()
         expect(page.get_by_text("Your password is set", exact=False)).to_be_visible()
         # maintenance (3a94628fe): taken to sign-in offering the account just set up, its password only.
+        expect(page.get_by_text("Password saved. Sign in with it now.", exact=True)).to_be_visible()
         expect(page.locator(".login-account")).to_contain_text("invited.person")
         # Identifier-first sign-in (f87383cea): the password is asked once Continue is pressed for that account.
         expect(page.get_by_label("Password", exact=True)).to_be_hidden()
@@ -356,7 +358,7 @@ def test_after_setting_a_password_sign_in_offers_the_new_account(users_file, bro
 def test_invite_shows_roles_it_cannot_give_and_needs_a_reason(users_file, browser, live_server, h):
     """maintenance: every role is listed and a department admin sees why explicit roles are disabled.
     maintenance: an invitation grants roles, so it takes a reason; without one nothing is sent."""
-    from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_LABELS, ROLE_NAMES
+    from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, ROLE_LABELS, ROLE_NAMES
     context, page = sign_in(browser, live_server, "admin")
     sent = []
     page.on("request", lambda r: sent.append(r) if r.method == "POST" and "account.invite" in (r.post_data or "") else None)
@@ -373,10 +375,10 @@ def test_invite_shows_roles_it_cannot_give_and_needs_a_reason(users_file, browse
             if role in ("auditor", "operator"):
                 expect(box).to_have_attribute("aria-disabled", "true")
                 expect(box).to_have_accessible_description("Only a Developer can grant this")
-            elif role == INSTALLATION_ADMIN_ROLE:
+            elif role in {INSTALLATION_ADMIN_ROLE, BILLING_ROLE}:
                 expect(box).to_have_attribute("aria-disabled", "true")
                 expect(box).to_have_accessible_description(
-                    f"Only an {ROLE_LABELS[role]} or {ROLE_LABELS['operator']} can grant this")
+                    f"Only an {ROLE_LABELS[INSTALLATION_ADMIN_ROLE]} or {ROLE_LABELS['operator']} can grant this")
             else:
                 expect(box).not_to_have_attribute("aria-disabled", "true")
         expect(roles.get_by_text("Only a Developer can grant this", exact=True)).to_have_count(2)  # said in words, not only greyed

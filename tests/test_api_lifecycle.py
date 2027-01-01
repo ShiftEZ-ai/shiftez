@@ -9,6 +9,8 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
+from .governance_support import retire_rule
+from .test_publish_revised_mandatory import revise
 
 
 def codes(result):
@@ -68,6 +70,13 @@ def test_stale_edit_does_not_overwrite_saved_content(h):
     assert len(h.detail(w)["shifts"])==1
 
 
+def test_submit_from_an_old_revision_is_refused(h):
+    seen = h.shift(h.workspace())['workspace']
+    h.shift(seen, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    assert h.lifecycle(seen, 'submit', status=409)['error']['code'] == 'STALE_REVISION'
+    assert h.detail(seen)['workspace']['status'] == 'draft'
+
+
 def test_alternative_drafts_are_not_official_conflicts(h):
     a=h.shift(h.workspace("Alternative A"))
     b=h.shift(h.workspace("Alternative B"))
@@ -125,6 +134,55 @@ def test_publish_rejects_leave_approved_after_rota_approval(h):
     assert failed["error"]["code"] == "VALIDATION_FAILED"
     assert failed["error"]["details"]["stale_approval"]["code"] == "STALE_APPROVAL"
     assert not h.get("coordinator", "/api/publications")["publications"]
+
+
+@pytest.mark.parametrize('step', ['submit', 'publish'])
+def test_an_absence_the_open_page_has_not_seen_still_stops_submit_and_publish(h, step):
+    """The server checks with the inputs of now: a rota sent at the revision read before the absence is refused."""
+    w = h.shift(h.workspace())['workspace']
+    if step == 'publish':
+        w = h.lifecycle(w, 'submit')['workspace']
+        w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    h.command('coordinator', 'availability.record', {
+        'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'private_reason': 'Synthetic absence',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
+    refused = h.lifecycle(w, step, status=(409, 422))
+    assert refused['error']['code'] in {'VALIDATION_FAILED', 'STALE_APPROVAL', 'STALE_INPUTS'}, refused['error']
+    assert h.detail(w)['workspace']['status'] == w['status']
+    assert not h.get('coordinator', '/api/publications')['publications']
+
+
+@pytest.mark.parametrize('step', ['submit', 'approve', 'publish'])
+@pytest.mark.parametrize('change,fits', [('new', False), ('new', True), ('revised', False), ('revised', True), ('retired', True)])
+def test_a_rule_the_open_page_has_not_seen_changed_is_never_passed_over(h, step, change, fits):
+    """Approve and Publish are refused whatever the rule says now. Submit checks again with the rules of now: refused where
+    the rota breaks them, and otherwise sent with that new check, never with the outdated one."""
+    limit = {'kind': 'max_duties', 'maximum': 2, 'window': 'week'}
+    rule = None if change == 'new' else h.policy(limit)
+    w = h.shift(h.workspace())['workspace']
+    if not fits:  # a second duty in the week: more than the rule will allow
+        w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
+    if step != 'submit':
+        w = h.lifecycle(w, 'submit')['workspace']
+    if step == 'publish':
+        w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    if change == 'new':
+        h.policy({**limit, 'maximum': 1})
+    elif change == 'revised':
+        revise(h, rule, 1, field='maximum')
+    else:
+        retire_rule(h, rule, 'Synthetic retirement')
+    assert h.detail(w)['workspace']['validation_current'] is False
+    role = 'approver' if step == 'approve' else 'coordinator'
+    if step == 'submit' and fits:
+        h.lifecycle(w, step, role)
+        sent = h.detail(w)['workspace']
+        assert (sent['status'], sent['validation_current']) == ('submitted', True)
+        return
+    refused = h.lifecycle(w, step, role, status=(409, 422))
+    assert refused['error']['code'] == ('STALE_INPUTS' if fits or step == 'approve' else 'VALIDATION_FAILED'), refused['error']
+    assert h.detail(w)['workspace']['status'] == w['status']
+    assert not h.get('coordinator', '/api/publications')['publications']
 
 
 def test_self_approval_is_rejected_even_with_both_roles(h):

@@ -1,0 +1,70 @@
+name: Review gate
+
+# Separate from ci.yml, so that a verdict comment re-runs this check alone. The review-gate job must run on every
+# pull_request type listed here: a skipped job counts as passed on the head commit. Never add labeled or unlabeled: a
+# label starts no run. A comment's own run reports on main instead.
+# Add no concurrency group: a ruleset can require this workflow, and a cancelled run would block the pull request.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  # A required check. A critical pull request, or one labelled needs-review, needs a maintainer's "VERDICT: GO (<sha>)"
+  # for its head commit. The job runs main's script and reads the pull request through the API.
+  review-gate:
+    name: review-gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # Read the changed files, labels, comments and reviews
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Check for a critical review
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          # Optional logins of reviewers whose organisation membership is private, which this token cannot see.
+          CI_REVIEW_APPROVERS: ${{ vars.CI_REVIEW_APPROVERS }}
+        run: python3 scripts/ci_review_gate.py
+
+  # Anyone can comment, and this token can start runs. So the job runs only main's code, never the pull request's, and
+  # the script checks the author first. What the comment says reaches it only through the environment.
+  rerun-on-verdict:
+    name: Rerun review-gate on verdict
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request != null && contains(github.event.comment.body, 'VERDICT:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # Re-run the pull request's review-gate run
+      contents: read
+      pull-requests: read
+    steps:
+      # On issue_comment, the default is the default branch. Never set a ref here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Re-run review-gate for a maintainer's verdict
+        env:
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_ASSOCIATION: ${{ github.event.comment.author_association }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          CI_REVIEW_APPROVERS: ${{ vars.CI_REVIEW_APPROVERS }}
+          WORKFLOW_FILE: review-gate.yml
+        run: python3 scripts/ci_review_gate.py --rerun-from-comment

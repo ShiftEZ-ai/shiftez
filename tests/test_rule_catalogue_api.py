@@ -7,12 +7,12 @@ from copy import deepcopy
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.validation import evaluate
+from . import once_a_minute
 from .test_rule_catalogue_guard import world
 
 
@@ -119,13 +119,13 @@ def test_catalogue_read_reuses_revision_projection_and_invalidates_after_policy_
     monkeypatch.setattr(rule_catalogue, '_catalogue_uncached', counted)
     statements = []
     listener = lambda _connection, _cursor, statement, _parameters, _context, _executemany: statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', listener)
+    once_a_minute.listen(h.app.state.engine, listener)
     try:
         began = time.perf_counter()
         cached = h.get('auditor', '/api/rules/catalogue')
         elapsed = time.perf_counter() - began
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', listener)
+        once_a_minute.remove(h.app.state.engine, listener)
     assert cached == first and not calls
     # The source picker now performs one bounded latest-baseline read on cache hits.
     assert len(statements) <= 13, statements
@@ -159,6 +159,22 @@ def test_catalogue_response_shape_change_invalidates_cached_body_and_etag(h, mon
     assert after.status_code == 200, after.text
     assert all('line_replaces' in item for item in after.json()['entries'])
     assert after.headers['etag'] != before.headers['etag']
+
+
+def test_a_list_stored_before_the_must_was_kept_is_read_anew(h, monkeypatch):
+    """Earlier builds stored lists that offer to remove a mandatory line where it holds (#4577). They never survive the update."""
+    from apps.api.services import rule_catalogue
+
+    stamp, build = rule_catalogue._catalogue_stamp, rule_catalogue._catalogue_uncached
+    assert stamp.__module__ == rule_catalogue.__name__
+    client = h.client('auditor')
+    with monkeypatch.context() as earlier:
+        earlier.setattr(rule_catalogue, '_catalogue_stamp', lambda db, actor: ('rules-in-force-v16', *stamp(db, actor)[1:]))
+        earlier.setattr(rule_catalogue, '_catalogue_uncached', lambda *args, **kwargs: {**build(*args, **kwargs), 'attention': [{'kind': 'shadowed'}]})
+        before = client.get('/api/rules/catalogue?version=2')
+        assert before.json()['attention'] == [{'kind': 'shadowed'}], before.text[:300]
+    after = client.get('/api/rules/catalogue?version=2', headers={'If-None-Match': before.headers['etag']})
+    assert after.status_code == 200 and after.json()['attention'] == []
 
 
 def test_catalogue_local_cache_keeps_no_anchor_audiences_separate(h, monkeypatch):
@@ -217,6 +233,7 @@ def test_fair_share_capabilities_own_measure_specific_settings(h):
         'weekend_start': {'metric': ['weekends']}, 'weekend_days': {'metric': ['weekends']},
         'period_months': {'period': ['rolling']},
         'alternation_unit': {'aim': ['least_used_lead']}, 'sequence_starts_on': {'aim': ['least_used_lead']},
+        **{key: {'aim': ['tiered_turns']} for key in ('tiers', 'turn_period', 'history_length', 'history_unit')},
     }
 
 
@@ -426,7 +443,9 @@ def test_migration_preview_reports_fixed_reasons_for_invalid_rule_settings(h, ca
         assert row['reason'] == 'its settings do not fit a catalogue line'
     assert {row['reason_code'] for row in (reported, blocked, census)} == {'invalid_rule_settings'}
     assert invalid_maximum not in str(v1) and invalid_maximum not in str(v2)
-    assert invalid_maximum in caplog.text
+    assert invalid_maximum not in caplog.text
+    assert any(record.message.startswith('Rule migration invalid_rule_settings for rule ')
+               and record.error_type == 'ValidationError' for record in caplog.records)
 
 
 @pytest.fixture(scope='module')
@@ -531,3 +550,196 @@ def test_a_repeating_quota_line_without_dates_has_no_hidden_end(h):
     assert found['issues'] == [] and len(found['dated']) == 1
     [(start, end)] = found['dated'].values()
     assert start and end is None
+
+
+def test_check_respects_reach_preview_and_reach_line_id_and_catalogue_reports_pool_shortfall(h):
+    """#5474: POST /check omits heavy reach_details when reach_preview=False while preserving reach counts,
+    leavers, and warnings; reach_line_id scopes reach_details to one line; default stays backward-compatible."""
+    a = h.seed['people'][0]
+    everyone = line(numbers={'min': {'value': 1, 'level': 'mandatory'}})
+    short = line(who=person(a), numbers={'min': {'value': 2, 'level': 'mandatory'}})
+    # 1. Default (reach_preview omitted) remains backward-compatible with full reach_details.
+    full = h.client('coordinator').post('/api/rules/catalogue/team_leads/check',
+                                        json={'catalogue_version': 2, 'lines': [everyone, short]}).json()
+    assert 'reach_details' in full
+    assert {r['line_id'] for r in full['reach_details']['lines']} == {everyone['id'], short['id']}
+    assert full['reach'][short['id']] == 1
+    assert any(w['kind'] == 'pool_shortfall' and w['line_id'] == short['id'] for w in full['warnings'])
+
+    # 2. reach_preview=False skips reach_details while keeping reach counts, leavers, and warnings.
+    compact = h.client('coordinator').post('/api/rules/catalogue/team_leads/check',
+                                           json={'catalogue_version': 2, 'lines': [everyone, short], 'reach_preview': False}).json()
+    assert 'reach_details' not in compact
+    assert compact['reach'] == full['reach']
+    assert compact['warnings'] == full['warnings']
+    assert 'leavers' in compact
+
+    # 3. reach_line_id computes reach_details only for the requested line.
+    scoped = h.client('coordinator').post('/api/rules/catalogue/team_leads/check',
+                                          json={'catalogue_version': 2, 'lines': [everyone, short], 'reach_line_id': short['id']}).json()
+    assert {r['line_id'] for r in scoped['reach_details']['lines']} == {short['id']}
+
+    # 4. Active rule's pool_shortfall is included on GET /api/rules/catalogue?version=2 so read-only open needs 0 /check calls.
+    approve(h, propose(h, 'team_leads', [everyone, short], catalogue_version=2)['record'])
+    shown = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']
+                 if e['id'] == 'team_leads')
+    assert any(w['kind'] == 'pool_shortfall' and w['line_id'] == short['id'] for w in shown['warnings'])
+
+
+@pytest.mark.parametrize('exc_value', [4, None])
+def test_check_reach_preview_false_matches_reach_preview_true_and_catalogue_for_exceptions(h, exc_value):
+    """P1 (#5544): reach when reach_preview=False counts effective post-winner people identically to
+    reach_preview=True (and GET /catalogue), not pre-winner `would`."""
+    total = len(h.seed['people'])
+    assert total >= 3
+    a = h.seed['people'][0]
+    week = {'max_duties': {'window': 'week'}}
+    everyone = line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, settings=week)
+    exception = line(who=person(a), numbers={'max': {'value': exc_value, 'level': 'mandatory'}}, settings=week)
+    payload = {'catalogue_version': 2, 'lines': [everyone, exception]}
+
+    full = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check',
+                                        json={**payload, 'reach_preview': True}).json()
+    compact = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check',
+                                           json={**payload, 'reach_preview': False}).json()
+    assert not full['issues'] and not compact['issues']
+    details_reach = {
+        row['line_id']: len({p['person_id'] for p in row.get('people') or []})
+        for row in full['reach_details']['lines']
+    }
+    expected = {everyone['id']: total - 1, exception['id']: 1}
+    assert details_reach == expected
+    assert full['reach'] == expected
+    assert compact['reach'] == expected
+
+    approve(h, propose(h, 'workload_limit', [everyone, exception], catalogue_version=2)['record'])
+    shown = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries']
+                 if e['id'] == 'workload_limit')
+    assert shown['reach'] == expected
+
+
+def test_catalogue_v2_warnings_match_post_check_across_all_five_warning_classes(h):
+    """P0 (#5544): GET /api/rules/catalogue?version=2 returns saved-rule warnings matching POST /check
+    for companion_*, no_effect, split_order, future-dated pool_shortfall, and number_ceases."""
+    from apps.api.services import independence
+
+    with transaction(h.app.state.engine) as db:
+        today = independence.today(db, h.seed['department_id'])
+    future_start = str(today + timedelta(days=10))
+    future_end = str(today + timedelta(days=15))
+    a = h.seed['people'][0]
+    clinic = h.seed['services'][0]
+    other_clinic = h.seed['services'][1]
+
+    # (a) companion_*: per-supervisor companion cover with no supervised duty / qualified supervisor
+    companion_trigger = {'conditions': [{'field': 'category_ids', 'values': [h.seed['category']]}]}
+    companion_lines = [line(numbers={'min': {'value': 1}}, settings={'minimum_cover': {'when_conditions': companion_trigger}})]
+    companion_settings = {'minimum_cover': {'companion_count': 'supervisor'}}
+    approve(h, propose(h, 'companion_cover', companion_lines, catalogue_version=2, settings=companion_settings)['record'])
+
+    # (b) no_effect: everyone max 2 covers a looser 1-person clinic line (max 4)
+    week = {'max_duties': {'window': 'week'}}
+    no_effect_lines = [
+        line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, settings=week),
+        line(who=person(a), where={'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+             numbers={'max': {'value': 4, 'level': 'mandatory'}}, settings=week),
+    ]
+    approve(h, propose(h, 'workload_limit', no_effect_lines, catalogue_version=2)['record'])
+
+    # (c) split_order: two mandatory allocation_order lines with different order scopes
+    split_lines = [
+        line(where={'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+             numbers={'session_priority': {'value': 20, 'level': 'mandatory'}},
+             settings={'allocation_preference': {'order_scope': 'department'}}),
+        line(where={'conditions': [{'field': 'service_ids', 'values': [other_clinic]}]},
+             numbers={'session_priority': {'value': 10, 'level': 'mandatory'}},
+             settings={'allocation_preference': {'order_scope': 'location'}}),
+    ]
+    approve(h, propose(h, 'allocation_order', split_lines, catalogue_version=2)['record'])
+
+    # (d) future-dated pool_shortfall: starts in the future with 1 eligible person and min=2
+    future_short_lines = [line(who=person(a), numbers={'min': {'value': 2, 'level': 'mandatory'}}, starts_on=future_start)]
+    approve(h, propose(h, 'team_leads', future_short_lines, catalogue_version=2)['record'])
+
+    # (e) number_ceases: mandatory line ends in the future, leaving an open-ended "No limit" exception
+    ceases_lines = [
+        line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, ends_on=future_end),
+        line(who=person(a), numbers={'max': {'value': None, 'level': 'mandatory'}}),
+    ]
+    approve(h, propose(h, 'weekends_in_a_row', ceases_lines, catalogue_version=2)['record'])
+
+    catalogue = h.get('coordinator', '/api/rules/catalogue?version=2')
+    by_id = {e['id']: e for e in catalogue['entries']}
+    expected_kinds = {
+        'companion_cover': {'companion_no_supervised_duty', 'companion_no_qualified_supervisor'},
+        'workload_limit': {'no_effect'},
+        'allocation_order': {'split_order'},
+        'team_leads': {'pool_shortfall'},
+        'weekends_in_a_row': {'number_ceases'},
+    }
+    for cat_id, want_kinds in expected_kinds.items():
+        shown = by_id[cat_id]
+        rule = shown['rule']['definition']['rule']
+        checked = h.client('coordinator').post(
+            f'/api/rules/catalogue/{cat_id}/check',
+            json={
+                'catalogue_version': 2,
+                'on': rule.get('on', True),
+                'lines': rule['lines'],
+                'settings': rule.get('settings') or {},
+                'balance_between_people': shown['rule']['definition'].get('balance_between_people', True),
+                'day': catalogue['day'],
+                'reach_preview': False,
+            },
+        ).json()
+        assert not checked['issues'], (cat_id, checked['issues'])
+        got_kinds = {w['kind'] for w in shown['warnings']}
+        assert want_kinds <= got_kinds, (cat_id, want_kinds, got_kinds, shown['warnings'])
+        assert shown['warnings'] == checked['warnings'], (cat_id, shown['warnings'], checked['warnings'])
+
+
+def test_check_reach_matches_catalogue_today_for_future_and_ended_lines(h):
+    """POST /check reports today's effective reach per line (0 for future-starting or ended lines),
+    matching GET /api/rules/catalogue instead of counting across the wider multi-day check window."""
+    catalogue = h.get('coordinator', '/api/rules/catalogue')
+    today = date.fromisoformat(catalogue['day'])
+    rank = h.seed['category']
+    who = {'conditions': [{'field': 'category_ids', 'values': [rank]}]}
+    active = line(who=who, numbers={'max': {'value': 4, 'level': 'mandatory'}}, ends_on=str(today + timedelta(days=11)))
+    future = line(numbers={'max': {'value': 3, 'level': 'mandatory'}}, starts_on=str(today + timedelta(days=40)))
+    ended = line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, ends_on=str(today - timedelta(days=5)))
+
+    approve(h, propose(h, 'duties_per_week', [active, future])['record'])
+    shown = entry(h, 'duties_per_week')
+    assert shown['reach'][active['id']] > 0
+    assert shown['reach'][future['id']] == 0
+
+    for reach_preview in (False, True):
+        checked = h.client('coordinator').post(
+            '/api/rules/catalogue/duties_per_week/check',
+            json={
+                'catalogue_version': 1,
+                'on': True,
+                'lines': [active, future],
+                'day': catalogue['day'],
+                'reach_preview': reach_preview,
+            },
+        ).json()
+        assert checked['issues'] == []
+        assert checked['reach'] == shown['reach']
+
+    # Also covers undated active + ended-in-the-past lines where _check_window does not contain today.
+    undated = line(numbers={'max': {'value': 5, 'level': 'mandatory'}})
+    checked_ended = h.client('coordinator').post(
+        '/api/rules/catalogue/duties_per_week/check',
+        json={
+            'catalogue_version': 1,
+            'on': True,
+            'lines': [undated, ended],
+            'day': catalogue['day'],
+            'reach_preview': False,
+        },
+    ).json()
+    assert checked_ended['issues'] == []
+    assert checked_ended['reach'][undated['id']] == len(h.seed['people'])
+    assert checked_ended['reach'][ended['id']] == 0

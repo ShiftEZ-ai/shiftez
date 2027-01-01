@@ -29,6 +29,7 @@ def _live_coverage_harness(client_modules) -> str:
     api_uri = json.dumps((client_modules / 'api.js').as_uri())
     dom_uri = json.dumps((client_modules / 'dom.js').as_uri())
     sched_uri = json.dumps((client_modules / 'schedule.js').as_uri())
+    paper_uri = json.dumps((client_modules / 'export_render.js').as_uri())
     return f"""
 class FakeNode {{
   constructor(tag = '#text', value = '') {{
@@ -132,6 +133,7 @@ globalThis.window = {{ addEventListener() {{}}, removeEventListener() {{}}, disp
 const api = await import({api_uri});
 const dom = await import({dom_uri});
 const sched = await import({sched_uri});
+const {{ PUBLICATION_CHECK }} = await import({paper_uri});
 const {{ ApiError, readOutcome, sessionChanged }} = api;
 const {{ el, icon, unavailableNote }} = dom;
 const {{ layered }} = sched;

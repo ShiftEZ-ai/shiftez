@@ -9,6 +9,7 @@ from packages.domain import conditions, quotas
 from packages.domain.cp_sat import generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.validation import evaluate
+from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 from .test_rule_skill_precedence import _fixture, _line, _who
 
 
@@ -39,8 +40,7 @@ def test_clinic_skill_quota_keeps_default_maximum_and_solver_parity(h, version, 
     check = evaluate(_assigned(data, person))
     assert check['quota_report']['complete']
     assert check['valid'] is (service == 0), check
-    result = generate(data, 3, feasibility_only=True)
-    assert result['status'] == ('candidate_feasible' if service == 0 else 'requirements_conflict'), result
+    finished_run(generate, data, ends=COMPLETE if service == 0 else LEFT_OPEN, feasibility_only=True)
 
 
 @pytest.mark.parametrize('op', ['any', 'none'])

@@ -195,7 +195,19 @@ def test_realistic_check_receipt_is_byte_identical_to_before_optimization(depart
         assert goal.pop('period_end') == data['workspace']['ends_on']
         assert goal.pop('applies_to_nobody') is False
         assert goal.pop('comparison') == 'within_group'
+    from packages.domain.finding_identity import public_finding_key
+    from packages.domain.validation import finding_observations
+    # The identity is derived from the frozen fields: each must be exactly the one its own finding gives.
+    for finding in finding_observations(result):
+        assert finding['finding_key'] == public_finding_key(finding)
+    def without_identity(value):
+        if isinstance(value, dict):
+            return {key: without_identity(part) for key, part in value.items() if key != 'finding_key'}
+        return [without_identity(part) for part in value] if isinstance(value, list) else value
+    original['findings'] = without_identity(original['findings'])
     for finding in original['findings']:
+        if (state := finding.pop('evidence_state', None)) is not None:
+            assert finding['code'] == 'NOT_ELIGIBLE' and state in {'unknown', 'confirmed_ineligible'}
         if finding['code'] == 'NOT_ELIGIBLE' and isinstance(finding.get('detail'), dict):
             finding['detail'].pop('qualification_failures', None)
             if not finding['detail']:

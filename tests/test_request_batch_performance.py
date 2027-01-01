@@ -3,10 +3,11 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from tests import once_a_minute
 from tests.test_backend_scale import scale_department
 from tests.test_request_decide_many import decide
 
@@ -39,11 +40,11 @@ def approval_measurement(scale_harness, request):
                 if ' from ' + table + ' ' in text:
                     reads[table] += 1
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         result = decide(h, items)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     return count, result, reads
 
 

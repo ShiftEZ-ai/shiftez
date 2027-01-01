@@ -27,6 +27,7 @@ from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_department_create import name_test_administrators, payload, token
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
+from .unit_seed import SqliteScenarioPool, restore_scenario
 
 pytestmark = pytest.mark.invariant(guards=(
     "tests/conftest.py", "requirements/", "pyproject.toml",
@@ -37,7 +38,6 @@ pytestmark = pytest.mark.invariant(guards=(
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
-    "No command creates an organisation: the fixture inserts the second one as an operator tool would.",
     "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
     "other tables have none (test_organisation_row_security.py).",
     "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
@@ -51,6 +51,36 @@ READS = ("/api/me", "/api/home", EXPIRING_CREDENTIALS_PATH, "/api/workspaces", "
          "/api/swaps", "/api/wishes", "/api/availability?start=2026-10-01&end=2026-11-01", "/api/catalogues", "/api/policies", "/api/rotation-board",
          "/api/schedule/sessions", "/api/events?once=true")
 EFFECTIVE = {"starts_on": date(2020, 1, 1), "active": True}
+
+
+def _preauth_roles(harness):
+    """Seed reusable read-only sessions once for the isolation scenario pool."""
+    for role in ROLES:
+        harness.client(role)
+
+
+@pytest.fixture(scope="module")
+def _organisation_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp("organisation-isolation"),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    """Reuse the seeded SQLite app and sessions while restoring a pristine database per test."""
+    if getattr(request, "param", "sqlite") == "postgresql":
+        yield request.getfixturevalue("pg")
+        return
+    yield request.getfixturevalue("_organisation_sqlite_pool").prepare_test()
 
 
 def second_organisation(db, password_hash):
@@ -93,6 +123,9 @@ def digest(engine, organisation_id, department_ids):
             columns = table.columns
             if "department_id" in columns:
                 where = columns.department_id.in_(department_ids)
+                if columns.department_id.nullable and "organisation_id" in columns:
+                    # Include organisation defaults as well as department overrides.
+                    where |= columns.department_id.is_(None) & (columns.organisation_id == organisation_id)
             elif "organisation_id" in columns:
                 where = columns.organisation_id == organisation_id
             elif name == "organisations":
@@ -129,15 +162,24 @@ def create_sibling_department(h):
 def tenants(request):
     if request.param == "sqlite":
         h = request.getfixturevalue("h")
+        def build_two_tenants(template):
+            owner = template.app.state.engine
+            with transaction(owner, write=True) as db:
+                password_hash = PASSWORDS.hash(TEST_PASSWORD)
+                other = second_organisation(db, password_hash)
+            return other, create_sibling_department(template)
+
+        other, sibling = restore_scenario(h, "two-organisations", build_two_tenants)
         owner = h.app.state.engine
     else:
         h = request.getfixturevalue("runtime")
         owner = request.getfixturevalue("pg").app.state.engine
-    with transaction(owner, write=True) as db:
-        password_hash = PASSWORDS.hash(TEST_PASSWORD)
-        other = second_organisation(db, password_hash)
+        with transaction(owner, write=True) as db:
+            password_hash = PASSWORDS.hash(TEST_PASSWORD)
+            other = second_organisation(db, password_hash)
+        sibling = create_sibling_department(h)
     h.seed["identities"].update(other["identities"])
-    return h, owner, other, create_sibling_department(h)
+    return h, owner, other, sibling
 
 
 def test_removed_input_requires_an_authorised_person_even_on_a_later_page(tenants, monkeypatch):
@@ -353,8 +395,12 @@ def test_organisation_settings_require_a_grant_in_the_active_organisation(tenant
                              role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
     me = h.get('admin', '/api/me')
     organisation, department = me['organisation'], me['department']
-    assert INSTALLATION_ADMIN_ROLE in me['roles']
+    # The grant counts in the organisation that gave it, and nowhere else: not here, not to pass it on here.
+    assert INSTALLATION_ADMIN_ROLE not in me['roles']
     assert me['can_edit_organisation_settings'] is False
+    passed_on = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['coordinator'], 'role': INSTALLATION_ADMIN_ROLE,
+        'starts_on': EFFECTIVE['starts_on'].isoformat(), 'reason': 'A grant of another organisation'}, status=403)
+    assert passed_on['error']['code'] == 'FORBIDDEN'
     payload = {'department_name': department['name'], 'department_revision': department['revision'],
         'organisation_name': 'Renamed test organisation', 'timezone': organisation['timezone'],
         'week_start': organisation['week_start'], 'reason': 'Exercise the scope of organisation settings'}
@@ -514,6 +560,40 @@ def test_service_free_overtime_observations_stay_in_their_department(tenants):
         assert observed(sibling["id"], draft["id"]) == observed(other["department_id"], draft["id"]) == []
 
 
+def test_overtime_context_date_sets_stay_in_their_department(tenants):
+    from apps.api.auth import authenticate
+    from apps.api.services.overtime_availability import _context
+
+    h, owner, other, sibling = tenants
+    own_set = h.configure("date_sets", {
+        "name": "Own synthetic date set",
+        "entries": [{"name": "Own day", "first_day": "2026-10-05", "last_day": "2026-10-05"}],
+    })["record"]
+    other_set = h.command(OTHER + "admin", "catalogue.create", {
+        "catalogue": "date_sets",
+        "value": {"name": "Other org synthetic date set",
+                  "entries": [{"name": "Other org day", "first_day": "2026-10-05", "last_day": "2026-10-05"}]},
+        "reason": "Synthetic other-org date set",
+    })["record"]
+    with transaction(owner, write=True) as db:
+        sibling_set = m.DateSet(
+            department_id=sibling["id"],
+            name="Sibling synthetic date set",
+            entries=[{"id": str(uuid4()), "name": "Sibling day", "repeat": "once",
+                      "first_day": "2026-10-05", "last_day": "2026-10-05", "overrides": []}],
+        )
+        db.add(sibling_set)
+        db.flush()
+        sibling_set_id = sibling_set.id
+    client = h.client("coordinator")
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies["rota_session"])
+        data = _context(db, actor, h.seed["people"][0], date(2026, 10, 4), date(2026, 10, 11))
+    assert set(data["date_sets"]) == {own_set["id"]}
+    assert other_set["id"] not in data["date_sets"]
+    assert sibling_set_id not in data["date_sets"]
+
+
 def test_shared_rule_map_body_stays_with_its_rota(tenants):
     h, _, other, _ = tenants
     a = h.seed['people'][0]
@@ -631,6 +711,7 @@ def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(t
 
     # Direct fetches of the other organisation's records find nothing, whoever asks.
     direct = ["/api/workspaces/" + theirs["workspace"], "/api/workspaces/" + theirs["workspace"] + "/summary",
+              "/api/workspaces/" + theirs["workspace"] + "/summary?view=worker",
               "/api/workspaces/" + theirs["workspace"] + "/review", "/api/jobs/" + theirs["job"],
               "/api/jobs/" + theirs["job"] + "/evidence", "/api/content/" + theirs["notice"] + "/receipts",
               "/api/people/" + other["people"][0] + "/rotations?start=2026-10-01&end=2026-10-31",
@@ -786,3 +867,56 @@ def test_reconciliation_scopes_the_whole_receipt_before_any_section(tenants):
                 proposal = next(row for row in home if row['id'] == workspace['id']).get('proposal')
                 assert proposal and proposal['reconciliation'] is None
                 assert ident not in json.dumps([views, proposal]) and 'Retained outside subject' not in json.dumps(views)
+
+
+def test_rule_changes_before_publishing_stay_in_their_department(tenants):
+    """Each publisher is told of their own department's rules only, on the page, in the dialog and in the audit entry."""
+    from .test_rule_changes_before_publishing import LIMIT
+
+    h, owner, other, _sibling = tenants
+    places = [(h.seed["services"][0], h.seed["locations"][0]), (other["service"], other["location"])]
+    rotas, rules = [], []
+    for prefix, (service, location), marker in zip(("", OTHER), places, ("Synthetic A", "Synthetic B")):
+        typ = h.configure("assignment_types", {"name": "Needs nobody", "starts_on": "2020-01-01",
+            "definition": {"requirements": [{"minimum": 0, "maximum": 2}]}}, role=prefix + "admin")["record"]["id"]
+        rota = h.command(prefix + "coordinator", "workspace.create", {"name": marker, "starts_on": "2026-10-04", "ends_on": "2026-10-11"})["workspace"]
+        rota = h.command(prefix + "coordinator", "shift.create", {"workspace_id": rota["id"], "assignment_type_id": typ, "location_id": location,
+            "service_ids": [service], "start": "2026-10-05T08:00:00+00:00", "end": "2026-10-05T12:00:00+00:00", "attributes": {},
+            "participants": []}, revision=rota["revision"])["workspace"]
+        for action, role in (("submit", "coordinator"), ("approve", "approver")):
+            revision = h.get(prefix + "coordinator", "/api/workspaces/" + rota["id"])["workspace"]["revision"]
+            h.command(prefix + role, "workspace." + action, {"reason": "Synthetic decision"}, rota["id"], revision)
+        rotas.append(rota["id"])
+    for prefix, marker in (("", "Synthetic rule A"), (OTHER, "Synthetic rule B")):
+        proposal = h.command(prefix + "coordinator", "policy.create", {"name": marker, "owner": "Synthetic owner", "source": "Synthetic source",
+            "starts_on": "2020-01-01", "definition": {"rule": LIMIT, "scope": {}, "severity": "advisory", "exception_allowed": False}})["record"]
+        rules.append(h.command(prefix + "approver", "policy.activate", {"reason": "Independent review"}, proposal["id"], proposal["revision"])["record"]["id"])
+    for prefix, rota, rule, foreign in (("", rotas[0], rules[0], rotas[1]), (OTHER, rotas[1], rules[1], rotas[0])):
+        for query in ("", "?view=compact"):
+            found = h.get(prefix + "approver", f"/api/workspaces/{rota}{query}")["rule_changes"]
+            assert [row["id"] for key in ("changed", "not_checked") for row in found[key]] == [rule]
+            assert h.get(prefix + "approver", f"/api/workspaces/{foreign}{query}", status=404)["error"]["code"] == "NOT_FOUND"
+        revision = h.get(prefix + "coordinator", "/api/workspaces/" + rota)["workspace"]["revision"]
+        h.command(prefix + "coordinator", "workspace.publish", {"reason": "Synthetic publication"}, rota, revision)
+    with transaction(owner) as db:
+        kept = {entry.target_id: entry.detail["rule_changes"] for entry in db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish"))}
+    assert {rota: [row["id"] for key in ("changed", "not_checked") for row in kept[rota].get(key, [])] for rota in rotas} == dict(
+        zip(rotas, [[rule] for rule in rules]))
+
+
+def test_an_operation_key_never_says_that_another_organisation_saved(tenants):
+    """The same key in two organisations is two operations: each account reads, repeats and counts only its own (#4637)."""
+    h, owner, _other, _sibling = tenants
+    key, records = str(uuid4()), {}
+    proposal = {"name": "Synthetic uncertain proposal", "owner": "Synthetic owner", "source": "Synthetic source",
+                "starts_on": "2026-10-01", "definition": {"rule": {"kind": "max_duties", "maximum": 6}}}
+    for prefix in ("", OTHER):
+        assert h.committed(prefix + "coordinator", key) is None
+        records[prefix] = h.command(prefix + "coordinator", "policy.create", proposal, key=key)["record"]["id"]
+    for prefix in ("", OTHER):
+        assert h.committed(prefix + "coordinator", key)["record"]["id"] == records[prefix]
+        assert h.command(prefix + "coordinator", "policy.create", proposal, key=key)["record"]["id"] == records[prefix]
+    with transaction(owner) as db:
+        stored = {row.id: row.department_id for row in db.scalars(select(m.Policy).where(m.Policy.name == proposal["name"]))}
+    assert set(stored) == set(records.values()) and len(set(stored.values())) == 2

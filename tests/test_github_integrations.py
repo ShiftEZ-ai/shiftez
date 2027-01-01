@@ -97,7 +97,7 @@ def test_connect_encrypts_bytes_and_exposes_only_safe_status_receipts_audit_and_
     caplog.set_level(logging.INFO)
     connected = connect(h, key=key)
     current = read(h)
-    assert set(connected) == STATUS_FIELDS | {"receipt_id", "activity"}
+    assert set(connected) == STATUS_FIELDS | {"receipt_id", "activity", "inputs_moved"}
     assert {k: connected[k] for k in STATUS_FIELDS} == current
     assert current["connected"] and current["source"] == "app" and current["key_configured"]
     assert current["repo"] == REPO and current["token_hint"] == TOKEN[-4:]

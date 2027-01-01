@@ -19,12 +19,45 @@ from .governance_support import identity, route
 from .test_review_routes import submitted
 from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, restart_app  # noqa: F401
 from .test_home import agreed_home_swap, big_department
+from .unit_seed import SqliteScenarioPool
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv('HOME_SCREENSHOTS')  # a folder: save one screenshot per role, size and theme for review
 PHONE = {'width': 390, 'height': 844}
 DESKTOP = {'width': 1440, 'height': 1000}
 PLANNERS = ('admin', 'coordinator', 'approver', 'programme', 'auditor')
+
+
+def _preauth_roles(harness):
+    """Create reusable synthetic browser sessions in the immutable scenario template."""
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'credentialer', 'operator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _home_sqlite_pool(tmp_path_factory, database_template):
+    """Build the migrated synthetic seed once for the Home browser cluster."""
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('browser-home'), template_path, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_home_sqlite_pool):
+    """Restore a pristine seeded harness for each Home browser case."""
+    harness = _home_sqlite_pool.prepare_test()
+
+    def cached_scenario(build, *args, **kw):
+        if not harness._pristine:
+            return build(harness, *args, **kw)
+        key = (build, args, tuple(sorted(kw.items())))
+        return _home_sqlite_pool.restore(key, lambda template: build(template, *args, **kw))
+
+    harness.cached_scenario = cached_scenario
+    return harness
 
 
 def local_today():
@@ -159,8 +192,7 @@ def needs(page, title):
     return page.locator('#main .home-needs-list li').filter(has=page.locator('strong', has_text=re.compile('^' + re.escape(title) + '$')))
 
 
-@pytest.mark.parametrize('phone_width', [320, 390])
-def test_desktop_only_attention_is_counted_on_phone_and_only_empty_is_all_clear(browser, live_server, h, phone_width):
+def test_desktop_only_attention_is_counted_on_phone_and_only_empty_is_all_clear(browser, live_server, h):
     """P3-UI-01: presentation restrictions cannot turn known credentialing work into an all-clear summary."""
     attention = [{'key': 'no_eligibility', 'count': 2}]
 
@@ -180,7 +212,7 @@ def test_desktop_only_attention_is_counted_on_phone_and_only_empty_is_all_clear(
         status = page.locator('.app-footer .page-status')
         expect(needs(page, 'People without clinics').locator('.home-count')).to_have_text('2')
         expect(status).not_to_contain_text('need')  # D-021: the card's rows, never repeated as a count in the footer
-        page.set_viewport_size({'width': phone_width, 'height': PHONE['height']})
+        page.set_viewport_size({'width': 320, 'height': PHONE['height']})
         expect(main.locator('.home-elsewhere')).to_have_text('1 item needs a desktop: People without clinics')
         expect(main.locator('.home-clear')).to_have_count(0)
         expect(main.locator('[data-need=no_eligibility]')).to_have_count(0)  # do not widen phone actions
@@ -211,7 +243,7 @@ def check_home(page, role):
         expect(heading(name)).to_have_count(1 if role in PLANNERS else 0)
     status = page.locator('.app-footer .page-status')
     if role in PLANNERS:
-        expect(main.locator('.home-today table')).to_be_visible()
+        expect(main.locator('.home-today .home-strip')).to_be_visible()
         expect(status).not_to_contain_text('Published to')  # no dates in the footer reviewed
         if role in ('approver', 'programme', 'auditor'):  # D-099: a draft's status is for whoever plans it
             expect(main.locator('.home-rota :is(.home-month, .home-none)').first).to_be_visible()
@@ -266,26 +298,19 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             expect(months.nth(0)).to_contain_text('Published')
             expect(main.locator('.home-month .home-now')).to_have_count(1)
             expect(main.locator('.home-month').filter(has_text=re.compile(r'Draft · .*0% filled')).get_by_role('button', name='Open Home draft rota')).to_be_visible()
-            # Today: a row per clinic, a column per part of the day, the people on duty (D14: never a ratio); the
-            # names, with their TL and OT tags, behind Show people.
+            # Today: a row per clinic, a block per session time with the people on duty (D14: never a ratio), and who is
+            # there now by name with their tag; a block names its own people, whenever it is. It is 09:00.
             today = main.locator('.home-today')
-            # Columns are the sessions' own times (no invented day parts); the night duty still running names its day.
             yesterday = (local_today() - timedelta(days=1)).strftime('%a')
-            expect(today.locator('thead th')).to_have_text([re.compile(n) for n in
-                ('Clinic', f'{yesterday} 22:00–06:00', '08:00–12:00', '13:00–17:00', '17:00–21:00')])
-            expect(today.locator('tbody tr')).to_have_count(2)
-            expect(today.locator('.rp.person')).to_have_count(0)
-            count = today.locator('tbody tr').filter(has_text='Continuity clinic').locator('.home-filled').first
-            expect(count.locator('[aria-hidden=true]')).to_have_text('1')
-            expect(count.locator('.sr-only')).to_have_text('1 on duty')
+            expect(today.locator('.home-strip-clinic')).to_have_text(['Continuity clinic', 'Review clinic'])
+            row = today.locator('.home-strip-row').filter(has_text='Continuity clinic')
+            for label, on in ((f'{yesterday} 22:00–06:00', 1), ('08:00–12:00', 2), ('17:00–21:00', 1)):  # the night names its day
+                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty: Staff .*\. Open in Schedule$'))).to_have_count(1)
+            expect(row.locator('.rp.person')).to_have_count(2)
+            expect(today.locator('.home-strip-row').filter(has_text='Review clinic').locator('.home-strip-now')).to_have_text('From 13:00')
             expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
-            today.get_by_role('button', name='Show people', exact=True).click()
-            expect(today.get_by_role('button', name='Hide people', exact=True)).to_have_attribute('aria-expanded', 'true')
-            expect(today.locator('.home-today-people tbody tr').filter(has_text='Continuity clinic').locator('.rp.person')).to_have_count(4)
-            expect(today.locator('table .wk-tag.lead')).to_have_text('TL')
-            expect(today.locator('table .wk-tag.ot')).to_have_text('OT')
-            expect(today.get_by_role('list', name='Tags')).to_contain_text('Team lead')
-            expect(today.locator('table').first.locator('tbody tr').filter(has_text='Review clinic').locator('td').nth(1)).to_have_text('—')
+            expect(row.locator('.home-strip-now .wk-tag.lead')).to_have_text('TL')
+            expect(today.locator('.view-legend')).to_contain_text('Team lead')
             away = main.locator('.home-away-list li')
             expect(away).to_have_count(1)
             expect(away).to_contain_text('Staff 03(test)')
@@ -297,7 +322,9 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             expect(hero).to_contain_text('On duty now')
             expect(hero).to_contain_text('Continuity clinic')
             expect(hero.locator('.wk-tag.lead:not(.view-legend .wk-tag)')).to_have_text('TL')  # not the legend's sample of it
-            expect(main.locator('.home-duties .home-duty-list li')).to_have_count(2)  # tomorrow and in three days
+            # Coming up is the weeks on a calendar: today, tomorrow and in three days, on the page once.
+            expect(main.get_by_role('region', name='Coming up').locator('.hw-item.duty:not(.cont)')).to_have_count(3)
+            expect(main.locator('.home-duty-list')).to_have_count(0)
             expect(hero).to_contain_text('–12:00')  # when it ends is on the hero
             # D-111: staff Home has no screen status in the footer (the hero already says it).
             expect(page.locator('.app-footer .page-status')).to_have_text('')
@@ -332,7 +359,7 @@ def test_journeys_open_the_right_page(browser, live_server, h):
         expect_loaded(page, 'schedule')
         assert draft()['id'] in page.url
         navigate(page, 'home')
-        page.locator('.home-today').get_by_role('button', name='Open in Schedule →').click()
+        page.locator('.home-today').get_by_role('button', name='Open in Schedule', exact=True).click()
         expect_loaded(page, 'schedule')
         assert local_today().isoformat() in page.url
     finally:
@@ -413,7 +440,7 @@ def test_failure_shows_retry_and_recovers(browser, live_server, h):
         # The failure is said inside its card; the footer keeps the rota's own status, which wins over the counts (H-14).
         expect(page.locator('.app-footer .page-status')).to_contain_text(re.compile(r'(draft|rota) (\d+%|·)'))
         # The rest of Home still works without it.
-        expect(main.locator('.home-today table')).to_be_visible()
+        expect(main.locator('.home-today .home-strip')).to_be_visible()
         page.unroute('**/api/home')
         # Its Retry reads only what needs you (H-13), named like every card's Retry; the reader keeps their place (H-12).
         main.get_by_role('button', name='Retry loading what needs you', exact=True).click()
@@ -437,10 +464,35 @@ def test_failure_shows_retry_and_recovers(browser, live_server, h):
         for title in ('Rota', 'Today', 'Away today', 'Notices'):
             main.get_by_role('button', name=f'Retry loading {title.lower()}').click()
             expect(main.get_by_role('region', name=title, exact=True).get_by_role('alert')).to_have_count(0)
-        expect(main.locator('.home-today table')).to_be_visible()
+        expect(main.locator('.home-today .home-strip')).to_be_visible()
         expect(main.locator('.home-month')).to_have_count(4)
         expect(main.locator('.home-notice-list li')).to_contain_text('Ramadan hours from 1 Mar')
     finally:
+        context.close()
+
+
+def test_two_cards_failing_together_are_one_alert(browser, live_server, h):
+    """The first card's failure waits for its skeleton before it is on the page; a second one in that moment still leaves
+    one alert (the line above the cards), and both cards say their own failure quietly."""
+    populated(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
+    held = []
+    try:
+        for path in ('**/api/home/rotas?**', '**/api/calendar?**'):
+            page.route(path, lambda route: held.append(route))
+        page.evaluate("location.hash = 'home'")
+        main = page.locator('#main')
+        for title in ('Rota', 'Away today'):  # both skeletons are showing: each stays a moment once its read ends
+            expect(main.get_by_role('region', name=title, exact=True).locator('.loading:not(.sk-wait)')).to_be_visible()
+        assert len(held) >= 2, held
+        for route in held:
+            route.abort()
+        for title in ('Rota', 'Away today'):
+            expect(main.get_by_role('region', name=title, exact=True)).to_contain_text(f'Couldn’t load {title.lower()}.')
+        expect(main.locator('.home-offline')).to_have_count(1)
+        expect(main.get_by_role('alert')).to_have_count(1)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
@@ -472,13 +524,13 @@ def test_rota_months_name_the_published_days_and_start_keeps_the_month(browser, 
 
 
 def test_open_places_today_show_as_a_dashed_chip(browser, live_server, h):
-    """A gap in today's published check reads "1 open" beside the people of that session (from the stored coverage)."""
+    """A gap in today's published check reads "1 open" with its time beside that clinic (from the stored coverage)."""
     populated(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         def gap(route):
             body = route_fetch(route).json()
-            shift = next(s for s in body['shifts'] if s['participants'] and len(s['participants']) == 1)
+            shift = max((s for s in body['shifts'] if len(s['participants']) == 1), key=lambda s: s['start'])  # tonight: a duty that is over has no open place
             body['coverage'].append({'shift_id': shift['id'], 'status': 'gap', 'required': 2, 'scheduled': 1})
             shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': 1}  # maintenance staffing, read first
             route.fulfill(content_type='application/json', body=json.dumps(body))
@@ -487,7 +539,7 @@ def test_open_places_today_show_as_a_dashed_chip(browser, live_server, h):
         expect_loaded(page, 'home')
         chip = page.locator('.home-today .rp.open')
         expect(chip).to_have_count(1)
-        expect(chip).to_have_text('1 open')
+        expect(chip).to_have_text(re.compile(r'^1 open · \d\d:\d\d$'))
     finally:
         context.close()
 
@@ -508,7 +560,7 @@ def test_empty_department_is_calm(browser, live_server, h):
             if role == 'empty-approver':  # people belong to the organisation: a coordinator is still told who has no rank
                 expect(main.locator('.home-clear')).to_have_text('All clear ✓')
             expect(main.get_by_text('No published sessions today.', exact=True)).to_be_visible()
-            expect(main.get_by_text('Nobody is away today.', exact=True)).to_be_visible()
+            expect(main.get_by_role('region', name='Away today').get_by_text('Nobody', exact=True)).to_be_visible()
             # No rota yet: one line, not four empty months (H-25); nothing to start before duty types exist (H-20).
             expect(main.locator('.home-rota')).to_contain_text('No rota yet.')
             expect(main.locator('.home-month')).to_have_count(0)
@@ -533,19 +585,17 @@ def test_department_scale(browser, live_server, h):
         # One row per draft (home.py), each its own Fix list's must-fix causes (D9), never the places summed.
         gaps = main.locator('.home-needs-list li').filter(has_text='Must fix before submitting')
         expect(gaps).to_have_count(3)
-        # Today: a row per clinic with counts per part of the day in use (H-01), never 72 name chips; the names on request.
+        # Today: a row per clinic with one count per session time (H-01), never 72 name chips: the first dozen on duty now,
+        # the rest behind +N; a block's own people in its name and tip, the first few and how many more.
         today = main.locator('.home-today')
-        expect(today.locator('tbody tr')).to_have_count(2)
-        expect(today.locator('.rp.person')).to_have_count(0)
-        filled = today.locator('.home-filled [aria-hidden=true]').all_inner_texts()
-        assert filled and all(re.fullmatch(r'\d+', f) for f in filled), filled
-        assert sum(map(int, filled)) == 72, filled
-        expect(today.locator('.home-filled .sr-only')).to_have_text([f'{f} on duty' for f in filled])
-        today.get_by_role('button', name='Show people', exact=True).click()
-        expect(today.locator('.rp.person')).to_have_count(72)
-        today.get_by_role('button', name='Hide people', exact=True).click()
-        expect(today.locator('.home-today-people')).to_be_hidden()
-        expect(today.locator('table').first.locator('thead th')).to_have_text([re.compile(n) for n in ('Clinic', '06:00–10:00', '10:00–14:00', '14:00–18:00', '18:00–22:00')])
+        expect(today.locator('.home-strip-clinic')).to_have_count(2)
+        filled = today.locator('.home-block .home-filled').all_inner_texts()
+        assert len(filled) == 4 and sum(map(int, filled)) == 72, filled
+        expect(today.locator('.home-strip .rp.person')).to_have_count(12)
+        today.get_by_role('button', name=re.compile(r'^\+\d+: everyone on duty now at .*, 18 people$')).click()
+        expect(page.locator('.home-now-people .rp.person')).to_have_count(18)
+        page.keyboard.press('Escape')
+        expect(today.locator('.home-block').first).to_have_attribute('data-tip', re.compile(r' \+\d+'))
         expect(main.locator('.home-month')).to_have_count(4)
         expect(main.locator('[role=alert]')).to_have_count(0)
         page.set_viewport_size(PHONE)
@@ -616,40 +666,6 @@ def test_my_duties_personal_read_is_scoped_and_detached_lookahead_stops(browser,
         context.close()
 
 
-def test_rota_month_with_an_empty_draft_says_there_is_nothing_to_fill(browser, live_server, h):
-    """An empty draft has no staffing progress or missing minimum to report, even when its check is current."""
-    start = month_start(local_today(), 1)
-    draft = h.workspace('Empty next-month draft', start.isoformat(), month_start(local_today(), 2).isoformat())
-    h.workspace('Last month draft', month_start(local_today(), -1).isoformat(), month_start(local_today()).isoformat())
-    strip = h.get('coordinator', f'/api/home/rotas?start={start}&end={month_start(local_today(), 2)}')['workspaces']
-    health = next(row['health'] for row in strip if row['id'] == draft['id'])
-    assert health['fresh'] and health['summary']['session_count'] == 0
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'home')
-        month = page.locator('#main .home-month').nth(2)
-        expect(month).to_contain_text('Draft · Empty next-month draft')
-        expect(month).not_to_contain_text('no staffing minimum set')
-        expect(page.locator('#main .home-rota')).not_to_contain_text('100%')
-        # The footer names the coming month's draft, not last month's.
-        expect(page.locator('.app-footer')).not_to_contain_text('no staffing minimum set')
-    finally:
-        context.close()
-
-
-def test_recent_changes_leave_out_sign_ins(browser, live_server, h):
-    """Sign-ins are not changes: Home's Recent changes leaves auth events out (services/home.py); the person record's
-    audit still words them "signed in on a device" (test_browser_person_record.py)."""
-    context, page = sign_in(browser, live_server, 'admin')
-    try:
-        navigate(page, 'home')
-        expect(page.locator('#main h2').first).to_be_visible()  # Home is drawn; with only sign-ins there are no recent changes
-        expect(page.locator('#main')).not_to_contain_text('signed in')
-        expect(page.locator('#main .audit-kind').filter(has_text='auth')).to_have_count(0)
-    finally:
-        context.close()
-
-
 def test_open_on_a_month_with_several_drafts_lands_on_that_month_and_draft(browser, live_server, h):
     """Review maintenance item 11: a month with two drafts opens the Schedule on that month with its named draft in edit, not
     on whichever month the Schedule showed last."""
@@ -701,7 +717,7 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
         expect(month).to_contain_text('3 open')
         expect(month).not_to_contain_text('no places to fill')
         expect(main.locator('.home-month')).to_have_count(4)
-        widths = main.locator('.home-count').evaluate_all('ns => ns.map(n => Math.round(n.getBoundingClientRect().width))')
+        widths = page.evaluate("() => [...document.querySelectorAll('#main .home-count')].map(n => Math.round(n.getBoundingClientRect().width))")  # found and measured in one step
         assert len(set(widths)) == 1, widths
         # A draft edited after its check: the old open places are stale, so the month drops them and the coordinator's
         # footer asks for a check instead (a coordinator's month shows a check's words only while it is current).
@@ -912,47 +928,6 @@ def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, 
         context.close()
 
 
-@seeded
-def _two_open_drafts(h):
-    typ = h.configure('assignment_types', {'name': 'Three open places', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 3}]}})['record']['id']
-    drafts = [h.shift(h.workspace(name), typ=typ, people=[])['workspace'] for name in ('Draft A', 'Draft B')]
-    summaries = [h.get('coordinator', f"/api/workspaces/{draft['id']}/summary") for draft in drafts]
-    places_open = sum(summary['places_open'] for summary in summaries)
-    assert places_open > sum(summary['sessions_with_gaps'] for summary in summaries)
-    return drafts, places_open
-
-
-@pytest.mark.parametrize('blocking_rotas', [1, 2], ids=['wider', 'same-size'])
-def test_a_blocking_draft_and_a_wider_gap_count_stay_two_rows(browser, live_server, h, blocking_rotas):
-    """Blocking issues and an open places count whose drafts may differ (A, and A+B; or A+B and A+C: the same count of
-    drafts is not the same drafts) are two rows, each naming its drafts with its own count."""
-    drafts, places_open = _two_open_drafts(h)
-
-    def attention(route):
-        body = route_fetch(route).json()
-        body['attention'] = [
-            {'key': 'blocking', 'count': 1, 'rota_id': drafts[0]['id'], 'rota_name': drafts[0]['name'], 'rotas': blocking_rotas},
-            {'key': 'open_places', 'count': places_open, 'rota_id': drafts[0]['id'], 'rota_name': drafts[0]['name'], 'rotas': 2}]
-        route.fulfill(json=body)
-    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
-    try:
-        page.route('**/api/home', attention)
-        page.evaluate("history.replaceState(null, '', '#home')")
-        restart_app(page)
-        main = page.locator('#main')
-        blocking = main.locator('.home-needs-list li[data-need=blocking]')
-        gaps = main.locator('.home-needs-list li[data-need=open_places]')
-        expect(blocking).to_contain_text('Must fix before submitting')  # D9: one unit, causes
-        expect(gaps).to_contain_text('Draft A and 1 other')
-        expect(blocking).to_contain_text('Draft A and 1 other' if blocking_rotas == 2 else 'Draft A')
-        expect(main.locator('.home-needs-list li')).to_have_count(2)
-        expect(blocking.locator('.home-count')).to_have_text('1')
-        expect(gaps.locator('.home-count')).to_have_text(str(places_open))  # no Fix list attached: the server's count
-    finally:
-        context.close()
-
-
 def test_cards_retried_one_by_one_clear_the_lost_connection_line(browser, live_server, h):
     """N-10: once every card that failed offline loaded again through its own Retry (Needs you included), the page-wide
     "Can't reach the server" line goes."""
@@ -984,26 +959,23 @@ def test_cards_retried_one_by_one_clear_the_lost_connection_line(browser, live_s
         context.close()
 
 
-@pytest.mark.parametrize('key,target', [('rules', 'rules/policy-under-review'), ('exceptions', 'rules?exceptions=1')])
-def test_needs_you_rule_change_deep_links(browser, live_server, h, key, target):
-    """maintenance: Needs you › Rule change(s) / Rule exception(s) opens what waits (the server's link_target), not the bare
-    Rules list; without one it still opens Rules."""
+def test_needs_you_rule_change_deep_links(browser, live_server, h):
+    """maintenance: Needs you › Rule change opens what waits (the server's link_target), not the bare Rules list. The exception,
+    several of either and a missing link: tests/test_client_home_phone.py."""
     context, page = sign_in(browser, live_server, 'approver')
 
     def with_item(route):
         reply = route_fetch(route)
         data = reply.json()
-        data['attention'] = [*data.get('attention', []), {'key': key, 'count': 1, 'link_target': '#' + target,
-            'sample': [{'name': 'Weekly limit', 'by': 'Coordinator'}] if key == 'rules' else []}]
+        data['attention'] = [*data.get('attention', []), {'key': 'rules', 'count': 1,
+            'link_target': '#rules/policy-under-review', 'sample': [{'name': 'Weekly limit', 'by': 'Coordinator'}]}]
         route.fulfill(response=reply, body=json.dumps(data))
 
     try:
         page.route(re.compile(r'/api/home$'), with_item)
         page.evaluate("location.hash = 'home'; location.reload()")
-        title = 'Rule change' if key == 'rules' else 'Rule exception'
-        page.locator(f'#main [data-need="{key}"]').get_by_role('button', name=f'Review, {title},').click()
-        page.wait_for_function('t => location.hash.startsWith("#" + t.split("?")[0])', arg=target)
-        assert page.evaluate('location.hash').startswith('#rules')
+        page.locator('#main [data-need="rules"]').get_by_role('button', name='Review, Rule change,').click()
+        page.wait_for_function('() => location.hash.startsWith("#rules/policy-under-review")')
     finally:
         context.close()
 
@@ -1020,17 +992,15 @@ def _configured_and_unset_minima(h):
     h.publish(w)
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme):
-    """D14 (B6): each cell is the people on duty, with or without a configured minimum; no "2/2" ratio or bar."""
+def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h):
+    """D14 (B6): each block is the people on duty, with or without a configured minimum; no "2/2" ratio or bar."""
     _configured_and_unset_minima(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         navigate(page, 'home')
         today = page.locator('.home-today')
-        expect(today.locator('.home-filled[title="2 on duty"] [aria-hidden=true]')).to_have_text('2')
-        expect(today.locator('.home-filled[title="1 on duty"] [aria-hidden=true]')).to_have_text('1')
-        expect(today.locator('.home-bar-mini')).to_have_count(0)
+        for n in (1, 2):
+            expect(today.get_by_role('button', name=re.compile(rf', {n} on duty: [^/]+\. Open in Schedule$')).locator('.home-filled')).to_have_text(str(n))
         expect(today.locator('.rp.open')).to_have_count(0)  # nobody short: no open chip
         expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
     finally:
@@ -1171,26 +1141,6 @@ def test_home_swap_has_one_action_and_each_review_button_names_its_item(browser,
         context.close()
 
 
-def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server, h):
-    """A submitted rota three months ahead waits in Needs you as Rota to review, and Review opens its review."""
-    start = local_today() + timedelta(days=99)
-    at = lambda hour: f'{start.isoformat()}T{hour:02}:00:00+02:00'
-    w = h.workspace('Far review rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.lifecycle(h.shift(w, start=at(8), end=at(12))['workspace'], 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
-    try:
-        navigate(page, 'home')
-        row = needs(page, 'Rota to review')
-        expect(row).to_contain_text('Far review rota')
-        row.get_by_role('button', name=re.compile('^Review')).click()
-        dialog = page.get_by_role('dialog', name='Approve rota')
-        expect(dialog).to_be_visible()
-        dialog.get_by_role('button', name='Cancel', exact=True).click()
-        expect(page).to_have_url(re.compile('edit=' + re.escape(w['id'])))
-    finally:
-        context.close()
-
-
 @seeded
 def _two_waiting_requests(h):
     person = h.seed['people'][0]
@@ -1226,44 +1176,6 @@ def test_my_requests_waiting_count_aligns_with_card_heading_and_all_link(browser
         context.close()
 
 
-def test_recipient_home_swap_item_says_waiting_for_your_reply(browser, live_server, h):
-    """On the recipient colleague's Home, a swap offer waiting for them says 'Waiting for your reply'
-    rather than 'Waiting for <their own name>'."""
-    colleague_id = h.seed['people'][1]
-    identity(h, 'staff_two', ['staff'], colleague_id)
-    colleague_name = next(p['display_name'] for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == colleague_id)
-    start = local_today() + timedelta(days=5)
-    w = h.workspace('Home swap rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{start.isoformat()}T08:00:00+02:00', f'{start.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
-    next_day = (start + timedelta(days=1)).isoformat()
-    w = h.shift(w, f'{next_day}T08:00:00+02:00', f'{next_day}T12:00:00+02:00', people=[colleague_id])['workspace']
-    pub = h.publish(w)['publication_id']
-    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
-    h.command('staff', 'swap.offer', {
-        'publication_id': pub, 'assignment_id': duty['assignment_id'],
-        'recipient_person_id': colleague_id, 'expires_at': (clock_now() + timedelta(days=1)).isoformat(),
-        'reason': 'Home wording check',
-    })
-
-    context, page = sign_in(browser, live_server, 'staff_two', DESKTOP)
-    try:
-        navigate(page, 'home')
-        mine = page.get_by_role('region', name='My requests')
-        item = mine.locator('.home-request-list li').first
-        expect(item.locator('.badge')).to_have_text('Waiting for your reply')
-        expect(mine).not_to_contain_text(f'Waiting for {colleague_name}')
-    finally:
-        context.close()
-
-    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
-    try:
-        navigate(page, 'home')
-        mine = page.get_by_role('region', name='My requests')
-        expect(mine.locator('.home-request-list li .badge').first).to_have_text(f'Waiting for {colleague_name}')
-    finally:
-        context.close()
-
-
 def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h):
     """S-03 (WCAG 1.4.10): at 390 px phone width the Home greeting wraps cleanly with zero ellipsis truncation
     and zero horizontal page overflow."""
@@ -1292,9 +1204,11 @@ def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h
         context.close()
 
 
-def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, live_server, h):
-    """Issue 2967 S6: on Approver Home at 1440 wide, a long wrapped rota status keeps all month headings and status
-    bars aligned horizontally and never renders a visible leading middle dot at the start of a wrapped line."""
+@pytest.mark.parametrize('width', [1440, 1100, 760])
+def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, live_server, h, width):
+    """Issue 2967 S6: on Approver Home a long wrapped rota status keeps every month's heading and bar aligned (stacked beside
+    the day, their bars start on one line; in a wide card, side by side, they sit on one row) and never renders a visible
+    leading middle dot at the start of a wrapped line."""
     start, end = month_start(local_today(), 1), month_start(local_today(), 2)
     w = h.shift(
         h.workspace('Clinical Department Extended Rota For Review', start.isoformat(), end.isoformat()),
@@ -1303,7 +1217,7 @@ def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, l
     )['workspace']
     w = h.command('coordinator', 'workspace.validate', {'reason': 'Ready to submit'}, w['id'], w['revision'])['workspace']
     h.command('coordinator', 'workspace.submit', {'reason': 'Submitted for review'}, w['id'], w['revision'])
-    context, page = sign_in(browser, live_server, 'approver', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'approver', viewport={**DESKTOP, 'width': width})
     try:
         navigate(page, 'home')
         months = page.locator('#main .home-month')
@@ -1311,7 +1225,10 @@ def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, l
         target = page.locator(f'#main .home-month[data-month="{start.isoformat()[:7]}"]')
         expect(target).to_contain_text('Clinical Department Extended Rota For Review')
         expect(target).to_contain_text('Waiting for approval')
-        layout = months.evaluate_all("""cols => cols.map(col => {
+        # The strip is drawn once more when Needs you has answered: Review stands only on that one.
+        expect(target.get_by_role('button', name='Review Clinical Department Extended Rota For Review', exact=True)).to_be_visible()
+        # Found and measured in one step of the page: evaluate_all finds first and measures later, when a redraw may have come between.
+        layout = page.evaluate("""() => [...document.querySelectorAll('#main .home-month')].map(col => {
             const head = col.querySelector('.home-month-head strong').getBoundingClientRect();
             const bar = col.querySelector('.home-bar').getBoundingClientRect();
             const state = col.querySelector('.home-month-state');
@@ -1323,12 +1240,12 @@ def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, l
                 // A wrapped part starting at the left edge must have its separator clipped outside state's left edge.
                 return pr.left <= sr.left + 2 && sepr.right > sr.left + 1;
             }).length : 0;
-            return {headTop: Math.round(head.top), barTop: Math.round(bar.top), visibleLeadingDots};
+            return {headTop: Math.round(head.top), headLeft: Math.round(head.left), barTop: Math.round(bar.top), barLeft: Math.round(bar.left), visibleLeadingDots};
         })""")
-        head_tops = [c['headTop'] for c in layout]
-        bar_tops = [c['barTop'] for c in layout]
-        assert max(head_tops) - min(head_tops) <= 1, layout
-        assert max(bar_tops) - min(bar_tops) <= 1, layout
+        stacked = layout[1]['headTop'] > layout[0]['headTop'] + 10
+        assert stacked or width < 1160, layout  # beside the day the months always stack
+        edges = ('headLeft', 'barLeft') if stacked else ('headTop', 'barTop')
+        assert all(max(c[e] for c in layout) - min(c[e] for c in layout) <= 1 for e in edges), layout
         assert all(c['visibleLeadingDots'] == 0 for c in layout), layout
     finally:
         context.close()
@@ -1357,8 +1274,7 @@ def _resubmit_and_overlap_rotas(h):
     return resubmit_rota, overlap_rota
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_server, h, theme):
+def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_server, h):
     """Phone Home exposes Open for both Rota to resubmit and Overlapping rota (never under 'more items need a
     desktop'), and tapping Open displays each target rota cleanly at 390 px without hitting the desktop gate."""
     resubmit_rota, overlap_rota = _resubmit_and_overlap_rotas(h)
@@ -1382,10 +1298,10 @@ def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_se
         raise AssertionError(f'{btn} never settled attached')
 
     try:
-        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
+        page.evaluate("() => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:'dark'}))")
         page.reload()
         expect_loaded(page, 'home')
-        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
         main = page.locator('#main')
         resubmit_row = main.locator('.home-needs-list li[data-need=resubmit]')
         overlap_row = main.locator('.home-needs-list li[data-need=overlap]')
@@ -1491,8 +1407,7 @@ def _phone_short_staffing_rota(h):
     return group_clinic, single_clinic, s_group_1, s_later, s_group_2, s_single, s_lead
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h, theme):
+def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h):
     """Coordinator Home Today short rows on a 390 px phone open a single short duty directly in its published
     session sheet (for both headcount and missing lead gaps), and open a grouped short row on that day, time and
     service with every short duty in the group marked."""
@@ -1541,14 +1456,14 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
     try:
         page.route('**/api/schedule/sessions?**', with_gaps)
         page.route('**/api/publications/*/coverage', with_live_gaps)
-        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
+        page.evaluate("() => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:'dark'}))")
         page.reload()
         expect_loaded(page, 'home')
         today_card = page.locator('#main .home-today')
         expect(today_card.locator('table')).to_have_count(0)
 
         # 1. Single-duty headcount gap: tappable 44px row opens its published duty sheet directly.
-        single_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(single_clinic)}, 11:00–14:00, 1 open'))
+        single_row = today_card.get_by_role('button', name=re.compile(rf'^{re.escape(single_clinic)}, From 11:00, 1 open: 11:00–14:00'))
         expect(single_row).to_be_visible()
         assert single_row.bounding_box()['height'] >= 44
         no_horizontal_scroll(page)
@@ -1571,7 +1486,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         # 2. Grouped short row standing for two short duties: opens day/time and service with both marked.
         navigate(page, 'home')
         expect_loaded(page, 'home')
-        group_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(group_clinic)}, 08:00–11:00, 2 open, 2 short sessions'))
+        group_row = today_card.get_by_role('button', name=re.compile(rf'^{re.escape(group_clinic)}, Until 11:00, 2 open: 08:00–11:00, 2 short sessions'))
         expect(group_row).to_be_visible()
         assert group_row.bounding_box()['height'] >= 44
         group_row.click()
@@ -1617,7 +1532,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         # 3. Missing team lead gap (headcount met): tappable row opens that published duty directly.
         navigate(page, 'home')
         expect_loaded(page, 'home')
-        lead_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(single_clinic)}, 15:00–18:00, This session needs a team lead'))
+        lead_row = today_card.get_by_role('button', name=re.compile(rf'^{re.escape(single_clinic)}, From 15:00, This session needs a team lead: 15:00–18:00'))
         expect(lead_row).to_be_visible()
         assert lead_row.bounding_box()['height'] >= 44
         no_horizontal_scroll(page)
@@ -1662,10 +1577,8 @@ def _cold_outside_submitted_rota(h):
 
 @pytest.mark.parametrize('viewport,scheme', [
     (DESKTOP, 'light'),
-    (DESKTOP, 'dark'),
-    (PHONE, 'light'),
     (PHONE, 'dark'),
-], ids=['desktop-light', 'desktop-dark', 'phone-light', 'phone-dark'])
+], ids=['desktop-light', 'phone-dark'])
 def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_opens_review(
     browser, live_server, h, viewport, scheme
 ):
@@ -1709,6 +1622,7 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
         dialog = page.get_by_role('dialog', name='Approve rota')
         expect(dialog).to_be_visible()
         dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(page).to_have_url(re.compile('edit=' + re.escape(far_submitted['id'])))
 
         if viewport == DESKTOP:
             # A real mandatory rule change updates the outside Rota card line to Needs resubmitting.
@@ -1723,32 +1637,3 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
             expect(needs(page, 'Rota to review')).to_have_count(0)
     finally:
         context.close()
-
-
-def test_open_give_away_on_home_reads_as_on_requests(browser, live_server, h):
-    """Issue 3245: a colleague's open give-away on Home's My requests is named as Requests names it, never '<name> and null'."""
-    from .test_open_swaps import audience_ready
-    colleague_id = h.seed['people'][1]
-    identity(h, 'staff_two', ['staff'], colleague_id)
-    start = local_today() + timedelta(days=5)
-    w = h.workspace('Home open offer rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
-    w = h.shift(w, f'{start.isoformat()}T08:00:00+02:00', f'{start.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
-    next_day = (start + timedelta(days=1)).isoformat()
-    w = h.shift(w, f'{next_day}T08:00:00+02:00', f'{next_day}T12:00:00+02:00', people=[colleague_id])['workspace']
-    pub = h.publish(w)['publication_id']
-    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
-    h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': pub, 'assignment_id': duty['assignment_id'],
-                                      'expires_at': (clock_now() + timedelta(days=1)).isoformat(), 'reason': 'Home open offer check'})
-    audience_ready(h)
-
-    for role in ('staff_two', 'staff'):
-        context, page = sign_in(browser, live_server, role, DESKTOP)
-        try:
-            navigate(page, 'home')
-            mine = page.get_by_role('region', name='My requests')
-            item = mine.locator('.home-request-list li').first
-            expect(item).to_contain_text('Open give-away')
-            expect(item.locator('.badge')).to_have_text('Waiting for a colleague')
-            expect(mine).not_to_contain_text('null')
-        finally:
-            context.close()

@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_rota, planner_tool, auto_setup, whole_list_if_waiting, reconnect  # noqa: F401
+from .test_browser import bar_step, browser, live_server, sign_in, navigate, open_rota, planner_tool, auto_setup, whole_list_if_waiting, reconnect  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_browser_rules_in_planner import rota
 from .test_browser_requests import published, leave, day
@@ -67,9 +67,9 @@ def test_planner_panels_are_phone_sheets(browser, live_server, h, width, theme):
     tag = f'{width}-{theme}'
     try:
         open_planner(page, w)
-        # Auto-schedule (D76 run card): no steps; Change opens the dates under the setup line; Esc returns to its button.
-        auto = page.get_by_role('button', name='Auto-schedule', exact=True)
-        auto.click()
+        # Auto-schedule (D76 run card): no steps; Change opens the dates under the setup line; Esc returns to the tools.
+        auto, tools = page.locator('.planner-bar .auto-button'), page.get_by_role('button', name='Rota tools', exact=True)
+        planner_tool(page, 'Auto-schedule')
         panel = page.locator('#auto-panel')
         assert_sheet(page, panel)
         expect(panel.locator('.step-link')).to_have_count(0)
@@ -90,7 +90,7 @@ def test_planner_panels_are_phone_sheets(browser, live_server, h, width, theme):
         shot(page, f'planner-auto-{tag}', full_page=False)
         page.keyboard.press('Escape')
         expect(panel).to_be_hidden()
-        expect(auto).to_be_focused()
+        expect(tools).to_be_focused()
         expect(auto).to_have_attribute('aria-expanded', 'false')
         # Rules in this rota: a sheet up to the top bar; Close returns focus to the tools menu's button.
         planner_tool(page, 'Rules in this rota')
@@ -113,15 +113,38 @@ def test_planner_panels_are_phone_sheets(browser, live_server, h, width, theme):
         expect(rules).to_have_count(0)
         expect(page.get_by_role('button', name='Rota tools', exact=True)).to_be_focused()
         # Help: a sheet that leaves the schedule in sight above it.
-        help_button = page.get_by_role('button', name='How to read this schedule', exact=True)
-        help_button.click()
+        planner_tool(page, 'How to read this schedule')
         sheet = page.locator('.wk-panel')
         assert_sheet(page, sheet)
         assert sheet.bounding_box()['height'] <= page.viewport_size['height'] * 0.6 + 1
         shot(page, f'planner-help-{tag}', full_page=False)
         sheet.get_by_role('button', name='Close help', exact=True).click()
         expect(sheet).to_have_count(0)
-        expect(help_button).to_be_focused()
+        expect(tools).to_be_focused()
+    finally:
+        context.close()
+
+
+def test_the_sheet_and_the_key_stay_where_they_are_while_the_view_waits(browser, live_server, h):
+    """#4700: what waits turns grey. A filter would move the fixed parts inside it, so on a phone none sits above them."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', phone(390))
+    try:
+        open_planner(page, w)
+        bar_step(page, 'How to read this schedule')
+        assert_sheet(page, page.locator('.wk-panel'))
+        seen = """wait => {
+            const view = document.querySelector('#schedule-view'), shown = n => n.getClientRects().length > 0;
+            view.setAttribute('aria-busy', String(wait));
+            const fixed = [...view.querySelectorAll('*')].filter(n => shown(n) && getComputedStyle(n).position === 'fixed');
+            const grey = n => { for (; n && n !== document.body; n = n.parentElement) if (getComputedStyle(n).transitionProperty === 'filter') return true; return false; };
+            const words = [...view.querySelectorAll('*')].filter(n => shown(n) && [...n.childNodes].some(c => c.nodeType === 3 && c.data.trim()));
+            return {places: fixed.map(n => [n.className, ...['x', 'y', 'width', 'height'].map(k => Math.round(n.getBoundingClientRect()[k]))]),
+                words: words.length, grey: words.filter(grey).length}; }"""
+        still, waiting = page.evaluate(seen, False), page.evaluate(seen, True)
+        assert len(still['places']) >= 2, still
+        assert waiting['places'] == still['places']
+        assert waiting['words'] and waiting['grey'] == waiting['words'], waiting
     finally:
         context.close()
 

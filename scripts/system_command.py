@@ -60,10 +60,10 @@ def apply(db, identity, department, commands, correlation_id, settings):
                             target_id=command.target_id, reason=str(command.payload.get("reason", command.kind))[:500],
                             detail={"receipt_id": receipt_id, "payload_fields": sorted(command.payload), "maintenance": True},
                             correlation_id=correlation_id))
+        live.announce(db, department.id, command.kind, command.payload, result, target_id=command.target_id)
         db.flush()
         link = db.info.pop("one_time_link", None)  # returned once, never stored (see apps/api/commands.py)
         results.append({**result, "one_time_link": link} if link else result)
-    live.signal(db, department.id)
     return results
 
 

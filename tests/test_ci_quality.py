@@ -390,7 +390,7 @@ def test_small(number): assert number < 1000
 
 def test_fine(): pass
 
-def test_left_out(): pass
+def test_in_the_other_half(): pass
 '''
 
 
@@ -399,7 +399,8 @@ def test_a_job_records_all_its_tests_once_and_a_generated_failure_can_be_replaye
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (tmp_path / "test_generated.py").write_text(GENERATED, encoding="utf-8")
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider", "-k", "not left_out", *workers],
+        [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider", *workers,
+         "-k", "not other_half"],  # Two jobs can share a file, so what a job leaves out is not missing from its records.
         cwd=tmp_path, capture_output=True, text=True, timeout=120,
         env={**outer_environment(), "PYTHONPATH": str(ROOT), "QUALITY_JOB": "random-data", "SHARD": "",
              "QUALITY_RECORDS": str(tmp_path / "records")})
@@ -511,7 +512,7 @@ def test_an_artifact_that_can_hold_pictures_or_traces_is_kept_for_a_week_at_most
 def test_the_lane_is_additive_and_cannot_fail_the_run():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    extra = {"quality-load", "quality-engines", "quality-screens", "quality-random", "quality-two-api"}
+    extra = {"quality-load", "quality-engines", "quality-screens", "quality-walk", "quality-random", "quality-two-api"}
     lane = {"quality-plan", "quality", "quality-report", *extra}
     assert jobs["quality-plan"]["if"] == ("github.event_name == 'schedule' || "
                                           "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none')")
@@ -520,7 +521,7 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     assert len(workflow[True]["schedule"]) == 1
     # Neither the lane's own events nor its jobs can reach a release or the red main guard.
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in jobs["red-main-guard"]["if"]
-    assert jobs["release"]["if"].startswith("github.event_name == 'push' && (github.ref == 'refs/heads/main' || ")
+    assert "release" not in jobs
     assert all(jobs[name]["continue-on-error"] is True for name in lane)
     assert not [name for name, job in jobs.items() if name not in lane and lane & set(job.get("needs", []))]
     assert jobs["quality"]["needs"] == "quality-plan"
@@ -530,20 +531,25 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     weekly = "${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}"
     assert jobs["quality-report"]["if"] == asked
     assert {name: jobs[name]["if"] for name in extra} == {
-        "quality-load": weekly, "quality-random": weekly, "quality-two-api": weekly, "quality-engines": asked, "quality-screens": asked}
+        "quality-load": weekly, "quality-random": weekly, "quality-engines": asked, "quality-screens": asked,
+        "quality-walk": asked, "quality-two-api": weekly}
     assert jobs["quality-plan"]["outputs"] == {"lane": "${{ steps.plan.outputs.lane }}"}
     alerts, = [step for step in jobs["quality-report"]["steps"] if "ci_quality alert" in step.get("run", "")]
     assert alerts["if"] == "${{ !cancelled() && github.ref == 'refs/heads/main' }}"
-    # The other jobs wait for the shards, so the lane never uses more than eight runners.
-    assert all(jobs[name]["needs"] == ["quality-plan", "quality"] and "permissions" not in jobs[name] for name in extra)
-    assert sum(len(next(iter(jobs[name].get("strategy", {"matrix": {"": [1]}})["matrix"].values()))) for name in extra) <= 8
+    # The other jobs wait for the shards. The two-process runs then take the screen walk's two slots.
+    assert all("permissions" not in jobs[name] for name in extra)
+    first = extra - {"quality-two-api"}
+    assert all(jobs[name]["needs"] == ["quality-plan", "quality"] for name in first)
+    assert jobs["quality-two-api"]["needs"] == ["quality-plan", "quality", "quality-walk"]
+    for wave in (first, extra - {"quality-walk"}):
+        assert sum(len(next(iter(jobs[name].get("strategy", {"matrix": {"": [1]}})["matrix"].values()))) for name in wave) <= 8
     # Every job in JOBS is run by one workflow job of the same lane, under the name its records carry.
     named = {}
     for name in extra:
         step, = [step for step in jobs[name]["steps"] if "QUALITY_JOB" in step.get("env", {})]
         (key, values), = jobs[name].get("strategy", {"matrix": {"": [""]}})["matrix"].items()
         for value in values:
-            named[step["env"]["QUALITY_JOB"].replace("${{ matrix.%s }}" % key, value)] = (
+            named[step["env"]["QUALITY_JOB"].replace("${{ matrix.%s }}" % key, str(value))] = (
                 "weekly" if jobs[name]["if"] == weekly else "daily")
     assert named == JOBS
     kept = [step["with"] for name in lane for step in jobs[name]["steps"] if "upload-artifact" in step.get("uses", "")]
@@ -554,4 +560,54 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     assert jobs["quality-plan"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
     assert [step["name"] for name in lane for step in jobs[name]["steps"] if "|| true" in step.get("run", "")
-            ] == ["Install Chromium"] * 3  # Shared with the browser job: only its package cache may fail.
+            ] == ["Install Chromium"] * 4  # Shared with the browser job: only its package cache may fail.
+
+
+def test_the_screen_walk_runs_daily_and_keeps_its_records_and_coverage():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    job = jobs["quality-walk"]
+    assert job["name"] == "Screen walk (${{ matrix.half }}/2)" and job["strategy"] == {
+        "fail-fast": False, "matrix": {"half": [1, 2]}}
+    assert JOBS["screen-walk-1"] == JOBS["screen-walk-2"] == "daily"
+    assert job["needs"] == ["quality-plan", "quality"] and job["if"] == jobs["quality-screens"]["if"]
+    assert job["continue-on-error"] is True and job["timeout-minutes"] == 45
+    assert "services" not in job  # SQLite only.
+    assert "quality-walk" in jobs["quality-report"]["needs"]
+    run, = [step for step in job["steps"] if "QUALITY_JOB" in step.get("env", {})]
+    # The step stops before the job does, so a stuck walk still leaves its records.
+    assert run["timeout-minutes"] == 30
+    # The second half is all that the first leaves out, so no case can be in neither.
+    assert run["env"].pop("CASES") == (
+        "${{ matrix.half == 2 && 'not ' || '' }}([admin- or admin_configuration or [approver- or [staff-)")
+    assert run["env"] == {"QUALITY_JOB": "screen-walk-${{ matrix.half }}", "QUALITY_RECORDS": "${{ runner.temp }}/quality-records",
+                          "UI_COVERAGE_DIR": "${{ runner.temp }}/ui-coverage"}
+    assert run["run"] == 'python -m pytest tests/ui_coverage_walk.py -k "$CASES" -p scripts.ci_quality -n auto --timeout 300'
+    assert (ROOT / "tests/ui_coverage_walk.py").is_file()  # No default run collects it, so a rename would go unseen.
+    uploads = [step for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert {step["if"] for step in uploads} == {"${{ !cancelled() }}"}
+    assert [step["with"] for step in uploads] == [
+        {"name": "quality-records-screen-walk-${{ matrix.half }}", "path": "${{ runner.temp }}/quality-records/*.jsonl",
+         "if-no-files-found": "error", "retention-days": 30, "overwrite": True},
+        {"name": "ui-coverage-${{ matrix.half }}", "path": "${{ runner.temp }}/ui-coverage/*.json",
+         "if-no-files-found": "ignore", "retention-days": 7, "overwrite": True}]
+
+
+def test_two_api_processes_run_the_postgres_role_sweeps_and_chromium_journeys_weekly():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    job = jobs["quality-two-api"]
+    assert job["strategy"] == {"fail-fast": False, "matrix": {"part": ["sweeps", "journeys"]}}
+    assert job["services"] == jobs["quality"]["services"] and job["env"] == jobs["quality"]["env"]
+    run, = [step for step in job["steps"] if "QUALITY_JOB" in step.get("env", {})]
+    assert run["env"]["API_PROCESSES"] == "2" and run["env"]["PART"] == "${{ matrix.part }}"
+    assert run["timeout-minutes"] < job["timeout-minutes"]
+    selected = dict(re.findall(r"(\w+)\) tests=\(([^)]+)\)", run["run"]))
+    assert selected == {
+        "sweeps": "tests/test_api_command_sweep_*.py tests/test_api_valid_write_route_sweep.py tests/test_api_get_role_privacy_sweep.py",
+        "journeys": "tests/test_browser_verify_journeys.py",
+    }
+    assert all(any(ROOT.glob(pattern)) for tests in selected.values() for pattern in tests.split())
+    assert 'python -m pytest "${tests[@]}" -m postgres -p scripts.ci_quality' in run["run"]
+    records, failures = [step for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert records["if"] == "${{ !cancelled() }}" and records["with"]["if-no-files-found"] == "error"
+    assert records["with"]["name"] == "quality-records-" + run["env"]["QUALITY_JOB"]
+    assert failures["if"] == "failure()" and failures["with"]["retention-days"] == 7

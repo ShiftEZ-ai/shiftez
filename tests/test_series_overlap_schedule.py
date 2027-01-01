@@ -9,9 +9,10 @@ import uuid
 
 import pytest
 
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
+from tests import once_a_minute
 from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from apps.api.services import schedule_view
@@ -318,18 +319,19 @@ def department_schedule_overlaps(h, monkeypatch):
         if statement.lstrip().upper().startswith('SELECT'):
             queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         response = client.get('/api/schedule/sessions?start=2026-10-01&end=2026-11-01')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert response.status_code == 200, response.text
     return response.json()['shifts'], queries, windows, boundary['shift_id'], preceding['shift_id'], hydrated, sum(overlap_cpu)
 
 
 def test_department_scale_schedule_flags_use_batched_queries(department_schedule_overlaps):
     shifts, queries, windows, boundary, preceding, hydrated, _ = department_schedule_overlaps
-    assert len(shifts) == 497 and len(queries) < 50
+    # 497 of the month, and the duty of the rota before it that still runs on its first morning.
+    assert len(shifts) == 498 and preceding in {row['id'] for row in shifts} and len(queries) < 50
     assert len(hydrated) <= len(shifts) + 5, len(hydrated)
     assert windows
     visible = next(row for row in shifts if row['id'] == boundary)
@@ -370,7 +372,7 @@ def test_filtered_published_schedule_keeps_hidden_peer_overlap_flags(h, role):
 @pytest.mark.parametrize('role', ['coordinator', 'staff'])
 @pytest.mark.parametrize(('separate_publications', 'read_day'), [
     (False, '2026-10-05'), (True, '2026-10-05'), (True, '2026-10-06')])
-def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, role, separate_publications, read_day):
+def test_day_limited_schedule_flags_overnight_peers_and_returns_only_what_runs_that_day(h, role, separate_publications, read_day):
     own, other = h.seed['people'][:2]
     created = h.shift(h.workspace('Synthetic overnight', '2026-10-05', '2026-10-07'),
         '2026-10-05T22:00:00+02:00', '2026-10-06T06:00:00+02:00', people=[own, other])
@@ -392,19 +394,23 @@ def test_day_limited_schedule_flags_overnight_peers_without_returning_them(h, ro
     read_end = '2026-10-06' if read_day == '2026-10-05' else '2026-10-07'
     path = f'/api/schedule/sessions?start={read_day}&end={read_end}'
     result = h.get(role, path)
-    assert [row['id'] for row in result['shifts']] == [visible_id]
-    flags = result['shifts'][0]['double_booking_conflicts']
+    # The night of the rota that ended is shown on the morning it still runs, as a night inside one rota is.
+    running = [peer_id] if read_day == '2026-10-06' else []
+    assert [row['id'] for row in result['shifts']] == [*running, visible_id]
+    flags = result['shifts'][-1]['double_booking_conflicts']
     assert {flag['other_shift_id'] for flag in flags} == {peer_id}
     assert {flag['person_id'] for flag in flags} == ({own, other} if role == 'coordinator' else {own})
     assert all(flag['other_clinic_names'] for flag in flags)
     if separate_publications:
-        assert len(result['sources']) == 1
+        # Exactly the rotas whose duties are returned, so each duty has its rota.
+        assert [s['id'] for s in result['sources']] == [row['publication_id'] for row in result['shifts']]
         peer_workspace = created['workspace'] if read_day == '2026-10-05' else first_workspace
         assert h.get(role, path + '&exclude=' + peer_workspace['id'])['shifts'][0].get(
             'double_booking_conflicts', []) == []
     if role == 'staff':
         assert set(result['people']) == {own}
         assert set(result['colleague_people']) == {other}
-        # The overlapping peer is hidden, and the visible duty's colleague is available only to the panel.
-        assert [p['person_id'] for p in result['shifts'][0]['participants']] == [own]
-        assert [p['person_id'] for p in result['shifts'][0]['colleagues']] == [other]
+        # Each returned duty shows its own participant only; the colleague is available only to the panel.
+        for row in result['shifts']:
+            assert [p['person_id'] for p in row['participants']] == [own]
+            assert [p['person_id'] for p in row['colleagues']] == [other]

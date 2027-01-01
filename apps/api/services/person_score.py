@@ -2,6 +2,7 @@
 
 from packages.domain.recurrence import inactive
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -15,6 +16,7 @@ from packages.domain.score import schedule_score
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations, index_person_rows, person_active_end
 from packages.contracts import schemas as s
+from . import former_staff
 from .common import scoped
 from .fairness import READERS, sees_everyone, viewer
 from .person_record import require_person
@@ -59,14 +61,16 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
         draft = scoped(db, m.Workspace, workspace_id, actor)
         require(draft.status == 'draft' and draft.archived_at is None,
                 'WORKFLOW_STATE', 'Choose a current draft', 409)
-    elif sees_everyone(actor):
+    from .schedule import current_publications, own_rota
+    if draft is None and sees_everyone(actor):
         draft = db.scalar(select(m.Workspace).where(m.Workspace.department_id == actor.department_id,
-            m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None))
+            m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None), own_rota())
             .order_by(m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1))
-    from .schedule import current_publications
     publication = db.scalar(current_publications(db, [actor.department_id], as_query=True).order_by(None)
         .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc(), m.Publication.id).limit(1))
-    published = db.get(m.Workspace, publication.workspace_id) if publication else None
+    # An issued score is read from its publication, never from the check its rota still stores.
+    published = db.get(m.Workspace, publication.workspace_id, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if publication else None
     return {'person_id': person_id,
             'draft': _record(db, actor, person, draft, None, open_limit, open_offset) if draft else None,
             'published': _record(db, actor, person, published, publication, open_limit, open_offset)
@@ -75,7 +79,8 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
 
 def _record(db, actor, person, workspace, publication, limit, offset):
     person_id, team = person.id, sees_everyone(actor)
-    check = normalized_check(publication.validation if publication else workspace.validation) or {}
+    check = normalized_check(former_staff.checked(db, publication.validation, publication.snapshot.get('people')) if publication
+                             else workspace.validation) or {}
     issued = check.get('score') or {}
     complete = 'contributions' in issued
     lines = issued.get('contributions', issued.get('why', []))

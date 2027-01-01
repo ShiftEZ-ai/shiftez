@@ -12,8 +12,9 @@ from apps.api import main
 from apps.api.read_io import IndependentStaticFiles
 
 
-@pytest.mark.parametrize('encoding,compressed', [('gzip', True), ('gzip;q=0', False),
-    ('*;q=1, gzip;q=0', False), ('br, gzip;q=.5', True), ('gzip;q=invalid', False), ('identity', False)])
+@pytest.mark.parametrize('encoding,compressed', [('gzip', 'gzip'), ('gzip;q=0', None),
+    ('*;q=1, gzip;q=0', 'br'), ('br, gzip;q=.5', 'br'), ('gzip, deflate, br, zstd', 'br'), ('br;q=.5, gzip', 'gzip'),
+    ('br;q=0, gzip', 'gzip'), ('*;q=0, gzip;q=0', None), ('gzip;q=invalid', None), ('identity', None)])
 def test_versioned_assets_reuse_precompressed_bytes_and_keep_conditional_and_range_semantics(tmp_path, encoding, compressed):
     import gzip
     version = 'a' * 64
@@ -23,16 +24,20 @@ def test_versioned_assets_reuse_precompressed_bytes_and_keep_conditional_and_ran
     (path / 'probe.js').write_bytes(body)
     zipped = gzip.compress(body, mtime=0)
     (path / 'probe.js.gz').write_bytes(zipped)
+    # Python has no Brotli: the served bytes stand for the build's file, read back undecoded.
+    (path / 'probe.js.br').write_bytes(b'brotli stand-in')
+    size = {'gzip': len(zipped), 'br': len(b'brotli stand-in'), None: len(body)}[compressed]
 
     async def scenario():
         app = main.FastAPI()
         app.mount('/assets', IndependentStaticFiles(directory=tmp_path, cache_seconds=123))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             headers = {'accept-encoding': encoding}
-            response = await client.get(f'/assets/{version}/probe.js', headers=headers)
-            assert response.content == body
-            assert response.headers.get('content-encoding') == ('gzip' if compressed else None)
-            assert response.headers['content-length'] == str(len(zipped) if compressed else len(body))
+            async with client.stream('GET', f'/assets/{version}/probe.js', headers=headers) as response:
+                sent = b''.join([part async for part in response.aiter_raw()])
+            assert sent == {'gzip': zipped, 'br': b'brotli stand-in', None: body}[compressed]
+            assert response.headers.get('content-encoding') == compressed
+            assert response.headers['content-length'] == str(size)
             assert response.headers['cache-control'] == 'public, max-age=123, immutable'
             assert response.headers['vary'] == 'Accept-Encoding'
             assert response.headers['content-type'].split(';')[0] in {'text/javascript', 'application/javascript'}

@@ -77,10 +77,20 @@ def test_self_approval_cannot_weaken_an_active_safety_line(h, monkeypatch, hours
     else:
         activated = reply['record']
         assert activated['status'] == 'active'
-        refusal = h.command(who, 'policy.retire', {'reason': 'Restore the previous limit'},
-                            activated['id'], activated['revision'], status=403)
-        assert 'weakens a safety rule' in refusal['error']['message']
+        pending = h.command(who, 'policy.retire', {'reason': 'Restore the previous limit'},
+                            activated['id'], activated['revision'])
+        assert pending['record'] == activated
+        assert pending['approval']['approvals_received'] == 1
+        assert pending['approval']['approvals_required'] == 2
+        assert not pending['approval']['complete']
+        duplicate = h.command(who, 'policy.retire', {'reason': 'Restore the previous limit'},
+                              activated['id'], activated['revision'], status=409)
+        assert duplicate['error']['code'] == 'DUPLICATE_REVIEWER'
         assert entry(h, catalogue)['rule']['id'] == activated['id']
+        assert entry(h, catalogue)['rule']['pending_approval']['approvals_received'] == 1
+        completed = h.command('approver', 'policy.retire', {'reason': 'Restore the previous limit'},
+                              activated['id'], activated['revision'])
+        assert completed['approval']['complete'] and completed['record']['status'] == 'retired'
 
 
 def test_review_and_activation_compare_the_selected_older_copy(h, monkeypatch):
@@ -146,14 +156,16 @@ def test_retiring_spread_evenly_requires_independence_for_mandatory_only(h, monk
     current = approve(h, proposal)
     decision = {'reason': 'Remove the spread rule'}
     if severity == 'mandatory':
-        refusal = h.command(who, 'policy.retire', decision, current['id'], current['revision'], status=403)
-        assert refusal['error']['code'] == 'SELF_APPROVAL'
-        assert 'weakens a safety rule' in refusal['error']['message']
+        pending = h.command(who, 'policy.retire', decision, current['id'], current['revision'])
+        assert pending['record'] == current
+        assert pending['approval']['approvals_received'] == 1
+        assert pending['approval']['approvals_required'] == 2
+        assert not pending['approval']['complete']
+        duplicate = h.command(who, 'policy.retire', decision, current['id'], current['revision'], status=409)
+        assert duplicate['error']['code'] == 'DUPLICATE_REVIEWER'
         active = h.get('approver', '/api/policies?status=active')['policies']
         assert any(p['id'] == current['id'] for p in active)
-        from .governance_support import retire_rule
-
-        retired = retire_rule(h, current, decision['reason'])['record']
+        retired = h.command('approver', 'policy.retire', decision, current['id'], current['revision'])['record']
     else:
         retired = h.command(who, 'policy.retire', decision, current['id'], current['revision'])['record']
     assert retired['status'] == 'retired'

@@ -68,6 +68,7 @@ def relation(broad, overrides):
 NOW = now().isoformat()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 def test_line_relation_effect_reach_and_inactive_clinics(browser, live_server, h, width, theme):
     rule, broad, mine, person, name, _, _ = world(h)
@@ -198,6 +199,7 @@ def test_relax_for_a_person_applies_to_this_rota_with_a_justification(browser, l
         expect(panel.locator('.rc-says')).to_contain_text(name)
         foot = panel.locator('.rc-lp-foot')
         expect(foot.get_by_role('button', name='Change the department rule…', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='No limit', exact=True)).to_have_count(0)  # this rota takes a number
         apply = foot.get_by_role('button', name='Apply to this rota', exact=True)
         with page.expect_response(lambda response: response.url.endswith('/adjustment-effect')
                                   and response.request.post_data_json.get('adjustment', {}).get('amount') == 7):
@@ -242,12 +244,20 @@ def test_changing_the_department_rule_from_relax_keeps_the_rule_on_or_off(browse
         if payload.get('kind') == 'rule.propose':
             proposals.append(payload['payload'])
         return route.fallback()
+
+    def checked(route):
+        response = route_fetch(route)
+        body = response.json()
+        body['leavers'] = {'complete': False, 'leave': [], 'join': []}
+        route.fulfill(response=response, json=body)
+
     context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
     try:
         page.route(f"**/api/policies/{rule['id']}/relax", lambda route: route.fulfill(json=seed))
         page.route(f"**/api/workspaces/{w['id']}/adjustment-effect", lambda route: route.fulfill(json={
             'workspace_id': w['id'], 'revision': w['revision'], 'preview': True, 'committed': False,
             'effect': {'status': 'ready', 'clears': 1, 'adds': 0, 'effect': 'clears', 'summary': 'Clears 1 check'}}))
+        page.route(f"**/api/rules/catalogue/workload_limit/check", checked)
         page.route('**/api/commands', commands)
         cause = {'id': 'c-relax', 'level': 'must', 'checks': 1, 'sentence': f'{name} is over the weekly maximum', 'meta': 'Workload limit',
                  'who': [], 'person_ids': [person], 'shift_ids': [], 'safety': False, 'new': False, 'evidence': [],
@@ -266,6 +276,7 @@ def test_changing_the_department_rule_from_relax_keeps_the_rule_on_or_off(browse
         panel.get_by_label('Justification', exact=True).fill('A standing exception for this person')  # required in the panel
         panel.locator('.rc-lp-foot').get_by_role('button', name='Change the department rule…', exact=True).click()
         dialog = page.get_by_role('dialog', name='Change Workload limit')
+        expect(panel.locator('.rc-proposal-leavers')).to_contain_text('could not be worked out')
         dialog.get_by_label('Reason', exact=True).fill('A standing exception for this person')
         dialog.get_by_role('button', name='Propose', exact=True).click()
         expect(panel).to_have_count(0)
@@ -287,9 +298,12 @@ def test_relax_is_never_offered_for_a_safety_rule():
     the contracts' NEVER_OVERRIDDEN, as schemas.safety_rule does)."""
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/rule_catalogue.ts').read_text(encoding='utf-8')
     assert "t.relax_allowed!==false&&!safetyLine(t.policy?.definition?.rule,t.binding_line_id)" in source
-    assert "NEVER_OVERRIDDEN.includes(slot.kind)" in source
+    assert "return !line||setsSafety(entry,line)" in source
+    facts = (Path(__file__).resolve().parents[1] / 'apps/web/src/form_facts.ts').read_text(encoding='utf-8')
+    assert "NEVER_OVERRIDDEN.includes(slot.kind)" in facts
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', VIEWS, ids=IDS)
 @pytest.mark.parametrize('job_status', ['queued', 'running'])
 def test_approver_sees_the_effect_and_approves_and_activates_in_one_step(browser, live_server, h, width, theme, job_status):

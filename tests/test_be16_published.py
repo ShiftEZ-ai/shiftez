@@ -317,12 +317,13 @@ def test_single_absence_reports_only_current_change_causes_and_the_actual_open_p
     # Unchanged advisory checks remain publication evidence, but are not new
     # department-wide amendment causes or new toast sentences.
     assert len({f['shift_id'] for f in result['validation']['findings'] if f.get('shift_id')}) == 2
-    for cause in result['fix_list']['causes']:
+    summary = h.get('coordinator', f"/api/workspaces/{result['workspace']['id']}/fix-list")
+    assert summary['causes']
+    for cause in summary['causes']:
         assert set(cause['action']['scope']['shift_ids']) <= {session['id']}
         assert '2 sessions' not in cause['sentence']
-    summary = h.get('coordinator', f"/api/workspaces/{result['workspace']['id']}/fix-list")
     assert summary['summary']['places_open'] == 1
-    assert {c['id'] for c in summary['causes']} == {c['id'] for c in result['fix_list']['causes']}
+    assert {c['id'] for c in result['fix_list_delta']['causes']} <= {c['id'] for c in summary['causes']}
 
 
 def test_amendment_notice_reaches_removed_person_with_own_before_after(h):
@@ -348,7 +349,7 @@ def test_swap_picker_explains_ineligible_recipients_and_empty_audience(h, kind):
     options = h.get('staff', f"/api/swaps/options?assignment_id={shifts[0]['participants'][0]['id']}")
     two = next(r for r in options['recipients'] if r['id'] == h.seed['people'][1])
     three = next(r for r in options['recipients'] if r['id'] == h.seed['people'][2])
-    assert not two['eligible'] and 'not eligible' in two['message']
+    assert not two['eligible'] and two['message'] == "Can't take this duty."
     assert not three['eligible'] and 'no future duty' in three['message']
     if kind == 'give':
         with transaction(h.app.state.engine, write=True) as db:
@@ -549,11 +550,24 @@ def test_recipient_directory_never_names_a_private_return_duty(h):
         'private_reason': 'Private absence explanation'})
     options = h.get('staff', '/api/swaps/options?assignment_id=' + shifts[0]['participants'][0]['id'])
     recipient = next(r for r in options['recipients'] if r['id'] == h.seed['people'][1])
-    # A staff reader reads the neutral finding (issue 1659); the code that names absence stays out of the answer.
-    assert not recipient['eligible'] and 'COLLEAGUE_NOT_FREE' in {f['code'] for f in recipient['findings']}
-    assert 'UNAVAILABLE' not in str(options)
+    # The reader's own reason is named.
+    assert not recipient['eligible'] and {f['code'] for f in recipient['findings']} == {'UNAVAILABLE'}
     assert 'PRIVATE RETURN LABEL' not in str(options) and 'Private absence explanation' not in str(options)
     assert '05 Oct' not in recipient['message']
+
+
+@pytest.mark.parametrize('steps', [('reopen', 'submit', 'approve'), ('archive', 'restore')], ids='-'.join)
+def test_an_absence_change_can_be_approved_again_and_its_person_hears_it_once(h, steps):
+    pub, shifts = issued(h)
+    sent = send(h, pub, change(h, pub, shifts[0], absence_reason='Synthetic sick cover'))
+    workspace = h.lifecycle(sent['workspace'], 'approve', 'approver')['workspace']
+    for step in steps:
+        h.lifecycle(workspace, step, 'approver' if step == 'approve' else 'coordinator')
+        workspace = h.detail(workspace['id'])['workspace']
+    assert workspace['status'] == 'approved' and workspace['archived_at'] is None
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Outbox).where(m.Outbox.kind == 'absence_approved')) == 1
+    h.lifecycle(workspace, 'publish')
 
 
 def test_an_amendment_tells_each_person_once_naming_every_absence(h):

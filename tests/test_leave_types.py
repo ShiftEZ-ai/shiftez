@@ -13,6 +13,7 @@ from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.leave_types import matching_type
 from packages.domain.validation import evaluate
 from scripts.manage import alembic_config, migrate
+from .engine_runs import finished_run
 from .governance_support import identity
 from .test_leave_disclosure import setting, leave_of
 
@@ -23,6 +24,40 @@ def choices(h):
 
 def selected(h, code='ANNUAL'):
     return next(t for t in choices(h) if t['short_code'] == code)
+
+
+def test_names_projects_only_leave_type_id_and_name_without_reordering_items():
+    from apps.api.services.leave_types import names
+
+    class Result:
+        def all(self):
+            return (('type-2', 'Study'), ('type-1', 'Annual'))
+
+    class Database:
+        statement = None
+
+        def execute(self, statement):
+            self.statement = statement
+            return Result()
+
+    db = Database()
+    items = [
+        {'id': 'item-2', 'leave_type_id': 'type-2', 'leave_type': 'Legacy study', 'kind': 'recorded_leave'},
+        {'id': 'item-1', 'leave_type_id': 'type-1', 'leave_type': 'Legacy annual', 'kind': 'recorded_leave'},
+        {'id': 'item-3', 'leave_type_id': None, 'leave_type': 'Unlinked', 'kind': 'actual_absence'},
+    ]
+
+    assert names(db, 'department-1', items) == [
+        {'id': 'item-2', 'leave_type_id': 'type-2', 'leave_type': 'Legacy study', 'kind': 'recorded_leave',
+         'leave_type_name': 'Study'},
+        {'id': 'item-1', 'leave_type_id': 'type-1', 'leave_type': 'Legacy annual', 'kind': 'recorded_leave',
+         'leave_type_name': 'Annual'},
+        {'id': 'item-3', 'leave_type_id': None, 'leave_type': 'Unlinked', 'kind': 'actual_absence',
+         'leave_type_name': 'Unlinked'},
+    ]
+    assert [column.name for column in db.statement.selected_columns] == ['id', 'name']
+    sql = str(db.statement)
+    assert 'leave_types.department_id' in sql and 'leave_types.id IN' in sql
 
 
 def value(row, **changes):
@@ -58,6 +93,10 @@ def test_domain_mapping_is_exact_and_conservative(label, code):
 def test_catalogue_permissions_for_every_role(h, role):
     if role == 'programme_lead':
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/leave-types')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     assert [t['name'] for t in h.get(role, '/api/leave-types')['leave_types']] == [
         'Annual', 'Sick', 'Study/Conference', 'Emergency', 'Other']
     payload = {'name': 'Synthetic custom type', 'short_code': 'CUSTOM', 'colour': 'violet', 'sort_order': 20}
@@ -235,9 +274,8 @@ def test_captured_defaults_reach_both_schedulers_and_fairness(h):
     h.policy({'kind': 'minimum_cover', 'minimum': 1})
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
-    for generate in (lambda d: solve(d, 3), greedy):
-        result = generate(data)
-        assert result['status'] == 'candidate_feasible', result
+    for generate in (solve, greedy):
+        result = finished_run(generate, data)
         assert any(a['participant']['person_id'] == person for a in result['additions'])
     assert member_days(data, person, date(2026, 10, 4), date(2026, 10, 5)) == [date(2026, 10, 4)]
     absence(h, end='2026-10-04T13:00:00+02:00')

@@ -1,10 +1,12 @@
 import {el,select,area,field,check,plural,button,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
+import {asUtf8} from './text_file.js';
 import {parseDay} from './date_picker.js';
 import {ApiError,request,sessionChanged} from './api.js';
 import {BULK_LIMITS,SCORE_CHECK_LIMITS,TIME_RESOLVE_BATCH_MAX,type TimeResolveBatchResult} from './generated.js';
 import type {SheetField,SheetRow} from './sheet.js';
 
 import {parseTable,splitValues} from './table_text.js';
+import {bulkSettings} from './bulk.js';
 /** How names are compared when matching: case, accents, a leading # and repeated spaces do not count. */
 export const fold=(s:string)=>s.normalize('NFD').replace(/[̀-ͯ]/g,'').trim().toLowerCase().replace(/^#/,'').replace(/\s+/g,' ');
 // Tiers: an exact label, across every choice (a tag's label #name is unique even when another tag is named "#name");
@@ -16,9 +18,10 @@ function choose(choices:Choice[],s:string):Chosen{
   for(const fits of tiers){const hits=choices.filter(fits);if(!hits.length)continue;return new Set(hits.map(c=>c.value)).size===1?hits[0]:'ambiguous';}
   return undefined;
 }
+const dayWithTime=(raw:string)=>{const m=/^(.+?)[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.exec(raw.trim());return !!m&&!!parseDay(m[1]);};
 const found=(c:Chosen):c is Choice=>!!c&&c!=='ambiguous';
-/** Why a pasted value is not read (the dialog's line note): it names several records, or none. */
-export const unreadWhy=(f:SheetField,raw:string)=>(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p)==='ambiguous')
+/** Why a pasted value is not read (the dialog's line note): it names several records, or none; a day with a time. */
+export const unreadWhy=(f:SheetField,raw:string)=>f.kind==='date'&&dayWithTime(raw)?'has a time: enter only the day':(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p)==='ambiguous')
   ?'names more than one record (choose it in the cell)':'not recognised';
 
 /** A typed or pasted text as the field's value (null: not recognised). Dates are read day first (31/12/2026), as
@@ -41,6 +44,23 @@ export function readValue(f:SheetField,raw:string):{value:unknown}|null{
 
 type Use='match'|'value'|'';
 type Edit={row:SheetRow;key:string;value:unknown};
+/** What pasted lines change. A blank cell leaves the saved value alone (`blanks`: how many do) unless `clear`; a required
+ *  value is never cleared. Lines that give one record different values change nothing (`clashes`: line → what differs). */
+export function lineEdits(lines:{cells:string[];row?:SheetRow}[],columns:{field:SheetField;cell:number}[],clear:boolean,
+  differs:(row:SheetRow,key:string,value:unknown)=>boolean){
+  const cells=new Map<string,{row:SheetRow;f:SheetField;value:unknown;raw:string;blank:boolean}>(),clashes=new Map<number,string>(),
+    said=new Map<string,Set<string>>(),named=new Map<string,number[]>();let blanks=0;
+  lines.forEach(({cells:line,row},i)=>{if(!row)return;named.set(row.id,[...(named.get(row.id)||[]),i]);
+    for(const {field:f,cell} of columns){const raw=(line[cell]||'').trim(),blank=!raw,v=readValue(f,raw);if(!v)continue;
+      if(blank&&!clear){if(differs(row,f.key,v.value))blanks++;continue;}
+      const at=JSON.stringify([row.id,f.key]),had=cells.get(at);
+      if(!had)cells.set(at,{row,f,value:v.value,raw,blank});
+      else if(JSON.stringify(had.value)!==JSON.stringify(v.value)){const words=said.get(row.id)||new Set();
+        words.add(`${f.label}: ${had.raw||'blank'} or ${raw||'blank'}`);said.set(row.id,words);}}});
+  for(const [id,words] of said)for(const i of named.get(id)!)clashes.set(i,[...words].join(' · '));
+  const kept=[...cells.values()].filter(c=>!said.has(c.row.id)&&differs(c.row,c.f.key,c.value));
+  return {edits:kept.map(({row,f,value}):Edit=>({row,key:f.key,value})),cleared:kept.filter(c=>c.blank).length,blanks,clashes};
+}
 /** One pasted line: its record (matched), its candidates (several match), and values that were not recognised; a line
  *  added as a new record also holds the values it is created with. */
 type LeaveFinding={duplicate?:boolean;problem?:string;retraction?:{token:string;date:string|null};
@@ -65,8 +85,9 @@ export type AddRows={fields:SheetField[];named?:string;resolve?:(names:string[])
 export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidates:()=>Promise<SheetRow[]>;
   /** Columns that name the record or its person (name, staff number, short code): matched by the server's name
    *  matcher (`resolve`: each pasted line → the ids it names), never compared here. */
-  identity?:(key:string)=>boolean;resolve?:(names:string[])=>Promise<{line:string;ids:string[]}[]>;
-  text:(row:SheetRow,key:string)=>string;title:(row:SheetRow)=>string;differs:(row:SheetRow,key:string,value:unknown)=>boolean;stage:(edits:Edit[])=>void;
+  identity?:(key:string)=>boolean;resolve?:(names:string[])=>Promise<{line:string;ids:string[]}[]>;resolveRows?:(ids:string[])=>Promise<SheetRow[]>;
+  text:(row:SheetRow,key:string)=>string;title:(row:SheetRow)=>string;differs:(row:SheetRow,key:string,value:unknown)=>boolean;
+  /** `clashes`: how many lines were left out because they give one record different values. */stage:(edits:Edit[],clashes:number)=>void;
   /** A type whose pasted lines may also be added as new records (no fields to change: only that). */add?:AddRows}){
   const intro=o.add?.leaveFile?`Copy columns from Excel or a CSV, or choose a file, including the header row. Nothing is saved yet. ${LEAVE_IMPORT_NOTE}`
     :'Copy columns from Excel or a CSV, including the header row. Nothing is saved yet.';
@@ -84,7 +105,9 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
     const leaveTypes=o.add?.leaveFile?.types||[];
     const included=new Map<number,string>();
     if(file){file.wrap.hidden=!adding;fileError.id=`${file.input.id}-error`;file.input.setAttribute('aria-describedby',fileError.id);file.wrap.append(fileError);}
-    form.append(...(mode?[mode.wrap]:[]),pasted.wrap,...(file?[file.wrap,fileStatus]:[]),mapping,summary,problems);
+    const clearing=check('Blank cells clear the value',false);clearing.wrap.hidden=true;
+    clearing.input.addEventListener('change',()=>{reviewPage=0;drawResult();});
+    form.append(...(mode?[mode.wrap]:[]),pasted.wrap,...(file?[file.wrap,fileStatus]:[]),mapping,clearing.wrap,summary,problems);
     const fieldsNow=()=>adding?(source?o.add!.fields.filter(f=>f.key!=='kind')
       .map(f=>f.key==='leave_type_id'?{...f,required:true}:f):o.add!.fields):o.fields;
     const named=()=>adding?o.add!.named:undefined;
@@ -92,7 +115,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
     // Add rows: a required field no column gives takes one value for every line (Type, Private note).
     const every=new Map<string,string>();
     let rows:SheetRow[]|null=null,header:string[]=[],data:string[][]=[],goes:string[]=[],uses:Use[]=[],lines:Line[]=[],showMatched=false;
-    let visibleRows:number=BULK_LIMITS.sample_rows,visibleCodes:number=BULK_LIMITS.sample_rows;
+    let visibleRows:number=BULK_LIMITS.sample_rows,visibleCodes:number=BULK_LIMITS.sample_rows,reviewPage=0;
     mode?.input.addEventListener('change',()=>{adding=mode.input.value==='add';if(file)file.wrap.hidden=!adding;
       if(!adding)clearFile();by=new Map(fieldsNow().map(f=>[f.key,f]));header=[];every.clear();forget();void analyse();});
     // A record chosen for an ambiguous line holds only while that line reads the same and the record is still one of its
@@ -108,11 +131,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
     // A line added as a new record has no keys: every column is a value.
     const guessUse=(key:string):Use=>{const f=by.get(key);return !f?'':adding?'value':!f.editable||f.related||f.kind==='select'?'match':'value';};
     const submit=()=>form.querySelector<HTMLButtonElement>('button[type=submit]');
-    const edits=():Edit[]=>{
-      const out:Edit[]=[];
-      lines.forEach((l,i)=>{const row=l.found.length===1?l.found[0]:choice(l,i);if(!row||l.bad.length)return;
-        goes.forEach((key,c)=>{if(uses[c]!=='value')return;const v=readValue(by.get(key)!,l.cells[c]||'');if(v&&o.differs(row,key,v.value))out.push({row,key,value:v.value});});});
-      return out;};
+    const changes=()=>lineEdits(lines.map((l,i)=>({cells:l.cells,row:l.bad.length?undefined:l.found.length===1?l.found[0]:choice(l,i)})),
+      goes.flatMap((key,cell)=>uses[cell]==='value'?[{field:by.get(key)!,cell}]:[]),clearing.input.checked,o.differs);
     // The new records of the lines read in full, each with its person when one is named (chosen, for a name of several).
     const proposed=(l:Line,i:number)=>{const n=named();if(l.skip||l.bad.length||!l.values)return null;if(!n)return l.values;
       const r=l.found.length===1?l.found[0]:choice(l,i);return r?{...l.values,[n]:r.id}:null;};
@@ -143,6 +163,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       try{
         const limit=SCORE_CHECK_LIMITS.file_bytes;
         if(source.size>limit)throw new Error(`The file must be at most ${limit/1024/1024} MiB.`);
+        const read=await asUtf8(source);if(mine!==uploadId)return;source=read.file;
         const reply=await readFile(source,sheet);
         if(mine!==uploadId)return;
         table=reply;uploading=false;
@@ -156,7 +177,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
         layout.input.addEventListener('change',()=>{grid=layout.input.value==='grid';hints.hidden=!grid;
           uploadId++;uploading=false;header=[];gridTable=null;fileError.textContent='';picked.clear();included.clear();
           if(grid)startGrid();else void analyse();});
-        fileStatus.replaceChildren(el('p',{class:'muted'},source.name+(reply.sheet==='CSV'?'':` · ${reply.sheet}`)),
+        fileStatus.replaceChildren(el('p',{class:'muted'},source.name+(reply.sheet==='CSV'?'':` · ${reply.sheet}`)),read.shown,
           ...(worksheet?[worksheet.wrap]:[]),...(reply.header.length?[layout.wrap,hints]:[]));
         if(!reply.header.length)fileError.textContent='This file has no header row.';
         if(grid)startGrid();else void analyse();
@@ -207,7 +228,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       })]:parseTable(pasted.input.value),fresh=JSON.stringify(t[0]||[])!==JSON.stringify(header);
       header=t[0]||[];data=t.slice(1);
       if(grid)goes=[named()||'','leave_type_id','start','end'];
-      else if(fresh){goes=header.map(guessField);uses=goes.map(guessUse);picked.clear();drawMapping();}
+      else if(fresh){goes=header.map(guessField);uses=goes.map(guessUse);picked.clear();reviewPage=0;drawMapping();}
       if(adding)return addLines(mine);
       const keys=goes.map((k,c)=>uses[c]==='match'?c:-1).filter(c=>c>=0);
       // Names, staff numbers and codes go to the server's one name matcher (one call per such column: each pasted
@@ -215,16 +236,22 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       const matchCols=o.resolve?keys.filter(c=>o.identity?.(goes[c])):[],other=keys.filter(c=>!matchCols.includes(c));
       const said:Map<string,string[]>[]=[];
       if(rows&&matchCols.length){summary.replaceChildren('Matching names…');hold();
-        try{for(const c of matchCols){const vals=[...new Set(data.map(r=>(r[c]||'').trim()).filter(Boolean))];
-          said.push(new Map(vals.length?(await o.resolve!(vals)).map(m=>[m.line,m.ids] as [string,string[]]):[]));}}
+        try{for(const c of matchCols){const vals=[...new Set(data.map(r=>(r[c]||'').trim()).filter(Boolean))];const all:{line:string;ids:string[]}[]=[];
+          const chunks=Math.ceil(vals.length/500);
+          for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.resolve!(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
+          said.push(new Map(all.map(m=>[m.line,m.ids] as [string,string[]])));}}
         catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
       // Only the latest reading of the text now pasted may enable Stage.
       if(!reads.current(mine))return;
-      reading=false;
       const index=new Map<string,SheetRow[]>(),byId=new Map((rows||[]).map(r=>[r.id,r]));
+      if(matchCols.length&&o.resolveRows){try{
+        const ids=[...new Set(said.flatMap(x=>[...x.values()].flat()))].filter(id=>!byId.has(id));
+        for(let i=0;i<ids.length;i+=500){const found=await o.resolveRows(ids.slice(i,i+500));for(const row of found)byId.set(row.id,row);if(!reads.current(mine))return;}
+      }catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
+      reading=false;
       const keyOf=(cols:number[],cell:(c:number)=>string)=>cols.map(c=>fold(cell(c))).join('\u0001');
       if(rows&&other.length&&!matchCols.length)for(const r of rows){const k=keyOf(other,c=>o.text(r,goes[c]));index.set(k,[...(index.get(k)||[]),r]);}
-      lines=data.map(cells=>{const bad=goes.flatMap((key,c)=>uses[c]==='value'&&!readValue(by.get(key)!,cells[c]||'')?[`${by.get(key)!.label}: “${cells[c]||''}” ${unreadWhy(by.get(key)!,cells[c]||'')}`]:[]);
+      lines=data.map(cells=>{const bad=goes.flatMap((key,c)=>uses[c]==='value'&&cells[c]?.trim()&&!readValue(by.get(key)!,cells[c])?[`${by.get(key)!.label}: “${cells[c]||''}” ${unreadWhy(by.get(key)!,cells[c]||'')}`]:[]);
         let found:SheetRow[]=[];
         if(matchCols.length){const sets=matchCols.map((c,n)=>new Set(said[n]?.get((cells[c]||'').trim())||[]));
           found=[...sets[0]].filter(id=>sets.every(x=>x.has(id))).map(id=>byId.get(id)).filter((r):r is SheetRow=>!!r)
@@ -240,7 +267,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       const name=(cells:string[])=>c>=0?(cells[c]||'').trim():source&&n?(every.get(n)||'').trim():'';
       if((source||c>=0)&&o.add!.resolve){const vals=[...new Set(data.map(name).filter(Boolean))];
         if(vals.length){summary.replaceChildren('Matching names…');hold();
-          try{said=new Map((await o.add!.resolve(vals)).map(m=>[m.line,m.ids] as [string,string[]]));}
+          try{const all:{line:string;ids:string[]}[]=[];const chunks=Math.ceil(vals.length/500);for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.add!.resolve(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
+            said=new Map(all.map(m=>[m.line,m.ids] as [string,string[]]));}
           catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}}
       if(!reads.current(mine))return;
       reading=false;
@@ -273,15 +301,20 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
             const byLocal=new Map<string,string>();
             for(let i=0;i<locals.length;i+=TIME_RESOLVE_BATCH_MAX){
               const batch=locals.slice(i,i+TIME_RESOLVE_BATCH_MAX);
+              // A day of leave is a whole day: the server resolves every one, also where a clock change moves midnight.
               const {instants}=await request<TimeResolveBatchResult>('/api/time/resolve',{method:'POST',question:true,
-                body:JSON.stringify({locals:batch})});
+                body:JSON.stringify({locals:batch,whole_day:true})});
               if(!reads.current(mine))return;
-              // Without include_unresolved the server refuses a clock-change time instead of returning null.
               batch.forEach((day,index)=>{const at=instants[index];if(at)byLocal.set(day,at);});
             }
             candidates.forEach(({value})=>{value.start=byLocal.get(local(value.start));value.end=byLocal.get(local(value.end));});
-            const checked=await request<LeaveFinding[]>('/api/bulk/leave-file/check',{method:'POST',question:true,
-              body:JSON.stringify(candidates.map(({value:{person_id,leave_type_id,start,end}})=>({person_id,leave_type_id,start,end})))});
+            const checked:LeaveFinding[]=[];
+            const cfg=await bulkSettings();
+            const leaveChunk=Math.max(1,Math.min(500,cfg.settings.bulk_max_items,cfg.settings.bulk_chunk_size||500));
+            for(let i=0;i<candidates.length;i+=leaveChunk){const batch=candidates.slice(i,i+leaveChunk);
+              const found=await request<LeaveFinding[]>('/api/bulk/leave-file/check',{method:'POST',question:true,
+                body:JSON.stringify(batch.map(({value:{person_id,leave_type_id,start,end}})=>({person_id,leave_type_id,start,end})))});
+              checked.push(...found);summary.replaceChildren(`Checking ${Math.min(i+batch.length,candidates.length).toLocaleString()} / ${candidates.length.toLocaleString()}…`);if(!reads.current(mine))return;}
             if(!reads.current(mine))return;
             checked.forEach((finding,i)=>{const {line,value}=candidates[i];line.values=value;line.leave=finding;if(finding.problem)line.bad.push(finding.problem);});
           }catch(e){if(sessionChanged(e)||!reads.current(mine))return;reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));return;}
@@ -328,31 +361,40 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
           const f=by.get(goes[c]);
           const use=select(`${h} used for`,[{value:'match',label:'Match rows'},{value:'value',label:'New value',disabled:!f?.editable}],uses[c]||'match');use.wrap.querySelector('label')!.classList.add('sr-only');
           use.wrap.hidden=!f;
-          to.input.addEventListener('change',()=>{goes[c]=to.input.value;picked.clear();uses[c]=guessUse(goes[c]);drawMapping();void analyse();});
-          use.input.addEventListener('change',()=>{uses[c]=use.input.value as Use;picked.clear();void analyse();});
+          to.input.addEventListener('change',()=>{goes[c]=to.input.value;picked.clear();reviewPage=0;uses[c]=guessUse(goes[c]);drawMapping();void analyse();});
+          use.input.addEventListener('change',()=>{uses[c]=use.input.value as Use;picked.clear();reviewPage=0;void analyse();});
           return el('tr',{},el('td',{class:'mono'},h),el('td',{},to.wrap),...(adding?[]:[el('td',{},use.wrap)]));})))),...forEvery);}
     function drawResult(){
+      clearing.wrap.hidden=true;
       if(adding)return drawAdded();
-      const n=reading?0:edits().length,b=submit();if(b){b.textContent=`Stage ${plural(n,'change')}`;b.disabled=!n;}
+      const {edits,cleared,blanks,clashes}=changes(),n=reading?0:edits.length,b=submit();if(b){b.textContent=`Stage ${plural(n,'change')}`;b.disabled=!n;}
       if(!data.length){summary.replaceChildren(header.length?'Add the rows under the header row.':'Paste the cells here, with the header row first.');return problems.replaceChildren();}
       if(!goes.some((_,c)=>uses[c]==='match')){summary.replaceChildren('Choose at least one column that matches rows (e.g. staff number).');return problems.replaceChildren();}
       if(!rows){summary.replaceChildren('Reading the records…');return problems.replaceChildren();}
-      const matched=lines.filter((l,i)=>!l.bad.length&&(l.found.length===1||!!choice(l,i))),missing=lines.filter(l=>!l.found.length),many=lines.filter(l=>l.found.length>1);
+      clearing.wrap.hidden=!blanks&&!clearing.input.checked;
+      const matched=lines.filter((l,i)=>!l.bad.length&&!clashes.has(i)&&(l.found.length===1||!!choice(l,i))),missing=lines.filter(l=>!l.found.length),many=lines.filter(l=>l.found.length>1);
       const copy=button('Copy not found',async()=>{try{await navigator.clipboard.writeText(missing.map(l=>l.cells.join('\t')).join('\n'));notify(`${plural(missing.length,'line')} copied.`);}catch{notify('Copying is blocked here; select the lines below and copy them.','error');}},'',{class:'link-button'});
-      const show=button(showMatched?'Hide matched':'Show matched',()=>{showMatched=!showMatched;drawResult();},'',{class:'link-button','aria-pressed':String(showMatched)});
+      const show=button(showMatched?'Hide matched':'Show matched',()=>{showMatched=!showMatched;reviewPage=0;drawResult();},'',{class:'link-button','aria-pressed':String(showMatched)});
       summary.replaceChildren(el('b',{},String(matched.length)),` ${matched.length===1?'row':'rows'} matched · `,el('b',{},String(missing.length)),' not found · ',el('b',{},String(many.length)),` ${many.length===1?'matches':'match'} more than one record · dates read as day/month/year`,
+        ...(cleared?[' · ',el('b',{},String(cleared)),` ${cleared===1?'value':'values'} will be cleared`]:[]),
+        ...(clashes.size?[' · ',el('b',{},String(clashes.size)),' lines give one record different values']:[]),
         ...(matched.length?[' · ',show]:[]),...(missing.length?[' · ',copy]:[]));
-      const listed=lines.map((l,i)=>({l,i})).filter(({l,i})=>l.found.length!==1&&!choice(l,i)||l.bad.length||showMatched);
-      problems.replaceChildren(...(listed.length?[el('table',{class:'plain-table sheet-paste-lines','aria-label':'Pasted lines to check'},el('tbody',{},...listed.map(({l,i})=>{
+      const listed=lines.map((l,i)=>({l,i})).filter(({l,i})=>l.found.length!==1&&!choice(l,i)||l.bad.length||clashes.has(i)||showMatched);
+      const pages=Math.max(1,Math.ceil(listed.length/100));
+      reviewPage=Math.max(0,Math.min(reviewPage,pages-1));
+      const reviewRows=listed.slice(reviewPage*100,(reviewPage+1)*100);
+      const reviewPager=listed.length>100?el('div',{class:'dt-pager'},button('Previous',()=>{reviewPage=Math.max(0,reviewPage-1);drawResult();},'secondary small',{disabled:reviewPage===0,why:'First review page'}),el('span',{class:'muted',role:'status'},`Page ${reviewPage+1} of ${pages}`),button('Next',()=>{reviewPage=Math.min(pages-1,reviewPage+1);drawResult();},'secondary small',{disabled:reviewPage>=pages-1,why:'Last review page'})):null;
+      problems.replaceChildren(...(listed.length?[el('table',{class:'plain-table sheet-paste-lines','aria-label':'Pasted lines to check'},el('thead',{},el('tr',{},el('th',{scope:'col'},'Pasted row'),el('th',{scope:'col'},'Status'),el('th',{scope:'col'},'Details'))),el('tbody',{},...reviewRows.map(({l,i})=>{
         const row=l.found.length===1?l.found[0]:choice(l,i);
         let state:HTMLElement,why:Node|string;
         if(l.bad.length){state=el('span',{class:'matrix-cell own'},'Not read');why=l.bad.join(' · ');}
         else if(!l.found.length){state=el('span',{class:'matrix-cell own'},'Not found');why=`No ${o.noun[0]} with these values`;}
         else if(l.found.length>1&&!row){state=el('span',{class:'matrix-cell overlap'},`${l.found.length} records`);
           const which=select(`Which record for ${l.text}`,l.found.map(r=>({value:r.id,label:o.title(r)+' · '+goes.map(k=>o.text(r,k)).filter(Boolean).join(' · ')})),'',false,'Skip this line');which.wrap.querySelector('label')!.classList.add('sr-only');
-          which.input.addEventListener('change',()=>{const r=l.found.find(x=>x.id===which.input.value);if(r){picked.set(i,{cells:JSON.stringify(l.cells),id:r.id});drawResult();}});why=which.wrap;}
+          which.input.addEventListener('change',()=>{const r=l.found.find(x=>x.id===which.input.value);if(r){picked.set(i,{cells:JSON.stringify(l.cells),id:r.id});reviewPage=0;drawResult();}});why=which.wrap;}
+        else if(clashes.has(i)){state=el('span',{class:'matrix-cell own'},'Same record');why=`${o.title(row!)} · ${clashes.get(i)}`;}
         else{state=el('span',{class:'matrix-cell has'},'Matched');why=o.title(row!);}
-        return el('tr',{},el('td',{class:'mono'},l.text||l.cells.join(' · ')),el('td',{},state),el('td',{class:'muted'},why));})))]:[]));}
+        return el('tr',{},el('td',{class:'mono'},l.text||l.cells.join(' · ')),el('td',{},state),el('td',{class:'muted'},why));}))),...(reviewPager?[reviewPager]:[])]:[]));}
     /** Add rows: how many lines are new records, which are not read, and which name no person or several (choose one). */
     function showReviewCount(){
       const n=reading?0:records().length,b=submit();if(b){b.textContent=`Review ${plural(n,'new row')}`;b.disabled=!n;}
@@ -374,7 +416,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       const matched=source?indexed.filter(row=>!needsCheck(row)):[];
       const listed=source?[...indexed.filter(needsCheck),...(showMatched?matched:[])]:indexed;
       const shown=source?listed.slice(0,visibleRows):listed;
-      const show=button(showMatched?'Hide matched':'Show matched',()=>{showMatched=!showMatched;drawAdded();},'',{class:'link-button','aria-expanded':String(showMatched)});
+      const show=button(showMatched?'Hide matched':'Show matched',()=>{showMatched=!showMatched;reviewPage=0;drawAdded();},'',{class:'link-button','aria-expanded':String(showMatched)});
       const duplicates=source?lines.filter(l=>l.leave?.duplicate).length:0;
       const unmatchedDays=grid?(gridTable?.codes||[]).reduce((total,code)=>total+(mappedCodes.get(code.code)?0:code.days),0):0;
       summary.replaceChildren(el('b',{},String(n)),' new · ',el('b',{},String(bad.length)),' not read',
@@ -419,6 +461,6 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       if(adding){const r=records();if(!r.length)throw new Error('Nothing to add: no line is ready.');
         const retractions=source?Object.fromEntries(r.flatMap(({token},index)=>token?[[index,token]]:[])):undefined;
         await o.add!.create(r.map(({value})=>value),retractions);return;}
-      const e=edits();if(!e.length)throw new Error('Nothing to stage: no matched row has a new value.');o.stage(e);announce(`${plural(e.length,'change')} staged · not saved yet.`);};
+      const {edits:e,clashes}=changes();if(!e.length)throw new Error('Nothing to stage: no matched row has a new value.');o.stage(e,clashes.size);announce(`${plural(e.length,'change')} staged · not saved yet.`);};
   },!o.fields.length&&o.add?'Review 0 new rows':'Stage 0 changes');
 }

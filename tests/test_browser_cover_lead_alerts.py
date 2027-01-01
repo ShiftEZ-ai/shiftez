@@ -9,7 +9,7 @@ from apps.worker import main as worker
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .clock_support import freeze_clock
-from .test_browser import browser, department_tab, live_server, open_config, sign_in  # noqa: F401
+from .test_browser import browser, live_server, open_config, save_settings, sign_in  # noqa: F401
 from .test_cover_lead_alerts import cover_notes, issued, record_absence, reopen
 
 
@@ -19,28 +19,30 @@ pytestmark = pytest.mark.browser
 def test_department_cover_lead_times_validate_save_reload_and_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
-        department_tab(page, 'Advanced')
+        open_config(page, 'Reminders & alerts')
         pane = page.locator('.config-pane')
-        hours = pane.get_by_label('Cover alert lead times (hours)', exact=True)
-        defaults = ', '.join(map(str, s.COVER_ALERT_LEAD_TIMES['default']))
-        expect(hours).to_have_value(defaults)
-        save = pane.get_by_role('button', name='Save settings', exact=True)
-        hours.fill('3, 3')
-        save.click()
+        times = pane.get_by_role('group', name='Cover alert lead times', exact=True).get_by_role('listitem').locator('.sr-only')  # each mark on the line, said in full
+        defaults = [f'{h} hours before' for h in s.COVER_ALERT_LEAD_TIMES['default']]
+        expect(times).to_have_text(defaults)
+        hours = pane.get_by_label('Hours before the duty', exact=True)
+        hours.fill(str(s.COVER_ALERT_LEAD_TIMES['default'][0]))
+        hours.press('Enter')  # each lead time once
         expect(hours).to_have_attribute('aria-invalid', 'true')
-        expect(page.get_by_role('dialog')).to_have_count(0)
-        hours.fill('3, 36')
-        save.click()
-        dialog = page.get_by_role('dialog')
-        dialog.get_by_label('Reason', exact=True).fill('Cover lead times for this department')
-        dialog.get_by_role('button', name='Save settings', exact=True).click()
-        expect(hours).to_have_value('36, 3')
+        expect(times).to_have_count(len(defaults))
+        hours.fill('36')
+        hours.press('Enter')
+        hours.fill('3')
+        pane.get_by_role('button', name='Add lead time', exact=True).click()
+        for old in s.COVER_ALERT_LEAD_TIMES['default']:
+            pane.get_by_role('button', name=f'Remove {old} hours before', exact=True).click()
+        expect(times).to_have_text(['36 hours before', '3 hours before'])
+        save_settings(page, 'Cover lead times for this department')
+        assert h.get('admin', '/api/me')['department']['cover_alert_lead_hours'] == [36, 3]
+        expect(times).to_have_text(['36 hours before', '3 hours before'])
         page.get_by_role('button', name='Undo', exact=True).click()
-        expect(hours).to_have_value(defaults)
+        expect(times).to_have_text(defaults)
         page.reload()
-        department_tab(page, 'Advanced')
-        expect(hours).to_have_value(defaults)
+        expect(times).to_have_text(defaults)
         assert h.get('admin', '/api/me')['department']['cover_alert_lead_hours'] == s.COVER_ALERT_LEAD_TIMES['default']
     finally:
         context.close()

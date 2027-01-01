@@ -100,12 +100,60 @@ def test_upload_preview_and_apply_split_between_coordinator_and_credentialer(bro
         navigate(page,"system/imports")
         page.get_by_role("button", name="Review").first.click()
         review = page.locator(".dock-panel.staff-import")
-        expect(review.locator(".import-parts")).to_contain_text("4 changes you can apply")
+        expect(review.locator(".import-parts")).to_contain_text("4 changes ready")
         review.get_by_role("button", name="Apply clinics & skills").click()
         expect(page.get_by_text("Applied 2 clinic permissions, 2 skills.")).to_be_visible()
         expect(review.locator(".import-head")).to_contain_text("Applied")
         grants = h.get("admin", "/api/catalogues")["grants"]
         assert sum(g["evidence"] == "Credentialing committee 2026-09" for g in grants) == 1
+    finally:
+        context.close()
+
+
+def test_an_ordinary_excel_csv_keeps_its_names_and_unreadable_letters_are_asked_about(browser, live_server, h):
+    """Issue 4623: Excel's ordinary CSV is Windows-1252; a stored sheet with the replacement sign is never applied unasked."""
+    setup_catalogue(h)
+    broken = preview(h, csv_of(row(display_name="J\ufffdrg Example")), name="Broken sheet")["batch"]
+    preview(h, csv_of(row(display_name="Dr Sam Example"), row(display_name="Dr Kim Example", rank="No such rank")), name="Sheet with a problem")
+    names = lambda: [p["display_name"] for p in h.get("admin", "/api/catalogues?people_scope=department")["people"]]
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        navigate(page, "system/imports")
+        page.get_by_role("button", name="Upload staff CSV").click()
+        dialog = page.get_by_role("dialog")
+        source = dialog.get_by_label("CSV file").and_(page.locator('input[type="file"]'))
+        source.set_input_files({"name": "Empty.csv", "mimeType": "text/csv", "buffer": b""})
+        # The field's own message: the same words are also spoken in the dialog ("CSV file: This file is empty.").
+        empty = dialog.locator(".field-error", has_text="This file is empty.")
+        expect(empty).to_be_visible()
+        source.set_input_files({"name": "Excel staff.csv", "mimeType": "text/csv", "buffer": csv_of(row(display_name="Jörg Ångström")).encode("cp1252")})
+        expect(empty).to_have_count(0)
+        expect(dialog.locator(".text-reading").first).to_contain_text("Read as Windows-1252. Are these names right?Jörg Ångström")
+        dialog.get_by_role("button", name="Preview").click()
+        review = page.locator(".dock-panel.staff-import")
+        expect(review.locator(".notice", has_text="Read as Windows-1252.")).to_be_visible()
+        apply_button = review.get_by_role("button", name="Apply people & ranks")
+        apply_button.click()
+        expect(review.locator(".import-head")).to_contain_text("Applied")
+        assert "Jörg Ångström" in names()
+
+        review_of = lambda name: page.get_by_role("row").filter(has_text=name).get_by_role("button", name=re.compile("^Review")).click()
+        review_of("Sheet with a problem")
+        expect(review.locator(".import-parts")).to_contain_text("change · nothing applied yet")
+        expect(review.locator(".import-parts")).not_to_contain_text("changes ready")
+        review_of("Broken sheet")
+        expect(review.locator(".text-reading")).to_contain_text("J\ufffdrg Example")
+        expect(apply_button).to_be_disabled()
+        assert h.get("coordinator", "/api/staff-imports/" + broken["id"])["batch"]["status"] == "preview"
+        review.get_by_label("Use them as they are").check()
+        apply_button.click()
+        expect(review.locator(".import-head")).to_contain_text("Applied")
+        assert "J\ufffdrg Example" in names()
+        # How a coordinator finds such names, these and older ones: the People search.
+        navigate(page, "people")
+        page.get_by_role("searchbox", name="Search people").fill("\ufffd")
+        expect(page.locator("tr[data-row], [data-row]").filter(has_text="J\ufffdrg Example").first).to_be_visible()
+        expect(page.locator("[data-row]").filter(has_text="Jörg Ångström")).to_have_count(0)
     finally:
         context.close()
 
@@ -172,7 +220,7 @@ def test_invalid_import_recovers_to_corrected_preview_without_applying(browser, 
         expect(review.locator('.cell-error')).to_have_count(1)
         expect(review.locator('.cell-error')).to_contain_text('email')
         expect(review.get_by_role('button', name='Apply people & ranks', exact=True)).to_be_disabled()
-        expect(review).to_contain_text('Nothing is applied while a row has a problem.')
+        expect(review).to_contain_text('row to fix below. Correct the spreadsheet and upload it again.')
         page.reload()
         navigate(page, 'system/imports')
         page.get_by_role('button', name='Upload staff CSV', exact=True).click()

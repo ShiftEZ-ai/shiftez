@@ -5,7 +5,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, func, inspect, select
+from sqlalchemy import delete, func, inspect, select
+from . import once_a_minute
 from .clock_support import freeze_clock
 from apps.api import auth, models as m, session_activity
 from apps.api.db import transaction
@@ -56,6 +57,10 @@ def linked(h):
 def test_person_account_reads_are_admin_or_self_for_every_role(linked, role, area):
     own = linked.seed["people"][0]
     peer = linked.seed["people"][1]
+    if role == s.BILLING_ROLE:
+        response = linked.client(role).get(f"/api/people/{own}/{area}")
+        assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN"
+        return
     result = linked.get(role, f"/api/people/{own}/{area}")
     assert result["person_id"] == own and result[area]
     linked.get(role, f"/api/people/{peer}/{area}", status=200 if role == "admin" else 403)
@@ -181,6 +186,7 @@ def test_admin_and_self_can_revoke_one_session_with_audit_and_revision(linked):
     with transaction(linked.app.state.engine) as db:
         audit = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "session.revoke"))
         assert audit.actor_id == linked.seed["identities"]["staff"] and audit.target_id == target["id"]
+        assert audit.detail["identity_id"] == linked.seed["identities"]["staff"]
         assert audit.reason == "Lost device" and not {"token_hash", "csrf_hash"} & audit.detail.keys()
         subject = db.scalar(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == 'session',
                                                                m.DefinitionHistory.object_id == target['id']))
@@ -194,6 +200,10 @@ def test_admin_and_self_can_revoke_one_session_with_audit_and_revision(linked):
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
 def test_session_revoke_enforces_self_for_every_non_admin_role(linked, role):
     peer = linked.seed["people"][1]
+    if role == s.BILLING_ROLE:
+        response = linked.client(role).get(f"/api/people/{peer}/sessions")
+        assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN"
+        return
     target = linked.get("admin", f"/api/people/{peer}/sessions")["sessions"][0]
     result = linked.command(role, "session.revoke", {"reason": "Peer session"}, target["id"], target["revision"],
                             status=200 if role == "admin" else 403)
@@ -421,7 +431,7 @@ def test_person_account_query_budget_at_department_scale(linked):
     def counted(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    event.listen(linked.app.state.engine, "before_cursor_execute", counted)
+    once_a_minute.listen(linked.app.state.engine, counted)
     try:
         with transaction(linked.app.state.engine) as db:
             actor = auth.authenticate(db, linked.client("admin").cookies["rota_session"])
@@ -435,7 +445,7 @@ def test_person_account_query_budget_at_department_scale(linked):
             assert datetime.fromisoformat(by_id[current_mark_id]["last_active_at"]) == arrival
             assert by_id[older_mark_id]["last_active_at"] is None
     finally:
-        event.remove(linked.app.state.engine, "before_cursor_execute", counted)
+        once_a_minute.remove(linked.app.state.engine, counted)
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -539,7 +549,10 @@ def test_end_other_sessions_keeps_current_and_other_identities_for_every_role(li
         fresh_id = db.scalar(select(m.Session.id).where(m.Session.token_hash == auth.digest(fresh["token"])))
     replay = linked.command(role, "account.end_other_sessions", {"reason": "End my other devices"}, identity_id, key=key)
     assert replay == result
-    assert linked.get(role, f"/api/commands/{key}")["result"] == result
+    if role == s.BILLING_ROLE:
+        linked.get(role, f"/api/commands/{key}", status=403)
+    else:
+        assert linked.get(role, f"/api/commands/{key}")["result"] == result
     with transaction(linked.app.state.engine) as db:
         assert not db.get(m.Session, fresh_id).revoked
         assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(
@@ -600,6 +613,10 @@ def test_end_other_sessions_uses_existing_account_rate_limit_and_csrf(linked, mo
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
 def test_auth_history_is_self_or_admin_for_every_role(linked, role):
     own, peer = linked.seed["people"][:2]
+    if role == s.BILLING_ROLE:
+        response = linked.client(role).get(f"/api/people/{own}/auth-activity")
+        assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN"
+        return
     data = linked.get(role, f"/api/people/{own}/auth-activity")
     s.PersonAuthActivity.model_validate(data)
     assert data["events"] and "people" not in data and data["person_id"] == own
@@ -607,7 +624,7 @@ def test_auth_history_is_self_or_admin_for_every_role(linked, role):
     assert all("actor_display_name" not in row for row in data["events"])
     for suffix in ("", "?from=2026-09-01&to=2026-09-01"):
         linked.get(role, f"/api/people/{peer}/auth-activity{suffix}", status=200 if role == "admin" else 403)
-    linked.get(role, "/api/audit", status=200 if role in {"operator", "auditor"} else 403)
+    linked.get(role, "/api/audit", status=200 if role in s.PERMISSIONS["audit.read"] else 403)
     with transaction(linked.app.state.engine, write=True) as db:
         db.get(m.Identity, linked.seed["identities"][role]).person_id = None
     linked.get(role, f"/api/people/{own}/auth-activity", status=200 if role == "admin" else 403)

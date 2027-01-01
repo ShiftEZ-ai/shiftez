@@ -11,10 +11,10 @@ from apps.api import models as m
 from apps.api.commands import command_roles
 from apps.api.db import transaction
 from apps.api.services import bulk_selection as bulk
-from apps.api.services.bulk_selection import MODELS, collection_readers
+from apps.api.services.bulk_selection import DATED_STATUS_MODELS, MODELS, collection_readers
 from packages.contracts import schemas as s
 from packages.domain.worker_contract import OUTBOX_STATES
-from scripts.generate_contracts import render
+from tests.generated_tables import generated_table
 from .test_bulk_single_commands import relationship
 from .test_bulk_selection import actor
 from .test_rule_catalogue_api import line, person, propose
@@ -30,15 +30,16 @@ def post(h, endpoint, payload):
 
 
 def test_registry_status_metadata_matches_workflow_constraints_and_generated_contract():
-    source, _ = render()
-    exported = next(line for line in source.splitlines() if line.startswith('export const BULK_COLLECTIONS = '))
-    exported = json.loads(exported.removeprefix('export const BULK_COLLECTIONS = ').removesuffix(' as const;'))
+    exported = generated_table('BULK_COLLECTIONS')
     assert exported == json.loads(json.dumps(s.bulk_collection_registry(command_roles, collection_readers)))
     for key, collection in s.BULK_COLLECTIONS.items():
         status = collection['status']
         choices = {option['value'] for option in status['options']}
         assert set(status['defaults']) <= choices
         assert all(option['label'] and '_' not in option['label'] for option in status['options'])
+        if MODELS[key] in DATED_STATUS_MODELS:
+            assert choices == {'current', 'future', 'ended'}, key
+            continue
         for constraint in MODELS[key].__table__.constraints:
             if isinstance(constraint, CheckConstraint):
                 match = re.fullmatch(r"status IN \(([^)]+)\)", str(constraint.sqltext))

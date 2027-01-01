@@ -167,6 +167,7 @@ def _advisory_rota(h, name, start='2026-10-04', end='2026-10-11'):
     return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace'], rule
 
 
+@pytest.mark.both_looks
 def test_published_footer_health_reads_the_stored_check_in_every_view(browser, live_server, h):
     """S-02: Week and List say the same, from the rota's stored check, even when a live re-check would differ."""
     w, rule = _advisory_rota(h, 'Published warnings')
@@ -251,7 +252,7 @@ def test_bulk_add_sessions_offers_undo_and_rota_tools_are_sectioned(browser, liv
         page.keyboard.press('Escape')
         expect(picker).to_have_count(0)
         form.get_by_role('button', name='Calculate draft impact', exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes', exact=False)).to_be_visible()
+        expect(form.get_by_text('Not saved yet.', exact=False)).to_be_visible()
         form.get_by_role('button', name='Add sessions', exact=True).click()
         toast = page.locator('.toast').filter(has_text='2 sessions added to the draft.')
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
@@ -263,6 +264,7 @@ def test_bulk_add_sessions_offers_undo_and_rota_tools_are_sectioned(browser, liv
         context.close()
 
 
+@pytest.mark.both_looks
 def test_published_warnings_are_the_one_issue_list(browser, live_server, h):
     """S-15, now UIUX live check F3 (LEAD-UIUX, 7 Nov 2026): the published rota's stored warnings (ME-23) are the one
     issue list (issue_marker.ts issueList), not a table: each sentence once, nothing behind a closed disclosure, its

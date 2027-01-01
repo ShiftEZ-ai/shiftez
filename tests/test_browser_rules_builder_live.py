@@ -64,6 +64,7 @@ def test_count_and_match_are_labelled_with_their_meaning(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,scheme', VIEWS)
 def test_line_panel_title_badges_strength_menu_and_steady_footer(browser, live_server, h, width, scheme):
     """A new line at a clinic and a duty type: the title names both and follows the number typed; the strength menu

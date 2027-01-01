@@ -1,4 +1,5 @@
 """Whole-history Operations queries through real controls and the API, including late answers and retry authority."""
+import json
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -6,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import developer
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, filter_by, toolbar, close_popover, save_dialog, wait_held, wait_until, pause_clock  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, filter_by, toolbar, close_popover, save_dialog, wait_held, wait_until, pause_clock, reads_settled, reconnect  # noqa: F401
 from .test_operations_history_query import history
 
 pytestmark = pytest.mark.browser
@@ -184,4 +185,75 @@ def test_panels_show_answers_that_arrive_before_the_page_does(browser, live_serv
             expect(page.get_by_text(text, exact=True)).to_be_visible()
         expect(page.locator('#main .loading')).to_have_count(0)
     finally:
+        context.close()
+
+
+# The panels that fill themselves: heading, the words while it reads, and the words once the (empty) answer is in.
+PANELS = {
+    '/api/system/monitor-events': ('External monitor incidents', 'Loading external monitor incidents…', 'No external monitor incidents recorded.'),
+    '/api/system/status-files': ('Host status & alerts', 'Loading host status files…', 'No host status files configured.'),
+    '/api/system/auth-summary': ('Sign-in security summary', 'Loading sign-in security summary…', 'Daily totals (UTC)'),
+    '/api/agent-calls': ('Recent agent calls', 'Loading recent agent calls…', 'No agent calls recorded.'),
+}
+# Everything put in a live region from now on, also what is cleared or replaced again.
+RECORD_SAID = """() => {window.said=[];
+  const region='[aria-live],[role=status],[role=alert]',keep=n=>{const text=n.textContent.trim();if(text)said.push(text);};
+  new MutationObserver(records=>{for(const r of records){const near=r.target.nodeType===1?r.target:r.target.parentElement;
+    const live=near?.closest(region);if(live)keep(live);
+    for(const n of r.addedNodes)if(n.nodeType===1){if(n.matches(region))keep(n);n.querySelectorAll(region).forEach(keep);}}})
+    .observe(document.body,{subtree:true,childList:true,characterData:true});}"""
+
+
+@pytest.mark.parametrize('answer', ['failure', 'success'])
+def test_a_panel_replaced_by_a_refresh_ignores_its_late_answer(browser, live_server, h, answer):
+    """A refresh replaces each panel while its read is on its way: the late answer changes nothing and is never said to a
+    screen reader, for the fresh panel already shows its own."""
+    context, page = sign_in(browser, live_server, 'operator')
+    held, holding = [], [True]
+
+    def panel(path):
+        heading = page.get_by_role('heading', name=PANELS[path][0], exact=True)
+        return page.locator('#main section.panel').filter(has=heading)
+
+    def read(route):
+        if holding[0]:
+            held.append(route)
+        else:
+            route.continue_()
+
+    try:
+        page.route(lambda url: urlparse(url).path in PANELS, read)
+        navigate(page, 'system/operations')
+        wait_held(page, held, count=len(PANELS))
+        assert {urlparse(route.request.url).path for route in held} == set(PANELS)
+        replaced = {}
+        for path, (_, loading, _) in PANELS.items():
+            expect(panel(path)).to_contain_text(loading)
+            replaced[path] = panel(path).element_handle()
+        before = {path: node.text_content() for path, node in replaced.items()}
+
+        holding[0] = False
+        reconnect(page)  # the refresh: every panel is drawn anew and reads again
+        for path, (_, _, fresh) in PANELS.items():
+            expect(panel(path)).to_contain_text(fresh)
+            assert not replaced[path].evaluate('node => node.isConnected')
+        reads_settled(page, held)
+        page.evaluate(RECORD_SAID)
+
+        while held:
+            route = held.pop()
+            if answer == 'success':
+                route.continue_()
+            else:  # a busy reply: the calm failure, which is said in the page's live region wherever its note is
+                route.fulfill(status=503, content_type='application/json', body=json.dumps({'error': {
+                    'code': 'COMMAND_WRITE_TIMEOUT', 'message': 'The system is busy, so this change was not saved. Try again.'}}))
+        reads_settled(page)
+        said = page.evaluate('said')
+        assert not [text for text in said if 'Couldn’t load' in text], said
+        assert {path: node.text_content() for path, node in replaced.items()} == before
+        for path, (_, _, fresh) in PANELS.items():
+            expect(panel(path)).to_contain_text(fresh)
+        expect(page.locator('#main .read-failed')).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

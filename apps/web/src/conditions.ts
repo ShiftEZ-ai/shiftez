@@ -1,10 +1,12 @@
 import {el,select,multiPick,iconButton,button,icon,menu as openMenu,opens,departmentToday,departmentTimeZone,toLocal,rankColour,type Choice,type IconName,type MenuItem} from './dom.js';
 import type {Condition,Conditions,RelativeOperand,ConditionDateParseResult} from './generated.js';
-import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {openPicker} from './picker.js';
 import {dateInput,dateValue,parseDay,showDay,lastIncludedDate} from './date_picker.js';
 import {background,request,sessionKey,sessionChanged,onSessionReset} from './api.js';
-import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
+import {keepFocus,popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 
 /** A field's type (schemas.ConditionFieldKind): which operators, value picker and relative values it has. */
@@ -171,12 +173,15 @@ export function treeMatches(n:Condition|Conditions,line:(c:Condition)=>boolean):
  *  in the browser). `got`: the row's values for the field, dates as yyyy-mm-dd. */
 export function lineMatches(c:Condition,got:unknown[],kind:ValueKind=kindOf(undefined,c.field),scope?:ResolveScope,ids?:unknown[]):boolean{
   const op=c.op||'any',present=(v:unknown)=>v!==null&&v!==undefined&&v!=='',held=got.filter(present);
+  // People rows keep display-name tags for presentation and canonical tag IDs
+  // in `tag_ids` for authored rule conditions. Compare both when available.
+  const comparedHeld=c.field==='tags'&&ids?.length?[...held,...ids.filter(present)]:held;
   // Is empty reads the row's own values (its ids when it has them), never a placeholder shown for none ("No current rank").
   if(op==='empty'||op==='not_empty'){const raw=(ids??got).filter(present);return op==='empty'?!raw.length:raw.length>0;}
   const same=comparable(c.field);
-  if(c.value===undefined||c.value===null){const have=held.map(same),want=c.values.map(same);  // tags as the server reads them
+  if(c.value===undefined||c.value===null){const have=comparedHeld.map(same),want=c.values.map(same);  // tags as the server reads them
     return op==='none'?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):!want.length||want.some(v=>have.includes(v));}
-  if(!held.length)return op==='none'||op==='is_not'||op==='not_contains';
+  if(!comparedHeld.length)return op==='none'||op==='is_not'||op==='not_contains';
   const operands=Array.isArray(c.value)?c.value:[c.value];
   if(kind==='date'){
     // A relative value not resolved yet (or decided per duty) holds back nothing until the server answers.
@@ -193,7 +198,7 @@ export function lineMatches(c:Condition,got:unknown[],kind:ValueKind=kindOf(unde
     return held.map(Number).some(v=>op==='between'?v>=lo&&v<=hi:op==='gt'?v>w:op==='gte'?v>=w:op==='lt'?v<w:op==='lte'?v<=w:op==='is_not'?v!==w:v===w);}
   if(kind==='text'){const w=String(absolute(operands[0])).toLowerCase();
     return held.map(v=>String(v).toLowerCase()).some(v=>op==='contains'?v.includes(w):op==='not_contains'?!v.includes(w):op==='starts_with'?v.startsWith(w):op==='ends_with'?v.endsWith(w):op==='is_not'?v!==w:v===w);}
-  const want=literalValues(c).map(same),have=held.map(same);
+  const want=literalValues(c).map(same),have=comparedHeld.map(same);
   return negativeOp(op)?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):want.some(v=>have.includes(v));
 }
 
@@ -206,7 +211,8 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',forgetResolv
 function tokenCatalogue(context:ConditionContext,asOf='',collection='',tableKey=''):Promise<Catalogue>{
   const q=new URLSearchParams({context,...(asOf?{as_of:asOf}:{}),...(collection?{collection}:{}),...(tableKey?{table_key:tableKey}:{})}).toString(),key=sessionKey()+'|'+q;
   // A record type the server cannot measure (its target, the department average) still has the calendar's and viewer's.
-  if(!catalogues.has(key)){const p=background<Catalogue>('/api/conditions/catalogue?'+q).catch(e=>!sessionChanged(e)&&(collection||tableKey)?tokenCatalogue(context,asOf):{tokens:[]});catalogues.set(key,p);}
+  if(!catalogues.has(key)){const p=background<Catalogue>('/api/conditions/catalogue?'+q).catch(e=>{catalogues.delete(key);  // asked again the next time a filter opens
+    if(!sessionChanged(e)&&(collection||tableKey))return tokenCatalogue(context,asOf);throw e;});catalogues.set(key,p);}
   return catalogues.get(key)!;
 }
 const tokensFor=(all:Token[],f:ConditionField)=>{const kind=kindOf(f),key=f.operand||f.key;
@@ -240,8 +246,12 @@ export type BuilderOptions={
   /** Where the conditions are evaluated: which relative values the value picker offers (the viewer's, per the server's
    *  catalogue; rules and audiences only "relative to the duty"). Absent: exact values only. */context?:ConditionContext;
   /** The day dated facts are read on (the list's As of), the record type and the list's own table (its columns), for the
-   *  viewer's values. */asOf?:()=>string;collection?:string;tableKey?:string};
+   *  viewer's values. */asOf?:()=>string;collection?:string;tableKey?:string;
+  /** Names this builder where its own changes redraw the page it stands on: the value list that is open then stays open,
+   *  on the same line of the builder that takes this one's place. Absent: the list closes with its builder. */keep?:string};
 
+/** A value's own key while its line exists: focus finds it again after a redraw, also when its dates change its name. */
+let valueKeys=0;
 /** Notion-style filters: [Where | And▾/Or▾] [field▾] [part▾] [operator▾] [value▾] [⋯], with one level of groups. One
  *  joiner per level; choosing the other joiner on a later row splits the level there into two groups (each keeps its
  *  joiner), so the meaning is never ambiguous. Generic (lists, selections, rule scopes, audiences): pass the fields, get
@@ -253,14 +263,14 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   const copy=<T,>(t:T):T=>JSON.parse(JSON.stringify(t));
   const model:Conditions=given?.conditions?.length?normalise(copy(given)):{match:'all',conditions:o.startEmpty?[]:[blank()]};
   const root=el('div',{class:'cond-root'});
-  let tokens:Token[]=[];
+  let tokens:Token[]=[],unread='';  // `unread`: why the relative values are missing, said in the value's list
   // The viewer's relative values arrive once (cached per account); pickers opened before then wait for them.
-  const ready:Promise<void>=o.context&&!o.readOnly?tokenCatalogue(o.context,o.asOf?.()||'',o.collection||'',o.tableKey||'').then(c=>{tokens=c.tokens;}):Promise.resolve();
+  const ready:Promise<void>=o.context&&!o.readOnly?tokenCatalogue(o.context,o.asOf?.()||'',o.collection||'',o.tableKey||'').then(c=>{tokens=c.tokens;},e=>{unread=couldntLoad('relative values such as Today',e);}):Promise.resolve();
   // Relative values are resolved by the server (never with this browser's clock); rules resolve them per duty.
   const scope:ResolveScope|undefined=o.context&&o.context!=='rule'&&o.context!=='audience'?{context:o.context,tableKey:o.tableKey,collection:o.collection,asOf:o.asOf?.()||''}:undefined;
   const repaint=new Set<{node:()=>HTMLElement|undefined;draw:()=>void}>();
   /** After the server answered: each value redraws with its dates or hint, unless its list is open. */
-  const refresh=()=>{for(const r of repaint){const n=r.node();if(!n?.isConnected){repaint.delete(r);continue;}if(!n.querySelector('[aria-expanded=true]'))r.draw();}};
+  const refresh=()=>{for(const r of repaint){const n=r.node();if(!n?.isConnected){repaint.delete(r);continue;}if(!n.querySelector('[aria-expanded=true]'))keepFocus(n,r.draw);}};
   // Redraw only when something new was resolved: a value that could not be resolved never asks (and redraws) again by itself.
   const resolve=(items:{field:string;operand:unknown}[])=>{if(!scope)return Promise.resolve();
     const before=items.filter(x=>resolvedNow(x.field,x.operand,scope)).length;
@@ -270,7 +280,25 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   let loaded=!o.context||!!o.readOnly;
   // A rule compares a duty with a date: one relative to that same duty holds for every duty or none, so none is offered.
   const relativeOf=(f:ConditionField)=>o.context&&o.context!=='rule'?tokensFor(tokens,f):[];
-  const nodes=new WeakMap<Condition,HTMLElement>();
+  const nodes=new WeakMap<Condition,HTMLElement>(),keys=new WeakMap<Condition,number>();
+  const focusKey=(c:Condition,at:0|1)=>{if(!keys.has(c))keys.set(c,++valueKeys);return `cond-value-${keys.get(c)}-${at}`;};
+  /** A line's value list by its field and its place among the lines `read` keeps: the next builder is made from those. */
+  const listKey=(c:Condition)=>{if(!o.keep)return undefined;
+    const lines=(t:Conditions):Condition[]=>t.conditions.flatMap(n=>isGroup(n)?lines(n):[n]),all=lines(model),kept=(x:Condition)=>NO_VALUE.has(x.op||'any')||x.value!=null||x.values.length>0;
+    return `${o.keep}:${c.field}:${all.slice(0,all.indexOf(c)).filter(kept).length}`;};
+  const valueOf=(c:Condition,at:0|1)=>nodes.get(c)?.querySelectorAll<HTMLElement>('.pick-button,.cond-value')[at];
+  /** A value asked for before the viewer's values are in (issue 4284): it shows that it is loading and opens once they
+   *  are, unless the person has gone on meanwhile (another press, Tab, Escape, focus outside its line). */
+  let waiting:{c:Condition;at:0|1;stop:AbortController}|null=null;
+  const showWaiting=(b:HTMLElement|undefined,on:boolean)=>{if(!b)return;
+    if(on)b.setAttribute('aria-busy','true');else b.removeAttribute('aria-busy');
+    if(b.matches('.cond-value'))b.lastElementChild!.replaceWith(on?el('span',{class:'spinner','aria-hidden':'true'}):icon('chevronDown'));};
+  const forget=()=>{const w=waiting;if(!w)return;waiting=null;w.stop.abort();showWaiting(valueOf(w.c,w.at),false);};
+  const openOnceLoaded=(c:Condition,at:0|1)=>{forget();
+    const stop=new AbortController(),on={capture:true,signal:stop.signal};waiting={c,at,stop};showWaiting(valueOf(c,at),true);
+    document.addEventListener('click',forget,on);  // a press on a waiting value asks for it again
+    document.addEventListener('focusin',e=>{if(!nodes.get(c)?.contains(e.target as HTMLElement))forget();},on);
+    document.addEventListener('keydown',e=>{if(e.key==='Tab'||e.key==='Escape')forget();},on);};
   const isTag=(field:string,v:string)=>byKey.get(field)?.choices.find(c=>c.value===v)?.group==='Tags';
   const fieldsOf=(n:Node):string[]=>isGroup(n)?n.conditions.flatMap(fieldsOf):[n.field];
   const many=(c:Condition)=>c.values.length>1||c.values.some(v=>isTag(c.field,v));
@@ -298,7 +326,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   /** The value chip of a date, number or text line: a relative value shows its clock, name and today's dates. */
   function valueChip(c:Condition,f:ConditionField,at:0|1,set:(v:Operand|null)=>void):HTMLElement{
     const v=Array.isArray(c.value)?c.value[at]:at?null:c.value;
-    const b=el('button',{type:'button',class:'cond-value',...popup('dialog')}) as HTMLButtonElement;
+    const b=el('button',{type:'button',class:'cond-value','data-focus-key':focusKey(c,at),...popup('dialog')}) as HTMLButtonElement;
     const bounds=v!=null&&kindOf(f)==='date'?dateBounds(v,f.key,scope):null,name=v==null?'Choose…':operandText(v);
     const known=isRelative(v)&&scope?resolvedNow(f.key,v,scope):undefined,hint=bounds?rangeWords(bounds):known?.display||'';
     if(isRelative(v)&&!known&&!(scope&&resolveFailure(f.key,v,scope)))void resolve([{field:f.key,operand:v}]);
@@ -307,13 +335,13 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     const whole=bounds?`${showDay(bounds[0])}${bounds[0]!==bounds[1]?' – '+showDay(bounds[1]):''}`:'';
     b.setAttribute('aria-label',`${f.parent?f.parent+' · ':''}${f.label} value: ${name}${whole&&isRelative(v)?', today '+whole:''}`);
     if(isRelative(v))b.dataset.tip=bounds?`${name}: ${whole} · moves with today`:scope?`${name}${hint?': '+hint:''}`:`${name}: each duty's own day`;
-    b.addEventListener('click',()=>openValue(b,c,f,set));
+    if(waiting?.c===c&&waiting.at===at)showWaiting(b,true);
+    b.addEventListener('click',()=>loaded?openValue(b,c,f,set):openOnceLoaded(c,at));
     return b;
   }
   /** The one value picker for dates, numbers and text: search on top, Relative first (the viewer's values, or only
    *  "relative to the duty" in rules), then the exact value (the shared date field and calendar, or what is typed). */
   function openValue(anchor:HTMLButtonElement,c:Condition,f:ConditionField,set:(v:Operand|null)=>void,query=''){
-    if(!loaded){void hinted.then(()=>{if(anchor.isConnected)openValue(anchor,c,f,set,query);});return;}
     const kind=kindOf(f),rule=o.context==='rule'||o.context==='audience',within=c.op==='within',ops=new Map<string,Operand>();
     const opt=(x:Operand,hint=''):Choice=>{const value='op:'+JSON.stringify(x);ops.set(value,x);
       const b=kind==='date'?dateBounds(x,f.key,scope):null;return {value,label:operandText(x),group:rule?DUTY:'Relative',glyph:'clock',hint:hint||(b?rangeWords(b):rule?'each duty':'')};};
@@ -330,7 +358,9 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     const lookup=async(q:string):Promise<Choice[]>=>{
       let found:Choice[]=[];
       if(kind==='date'&&!rule&&o.context){
-        const r=await request<ConditionDateParseResult>('/api/conditions/parse-date',{method:'POST',body:JSON.stringify({text:q,context:o.context,...(o.asOf?.()?{as_of:o.asOf()}:{})})}).catch(()=>({matches:[]}));
+        const r=await request<ConditionDateParseResult>('/api/conditions/parse-date',{method:'POST',body:JSON.stringify({text:q,context:o.context,...(o.asOf?.()?{as_of:o.asOf()}:{})})})
+          // An exact date is still read here; words only the server knows were not looked up, which is not "no match".
+          .catch(e=>{if(typedOne(q).length)return {matches:[]};throw e;});
         // The server's reading, with its dates (kept, so the chip shows them at once).
         found=r.matches.filter(m=>!within||isRelative(m.operand)).map(m=>{if(scope&&isRelative(m.operand))resolved.set(resolveKey(f.key,m.operand,scope),{label:m.label,display:m.display,from:m.from,to:m.to});
           return {...opt(m.operand as Operand,m.from&&m.to?rangeWords([m.from,m.to]):m.display),group:isRelative(m.operand)?'Relative':'Exact'};});}
@@ -340,7 +370,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     const exact=kind==='date'&&!within?(()=>{const input=el('input',{'aria-label':`${f.label}: exact date`,value:String(absolute(Array.isArray(c.value)?null:c.value)??'').slice(0,10)}) as HTMLInputElement;
       const box=dateInput(input);input.addEventListener('change',()=>{const v=dateValue(input);if(v){closeIt();set({kind:'absolute',value:v} as Operand);}});
       return el('div',{class:'picker-exact'},el('div',{class:'picker-group'},el('span',{},'Exact date')),box);})():undefined;
-    const footer=kind!=='date'?undefined:rule?'Rules compare each duty with an exact date. For repeating days use days of the week, or a date set.':'Last / Next N always include today.';
+    const about=kind!=='date'?undefined:rule?'Rules compare each duty with an exact date. For repeating days use days of the week, or a date set.':'Last / Next N always include today.',footer=[unread,about].filter(Boolean).join(' ')||undefined;
     const closeIt=openPicker(anchor,anchor.parentElement||root,{label:`${f.label} value`,choices,multiple:false,selected:new Set(),query,lookup,extra:exact,footer,
       emptyText:kind==='date'?(rule&&within?'Choose another comparison first, such as “Is on or after”':''):kind==='number'?'Type a number':'Type the text to compare',
       onClear:()=>set(null),onPick:value=>{
@@ -359,7 +389,8 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     // A new field (or part) starts empty and opens its value, so choosing the field and its value is one motion.
     const refield=(key:string)=>{const next=blankOf(byKey.get(key)!);Object.keys(c).forEach(k=>delete (c as Record<string,unknown>)[k]);Object.assign(c,next);
       const row=line(c,remove);node.replaceWith(row);
-      void hinted.then(()=>requestAnimationFrame(()=>nodes.get(c)?.querySelector<HTMLButtonElement>('.pick-button,.cond-value')?.click()));};
+      if(loaded)requestAnimationFrame(()=>valueOf(c,0)?.click());
+      else{openOnceLoaded(c,0);valueOf(c,0)?.focus({preventScroll:true});}};
     field.input.addEventListener('change',()=>refield(field.input.value));
     part?.input.addEventListener('change',()=>refield(part.input.value));
     const relabel=()=>{for(const x of opChoices(c)){const opt=[...op.input.options].find(y=>y.value===x.value);if(opt)opt.textContent=x.label;}};
@@ -402,7 +433,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
         const offered=[...rel,...exact.filter(x=>!hidden.includes(x))];
         const foot=()=>hidden.length&&!offered.includes(hidden[0])?el('p',{class:'picker-foot hint'},`${f.inactive!.count} inactive ${f.inactive!.noun[f.inactive!.count===1?0:1]} not shown · `,
           button('Show',()=>{offered.push(...hidden);values!.open();},'',{class:'link-button'})):null;
-        values=multiPick(f.label,offered,picked,undefined,'Choose…',!!f.creatable,foot);
+        values=multiPick(f.label,offered,picked,undefined,'Choose…',!!f.creatable,foot,listKey(c));
         values.wrap.classList.add('cond-values');
         values.wrap.addEventListener('change',()=>{const v=values!.values(),r=v.find(x=>x.startsWith('@'));
           if(r){c.value={kind:'relative',token:r.slice(1)} as Condition['value'];c.values=[];delete c.count;delete c.entry_names;if(c.op==='all')c.op='any';}
@@ -411,7 +442,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
         // No values to choose (no tags yet): say so, with the way to make some, instead of an empty picker.
         const none=f.empty;
         if(none&&!f.choices.length&&!c.values.length&&!rel.length)values.wrap.replaceChildren(el('span',{class:'cond-empty muted'},none.text,...(none.action?[' · ',button(none.action.label,none.action.run,'',{class:'link-button'})]:[])));
-        value=values.wrap;
+        value=values.wrap;value.querySelector('.pick-button')?.setAttribute('data-focus-key',focusKey(c,0));
       }
       slot.replaceChildren(value);paintTail();};
     repaint.add({node:()=>nodes.get(c),draw:()=>drawValue()});
@@ -532,13 +563,14 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   root.dataset.reviewLabel='Conditions';root.addEventListener('change',review);
   draw();
   // Once the viewer's values and their hints are in, choice values gain them (Me, My programme); only the values redraw (never the rows, whose controls may be in use), unless their list is open.
-  void hinted.then(()=>{loaded=true;refresh();});
+  void hinted.then(()=>{loaded=true;const w=waiting;forget();refresh();
+    const b=w&&valueOf(w.c,w.at);if(b?.getClientRects().length&&b.getAttribute('aria-expanded')!=='true')b.click();});
   /** The fields' values changed (a lazy read landed): the rows redraw with them in place, so a row still being filled in
    *  (which read() leaves out) and its value list about to open are kept. */
   const setFields=(next:ConditionField[])=>{fields=next;byKey.clear();for(const f of next)byKey.set(f.key,f);
     // D-057: a menu open on a builder button (+ Add filter rule, a row's ⋯) closes once a redraw replaces that button;
     // the rows keep their controls and the next structural edit draws them with the new fields.
-    if(!root.querySelector('[aria-expanded=true]'))draw();};
+    if(!root.querySelector('[aria-expanded=true]'))keepFocus(root,draw);};
   return {root,read,setFields};
 }
 
@@ -546,6 +578,25 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
  *  them (schemas.SCOPE_FIELDS: the catalogue-backed choices, tags and the session's own fields, the duty's date
  *  included; roles are for announcement audiences only). One list for the rule form and the rule summaries; `kind` is
  *  the catalogue the values come from ('' for free tags and the duty date). */
+/** An ordered list of condition trees ("most preferred first"): one shared builder per choice, numbered; + Add next choice. */
+export function orderedTrees(label:string,fields:ConditionField[],given:Conditions[],noun='choice'){
+  const items=given.map(t=>conditionBuilder(fields,t,{allOf:true}));
+  const list=el('ol',{class:'rc-tree-list'}),said=el('p',{class:'sr-only',role:'status','aria-live':'polite'});
+  const word=noun[0].toUpperCase()+noun.slice(1);
+  const draw=(focus?:number)=>{
+    list.replaceChildren(...items.map((b,i)=>el('li',{class:'rc-tree-item'},el('span',{class:'rc-tree-rank','aria-hidden':'true'},String(i+1)),
+      el('div',{role:'group','aria-label':`${word} ${i+1} eligibility`},b.root),
+      ...(i?[iconButton(`Move ${noun} ${i+1} up`,'sort',()=>{items.splice(i-1,0,...items.splice(i,1));
+        said.textContent=`${word} ${i+1} is now ${noun} ${i}.`;draw(i-1);},{class:'bare','data-move':String(i)})]:[]),
+      iconButton(`Remove ${noun} ${i+1}`,'trash',()=>{items.splice(i,1);draw();},{class:'bare'}))));
+    // Keep focus on the moved item's control so keyboard users can keep moving it.
+    if(focus!==undefined)(list.querySelector<HTMLElement>(`[data-move="${focus}"]`)||list.children[focus]?.querySelector<HTMLElement>('button'))?.focus();
+  };
+  const add=button(`+ Add next ${noun}`,()=>{items.push(conditionBuilder(fields,null,{allOf:true}));draw();},'',{class:'link-button'});
+  draw();
+  return {wrap:el('div',{class:'field rc-tree-field',role:'group','aria-label':label},el('span',{class:'rc-tree-label'},label),list,add,said),
+    read:()=>items.map(b=>b.read()).filter((t):t is Conditions=>!!t)};
+}
 export const RULE_FIELDS:{key:Condition['field'];label:string;kind:string;value_kind:ValueKind}[]=CONDITION_FIELD_DEFINITIONS
   .filter(f=>f.key!=='roles'&&(!!f.kind||f.value_kind==='tags'||f.session)).map(f=>({key:f.key,label:f.label,kind:f.kind,value_kind:f.value_kind}));
 
@@ -564,8 +615,10 @@ export function withoutFields(tree:Conditions|null|undefined,keys:string[]):Cond
 
 /** The entries a date-set line narrows to, in words: " (Eid al-Fitr, National Day)"; every entry: nothing. */
 export const entriesWords=(c:Condition)=>c.entry_names?.length?` (${c.entry_names.join(', ')})`:'';
+/** Every picked value of a condition tree with its field, nested groups included (search, printed terms). */
+export const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 /** The word before a where: "on Public holidays" for a date set (a day, not a place), "at" for every other where. */
-export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&c.op!=='none';
+export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&!negativeOp(c.op);
 export const placeWord=(tree:Conditions|null|undefined)=>{const c=tree?.conditions?.[0];return !c?'at':isDateCondition(c)?'on':!('conditions' in c)&&c.field==='date'?'when':'at';};
 
 /** A condition tree in plain words: "Rank is any of R1, R2 · Tag has all of #a + #b · except rank Consultants ·
@@ -574,9 +627,9 @@ export function conditionsText(tree:Conditions|null|undefined,label:(field:strin
   if(!tree?.conditions?.length)return '';
   return tree.conditions.map(c=>'conditions' in c?'('+conditionsText(c,label,fieldLabel)+')'+(c.count==='each'?' each':'')
     :NO_VALUE.has(c.op||'any')?`${fieldLabel(c.field)} ${opWord(c.op!).toLowerCase()}`
-    :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}`
-    :(c.op==='none'?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
-      +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&c.op!=='none'?' each':'')).join(tree.match==='any'?' or ':' · ');
+    :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}${entriesWords(c)}`
+    :(negativeOp(c.op)?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
+      +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&!negativeOp(c.op)?' each':'')).join(tree.match==='any'?' or ':' · ');
 }
 
 /** A scope in one short line, the one summary every surface shows (Recent runs, a run's setup line): one value is named
@@ -588,7 +641,7 @@ export function conditionsSummary(tree:Conditions|null|undefined,label:(field:st
     if(isGroup(c))return conditionsSummary(c,label);
     if(NO_VALUE.has(c.op||'any')||c.value!=null||!c.values?.length)return conditionsText({match:'all',conditions:[c]},label);
     const counted=c.values.length===1?label(c.field,c.values[0]):`${c.values.length} ${(DEFS.get(c.field) as {plural?:string}|undefined)?.plural||c.field}`;
-    return c.op==='none'?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
+    return negativeOp(c.op)?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
 }
 /** What a saved view's relative values mean today, for its menu: "1–31 Oct" for its first relative date, "per viewer"
  *  for a viewer's value (Me, My clinics); '' when it holds none (it is fixed). */

@@ -85,6 +85,7 @@ def test_an_apply_whose_answer_was_lost_still_reads_applied_with_undo(browser, l
         expect(panel.locator('.run-list').get_by_role('button', name=re.compile('^Undo Auto-schedule '))).to_be_visible()
         expect(panel.get_by_role('button', name=re.compile(r'^(Apply \d+ changes?|Check again and apply)$'))).to_have_count(0)
         expect(panel.locator('.run-no-undo')).to_have_count(0)
+        assert len(answers) == 1  # the first answer did get lost
         assert next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'] if j['kind'] == 'generation')['status'] == 'applied'
         page.unroute('**/api/commands', lost)
         if any(j['kind'] == 'validation' and j['status'] == 'queued' for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']):

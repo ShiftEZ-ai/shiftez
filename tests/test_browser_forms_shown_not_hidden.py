@@ -4,7 +4,7 @@ dark (both forms are operator screens)."""
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import config_section, browser, live_server, navigate, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 1000}
@@ -15,7 +15,7 @@ def test_custom_field_conditional_requirement_is_shown(browser, live_server, h, 
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, color_scheme=scheme)
     try:
         navigate(page, 'configuration')
-        page.get_by_role('button', name='Duty types', exact=True).click()
+        config_section(page, 'Duty types').click()
         page.get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_role('button', name='Add custom field', exact=True).click()

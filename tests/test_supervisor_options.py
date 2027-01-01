@@ -162,6 +162,42 @@ def test_partial_grant_marks_each_day_of_an_overnight_duty(h):
     assert first['end'] == second['start']
 
 
+def test_candidate_trace_reports_mandatory_rest_without_private_details(h):
+    case = supervised(h, grant={})
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'rolling', 'window_days': 14, 'group_by': 'supervisor'},
+             {'person_id': case.trainee})
+    w = fast_workspace(h)
+    prior = ('2026-10-04T00:00:00+02:00', '2026-10-04T04:00:00+02:00')
+    fast_shift(h, w, *prior, typ=case.typ, people=[seat(case.supervisor, prior, participation='supervisor')])
+    w = h.detail(w)['workspace']
+    target = fast_shift(h, w, *DAY, typ=case.typ, people=[
+        seat(case.trainee, participation='trainee'), seat(case.supervisor), seat(case.other)])
+    w, target = target['workspace'], next(row for row in h.detail(target['workspace'])['shifts']
+                                          if row['id'] == target['shift_id'])
+
+    # Eligible already-seated supervisor stays consistent across decision and intervals despite pre-existing MIN_REST.
+    eligible_result = ask(h, body(h, w, case.typ, inputs(target), case.trainee, shift_id=target['id']))
+    eligible_trace = decision(eligible_result, case.supervisor)
+    assert eligible_trace['eligible'] is True
+    assert all(interval['eligible'] and not interval['reasons'] for interval in eligible_trace['intervals'])
+
+    # Once pairing is refused (supervisor at cap), pairing_reasons surfaces the mandatory rest code without private facts.
+    other_day = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    fast_shift(h, w, *other_day, typ=case.typ, people=[
+        seat(case.trainee, other_day, participation='trainee', supervisor_person_id=case.supervisor),
+        seat(case.supervisor, other_day, participation='supervisor')])
+    w = h.detail(w)['workspace']
+    result = ask(h, body(h, w, case.typ, inputs(target), case.trainee, shift_id=target['id']))
+
+    trace = decision(result, case.supervisor)
+    assert trace['eligible'] is False
+    assert all(not interval['eligible'] for interval in trace['intervals'])
+    assert 'MIN_REST' in codes(trace)
+    assert all('display_name' not in reason and 'private' not in reason['message'].lower()
+               for interval in trace['intervals'] for reason in interval['reasons'])
+
+
 def test_trainee_classification_is_separate_from_the_exact_choice(h):
     case = supervised(h, grant={})
     w = fast_workspace(h)
@@ -295,17 +331,65 @@ def test_destination_authority_reads_do_not_grow_with_the_people_named(h):
 
 
 @pytest.mark.parametrize(('code', 'disclosed'), [
-    ('GRANT_EXPIRED', True), ('NOT_QUALIFIED', False), ('UNAVAILABLE', False), ('CAPACITY_FULL', False)])
+    ('GRANT_EXPIRED', True), ('NOT_QUALIFIED', False), ('UNAVAILABLE', False), ('MIN_REST', False),
+    ('CAPACITY_FULL', False)])
 def test_reasons_disclose_credentials_only_to_readers(code, disclosed):
+    from packages.domain import supervisor_reasons
     reader = SimpleNamespace(permits=lambda *roles: True)
     hidden = SimpleNamespace(permits=lambda *roles: False)
     shown = supervisor_options._reason(supervisor_options.disclosure_for(reader), code)
     assert shown['code'] == code and shown['message'] and shown['credential_remediable'] is disclosed
     restricted = supervisor_options._reason(supervisor_options.disclosure_for(hidden), code)
-    if code in supervisor_options.CREDENTIAL_CODES or code == 'UNAVAILABLE':
+    if code in supervisor_options.CREDENTIAL_CODES or code in (supervisor_reasons.ATTENDANCE_CODES | supervisor_reasons.REST_CODES):
         assert restricted == supervisor_options.RESTRICTED and restricted['credential_remediable'] is False
     else:
         assert restricted == shown
+
+
+def test_automatic_naming_chooses_the_lowest_loaded_supervisor(monkeypatch):
+    """pick=True balances across linked shifts (ignoring cancelled shifts), while ask=False keeps ambiguous trainees open."""
+    shift = {
+        'id': 'shift', 'type_snapshot': {'definition': {'supervision': {'require_pairing': True}}},
+        'participants': [
+            {'id': 'trainee-seat', 'person_id': 'trainee', 'start': DAY[0], 'end': DAY[1]},
+        ],
+    }
+    linked_shift = {
+        'id': 'linked-shift', 'type_snapshot': {'definition': {'supervision': {'require_pairing': True}}},
+        'participants': [
+            {'id': 'other-seat', 'person_id': 'trainee', 'start': DAY[0], 'end': DAY[1],
+             'supervisor_person_id': 'busy'},
+        ],
+    }
+    cancelled_shift = {
+        'id': 'cancelled-shift', 'cancelled': True,
+        'type_snapshot': {'definition': {'supervision': {'require_pairing': True}}},
+        'participants': [
+            {'id': 'cancelled-seat', 'person_id': 'other', 'start': DAY[0], 'end': DAY[1],
+             'supervisor_person_id': 'free'},
+            {'id': 'cancelled-seat-2', 'person_id': 'other-2', 'start': DAY[0], 'end': DAY[1],
+             'supervisor_person_id': 'free'},
+        ],
+    }
+    proposed = {'shifts': [shift]}
+    monkeypatch.setattr(supervisor_options, 'supervisor_choices',
+                        lambda *_args, **_kwargs: {'is_trainee': True, 'eligible_ids': ['busy', 'free']})
+    monkeypatch.setattr(supervisor_options, 'domain_snapshot',
+                        lambda *_args, **_kwargs: {'shifts': [shift, linked_shift, cancelled_shift]})
+    monkeypatch.setattr('packages.domain.validation.attached_to', lambda *_args, **_kwargs: {})
+    monkeypatch.setattr('packages.domain.validation.presence_intervals',
+                        lambda participant: [(participant['start'], participant['end'])])
+
+    open_trainees = supervisor_options.name_supervisors(
+        None, None, None, proposed, [('shift', 'trainee')], ask=False)
+    assert open_trainees == ['trainee']
+    assert 'supervisor_person_id' not in shift['participants'][0]
+
+    returned = supervisor_options.name_supervisors(
+        None, None, None, proposed, [('shift', 'trainee')], pick=True)
+
+    assert returned == []
+    assert shift['participants'][0]['supervisor_person_id'] == 'free'
 
 
 def test_every_reason_code_has_safe_wording():
@@ -313,7 +397,8 @@ def test_every_reason_code_has_safe_wording():
     produced = {'NOT_PRESENT', 'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING',
                 'OVERLAPPING_DUTY', 'SUPERVISOR_IS_TRAINEE', 'SKILL_NOT_CURRENT', 'NOT_QUALIFIED',
                 'RANK_NOT_SUPERVISED', 'ATTACHMENT_ELSEWHERE', 'CAPACITY_FULL', 'PAIRING_REFUSED',
-                *supervisor_reasons.GRANT_CODES, *supervisor_reasons.ATTENDANCE_CODES}
+                *supervisor_reasons.GRANT_CODES, *supervisor_reasons.ATTENDANCE_CODES,
+                *supervisor_reasons.REST_CODES}
     assert produced <= set(supervisor_options.MESSAGES)
 
 
@@ -785,18 +870,21 @@ def test_an_unconfigured_session_is_answered_before_the_whole_rota_bound(h, monk
         w = {'id': workspace.id, 'revision': workspace.revision}
     assert_generic_refusal(ask(h, move_body(w, leaver, assignment_of(h, source, leaver), later['shift_id']),
                                status=404)['error'])
-    # Inputs that change between the editor's two passes refuse as stale, never with a verdict.
-    real = supervisor_options.editor_proposal
-
-    def changed_inputs(db, actor, value):
-        prepared = real(db, actor, value)
-        db.get(m.Organisation, actor.organisation_id).input_revision += 1  # committed with pass one
-        return prepared
-    monkeypatch.setattr(supervisor_options, 'editor_proposal', changed_inputs)
+    # Inputs that change after an externally prepared proposal still refuse as stale, never with a verdict.
     w = h.detail(w)['workspace']
     shifts = {row['id']: row for row in h.detail(w)['shifts'] if row['id'] == source}
-    stale = ask(h, body(h, w, h.seed['type'], inputs(shifts[source]), staff, shift_id=source), status=409)
-    assert stale['error']['code'] == 'STALE_INPUTS'
+    actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
+                  'Synthetic options reader', frozenset({'coordinator'}), None, '')
+    inp = s.SupervisorOptionsInput.model_validate(
+        body(h, w, h.seed['type'], inputs(shifts[source]), staff, shift_id=source))
+    with transaction(h.app.state.engine) as db:
+        prepared = supervisor_options.editor_proposal(db, actor, inp)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, actor.organisation_id).input_revision += 1
+    from apps.api.errors import Problem
+    with transaction(h.app.state.engine) as db, pytest.raises(Problem) as stale:
+        supervisor_options.evaluate_options(db, actor, inp, prepared=prepared)
+    assert (stale.value.status, stale.value.code) == (409, 'STALE_INPUTS')
 
 
 def test_a_captured_only_supervised_session_keeps_the_whole_rota_bound(h):
@@ -820,53 +908,55 @@ def test_a_captured_only_supervised_session_keeps_the_whole_rota_bound(h):
     assert answer['supervision_configured'] is False
 
 
-@pytest.mark.parametrize('case', ['allowed', 'denied in pass one', 'revoked between passes', 'inputs moved'])
+@pytest.mark.parametrize('case', ['allowed', 'denied', 'revoked before request', 'revoked between passes', 'inputs moved'])
 def test_options_need_group_authority_over_the_exact_edit_in_both_passes(h, monkeypatch, case):
-    """Each case is its own world. Pass one refuses a proposal outside the owner's group. When ownership is revoked
-    after pass one succeeded and the inputs are held equal, pass two's own authority read refuses before any person is
-    evaluated; recording that change for real moves the inputs, so the currency check refuses first."""
+    """Each case is its own world. The read-only HTTP route refuses a proposal outside the owner's group and
+    refuses once ownership is revoked. Direct two-pass callers (`editor_proposal` then `evaluate_options`) also
+    re-check currency and group authority on pass two before evaluating any person."""
+    from apps.api.errors import Problem
     from .test_planning_groups_drafts import integrated
     own, outsider = h.seed['people'][:2]
     w, shift, group_row = integrated(h, people=[outsider])
     shift = h.detail(w)['shifts'][0]
     span = (shift['start'], shift['end'])
     forbid_whole_rota(monkeypatch)
-    passes = []
-    real_proposal, real_evaluation = supervisor_options.editor_proposal, supervisor_options.evaluate_options
+    kept = [*inputs(shift), seat(own, span)]  # adds the owner's own person, keeps the other group's seat exactly
+    value = body(h, w, shift['assignment_type_id'], kept if case != 'denied' else [seat(own, span)], own,
+                 shift_id=shift['id'])
 
-    def proposal(db, actor, value):
-        prepared = real_proposal(db, actor, value)
-        passes.append('pass one')
-        if case in {'revoked between passes', 'inputs moved'}:
+    def revoke_group_ownership():
+        with transaction(h.app.state.engine, write=True) as db:
             current = db.scalar(select(m.PlanningGroupVersion).where(
                 m.PlanningGroupVersion.group_id == group_row['group_id'])
                 .order_by(m.PlanningGroupVersion.revision.desc()).limit(1))
-            db.add(m.PlanningGroupVersion(  # committed with pass one, after its own authority check passed
+            db.add(m.PlanningGroupVersion(
                 group_id=current.group_id, department_id=current.department_id, revision=current.revision + 1,
                 definition={**current.definition, 'owner_identity_ids': [h.seed['identities']['admin']]},
                 actor_id=h.seed['identities']['admin'], reason='Synthetic ownership change', previous_id=current.id))
-        return prepared
 
-    def evaluation(db, actor, value, prepared=None):
-        passes.append('pass two')
-        return real_evaluation(db, actor, value, prepared)
-    monkeypatch.setattr(supervisor_options, 'editor_proposal', proposal)
-    monkeypatch.setattr(supervisor_options, 'evaluate_options', evaluation)
-    if case == 'revoked between passes':
-        monkeypatch.setattr(supervisor_options, '_currency', lambda db, actor, workspace: ('held',))
-    kept = [*inputs(shift), seat(own, span)]  # adds the owner's own person, keeps the other group's seat exactly
-    value = body(h, w, shift['assignment_type_id'], kept if case != 'denied in pass one' else [seat(own, span)], own,
-                 shift_id=shift['id'])
     before = state(h, w)
     if case == 'allowed':
-        assert ask(h, value)['supervision_configured'] is False and passes == ['pass one', 'pass two']
-    elif case == 'denied in pass one':
-        assert ask(h, value, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY' and passes == []
-    elif case == 'inputs moved':
-        assert ask(h, value, status=409)['error']['code'] == 'STALE_INPUTS' and passes == ['pass one', 'pass two']
-    else:
+        assert ask(h, value)['supervision_configured'] is False
+    elif case == 'denied':
         assert ask(h, value, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
-        assert passes == ['pass one', 'pass two'], 'Pass one succeeded; pass two refused on its own authority read'
+    elif case == 'revoked before request':
+        revoke_group_ownership()
+        assert ask(h, value, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
+    else:
+        actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
+                      'Synthetic options reader', frozenset({'coordinator'}), None, '')
+        inp = s.SupervisorOptionsInput.model_validate(value)
+        if case == 'revoked between passes':
+            monkeypatch.setattr(supervisor_options, '_currency', lambda *a, **kw: ('held',))
+        with transaction(h.app.state.engine) as db:
+            prepared = supervisor_options.editor_proposal(db, actor, inp)
+        revoke_group_ownership()
+        with transaction(h.app.state.engine) as db, pytest.raises(Problem) as refused:
+            supervisor_options.evaluate_options(db, actor, inp, prepared=prepared)
+        if case == 'inputs moved':
+            assert (refused.value.status, refused.value.code) == (409, 'STALE_INPUTS')
+        else:
+            assert (refused.value.status, refused.value.code) == (403, 'GROUP_EDIT_AUTHORITY')
     after = state(h, w)
     # The rota is unchanged: its sessions, revisions and evidence. (A recorded group change itself moves the
     # department's inputs and planning context, which the detail read reports.)
@@ -878,7 +968,7 @@ def test_options_need_group_authority_over_the_exact_edit_in_both_passes(h, monk
 def test_an_exchange_checks_group_authority_before_any_pairing(h):
     """A refused group never learns which pairing would fail: the exchange is refused for group authority first.
     The Rota Coordinator passes the group check and still meets the pairing check; an exchange within the group
-    saves."""
+    saves. No link stays on a place for the next person, so nobody is tied to a colleague who may not be named."""
     from .test_planning_groups_drafts import integrated, tree
     own, outsider, third = h.seed['people']
     w, shift, _ = integrated(h, people=[outsider], membership=tree(own, third))
@@ -895,23 +985,30 @@ def test_an_exchange_checks_group_authority_before_any_pairing(h):
         seats = {row.person_id: row.id for row in db.scalars(select(m.Assignment).join(m.Shift).where(
             m.Shift.workspace_id == w['id']))}
 
-    def exchange(first, second, role='coordinator', status=200):
+    def exchange(first, second, role='coordinator', status=200, **named):
         return h.command(role, 'draft.swap', {'workspace_id': w['id'], 'first_assignment_id': seats[first],
-                                              'second_assignment_id': seats[second], 'reason': REASON},
+                                              'second_assignment_id': seats[second], 'reason': REASON, **named},
                          revision=w['revision'], status=status)
     before = state(h, w)
     with transaction(h.app.state.engine) as db:
         audit_ids = set(db.scalars(select(m.AuditEvent.id)))
-    assert exchange(outsider, own, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
-    assert_generic_refusal(exchange(outsider, own, role='admin', status=404)['error'])
+    naming = {'supervisors': {own: hidden}}
+    refused = [exchange(outsider, own, status=403, **named)['error'] for named in ({}, naming)]
+    assert refused[0] == refused[1] and refused[0]['code'] == 'GROUP_EDIT_AUTHORITY'
+    wrong = [exchange(outsider, own, role='admin', status=422, supervisors={own: person})['error'] for person in (hidden, m.uid())]
+    assert wrong[0] == wrong[1] and wrong[0]['code'] == 'SUPERVISOR_SELECTION_INVALID'
     after = state(h, w)
     assert (after[0], after[1][0], after[1][2:]) == (before[0], before[1][0], before[1][2:]), 'Nothing exchanged'
-    # The only new audit evidence is the payload-free refusal of the coordinator's exchange for group authority.
+    # The only new audit evidence is the payload-free refusal of the coordinator's exchanges for group authority.
     with transaction(h.app.state.engine) as db:
         audits = [(row.action, (row.detail or {}).get('error_code'), row.actor_id, (row.detail or {}).get('command_kind'))
                   for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.notin_(audit_ids)))]
-    assert audits == [('command.refused', 'GROUP_EDIT_AUTHORITY', h.seed['identities']['coordinator'], 'draft.swap')]
-    exchange(own, third)  # allowed: both seats in the owner's group, no link
+    assert audits == 2 * [('command.refused', 'GROUP_EDIT_AUTHORITY', h.seed['identities']['coordinator'], 'draft.swap')]
+    w = exchange(own, third)['workspace']  # allowed: both seats in the owner's group, no link
+    exchange(outsider, third, role='admin')  # the owner holds the third person's place since then, and comes from it
+    with transaction(h.app.state.engine) as db:
+        came = db.get(m.Assignment, seats[outsider])
+        assert (came.person_id, came.supervisor_person_id) == (own, None)
 
 
 LATER_DAY = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
@@ -1010,6 +1107,57 @@ def test_final_pairings_are_decided_for_the_whole_command_whatever_the_order(h):
     # Positive control: an authorised kept pair passes.
     assert outcome((fine, None, False, ())) == 'kept'
     assert state(h, w)[1] == before[1]  # no change set, audit event, receipt or outbox from any check
+
+
+def test_final_pairing_trainee_read_skips_manifest_without_changing_refusal(h, monkeypatch):
+    """The post-save trainee classification has identical refusal details without building input evidence."""
+    from apps.api import snapshots
+    from apps.api.errors import Problem
+    from packages.domain import input_manifest
+    from apps.api.snapshots import workspace_content
+
+    case, lapsed, _ = lapsed_world(h)
+    w, shift_id = saved_links(h, fast_workspace(h), DAY, {
+        case.trainee: ('trainee', lapsed), lapsed: ('staff', None)}, case.typ)
+    set_local_dates(h, lapsed, ends_on=date(2026, 10, 1))
+    w = h.detail(w)['workspace']
+    shift = next(row for row in h.detail(w)['shifts'] if row['id'] == shift_id)
+    actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
+                  'Synthetic options reader', frozenset({'coordinator'}), None, '')
+    real_snapshot = snapshots.domain_snapshot
+    real_manifest = input_manifest.manifest
+
+    def run(*, force_manifest):
+        calls, built = [], []
+
+        def snapshot(db, workspace, *args, **kwargs):
+            if force_manifest:
+                kwargs['include_manifest'] = True
+            calls.append(kwargs.copy())
+            return real_snapshot(db, workspace, *args, **kwargs)
+
+        monkeypatch.setattr(snapshots, 'domain_snapshot', snapshot)
+        monkeypatch.setattr(input_manifest, 'manifest',
+                            lambda *args, **kwargs: built.append(1) or real_manifest(*args, **kwargs))
+        with transaction(h.app.state.engine) as db:
+            workspace = db.get(m.Workspace, w['id'])
+            row = workspace_content(db, workspace)['shifts'][0]
+            try:
+                supervisor_options.require_final_pairings(
+                    db, actor, workspace,
+                    [(row, name(row, case.trainee, lapsed), row, ())])
+            except Problem as error:
+                result = error.status, error.code, error.details
+            else:
+                result = 'kept'
+        return result, calls, built
+
+    skipped, skipped_calls, skipped_builds = run(force_manifest=False)
+    full, full_calls, full_builds = run(force_manifest=True)
+    assert skipped == full
+    assert skipped_calls == [dict(include_fairness=False, include_objectives=False, include_manifest=False)]
+    assert full_calls == [dict(include_fairness=False, include_objectives=False, include_manifest=True)]
+    assert skipped_builds == [] and full_builds == [1]
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -1250,3 +1398,38 @@ def test_a_lapsed_kept_link_is_listed_by_the_proposed_type_not_the_saved_one(h, 
     # The trainee's visibility revoked between the passes: not found, even where the proposed type lists them.
     assert outcome(case.typ, revoke_between=True) == unlisted
     assert state(h, w) == before, 'No change set, audit event, receipt or outbox from any check'
+
+
+def test_supervisor_options_with_cold_verified_baseline_never_raises_raiseload(h):
+    """Regression: `_issued` must not populate `baseline_rows(db)` with a `raiseload=True` ORM row."""
+    from sqlalchemy import inspect
+    from apps.api import snapshots, workspace_baselines as wb
+    from apps.api.services import staffing
+
+    def clear_caches():
+        with wb._VERIFIED_BASELINES_LOCK:
+            wb._VERIFIED_BASELINES.clear()
+        with staffing._STAFFING_INDEX_LOCK:
+            staffing._STAFFING_INDEX_CACHE.clear()
+
+    case = supervised(h, grant={})
+    w, shift = saved_session(h, case)
+    actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
+                  'Synthetic options reader', frozenset({'coordinator'}), None, '')
+
+    clear_caches()
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        supervisor_options._issued(db, actor, workspace, [shift])
+        assert not any(
+            isinstance(obj, m.WorkspaceBaseline) and 'canonical_payload' in inspect(obj).unloaded
+            for obj in db.identity_map.values()
+        )
+        assert not wb.baseline_rows(db)
+        baseline, payload = snapshots._verified_baseline(db, workspace)
+        assert baseline is not None and isinstance(payload, dict)
+
+    clear_caches()
+    result = ask(h, body(h, w, case.typ, inputs(shift), case.trainee, shift_id=shift['id']))
+    assert result['is_trainee'] is True and result['eligible_ids'] == [case.supervisor]
+

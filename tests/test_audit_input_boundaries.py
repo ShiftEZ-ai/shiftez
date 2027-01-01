@@ -1,5 +1,5 @@
 """Malformed numeric and offset boundaries must use the normal validation response."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from uuid import uuid4
 
 import pytest
@@ -26,6 +26,35 @@ def test_custom_number_outside_representable_range_is_validation_error(value):
 def test_finite_custom_number_preserves_value(value):
     definition = s.TypeDefinition(fields=[s.CustomField(key="number", label="Capacity", kind="number")])
     assert s.validate_attributes(definition, {"number": value}) == {"number": value}
+
+
+@pytest.mark.parametrize("value", ["2027-W01-1", "2026-W53-7"])
+def test_custom_date_refuses_an_iso_week_date(value):
+    definition = s.TypeDefinition(fields=[s.CustomField(key="due", label="Due", kind="date")])
+    assert s.validate_attributes(definition, {"due": "2027-01-04"}) == {"due": "2027-01-04"}
+    with pytest.raises(ValueError, match="Due: date must use YYYY-MM-DD"):
+        s.validate_attributes(definition, {"due": value})
+
+
+class _NoOffset(tzinfo):
+    """A zone object that is present but cannot say its offset, so the instant is still naive."""
+    def utcoffset(self, value):
+        return None
+
+    def dst(self, value):
+        return None
+
+
+@pytest.mark.parametrize("field", ["starts_at", "expires_at"])
+@pytest.mark.parametrize("zone", [None, _NoOffset()], ids=["no-zone", "no-offset"])
+def test_delegation_instant_needs_a_known_offset(field, zone):
+    payload = {"route_id": ID, "step_key": "approval", "delegate_id": ID, "reason": "Synthetic review",
+               "starts_at": datetime(2026, 10, 4, 8, tzinfo=timezone.utc),
+               "expires_at": datetime(2026, 10, 5, 8, tzinfo=timezone.utc)}
+    with pytest.raises(ValidationError) as raised:
+        s.ReviewDelegationInput.model_validate({**payload, field: payload[field].replace(tzinfo=zone)})
+    [error] = raised.value.errors()
+    assert error["loc"] == (field,) and "explicit UTC offset" in error["msg"]
 
 
 def test_conditional_numeric_field_uses_model_validation_for_oversized_value():

@@ -42,6 +42,13 @@ export const ROUTE_ALIASES:Record<string,Alias>=withoutPrototype({
   setup:'configuration/setup',
   governance:'access/routes',
   data:'system/imports',operations:'system/operations',audit:'system/audit',
+  // Department settings was one page of tabs; each tab's settings now have a section of their own.
+  'configuration/department/general':'configuration/department',
+  'configuration/department/swaps':'configuration/swaps',
+  'configuration/department/announcements':'configuration/reminders',
+  'configuration/department/governance':'configuration/approvals-and-bulk-changes',
+  'configuration/department/agents':'configuration/ai-and-agents',
+  'configuration/department/advanced':'configuration/reminders',
   // Planner, Rota calendar, Team calendar and Published rota became the Schedule.
   // #planner/<rota>/<layout.range | v.saved> opens that draft in that view, on the draft's own days.
   planner:([rota,shown])=>rota?routeHash('schedule',[scheduleView(shown)],{edit:rota}).slice(1):'schedule/'+scheduleView(),
@@ -66,6 +73,8 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     // Deciding a proposed route (Activate, Retire) is an approval: phones keep it; access administration stays desktop.
     {key:'routes',label:'Review routes',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],phone:true},
     {key:'history',label:'Role history',roles:[CAPABILITY.ADMIN]},
+    // An outside reader is let in here, or not (support_access.ts).
+    {key:'support',label:'Support access',roles:[CAPABILITY.SUPPORT_DECIDE]},
   ],
   system:[
     {key:'imports',label:'Imports',roles:[CAPABILITY.COORDINATOR,CAPABILITY.CREDENTIALER]},
@@ -77,6 +86,10 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     {key:'delivery',label:'Delivery',roles:[CAPABILITY.OPERATOR]},
     {key:'audit',label:'Audit log',roles:[CAPABILITY.AUDIT_READ]},
     {key:'feedback',label:'Feedback',roles:[CAPABILITY.FEEDBACK_READ_ALL]},
+  ],
+  // The platform operator's pages about every organisation on this deployment (platform_organisations.ts).
+  console:[
+    {key:'organisations',label:'Organisations',roles:[CAPABILITY.OPERATOR]},
   ],
 });
 
@@ -103,20 +116,24 @@ export function routeRefusal(o:{
   return null;
 }
 
+/** Department settings' old tab written as a query (`?tab=swaps`) reads as part of its path. */
+const tabInPath=(path:string,search:string)=>{const tab=path==='configuration/department'?new URLSearchParams(search).get('tab'):null;return tab?path+'/'+encodeURIComponent(tab):path;};
 /** Follows aliases (at most a few hops) and splits the address. Unknown pages are left for the caller to refuse. */
 export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,publication:''}):Route{
   let address=hash.replace(/^#/,'');
   for(let hop=0;hop<4;hop++){
-    const [path,search='']=splitQuery(address),[head,...rest]=path.split('/'),alias=ROUTE_ALIASES[decodeURIComponent(head)];
+    const [asked,search='']=splitQuery(address),steps=tabInPath(asked,search).split('/').map(safeDecodeRoutePart);
+    // The most specific old address wins: a whole section and tab first, then the page alone.
+    const depth=steps.length>2&&ROUTE_ALIASES[steps.slice(0,3).join('/')]?3:1,alias=ROUTE_ALIASES[steps.slice(0,depth).join('/')],rest=steps.slice(depth);
     if(!alias)break;
     // A string alias keeps the old address's remaining parts; a function alias decides what they mean on the new page.
-    const target=typeof alias==='string'?alias:alias(rest.map(decodeURIComponent),c),keep=typeof alias==='string'?rest:[];
+    const target=typeof alias==='string'?alias:alias(rest,c),keep=typeof alias==='string'?rest.map(encodeURIComponent):[];
     // The old address's own query follows it to the new page.
     const [toPath,toSearch='']=splitQuery(target),merged=new URLSearchParams(toSearch);
-    new URLSearchParams(search).forEach((v,k)=>merged.set(k,v));
+    new URLSearchParams(search).forEach((v,k)=>{if(depth===1||k!=='tab')merged.set(k,v);});
     address=[toPath,...keep].join('/')+(merged.toString()?'?'+merged:'');
   }
-  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(decodeURIComponent);
+  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(safeDecodeRoutePart);
   return {page,parts:parts.filter(Boolean),query:new URLSearchParams(search)};
 }
 
@@ -136,3 +153,11 @@ export function ruleNotice(policyId:string|undefined,policy:(id:string)=>{name?:
 }
 
 function splitQuery(address:string):[string,string]{const i=address.indexOf('?');return i<0?[address,'']:[address.slice(0,i),address.slice(i+1)];}
+
+/** Malformed percent-encoding is an untrusted bookmark value. Keep it opaque so routing can fail closed. */
+function safeDecodeRoutePart(value:string):string{
+  try{return decodeURIComponent(value);}catch(error){
+    if(error instanceof URIError)return value;
+    throw error;
+  }
+}

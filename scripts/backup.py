@@ -121,7 +121,7 @@ def sqlite_check(path):
         # Closed identifier inventory. Earlier schemas are backed up without
         # inventing absent tables; current snapshots count every new evidence set.
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        tracked=('publications','audit_events','outbox','assignments','shifts','definition_history',
+        tracked=('publications','publication_rules','audit_events','outbox','assignments','shifts','definition_history',
                  'review_routes','review_delegations','review_decisions','swap_requests','swap_events',
                  'planner_views','operating_calendars','resource_pools','recurring_series','feedback_reports')
         return {'schema_head':heads[0][0],'counts':{t:db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in tracked if t in tables}}

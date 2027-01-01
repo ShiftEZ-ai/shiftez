@@ -7,6 +7,7 @@ from apps.api import models as m
 from apps.api.auth import authenticate
 from apps.api.db import transaction, retry_write
 from apps.api.main import create_app
+from apps.api.serialization import score_summary
 from apps.api.services.jobs import create_job
 from apps.worker.main import claim_job, process_one
 from packages.contracts.schemas import Command, GENERATION_WEIGHT_PRESETS, GenerationOptions, GenerationWeightPreset, ScoreWeights
@@ -224,12 +225,13 @@ def test_apply_reply_keeps_the_compact_check_for_either_plan_scope(h, monkeypatc
         'reason': 'Apply reviewed placements'}, revision=w['revision'], hydrate_validation=False)
     assert reply['reconciliation']['status'] == 'applied'
     assert reply['validation'].get('scope') == scope
-    assert 'score' not in reply['validation']
     assert 'validation' not in reply['workspace']
     with transaction(h.app.state.engine) as db:
         stored = db.get(m.Workspace, w['id']).validation
     assert stored.get('scope') == scope
     assert ('score' in stored) == (scope is None)
+    # Checked at once it says its score, as much as the page draws; a check that follows has none yet.
+    assert reply['validation'].get('score') == score_summary(stored.get('score')) and ('score' in reply['validation']) == (scope is None)
     snapshot = h.snapshot(w)
     assert h.detail(w)['workspace']['validation']['score'] == schedule_score(
         snapshot, evaluate(snapshot), snapshot['department'].get('generation_defaults'))

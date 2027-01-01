@@ -3,7 +3,7 @@ routing, an unknown address says so, Escape folds a focused rail, and the bell's
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, expect_loaded
+from .test_browser import config_section, browser, live_server, sign_in, expect_loaded
 
 pytestmark = pytest.mark.browser
 DESKTOP = {"width": 1440, "height": 900}
@@ -55,7 +55,7 @@ def test_a_refused_back_keeps_the_page_asked_for(browser, live_server, h):
         expect_loaded(page, "home")
         go(page, "people")
         go(page, "configuration")
-        page.get_by_role("navigation", name="Configuration sections").get_by_role("button", name="Department settings", exact=True).click()
+        config_section(page, 'Department details').click()
         page.get_by_label("Department name", exact=True).fill("Unsaved Back probe")
         page.go_back()
         leave = page.get_by_role("dialog", name="Leave this page?")
@@ -85,7 +85,7 @@ def test_a_refused_back_onto_an_entry_without_a_place_keeps_the_changes(browser,
           History.prototype.pushState.call(history, null, '', h); }""")
         page.reload()
         expect_loaded(page, "configuration")
-        page.get_by_role("navigation", name="Configuration sections").get_by_role("button", name="Department settings", exact=True).click()
+        config_section(page, 'Department details').click()
         page.get_by_label("Department name", exact=True).fill("Unsaved Back probe")
         page.go_back()
         expect(page.get_by_role("dialog", name="Leave this page?")).to_contain_text("Not saved")

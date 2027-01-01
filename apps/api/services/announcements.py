@@ -1,12 +1,13 @@
 """Announcement audiences, durable receipts and inbox delivery share one source record."""
 from datetime import datetime, time, timedelta, timezone
 import logging
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-from sqlalchemy import String, and_, cast, func, literal, or_, select, update
+from sqlalchemy import String, Text, and_, cast, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_roles, held_roles, require_role, role_bindings
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -15,15 +16,57 @@ from . import audiences
 from .common import expected, scoped, outbox
 from .conditional_reads import row_revision_stamp
 from .independence import today
+from .organisation_pause import not_paused
 
 log = logging.getLogger(__name__)
+_REAL_TODAY = today
 # Who a notice reaches and how it is delivered: only for people who may manage department content.
 MANAGER_FIELDS = ("audience", "sent_outbox_id", "receipts_checked_on", "last_reminded_at", "reminder_empty_checked_on",
                   "also_email", "email_sender", "email_sender_identity_id")
+# Delivery writes these without a new revision, because an open editor stays valid.
+WITHOUT_REVISION = ("sent_outbox_id", "receipts_checked_on", "last_reminded_at", "reminder_empty_checked_on")
 
 
 def active(row, day):
     return row.kind == "announcement" and row.active and row.starts_on <= day and (row.ends_on is None or day < row.ends_on)
+
+
+_PROFILE_AUDIENCE_KEYS = ("category_ids", "service_ids", "programme_ids", "capability_ids", "tags")
+
+
+def _is_simple_audience(audience):
+    if not audience or audience.get("everyone"):
+        return True
+    if audience.get("where"):
+        return False
+    return not any(audience.get(key) for key in _PROFILE_AUDIENCE_KEYS)
+
+
+def _simple_recipient_context(db, department_id, day, *, identity_ids=None):
+    bindings = role_bindings(db, department_id) if identity_ids is None else list(db.scalars(select(m.RoleBinding).where(
+        m.RoleBinding.department_id == department_id, m.RoleBinding.identity_id.in_(identity_ids))))
+    active_roles = department_roles(db, department_id, effective=False, day=day, bindings=bindings)
+    if not active_roles:
+        return active_roles, []
+    identities = [
+        SimpleNamespace(id=iid, person_id=pid)
+        for iid, pid in db.execute(select(m.Identity.id, m.Identity.person_id).where(
+            m.Identity.id.in_(list(active_roles)), m.Identity.disabled.is_(False)))
+    ]
+    return active_roles, identities
+
+
+def _simple_recipients(audience, simple_ctx):
+    active_roles, identities = simple_ctx
+    audience = audience or {"everyone": True}
+    if audience.get("everyone"):
+        return {i.id for i in identities}
+    roles = set(audience.get("roles") or ())
+    person_ids = set(audience.get("person_ids") or ())
+    return {
+        i.id for i in identities
+        if (roles and (roles & set(active_roles[i.id]))) or (i.person_id and i.person_id in person_ids)
+    }
 
 
 def _insert(db, table, columns, query, unique):
@@ -69,7 +112,8 @@ def _recover_delivery(db, row):
     return inserted.rowcount
 
 
-def sync_receipts(db, row, day=None, *, recipient_context=None, deliver=True, identity_ids=None):
+def sync_receipts(db, row, day=None, *, recipient_context=None, deliver=True, identity_ids=None,
+                  simple_context=None, outbox_event=None):
     """Return current target IDs and newly inserted receipt/notification count; departed receipts remain evidence."""
     day = day or today(db, row.department_id)
     if not active(row, day):
@@ -77,16 +121,26 @@ def sync_receipts(db, row, day=None, *, recipient_context=None, deliver=True, id
     inserted = 0
     if row.sent_outbox_id is None and row.receipts_checked_on is None:
         inserted += _recover_delivery(db, row)
-    targets = audiences.recipients(db, row.department_id, row.audience, day, context=recipient_context)
+    if recipient_context is not None:
+        targets = audiences.recipients(db, row.department_id, row.audience, day, context=recipient_context)
+    elif simple_context is not None and _is_simple_audience(row.audience):
+        targets = _simple_recipients(row.audience, simple_context)
+    elif _is_simple_audience(row.audience):
+        targets = _simple_recipients(
+            row.audience, _simple_recipient_context(db, row.department_id, day, identity_ids=identity_ids)
+        )
+    else:
+        targets = audiences.recipients(db, row.department_id, row.audience, day)
     if identity_ids is not None:
         targets &= set(identity_ids)
-    inserted += _insert(db, m.AnnouncementReceipt.__table__,
-        ["id", "revision", "created_at", "content_id", "identity_id", "person_id"],
-        select(_id(db), literal(1), literal(m.now()), literal(row.id), m.Identity.id, m.Identity.person_id)
-            .where(m.Identity.id.in_(targets)), ["content_id", "identity_id"]).rowcount
+    if targets:
+        inserted += _insert(db, m.AnnouncementReceipt.__table__,
+            ["id", "revision", "created_at", "content_id", "identity_id", "person_id"],
+            select(_id(db), literal(1), literal(m.now()), literal(row.id), m.Identity.id, m.Identity.person_id)
+                .where(m.Identity.id.in_(targets)), ["content_id", "identity_id"]).rowcount
     row.receipts_checked_on = day
-    if deliver and row.sent_outbox_id:
-        event = db.get(m.Outbox, row.sent_outbox_id)
+    if deliver and row.sent_outbox_id and targets:
+        event = outbox_event if outbox_event is not None else db.get(m.Outbox, row.sent_outbox_id)
         if event is not None and event.state == "available_in_app":
             inserted += _deliver(db, row, event, targets)
     return targets, inserted
@@ -159,10 +213,31 @@ def deliver(db, event, *, recipient_context=None):
 
 def mark_read(db, actor, rows):
     """Mark rendered Home notices read only while they are current and still reach this actor."""
+    if not rows:
+        return {}
     day = today(db, actor.department_id)
-    seen = audiences.viewer(db, actor, day)
-    notices = [row for row in rows if row.department_id == actor.department_id and active(row, day)
-               and audiences.reaches(db, actor, row.audience, day, seen)]
+    candidates = [row for row in rows if row.department_id == actor.department_id and active(row, day)]
+    if not candidates:
+        return {}
+    seen = None
+    actor_roles = None
+    notices = []
+    for row in candidates:
+        audience = row.audience or {"everyone": True}
+        if audience.get("everyone"):
+            notices.append(row)
+        elif _is_simple_audience(audience):
+            if actor_roles is None:
+                actor_roles = held_roles(db, actor.identity_id, actor.department_id, day=day)
+            if (set(audience.get("roles") or ()) & set(actor_roles)) or (
+                actor.person_id and actor.person_id in (audience.get("person_ids") or ())
+            ):
+                notices.append(row)
+        else:
+            if seen is None:
+                seen = audiences.viewer(db, actor, day)
+            if audiences.reaches(db, actor, row.audience, day, seen):
+                notices.append(row)
     if not notices:
         return {}
     ids, moment = [row.id for row in notices], m.now()
@@ -182,11 +257,20 @@ def mark_read(db, actor, rows):
         receipt.content_id.in_(ids), receipt.identity_id == actor.identity_id))}
 
 
+def content_versions():
+    """(ID, version) of a notice as managers see it, for row_revision_stamp()."""
+    content = m.DepartmentContent
+    version = cast(content.revision, Text)
+    for name in WITHOUT_REVISION:
+        version = version + "|" + func.coalesce(cast(getattr(content, name), Text), "")
+    return content.id, version.label("revision")
+
+
 def catalogue_stamp(db, department_id, limit):
     """Keep the list and its receipt currency in the same database snapshot."""
     content, receipt = m.DepartmentContent, m.AnnouncementReceipt
     # Include the first overflow row so a response cannot return 304 when the list crosses its limit.
-    versions = (select(content.id, content.revision).where(content.department_id == department_id)
+    versions = (select(*content_versions()).where(content.department_id == department_id)
                 .order_by(content.id).limit(limit + 1).cte())
     receipts = select(receipt.id, receipt.revision).join(versions, versions.c.id == receipt.content_id)
     return tuple(db.execute(select(row_revision_stamp(db, select(versions)), row_revision_stamp(db, receipts))).one())
@@ -196,17 +280,27 @@ def counts(db, actor, rows):
     """Grouped, bounded queries count today's audience without loading individual receipt rows."""
     if not rows:
         return {}
-    day = today(db, actor.department_id)
-    context = audiences.recipient_context(db, actor.department_id, day)
     result = {row.id: {"audience": 0, "delivered": 0, "read": 0, "acknowledged": 0} for row in rows}
+    announcement_rows = [row for row in rows if row.kind == "announcement"]
+    if not announcement_rows:
+        return result
+    day = today(db, actor.department_id)
+    if all(_is_simple_audience(row.audience) for row in announcement_rows):
+        simple_ctx = _simple_recipient_context(db, actor.department_id, day)
+        full_ctx = None
+    else:
+        simple_ctx = None
+        full_ctx = audiences.recipient_context(db, actor.department_id, day)
     groups = {}
     receipt = m.AnnouncementReceipt
-    for row in rows:
-        if row.kind != "announcement":
-            continue
-        targets = audiences.recipients(db, actor.department_id, row.audience, day, context=context)
+    for row in announcement_rows:
+        targets = (_simple_recipients(row.audience, simple_ctx) if simple_ctx is not None
+                   else audiences.recipients(db, actor.department_id, row.audience, day, context=full_ctx))
         result[row.id]["audience"] = len(targets)
-        groups.setdefault(frozenset(targets), set()).add(row.id)
+        if targets:
+            groups.setdefault(frozenset(targets), set()).add(row.id)
+    if not groups:
+        return result
 
     def collect(scopes):
         for content_id, delivered, read, acknowledged in db.execute(select(receipt.content_id,
@@ -268,21 +362,79 @@ def remind(db, actor, command):
     return {"record": record(row), "reminded": count}
 
 
-def reconcile(db, *, pending_only=False):
-    """Recheck current notices once per local day, including Home-only notices and late joiners."""
-    departments = list(db.scalars(select(m.Department).where(select(m.DepartmentContent.id).where(
+def _announcing(*where):
+    return select(m.Department).where(not_paused(m.Department.id), select(m.DepartmentContent.id).where(
         m.DepartmentContent.department_id == m.Department.id, m.DepartmentContent.kind == "announcement",
-        m.DepartmentContent.active.is_(True)).exists())))
+        m.DepartmentContent.active.is_(True)).exists(), *where)
+
+
+def _eligible_clause(day, days, interval_hours, moment):
+    C = m.DepartmentContent
+    unchecked = or_(C.receipts_checked_on.is_(None), C.receipts_checked_on < day)
+    if not days:
+        return unchecked, None
+    cooldown = timedelta(hours=max(days * 24, interval_hours))
+    pending = select(m.AnnouncementReceipt.id).where(
+        m.AnnouncementReceipt.content_id == C.id, _pending(C)).exists()
+    due = and_(
+        C.starts_on <= day - timedelta(days=days),
+        or_(C.reminder_empty_checked_on.is_(None), C.reminder_empty_checked_on < day),
+        or_(C.last_reminded_at.is_(None), C.last_reminded_at <= moment - cooldown),
+        pending,
+    )
+    return or_(unchecked, due), cooldown
+
+
+def unreconciled(db):
+    """The organisations with a notice to recheck."""
+    D, O, C = m.Department, m.Organisation, m.DepartmentContent
+    dept_rows = db.execute(
+        select(
+            D.id, D.organisation_id, D.announcement_auto_reminder_days,
+            D.announcement_reminder_interval_hours, O.timezone,
+        )
+        .join(O, O.id == D.organisation_id)
+        .where(
+            not_paused(D.id),
+            select(C.id).where(C.department_id == D.id, C.kind == "announcement", C.active.is_(True)).exists(),
+        )
+    ).all()
+    if not dept_rows:
+        return set()
+    moment, tz_day, groups = m.now(), {}, {}
+    use_tz = today is _REAL_TODAY
+    for dept_id, _org_id, auto_days, interval_hours, zone in dept_rows:
+        day = tz_day.setdefault(zone, moment.astimezone(ZoneInfo(zone)).date()) if use_tz else today(db, dept_id)
+        groups.setdefault((day, auto_days, interval_hours), []).append(dept_id)
+    predicates = [
+        and_(
+            C.department_id.in_(dept_ids), C.starts_on <= day,
+            or_(C.ends_on.is_(None), C.ends_on > day),
+            _eligible_clause(day, days, interval_hours, moment)[0],
+        )
+        for (day, days, interval_hours), dept_ids in groups.items()
+    ]
+    return set(db.scalars(
+        select(D.organisation_id).join(C, C.department_id == D.id)
+        .where(C.kind == "announcement", C.active.is_(True), or_(*predicates)).distinct()
+    ))
+
+
+def reconcile(db, organisation_id):
+    """Recheck an organisation's current notices once per local day, including Home-only notices and late joiners."""
+    departments = list(db.scalars(_announcing(m.Department.organisation_id == organisation_id)))
+    if not departments:
+        return set()
+    day = None
+    if today is _REAL_TODAY:
+        zone = db.scalar(select(m.Organisation.timezone).where(m.Organisation.id == organisation_id))
+        day = m.now().astimezone(ZoneInfo(zone)).date() if zone else None
     changed = set()
     for department in departments:
-        if pending_only:
-            if _reconcile_department(db, department, pending_only=True):
-                return True
-            continue
         department_id = department.id
         try:
             with db.begin_nested():
-                processed = _reconcile_department(db, department)
+                processed = _reconcile_department(db, department, day=day)
             if processed:
                 changed.add(department_id)
         except Exception as exc:
@@ -291,20 +443,10 @@ def reconcile(db, *, pending_only=False):
     return changed
 
 
-def _reconcile_department(db, department, *, pending_only=False):
-    day, moment = today(db, department.id), m.now()
-    unchecked = or_(m.DepartmentContent.receipts_checked_on.is_(None), m.DepartmentContent.receipts_checked_on < day)
+def _reconcile_department(db, department, *, pending_only=False, day=None):
+    day, moment = day or today(db, department.id), m.now()
     days = department.announcement_auto_reminder_days
-    eligible = unchecked
-    if days:
-        cooldown = timedelta(hours=max(days * 24, department.announcement_reminder_interval_hours))
-        pending = select(m.AnnouncementReceipt.id).where(
-            m.AnnouncementReceipt.content_id == m.DepartmentContent.id, _pending(m.DepartmentContent)).exists()
-        due = and_(m.DepartmentContent.starts_on <= day - timedelta(days=days),
-            or_(m.DepartmentContent.reminder_empty_checked_on.is_(None), m.DepartmentContent.reminder_empty_checked_on < day),
-            or_(m.DepartmentContent.last_reminded_at.is_(None), m.DepartmentContent.last_reminded_at <= moment - cooldown),
-            pending)
-        eligible = or_(unchecked, due)
+    eligible, cooldown = _eligible_clause(day, days, department.announcement_reminder_interval_hours, moment)
     query = select(m.DepartmentContent).where(m.DepartmentContent.department_id == department.id,
         m.DepartmentContent.kind == "announcement", m.DepartmentContent.active.is_(True), m.DepartmentContent.starts_on <= day,
         or_(m.DepartmentContent.ends_on.is_(None), m.DepartmentContent.ends_on > day),
@@ -317,10 +459,16 @@ def _reconcile_department(db, department, *, pending_only=False):
     if not rows:
         return False
     context = audiences.recipient_context(db, department.id, day)
+    outbox_ids = {row.sent_outbox_id for row in rows if row.receipts_checked_on != day and row.sent_outbox_id}
+    outbox_by_id = ({ev.id: ev for ev in db.scalars(select(m.Outbox).where(m.Outbox.id.in_(outbox_ids)))}
+                    if outbox_ids else {})
     changed = False
     for row in rows:
         if row.receipts_checked_on != day:
-            targets, inserted = sync_receipts(db, row, day, recipient_context=context)
+            targets, inserted = sync_receipts(
+                db, row, day, recipient_context=context,
+                outbox_event=outbox_by_id.get(row.sent_outbox_id),
+            )
             changed = bool(inserted) or changed
         else:
             targets = audiences.recipients(db, department.id, row.audience, day, context=context)

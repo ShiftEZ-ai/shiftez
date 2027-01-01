@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, update
 
 from apps.api import models as m
-from apps.api.auth import Actor, build_agent_actor, digest
+from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, Actor, build_agent_actor, digest
 from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from packages.domain.time import aware
@@ -76,6 +76,8 @@ def _current_actor(db, grant, settings, moment, *, correlation_id):
     if identity is None or identity.disabled:
         return Problem(401, "ACCESS_REVOKED", "Access has been revoked")
     organisation = db.get(m.Organisation, grant.organisation_id)
+    if organisation.paused_at is not None:
+        return Problem(403, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE)
     day = moment.astimezone(ZoneInfo(organisation.timezone)).date()
     if identity.person_id != grant.person_id or not db.scalar(select(m.Person.id).where(
             m.Person.id == grant.person_id, m.Person.organisation_id == grant.organisation_id, active_people_on(day))):

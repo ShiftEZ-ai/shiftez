@@ -113,15 +113,17 @@ def test_catalogue_held_reach_keeps_rules_for_each_matching_clinic_context(h, me
         db.get(m.Policy, policy_id).definition = PolicyDefinition.model_validate(definition).model_dump(mode='json')
     page = h.get('coordinator', '/api/rules/catalogue?version=2&day=2026-10-05')
     entry = next(row for row in page['entries'] if row['id'] == 'workload_limit')
-    assert entry['reach'][lines[0]['id']] == len(h.seed['people']) - int(explicit_none)
+    # "No limit" without a strength takes that of the skill line, which is advice: it replaces that advice, never the must for everyone.
+    assert entry['reach'][lines[0]['id']] == len(h.seed['people'])
     assert entry['reach'][lines[1]['id']] == (0 if explicit_none else 1)
     if explicit_none:
         # An authored None-only line has reach even though it emits no numeric obligation.
         assert entry['reach'][lines[-1]['id']] == 1
+        assert entry['applied_strengths'][lines[-1]['id']] == {'max': ['high', 'mandatory']}  # the chip says that it varies: the skill, and its advice, count at one clinic only
     assert entry['people'] == len(h.seed['people'])
     applies = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
     mine = [row for row in applies['rules'] if row['policy_id'] == policy_id]
-    assert {row['own_line']['id'] for row in mine} == (set() if explicit_none else {line['id'] for line in lines})
+    assert {row['own_line']['id'] for row in mine} == ({lines[0]['id']} if explicit_none else {line['id'] for line in lines})
     if explicit_none:
         # A mandatory person line clears only the mandatory default; the advisory skill line still applies.
         lines[-1]['numbers']['max']['level'] = 'mandatory'
@@ -135,6 +137,17 @@ def test_catalogue_held_reach_keeps_rules_for_each_matching_clinic_context(h, me
         applies = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
         mine = [row for row in applies['rules'] if row['policy_id'] == policy_id]
         assert {row['own_line']['id'] for row in mine} == {lines[1]['id']}
+        # Without the skill line the blank stands under the must alone: the ordinary personal exception, which clears it.
+        lines[-1]['numbers']['max']['level'] = None
+        definition['rule']['lines'] = [lines[0], lines[-1]]
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Policy, policy_id).definition = PolicyDefinition.model_validate(definition).model_dump(mode='json')
+        page = h.get('coordinator', '/api/rules/catalogue?version=2&day=2026-10-05')
+        entry = next(row for row in page['entries'] if row['id'] == 'workload_limit')
+        assert entry['applied_strengths'][lines[-1]['id']] == {'max': ['mandatory']}
+        assert entry['reach'][lines[0]['id']] == len(h.seed['people']) - 1
+        applies = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
+        assert not [row for row in applies['rules'] if row['policy_id'] == policy_id]
 
 
 @pytest.mark.parametrize('case', ['partial', 'equal_tier', 'safety'])

@@ -22,7 +22,11 @@ def test_coordinator_attaches_a_trainee_to_a_consultant(browser, live_server, h)
         dialog = page.get_by_role('dialog', name='New attachment', exact=True)
         pick(dialog, 'People', [names[trainee]])
         dialog.get_by_label('Mentor', exact=True).select_option(consultant)
-        dialog.get_by_label('Pairing', exact=True).select_option('required')
+        pairing = dialog.get_by_label('Pairing', exact=True)
+        expect(pairing.locator('option')).to_have_text(['Required · always pair them', 'Preferred · pair them when possible'])
+        expect(pairing).to_have_accessible_description('Grants no supervision authority.')  # said where the choice is made
+        expect(dialog.get_by_text('Grants no supervision authority.', exact=True)).to_be_visible()
+        pairing.select_option('required')
         pick(dialog, 'Duty types', [duty])
         dialog.get_by_label('Effective from', exact=True).fill('2026-10-01')
         dialog.get_by_label('Last day (included, optional)', exact=True).fill('2026-10-31')
@@ -114,6 +118,9 @@ def test_attachment_defaults_the_trainee_supervisor_on_its_active_dates(browser,
             error = refused.value.json()['error']
             assert error['code'] == 'EDIT_INVALID'
             assert 'ATTACHMENT_PAIRING' in {f['code'] for f in error['details']['findings']}
+            toast = page.locator('#toast-tray .toast').filter(has_text='was not saved')
+            expect(toast).to_be_visible()
+            toast.get_by_role('button', name='Open again', exact=True).click()
             expect(form.get_by_role('alert')).to_be_visible()
             assert h.detail(workspace) == before
         elif active:
@@ -169,6 +176,9 @@ def test_clearing_named_supervisors_reserves_the_required_attachment_place(brows
         error = refused.value.json()['error']
         assert error['code'] == 'EDIT_INVALID'
         assert 'ATTACHMENT_PAIRING' in {f['code'] for f in error['details']['findings']}
+        toast = page.locator('#toast-tray .toast').filter(has_text='was not saved')
+        expect(toast).to_be_visible()
+        toast.get_by_role('button', name='Open again', exact=True).click()
         expect(form.get_by_role('alert')).to_be_visible()
         assert h.detail(workspace) == before
     finally:

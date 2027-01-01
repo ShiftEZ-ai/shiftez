@@ -83,14 +83,44 @@ def test_kept_meeting_has_the_same_cause_and_actions_in_both_result_sections(bro
         source = panel.get_by_role('region', name='Resolve these first').locator('.issue-card').filter(
             has=page.get_by_role('button', name=re.compile(r'^Pick someone else instead of ')))
         expect(source).to_be_visible(timeout=15000)
-        still = panel.get_by_role('region', name='Still to fix')
+        still = panel.get_by_role('region', name='In the saved draft')  # the run kept it there: what to do is the draft's
         expect(still.locator('.issue-card strong')).to_have_text(source.locator('strong').inner_text())
         for name in (r'^Pick someone else instead of ', r'^Remove .* from this session$'):
             expect(still.get_by_role('button', name=re.compile(name))).to_be_visible()
         expect(still.get_by_role('button', name='Change the rule')).to_have_count(0)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_role('button', name=re.compile(r'^(Pick someone else|Remove .* from this session)'))).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_two_sessions_too_many_at_one_place_are_one_entry_and_show_marks_their_whole_cell(browser, cp_server, h):
+    """G12: the two entries read word for word the same, and "Show on schedule" gave only a thin ring on one small pill."""
+    from apps.worker.main import process_one
+
+    kind = h.get('admin', '/api/catalogues')['location_types'][0]['id']
+    room = h.configure('locations', {'name': 'Synthetic single room', 'starts_on': '2020-01-01', 'capacity': 1,
+                                     'location_type_id': kind})['record']['id']
+    rota = h.workspace('One room twice')
+    h.seed['locations'].append(room)
+    for _ in range(2):
+        rota = h.shift(rota, people=[], location=len(h.seed['locations']) - 1)['workspace']
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{rota['id']}")
+    try:
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        wait_run_created(page)
+        process_one(h.app.state.engine)
+        cards = panel.get_by_role('region', name='Resolve these first').locator('.issue-card')
+        expect(cards).to_have_count(1, timeout=15000)
+        expect(cards.locator('strong').first).to_have_text(re.compile(r' · 2 sessions$'))
+        cards.get_by_role('button', name='Show on schedule', exact=True).click()
+        cell = page.locator('#main .wk-cell:has(.issue-spot)')
+        expect(cell).to_have_count(1)
+        assert cell.evaluate("n => getComputedStyle(n).animationName") == 'issue-cell'
     finally:
         context.close()
 
@@ -498,8 +528,10 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
     from .test_leave_disclosure import setting
     alex = h.seed['people'][0]
     record = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
-    hidden = {'work_email': 'synthetic.private@example.org', 'work_extension': '70707'}
-    h.configure('people', {'display_name': record['display_name'], **hidden}, alex, record['revision'])
+    # Letters that no id, hash, time or number holds: digits alone occur in them by chance.
+    hidden = {'work_email': 'synthetic.private@example.org', 'work_extension': 'zqx-extension', 'staff_number': 'zqx-staff-number'}
+    directory = {'work_phone': 'zqx-phone', 'pager': 'zqx-pager'}  # Everyone may read these, but only there.
+    h.configure('people', {'display_name': record['display_name'], **hidden, **directory}, alex, record['revision'])
     w, _ = conflicted_with_gap(h)
     setting(h, 'type')  # the default: planners read the leave's type and dates, not its note
     identity(h, 'lead', ['programme_lead'])
@@ -534,7 +566,11 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
         page.unroute_all(behavior='wait')
         assert '/api/planner/why' in [path for path, _ in replies], replies
         assert not [path for path, body in replies if body is None], 'every answer must be read'
-        assert not [(path, text) for path, body in replies for text in private if text in body]
+        assert any(path.endswith('/parts') for path, _ in replies), [path for path, _ in replies]
+        found = [(path, text, body[max(0, body.index(text) - 40):body.index(text) + len(text) + 40])
+                 for path, body in replies for text in (*private, *directory.values()) if text in body
+                 and not (text in directory.values() and path in ('/api/directory', '/api/catalogues'))]
+        assert not found, found
     finally:
         context.close()
     current = h.detail(w)['workspace']
@@ -827,5 +863,22 @@ def test_all_checks_and_its_undo_say_a_queued_check_is_pending_until_it_runs(bro
             if not process_one(h.app.state.engine):
                 break
         expect(counts).to_have_text(re.compile(rf'^{total} open · 0 resolved$'), timeout=15000)
+    finally:
+        context.close()
+
+
+def test_replace_preview_says_when_the_stand_in_leads_the_team(browser, live_server, h):
+    """Whoever covers a team lead takes that over too, and the preview says so before anything is saved."""
+    from .test_cover_takes_over import _led
+    w = _led(h)
+    h.command('coordinator', 'availability.record', {
+        'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Conference'})
+    w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
+    try:
+        main = issues_page(page)
+        main.locator('tbody tr').get_by_role('button', name='Replace…', exact=True).first.click()
+        expect(main.locator('td[data-col=fix]').filter(has_text='→').first).to_contain_text('leads the team')
     finally:
         context.close()

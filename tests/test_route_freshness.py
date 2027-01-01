@@ -3,17 +3,15 @@ content changed has a higher revision (see cache_freshness.py). A new route need
 test_api_valid_write_route_sweep.py checks."""
 import pytest
 
-from .api_refusal_sweep import headers, prepared  # noqa: F401
+from .api_command_sweep_pool import headers, route_prepared, route_worlds  # noqa: F401
 from .api_route_cases import ROUTES
 from .cache_freshness import Freshness, empty, revisions_rise
-from .command_freshness import worlds  # noqa: F401
 
 
-@pytest.mark.parametrize('worlds', ['sqlite'], indirect=True)
 @pytest.mark.parametrize('key', sorted(ROUTES), ids=' '.join)
-def test_remembered_answers_are_current_after_the_request(prepared, key):  # noqa: F811
+def test_remembered_answers_are_current_after_the_request(route_prepared, key):  # noqa: F811
     method, template = key
-    world, case = prepared(ROUTES[key], method, template)
+    world, case = route_prepared(ROUTES[key], method, template)
     client = world.client(case.role)
     empty(world)
     freshness = Freshness(world)

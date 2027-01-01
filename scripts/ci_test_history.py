@@ -23,12 +23,20 @@ WEB_BUILD = "apps/web/dist/"
 CACHE_FILE = re.compile(r"(^|/)(__pycache__|\.[^/]*_cache)/|\.py[co](\.\d+)?$")
 
 
+# One run counts at most this many times a test's earlier duration, so averaging raises it by half at most. A test that
+# really became slower gets there over the next runs.
+MAX_UPWARD_FACTOR = 2.0
+# Below this, a duration counts as this long when capped: such noise unbalances no shard, and rounding cannot hold it back.
+MIN_CAPPED_SECONDS = 1.0
+
+
 def empty():
     return {"files": {}, "sources": {}}
 
 
 def seconds(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
+    """Whether this is a usable duration. NaN fails the comparison, and the limit keeps every sum finite."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e9
 
 
 def clean(record):
@@ -211,7 +219,12 @@ def pytest_runtest_logreport(report):
         return
     try:
         path, _, name = report.nodeid.partition("::")
-        layer = "unit" if "unit" in report.keywords else "postgres" if "postgres" in report.keywords else ""
+        if "postgres" in report.keywords and ("integration" in report.keywords or "unit" not in report.keywords):
+            layer = "postgres"
+        elif "unit" in report.keywords:
+            layer = "unit"
+        else:
+            layer = ""
         recorder.write("time", path, re.split(r"\[|::", name)[0], round(report.duration, 4), layer, report.failed,
                        report.when == "setup")
     except Exception as error:
@@ -220,7 +233,8 @@ def pytest_runtest_logreport(report):
 
 def web_source(name):
     """The repository file behind a built web asset, so a web change selects the browser tests that load it."""
-    asset = re.sub(r"^assets/[0-9a-f]{64}/", "", name.removeprefix(WEB_BUILD)).removesuffix(".gz")
+    asset = re.sub(r"^assets/[0-9a-f]{64}/", "", name.removeprefix(WEB_BUILD)).removesuffix(".gz").removesuffix(".br")
+    asset = re.sub(r"-[0-9A-Z]{8}\.js$", ".js", asset)  # The bundler's name for the file behind an import().
     for candidate in (f"apps/web/src/{asset.removesuffix('.js')}.ts", f"apps/web/public/assets/{asset}",
                       f"apps/web/public/{asset}"):
         if (ROOT / candidate).is_file():
@@ -228,10 +242,26 @@ def web_source(name):
     return None
 
 
+def rounded(value):
+    """To two decimals, but a test that takes any time never becomes free."""
+    return max(round(value, 2), 0.01) if value > 0 else 0.0
+
+
+def smoothed(value, earlier):
+    """A new measurement averaged with the earlier duration. A test without one keeps its full measurement."""
+    if earlier is None:
+        return rounded(value)
+    return rounded((min(value, MAX_UPWARD_FACTOR * max(earlier, MIN_CAPPED_SECONDS)) + earlier) / 2)
+
+
 def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_file()):
-    """Fold a run's records into the history. Tests that did not run keep their earlier records."""
-    times, layers, uses = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float)), defaultdict(set)
-    failed, cases = set(), defaultdict(lambda: defaultdict(int))
+    """Fold a run's records into the history. Tests that did not run, failed or have a damaged duration keep
+    their earlier one."""
+    from scripts.ci_shard_tests import durations
+
+    times, units = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float))
+    unusable, uses, failed, postgres = defaultdict(set), defaultdict(set), set(), set()
+    cases = defaultdict(lambda: defaultdict(int))
     for record in sorted(Path(directory).rglob("*.jsonl")):
         for line in record.read_text(encoding="utf-8").splitlines():
             try:
@@ -241,31 +271,70 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
             if kind == "use":
                 uses[path].add(rest[0])
             else:
-                name, seconds, layer, failure, started = rest
-                cases[path][name] += started
-                times[path][name] += seconds
-                layers[path][layer] += seconds
+                name, duration, layer, failure, started = rest
                 if failure:
                     failed.add(path)
-    files = {path: record for path, record in history["files"].items() if exists(path)}
-    for path in sorted(set(times)):
+                # The time of a failed test says when it broke or reached its time limit, not how long it takes.
+                if failure or not seconds(duration):
+                    unusable[path].add(name)
+                    duration = 0
+                cases[path][name] += started
+                times[path][name] += duration
+                if layer == "unit":
+                    units[path][name] += duration
+                elif layer == "postgres":
+                    postgres.add(path)
+    files = {path: record for path, record in ((path, clean(record)) for path, record in history["files"].items())
+             if record is not None and exists(path)}
+    expected = durations({"files": dict(files)})
+    for path in sorted(times):
         if not exists(path):
             continue
-        current, record = signature(path), files.get(path, {})
+        current, record, untimed = signature(path), files.get(path, {}), unusable.get(path, set())
+        earlier, unchanged = record.get("items", {}), record.get("signature") == current
+        earlier_cases = record.get("cases", {})
         # An edited file may have lost tests; an unchanged one may be missing a shard that never reported.
-        items = dict(record.get("items", {})) if record.get("signature") == current else {}
-        # The same test takes up to twice as long on a slow runner, so one run moves an unchanged test only half way.
-        items.update((name, round((value + items.get(name, value)) / 2, 2)) for name, value in times[path].items())
+        items = {name: value for name, value in earlier.items() if unchanged or name in untimed}
+        items.update((name, smoothed(value, items.get(name))) for name, value in times[path].items() if name not in untimed)
+        merged_cases = {name: count for name, count in earlier_cases.items() if unchanged}
+        for name, count in cases[path].items():
+            if count > 1:
+                merged_cases[name] = max(merged_cases.get(name, 0), count) if unchanged else count
+            elif not unchanged:
+                merged_cases.pop(name, None)
+        merged_cases = {name: count for name, count in merged_cases.items() if count > 1}
+        total = sum(items.values())
+        unit = sum(items.get(name, 0) if name in untimed else value for name, value in units[path].items())
+        unknown = untimed - items.keys()
+        if unknown:  # Without these tests the file would look too short, or even free.
+            total = max(total, expected(path))
+        # A partial, split, sliced, unit-only or failed run cannot prove that a file's PostgreSQL tests disappeared.
+        incomplete = (
+            not earlier
+            or not (earlier.keys() <= times[path].keys())
+            or any(cases[path].get(name, 0) < count for name, count in earlier_cases.items())
+            or (bool(units[path]) and times[path].keys() <= units[path].keys())
+        )
+        keep_postgres = bool(record.get("postgres")) and (path in failed or (unchanged and incomplete))
+        keep_web = bool(record.get("web")) and (path in failed or (unchanged and incomplete))
         files[path] = {
-            "seconds": round(sum(items.values()), 2), "unit": round(layers[path]["unit"], 2), "items": items,
-            "cases": {name: count for name, count in cases[path].items() if count > 1},
-            "signature": current, "postgres": "postgres" in layers[path],
+            "seconds": rounded(total), "unit": rounded(unit), "items": items,
+            "cases": merged_cases,
+            "signature": current,
+            "postgres": path in postgres or keep_postgres,
             # A failure may mean the web build was missing, so the next run provides it.
-            "web": path in failed or any(name.startswith(WEB_BUILD) for name in uses[path]),
+            "web": path in failed or keep_web or any(name.startswith(WEB_BUILD) for name in uses[path]),
         }
+        if unknown & units[path].keys():
+            if "unit" in record:
+                files[path]["unit"] = max(files[path]["unit"], record["unit"])
+            else:
+                del files[path]["unit"]  # Planning then counts the whole file.
     sources = defaultdict(set)
     for source, tests in history["sources"].items():
-        sources[source].update(test for test in tests if test not in times and exists(test))
+        # An immediate failure can emit only its timing row, with no source rows. Keep its prior links so the
+        # next selector run still has the evidence needed to exercise the affected test.
+        sources[source].update(test for test in tests if (test not in times or test in failed) and exists(test))
     for path in times:
         for name in uses[path]:
             source = web_source(name) if name.startswith(WEB_BUILD) else name
@@ -288,7 +357,7 @@ def skew_summary(directory):
                 kind, path, *rest = json.loads(line)
             except ValueError:
                 continue  # A killed server process can leave half a line.
-            if kind == "time":
+            if kind == "time" and seconds(rest[1]):
                 shards[shard][f"{path}::{rest[0]}"] += rest[1]
     lines = ["### Shard balance by test time", "", "| Tests | Shards | Max/avg | Target | Result |", "|---|---:|---:|---:|---|"]
     for bucket in sorted({shard.rpartition("-")[0] for shard in shards}):

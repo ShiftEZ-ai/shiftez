@@ -2,9 +2,13 @@
 from collections import defaultdict
 from time import monotonic
 
-from .conditions import COVER_AUTHORITY_KEYS
+from .conditions import DRAFT_PROOF_AUTHORITY_KEYS
 from .fill_priority import allocation_week, trainee_place_credit
 from .generation_scope import pooled_anchor, selected_session_ids
+
+
+# The only ranked fair turn results that clear a roster: a literal OPTIMAL, or nothing left for a solver to decide.
+RANKED_CLEARED = (('proven', 'OPTIMAL'), ('proven', 'no_choices'), ('not_applicable', 'no_counted_places'))
 
 
 def strict_rules(policies):
@@ -29,10 +33,10 @@ def blocking_breach(validation):
 
 
 def verified_rounds(data, validation, *, proposal=None, launch=None):
-    """Only a current whole-rota result can clear a mandatory weekly check."""
-    from .generation import requires_weekly_solver
+    """Only a current whole-rota result can clear weekly rounds or ranked turn order."""
+    from .generation import requires_strict_proof
 
-    if not requires_weekly_solver(data):
+    if not requires_strict_proof(data):
         return True
     if proposal is not None:
         from .proposal_reconciliation import overlay
@@ -43,23 +47,45 @@ def verified_rounds(data, validation, *, proposal=None, launch=None):
     return current_round_proof(data, validation, launch=launch)
 
 
+def strict_order_words(data):
+    """The strict orders in effect for this rota, as a refusal names them."""
+    from .generation import requires_weekly_solver
+    from .ranked_turns import requires_ranked_solver
+    return ' and '.join(words for words, needed in (('weekly trainee rounds', requires_weekly_solver(data)),
+                                                    ('ranked fair turns', requires_ranked_solver(data))) if needed)
+
+
 def current_round_proof(data, validation, *, launch=None):
     from pydantic import ValidationError
-    from packages.contracts.schemas import WeeklyRoundReport
+    from packages.contracts.schemas import RankedTurnReport, WeeklyRoundReport
+    from .generation import requires_weekly_solver
+    from .ranked_turns import requires_ranked_solver
     from .validation import ENGINE_VERSION
 
     if blocking_breach(validation):
         return False
-    try:
-        report = WeeklyRoundReport.model_validate(validation.get('weekly_rounds'))
-    except ValidationError:
-        return False
-    if (not report.rules or validation.get('scope') is not None
+    if (validation.get('scope') is not None
             or validation.get('_rounds_pending', False) is not False
+            or validation.get('_ranked_pending', False) is not False
             or not isinstance(data.get('fingerprint'), str) or not data['fingerprint']
             or validation.get('fingerprint') != data['fingerprint']
             or validation.get('engine_version') != ENGINE_VERSION
             or not data.get('policies')):
+        return False
+    if requires_ranked_solver(data):
+        try:
+            ranked = RankedTurnReport.model_validate(validation.get('ranked_turns'))
+        except ValidationError:
+            return False
+        if (ranked.decision, ranked.reason) not in RANKED_CLEARED:
+            return False
+    if not requires_weekly_solver(data):
+        return True
+    try:
+        report = WeeklyRoundReport.model_validate(validation.get('weekly_rounds'))
+    except ValidationError:
+        return False
+    if not report.rules:
         return False
     from .recurrence import inactive
     from .validation import prepare_assignment_trials
@@ -114,12 +140,14 @@ def round_edges(data, shifts, rules, pairs):
                 yield (week, group), sid, tid, supervisor, rank, pair
 
 
-def round_scores(edges, model, check, rules, shifts, *, cell_counts=None):
+def round_scores(data, edges, model, check, rules, shifts, *, cell_counts=None):
     """Maximise breadth at each ordinal before comparing priorities within that ordinal.
 
     A supervisor's highest ranked link takes their first place, their next highest
     takes their second, etc. Cumulative rank thresholds avoid assigning slot numbers.
     """
+    from .validation import _effective_type_definition_view
+
     weekly = defaultdict(lambda: defaultdict(list))
     sessions, trainees, links = defaultdict(list), defaultdict(list), defaultdict(list)
     sessions_by_trainee = defaultdict(lambda: defaultdict(list))
@@ -157,7 +185,7 @@ def round_scores(edges, model, check, rules, shifts, *, cell_counts=None):
 
     def limit(sid, total):
         shift = shifts[sid]
-        cap = shift['type_snapshot']['definition']['supervision']['trainees_per_supervisor']
+        cap = _effective_type_definition_view(data, shift)['supervision']['trainees_per_supervisor']
         # A simultaneous cap does not bound successive partial attendances.
         if cap is None or any(p.get('segments') or p['start'] != shift['start'] or p['end'] != shift['end']
                               for p in shift['participants']):
@@ -251,7 +279,7 @@ def compile_rounds(model, data, shifts, editable, rules, pairings, choices, part
     if not optimise:
         return []
     pairs = trainee_place_pairs(data, shifts, pairings, editable)
-    return list(round_scores(round_edges(data, shifts, rules, pairs), model, check, rules, shifts, cell_counts=cell_counts))
+    return list(round_scores(data, round_edges(data, shifts, rules, pairs), model, check, rules, shifts, cell_counts=cell_counts))
 
 
 def _prove(snapshot, observed, check, opportunities, deadline):
@@ -371,30 +399,68 @@ def _prove(snapshot, observed, check, opportunities, deadline):
     return decision, 'OPTIMAL'
 
 
+def launch_scope(data):
+    """(launch, baseline, protected) for a recheck of a chosen selection: the run's launch, the saved rota it
+    reconciles against and the saved assignments that launch keeps (fill-gaps), never the removals chosen with it."""
+    from .generation import keep_assignment
+
+    if '_round_launch' not in data:
+        return data, data.get('_round_baseline', data), set()
+    launch, current, removed = data['_round_launch']
+    protected = {p['id'] for s in current['shifts'] for p in s['participants']
+                 if p['id'] not in removed and keep_assignment(launch, s, p)}
+    return launch, current, protected
+
+
+def launch_proof_snapshot(data, snapshot, launch, protected):
+    """A whole-rota proof of a selection may change only what its launch could: the launch's sessions,
+    population and scope, with the assignments it kept fixed as witnesses.
+
+    Someone a fill-gaps launch kept without a supervisor, or whose supervisor the run changed, only stays there: the
+    run was free to choose that link, so the proof must be too.
+    """
+    from .generation import assignment_fixed
+    from .generation_scope import protects_existing
+
+    if '_round_launch' not in data:
+        return snapshot
+    before = {(s['id'], p['person_id']): (s, p) for s in data['_round_launch'][1]['shifts'] for p in s['participants']}
+
+    def witness(shift, seat):
+        if seat.get('id') not in protected:
+            return seat
+        saved = before.get((shift['id'], seat.get('person_id')))
+        whole = saved is None or assignment_fixed(*saved) or protects_existing(launch, *saved) or (
+            saved[1].get('supervisor_person_id') is not None
+            and saved[1]['supervisor_person_id'] == seat.get('supervisor_person_id'))
+        return {**seat, '_witness_fixed' if whole else '_witness_present': True}
+    snapshot = {**snapshot, **{key: launch[key] for key in ('generation_session_ids', 'planning_population',
+                                                            'generation_scope', 'generation_options') if key in launch}}
+    if snapshot.get('generation_scope'):
+        snapshot['generation_scope'] = {**snapshot['generation_scope'], 'protection': 'rebalance_selected'}
+    snapshot['shifts'] = [{**s, 'participants': [witness(s, p) for p in s['participants']]} for s in snapshot['shifts']]
+    return snapshot
+
+
 def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, breaches=frozenset(),
                  retained=None, selection=None):
+    if not rules:
+        return None
     from .candidate_evidence import candidate_eligible
     from .generation_scope import population_allows
     from .participation import presence_intervals
     from .solver_control import TimeLimit
-    from .generation import assignment_fixed, keep_assignment
+    from .generation import assignment_fixed
     from .time import aware
     from .validation import (attached_to, coverage_eligible, effective_type_definition, participation_for,
                              qualified_supervisor, supervision_limit_policies, supervision_opportunity, trainee_intervals)
-
-    if not rules:
-        return None
     from packages.contracts.schemas import GenerationOptions
     options = GenerationOptions.model_validate(data.get('generation_options') or {})
     deadline = data.get('_round_deadline', monotonic() + options.diagnostic_seconds)
     weeks = {allocation_week(data, s) for s in shifts if s['id'] in data['focus_ids']}
-    launch, protected = selection if selection is not None else data, set()
-    baseline = data.get('_round_baseline', data)
-    if '_round_launch' in data:
-        launch, current, removed = data['_round_launch']
-        baseline = current
-        protected = {p['id'] for s in current['shifts'] for p in s['participants']
-                     if p['id'] not in removed and keep_assignment(launch, s, p)}
+    launch, baseline, protected = launch_scope(data)
+    if selection is not None and '_round_launch' not in data:
+        launch = selection
     selected = set(selected_session_ids(launch))
     audience = defaultdict(lambda: defaultdict(set))
     for shift in shifts:
@@ -573,26 +639,20 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
     else:
         by_id = {s['id']: s for s in shifts}
         edges = round_edges(data, by_id, rules, pairs)
-        observed = dict(round_scores(edges, None, check, rules, by_id))
+        observed = dict(round_scores(data, edges, None, check, rules, by_id))
         if proof is not None:
             # Only a freshly solved model passes a proof, and its exact objective
             # vector must describe the translated participants, including context.
             matches = all(proof.get(key, 0) == observed.get(key, 0) for key in proof.keys() | observed.keys())
             decision, reason = ('proven', 'OPTIMAL') if matches else ('unverified', 'changed_links')
         else:
-            snapshot = {k: v for k, v in data.items() if not k.startswith('_') or k in COVER_AUTHORITY_KEYS}
+            snapshot = {k: v for k, v in data.items()
+                        if not k.startswith('_') or k in DRAFT_PROOF_AUTHORITY_KEYS}
             snapshot['policies'] = raw_policies
             snapshot['_round_breaches'] = breaches
             if '_overtime_originals' in data:
                 snapshot['policies'] = list(data['_overtime_originals'].values())
-            if '_round_launch' in data:
-                snapshot.update({key: launch[key] for key in ('generation_session_ids', 'planning_population',
-                                'generation_scope', 'generation_options') if key in launch})
-                if snapshot.get('generation_scope'):
-                    snapshot['generation_scope'] = {**snapshot['generation_scope'], 'protection': 'rebalance_selected'}
-                snapshot['shifts'] = [{**s, 'participants': [
-                    {**p, '_witness_fixed': True} if p.get('id') in protected else p for p in s['participants']]}
-                    for s in snapshot['shifts']]
+            snapshot = launch_proof_snapshot(data, snapshot, launch, protected)
             try:
                 # Only the authorised selection detail needs extra alternative
                 # witnesses. Keep ordinary validation to the optimality proof.

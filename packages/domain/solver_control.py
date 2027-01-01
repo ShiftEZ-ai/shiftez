@@ -2,11 +2,24 @@
 import threading
 import time
 from math import isfinite
+from time import thread_time
 from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
 from .time import DEFAULT_TIME_ZONE, aware, now as utc_now
+
+
+def _no_progress(update):
+    return None
+
+
+def _no_cancel():
+    return False
+
+
+def _no_search_control():
+    return {}
 
 
 class Cancelled(Exception):
@@ -21,6 +34,18 @@ class StopGraceExpired(TimeLimit):
     pass
 
 
+# Preparation and presentation use wall time. The canonical check gets CPU time:
+# a suspended worker must still check a schedule it has found. The worker's outer
+# wall deadline remains in force throughout, including pauses and native calls.
+PHASE_SECONDS = {'preparation': 900, 'validation': 240, 'summary': 90}
+
+
+def generation_ceiling(options):
+    # Reserve both conflict explanation and a possible minima repair, plus finish grace.
+    search = max(options.search_minutes, options.max_search_minutes) * 60
+    return search + sum(PHASE_SECONDS.values()) + 2 * options.diagnostic_seconds + options.generation_stop_grace_seconds
+
+
 class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
 
@@ -28,14 +53,17 @@ class SolverControl:
                  close_search=None, check_budget=None):
         self.check_budget = check_budget
         self.has_progress = progress is not None
-        self.progress = progress or (lambda update: None)
-        self.cancelled = cancelled or (lambda: False)
+        self.progress = progress or _no_progress
+        self.cancelled = cancelled or _no_cancel
         self.started = time.monotonic()
         self.deadline = None
         self.reserve_seconds = 0
         self.preparation_reused = False
         self.phase_timings = {'preparation_seconds': 0, 'search_seconds': 0}
         self._phase, self._phase_started = 'preparation', self.started
+        self.phase_clock = time.monotonic
+        self.phase_deadline = None
+        self.phase_remaining = {}
         self.first_solution_seconds = None
         # Conservative admission estimate for optional improvement calls: includes search before the first
         # incumbent, not just fixed native startup. Keep the largest observed search-call sample.
@@ -48,10 +76,11 @@ class SolverControl:
         self.last_search = {}
         # Shown with every update: search budget, when the search began, which objective is being improved.
         self.context = {}
-        self.search_control = search_control or (lambda: {})
+        self.search_control = search_control or _no_search_control
         self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
         self.flush_checkpoint_solution = None
+        self.release_memory = lambda: None
         self.checkpoint_provisional = False
         self.full_model_witness = False
         self.search_budget = None
@@ -59,13 +88,24 @@ class SolverControl:
         if not isfinite(self.search_spent) or self.search_spent < 0:
             raise ValueError('Persisted search duration must be finite and nonnegative')
         self.phase_timings['search_seconds'] = self.search_spent
+        # The search budget above is solver time: every guaranteed attempt has its share, whatever model building cost.
+        # People wait in real time, from the first solve on; `time_is_over` ends further improvement by that.
+        self.spent_before = self.search_spent
+        self.search_began = self.search_ended = None
+        self.latest_end_seconds = 0
         self._solve_started = None
         self.completion_budget = None
         self.completion_spent = 0
         self.diagnostic_deadline = None
+        # Wall-clock bound for the complete generation attempt, including the
+        # bounded finish grace.  Explanation uses this in addition to its own
+        # diagnostic allowance so a post-search phase cannot run forever.
+        self.hard_deadline = None
         self.stopped = False
         self.stop_grace_seconds = None
         self.stop_deadline = None
+        self.found_rota = False  # a schedule that keeps every hard rule exists
+        self.cover_open = False  # required places may still be filled by a search among everyone
         self.validated_result = None
         self._stage = 'checking'
         self.improvements_found = 0
@@ -90,9 +130,10 @@ class SolverControl:
         self.stop_reason = None
         self.last_search_stop_reason = None
 
-    def configure_stop_conditions(self, options, timezone=DEFAULT_TIME_ZONE):
+    def configure_stop_conditions(self, options, timezone=DEFAULT_TIME_ZONE, *, stop_by_anchor=None):
         """Install the run's bounded, optional stop conditions from GenerationOptions."""
         self.stop_grace_seconds = options.generation_stop_grace_seconds
+        self.latest_end_seconds = options.max_search_minutes * 60
         self.target_gap_percent = options.target_gap_percent
         self.target_score = options.target_score
         self.stop_by = options.stop_by
@@ -100,7 +141,16 @@ class SolverControl:
             self._stop_by_zone = ZoneInfo(timezone or DEFAULT_TIME_ZONE)
         except Exception:
             self._stop_by_zone = ZoneInfo(DEFAULT_TIME_ZONE)
-        self._stop_by_date = utc_now().astimezone(self._stop_by_zone).date() if self.stop_by else None
+        if self.stop_by:
+            anchor = utc_now()
+            if stop_by_anchor is not None:
+                try:
+                    anchor = aware(stop_by_anchor)
+                except (TypeError, ValueError, OverflowError):
+                    anchor = utc_now()
+            self._stop_by_date = anchor.astimezone(self._stop_by_zone).date()
+        else:
+            self._stop_by_date = None
 
     def clock_stop_due(self):
         if self.stop_by is None or self._stop_by_date is None:
@@ -134,6 +184,29 @@ class SolverControl:
         # A tier's optimum cannot account for an earlier tier that did not finish.
         if reason != 'optimal' or self.stop_reason is None:
             self.stop_reason = reason
+
+    def search_waited(self):
+        """Real seconds of this search, earlier attempts included: the time people wait for it."""
+        if self.search_began is None:
+            return self.spent_before
+        return self.spent_before + (self.search_ended or time.monotonic()) - self.search_began
+
+    def only_improving(self):
+        """A schedule exists and its required places are settled: filled, or proven impossible to fill."""
+        return self.found_rota and not self.cover_open
+
+    def search_used(self):
+        """Seconds that count against the search budget: solver time, and while improving the time people wait."""
+        return max(self.search_spent, self.search_waited()) if self.only_improving() else self.search_spent
+
+    def time_is_over(self):
+        """The real time set for the search is used up. It ends further improvement, never the search for a first
+        schedule or for its open places: that goes on through its guaranteed attempts, at the latest until the
+        maximum search time. Read it through `remaining`, which first takes over any time a planner has added."""
+        if self.search_budget is None or self.search_began is None:
+            return False
+        return self.search_waited() >= (self.search_budget if self.only_improving()
+                                        else max(self.search_budget, self.latest_end_seconds))
 
     def search_open(self):
         if self.stopped:
@@ -210,6 +283,8 @@ class SolverControl:
                 'open_places': sum(open_by_shift.values()), 'warnings': None, 'truncated': truncated}
 
     def poll(self):
+        if self.search_control is _no_search_control:
+            return
         update = self.search_control() or {}
         if self.search_budget is not None and update.get('minutes') is not None:
             self.search_budget = update['minutes'] * 60
@@ -223,6 +298,8 @@ class SolverControl:
                 self.stop_deadline = time.monotonic() + max(0, self.stop_grace_seconds - age)
 
     def check_stop_grace(self):
+        if self.found_rota and self.validated_result is None:
+            return  # Stop never loses a schedule already found: only cancelling interrupts its final check.
         if self.stop_deadline is not None and time.monotonic() >= self.stop_deadline:
             raise StopGraceExpired()
 
@@ -230,8 +307,15 @@ class SolverControl:
         if self.search_budget is not None:
             self.poll()
             active = time.monotonic() - self._solve_started if self._solve_started is not None else 0
-            return 0 if self.stopped else max(0, self.search_budget - self.search_spent - active)
+            return 0 if self.stopped or self.time_is_over() else max(0, self.search_budget - self.search_spent - active)
         return float('inf') if self.deadline is None else max(0, self.deadline - time.monotonic() - reserve)
+
+    def limit_phases(self):
+        self.phase_remaining = PHASE_SECONDS.copy()
+        self.phase_deadline = self.started + self.phase_remaining['preparation']
+
+    def summarizing(self):
+        return self._phase == 'summary' and self.phase_deadline is not None
 
     def phase(self, name):
         now = time.monotonic()
@@ -241,19 +325,40 @@ class SolverControl:
                 self.phase_timings[key] = self.search_spent
             else:
                 self.phase_timings[key] = self.phase_timings.get(key, 0) + now - self._phase_started
+        # Count all visits to the same phase, including a coupled projection.
+        # The public phase timings above always report elapsed wall time.
+        if self.phase_deadline is not None:
+            self.phase_remaining[self._phase] = self.phase_deadline - self.phase_clock()
         self._phase, self._phase_started = name, now
+        self.phase_clock = thread_time if name == 'validation' else time.monotonic
+        self.phase_deadline = self.phase_clock() + self.phase_remaining[name] if name in self.phase_remaining else None
 
     def check(self):
         if self.check_budget is not None:
             self.check_budget()
-        if self.cancelled():
+        if self.cancelled is not _no_cancel and self.cancelled():
             raise Cancelled()
-        self.poll()
-        self.check_stop_grace()
+        if self.search_control is not _no_search_control:
+            self.poll()
+        if self.stop_deadline is not None:
+            self.check_stop_grace()
+        if self.phase_deadline is not None and self.phase_clock() >= self.phase_deadline:
+            raise TimeLimit()
         if self.stopped and self.search_budget is None and self._phase == 'preparation':
             raise TimeLimit()
-        if self.search_budget is None and self.remaining() <= 0:
+        if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
             raise TimeLimit()
+
+    def explanation_open(self, deadline):
+        """Return whether explanation work may continue without raising a null result.
+
+        Explanation timeout is a valid diagnostic outcome.  Cancellation still
+        propagates so an operator stop or lease loss can end the attempt cleanly.
+        """
+        if time.monotonic() >= deadline:
+            return False
+        self.check()
+        return time.monotonic() < deadline
 
     def stage(self, stage, **details):
         self.check()
@@ -261,7 +366,7 @@ class SolverControl:
         self.progress({**self.context, 'stage': stage, 'elapsed_seconds': time.monotonic() - self.started,
                        'improvements_found': self.improvements_found,
                        'first_solution_seconds': self.first_solution_seconds,
-                       'search_elapsed_seconds': self.search_spent,
+                       'search_elapsed_seconds': self.search_spent, 'search_waited_seconds': self.search_waited(),
                        'phase_timings': self.timings(), **details})
 
     def timings(self):
@@ -323,8 +428,16 @@ class SolverControl:
         if managed and extend_slice:
             self.last_search_budget = self.search_budget
         presolve = parameters.cp_model_presolve
+        # The core mode speeds up a search for places. Without presolve and with one worker it can miss even a conflict of
+        # 15 variables until its time is used up, which the ordinary mode proves at once.
+        subsolvers = list(getattr(parameters, 'subsolvers', ()))
+        interleave = getattr(parameters, 'interleave_search', False)
         try:
             parameters.cp_model_presolve = False
+            if subsolvers:
+                parameters.subsolvers.clear()
+            if interleave:
+                parameters.interleave_search = False
             parameters.max_time_in_seconds = remaining
             parameters.max_deterministic_time = deterministic_remaining
             try:
@@ -336,6 +449,10 @@ class SolverControl:
             return confirmed
         finally:
             parameters.cp_model_presolve = presolve
+            if subsolvers:
+                parameters.subsolvers.extend(subsolvers)
+            if interleave:
+                parameters.interleave_search = True
             parameters.max_time_in_seconds = wall_limit
             parameters.max_deterministic_time = deterministic_limit
 
@@ -404,6 +521,7 @@ class SolverControl:
                     if control.cancelled() or control.stopped and tier is not None:
                         self.stop_search()
                     return
+                control.found_rota = True
                 if not control.checkpoint_provisional:
                     control.full_model_witness = True
                 if not first_incumbent:
@@ -442,6 +560,7 @@ class SolverControl:
                     'improvements_found': control.improvements_found,
                     **live, **score_update,
                     'search_elapsed_seconds': control.timings()['search_seconds'],
+                    'search_waited_seconds': control.search_waited(),
                     'phase_timings': control.timings(),
                     'shared_validation_passed': False})
                 if score_due:
@@ -514,6 +633,7 @@ class SolverControl:
                         'first_solution_seconds': self.first_solution_seconds,
                         'improvements_found': self.improvements_found,
                         'search_elapsed_seconds': self.timings()['search_seconds'],
+                        'search_waited_seconds': self.search_waited(),
                         'phase_timings': self.timings(), 'shared_validation_passed': False})
                 wait = min(.1, grace_remaining) if grace_remaining > 0 else .1
 
@@ -527,6 +647,8 @@ class SolverControl:
             if (searching or repairing) and not self.search_open():
                 self._solve_started = None
                 return cp_model.UNKNOWN
+            if managed and self.search_began is None:
+                self.search_began = time.monotonic()
             status = solver.solve(model, callback)
             response = getattr(solver, 'response_proto', None)
             self.last_solve_deterministic_time += getattr(response, 'deterministic_time', 0.0)
@@ -541,6 +663,8 @@ class SolverControl:
                 self.completion_spent += time.monotonic() - solve_started
         if budget_error:
             raise budget_error[0]
+        if (searching or repairing) and status in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+            self.found_rota = True
         # A definitive completion error needs no candidate validation reserve.
         if status == cp_model.MODEL_INVALID or (
                 tier is None and status == cp_model.INFEASIBLE and not solver.parameters.cp_model_presolve):

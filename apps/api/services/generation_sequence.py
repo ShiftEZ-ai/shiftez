@@ -50,9 +50,11 @@ def step_key(sequence_id, index):
 
 
 def sequence_actor(db, sequence):
+    from apps.api.db import bind_organisation
     department = db.get(m.Department, sequence.department_id)
     identity = db.get(m.Identity, sequence.requested_by)
     require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'The requester no longer has access', 403)
+    bind_organisation(db, department.organisation_id)
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   current_roles(db, identity.id, department.id), identity.person_id, 'worker')
     require(actor.permits('coordinator'), 'ACCESS_REVOKED', 'The requester no longer has access', 403)
@@ -74,8 +76,9 @@ def check_previous(db, workspace, binding):
 
 
 def step_request(step):
+    options = step.get('generation_options')
     return s.JobInput(workspace_id=step['workspace_id'], kind='generation',
-                      generation_options=step.get('generation_options'))
+                      **({'generation_options': options} if options is not None else {}))
 
 
 def enqueue(db, actor, sequence, index, settings, previous=None, resolved_options=None):
@@ -83,7 +86,7 @@ def enqueue(db, actor, sequence, index, settings, previous=None, resolved_option
     value = step_request(step)
     command = s.Command(kind='job.create', target_id=step['workspace_id'],
                         expected_revision=step['expected_revision'],
-                        payload=value.model_dump(mode='json', exclude_unset=True, exclude_none=True))
+                        payload=value.model_dump(mode='json', exclude_unset=True))
     job_id = jobs.create_job(db, actor, command, settings)['job']['id']
     job = scoped(db, m.Job, job_id, actor)
     if resolved_options is not None:
@@ -105,7 +108,7 @@ def start(db, actor, command, settings):
     contexts = context_draft_hints(db, workspaces[1:])
     for earlier, later in zip(workspaces, workspaces[1:]):
         reconciliation.require_context_link(earlier, later, contexts.get(later.id, {}))
-    payload = value.model_dump(mode='json', exclude={'reason'}, exclude_unset=True, exclude_none=True)
+    payload = value.model_dump(mode='json', exclude={'reason'}, exclude_unset=True)
     if db.info.get('private_workspace_ids'):
         payload['private'] = True
     sequence = m.Job(department_id=actor.department_id, workspace_id=workspaces[0].id,
@@ -173,7 +176,7 @@ class StepOutcome:
 
     @classmethod
     def refused(cls, problem, check=None, evidence=None):
-        stale = problem.code.startswith('STALE_') or problem.code == s.RUN_SUPERSEDED
+        stale = problem.code.startswith('STALE_') or problem.code in (s.RUN_SUPERSEDED, 'PROPOSAL_CHANGED')
         return cls('stale' if stale else 'failed', problem.code, problem.message, check, evidence)
 
 
@@ -288,7 +291,11 @@ def run_step(engine, claim, settings, worker_id, cancelled):
                                'The active draft has a provisional or incomplete scheduling proposal', check, evidence)
         if result.get('input_fingerprint') != job.input_fingerprint:
             return StepOutcome('stale', 'STALE_INPUTS', 'The active proposal no longer matches its frozen inputs', check)
-        proposal = s.GenerationApply(workspace_id=workspace.id, job_id=job.id, reason='Apply linked scheduling step')
+        # The sequence applies the result it just judged: the identity of that row, so a result replaced after this
+        # judgement is refused (PROPOSAL_CHANGED) and a strict result with no identity holds (PROPOSAL_REVIEW_REQUIRED).
+        from .job_reads import row_proposal_identity
+        proposal = s.GenerationApply(workspace_id=workspace.id, job_id=job.id, reason='Apply linked scheduling step',
+                                     reviewed_identity=row_proposal_identity(job))
         command = s.Command(kind='generation.apply', target_id=workspace.id,
                             expected_revision=workspace.revision, payload=proposal.model_dump(mode='json'))
         next_options = None

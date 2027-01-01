@@ -28,6 +28,27 @@ GUARD = Path(__file__).with_name('sticky_guard.js').read_text(encoding='utf-8')
 ALLOW = {}
 
 
+# Finite animations/transitions that affect opacity or layout (e.g. #schedule-view > .pv-enter fade, .rk-panel slide)
+# must reach rest before sampling sticky geometry/opacity; infinite animations (spinners) and theme color transitions do not block.
+STICKY_ANIMATIONS_DONE = """() => document.getAnimations().every(a => {
+  if (a.playState !== 'running') return true;
+  if (!Number.isFinite(a.effect?.getComputedTiming().endTime)) return true;
+  return a instanceof CSSTransition
+    && /color|shadow|fill|stroke|filter|outline/.test(a.transitionProperty);
+})"""
+
+
+def settle_sticky(page):
+    """Wait for fonts, layout frames, and finite opacity/geometry animations to reach rest."""
+    settle(page)
+    for _ in range(5):
+        if page.evaluate(STICKY_ANIMATIONS_DONE):
+            return
+        page.wait_for_function(STICKY_ANIMATIONS_DONE)
+        page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => r(true)))')
+    page.wait_for_function(STICKY_ANIMATIONS_DONE)
+
+
 class Sticky:
     """The overflow sweep's guard interface (check(state)) with the sticky checks."""
     def __init__(self, page, role, widths=(1440, 1280)):
@@ -41,7 +62,7 @@ class Sticky:
             page.mouse.move(width // 2, 1)
             for scheme in schemes:
                 page.emulate_media(color_scheme=scheme)
-                settle(page)
+                settle_sticky(page)
                 for f in page.evaluate(GUARD, {'allow': list(ALLOW)}) + (also(page) if also else []):
                     self.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(f'{width}{scheme[0]}')
                 if os.getenv('STICKY_SHOTS') and scheme == 'light':
@@ -49,7 +70,7 @@ class Sticky:
                     page.screenshot(path=str(folder / f'{self.role}-{re.sub(r"[^\w]+", "_", state)}-{width}.png'))
         page.set_viewport_size({'width': 1440, 'height': 900})
         page.emulate_media(color_scheme='light')
-        settle(page)
+        settle_sticky(page)
 
     def done(self):
         lines = [f'{self.role} | {state} | {kind} | {where} | {detail} | at {",".join(at)}' for (state, kind, where, detail), at in self.found.items()]
@@ -198,6 +219,62 @@ def test_the_guard_finds_a_gap_a_cover_and_a_lost_header(browser):
         page.evaluate("document.querySelector('dialog').showModal()")
         found = {(f['kind'], f['where'].split('.')[-1]) for f in page.evaluate(GUARD, {'allow': []})}
         assert found == {('gap', 't5')}, found
+    finally:
+        context.close()
+
+
+def test_settle_sticky_waits_for_finite_fade_without_hiding_translucent_headers(browser):
+    """Issue #5640: settle_sticky waits for finite entrance fades (such as #schedule-view > .pv-enter) without blocking
+    on infinite animations, while APART still fails immediately for genuinely translucent sticky headers at rest."""
+    context = new_context(browser)
+    page = context.new_page()
+    try:
+        # 1. Running finite entrance fade + unrelated infinite spinner: mid-fade reports see-through, rest is clean.
+        page.set_content('''<style>
+          @keyframes pv-fade { from { opacity: .4; transform: translateY(4px); } }
+          @keyframes spin { to { transform: rotate(360deg); } }
+          .pv-enter { animation: pv-fade .16s ease-out; }
+          .spinner { width: 12px; height: 12px; animation: spin 1s linear infinite; }
+          .wk-head > * { position: sticky; top: 0; height: 32px; background: #fff; }
+        </style><body style="margin:0">
+          <div class="planner-toolbar" style="height:32px;background:#fff"><span class="spinner"></span></div>
+          <div id="schedule-view"><div class="wk pv-enter"><div class="wk-grid">
+            <div class="wk-head"><div class="wk-corner">Week</div><div class="wk-day">Sun</div></div>
+          </div></div></div></body>''')
+        # Hold pv-fade deterministically mid-flight to verify APART catches translucent ancestors, then let it finish.
+        page.evaluate("""() => {
+          const a = document.querySelector('.pv-enter').getAnimations()[0];
+          a.pause(); a.currentTime = 80;
+        }""")
+        mid = page.evaluate(APART)
+        assert {f['where'] for f in mid} == {'wk-corner', 'wk-day'} and all(f['kind'] == 'see-through' for f in mid), mid
+        page.evaluate("() => document.querySelector('.pv-enter').getAnimations()[0].play()")
+        settle_sticky(page)
+        assert page.evaluate(APART) == []
+        assert page.evaluate("() => document.querySelector('.spinner').getAnimations()[0].playState") == 'running'
+
+        # 2. Genuinely translucent sticky header at rest (static opacity < 1): still caught after settle_sticky.
+        page.set_content('''<body style="margin:0">
+          <div class="planner-toolbar" style="height:32px;background:#fff"></div>
+          <div id="schedule-view"><div class="wk"><div class="wk-grid">
+            <div class="wk-head"><div class="wk-corner" style="opacity:0.9;background:#fff">Week</div><div class="wk-day" style="background:#fff">Sun</div></div>
+          </div></div></div></body>''')
+        settle_sticky(page)
+        static_found = page.evaluate(APART)
+        assert any(f['kind'] == 'see-through' and f['where'] == 'wk-corner' and 'opacity 0.9' in f['detail'] for f in static_found), static_found
+
+        # 3. Finite animation ending translucent (forwards to opacity 0.8): still caught once settled.
+        page.set_content('''<style>
+          @keyframes dim { from { opacity: 1; } to { opacity: .8; } }
+          .dimmed { animation: dim .06s linear forwards; }
+        </style><body style="margin:0">
+          <div class="planner-toolbar" style="height:32px;background:#fff"></div>
+          <div id="schedule-view"><div class="wk dimmed"><div class="wk-grid">
+            <div class="wk-head"><div class="wk-corner" style="background:#fff">Week</div><div class="wk-day" style="background:#fff">Sun</div></div>
+          </div></div></div></body>''')
+        settle_sticky(page)
+        dimmed_found = page.evaluate(APART)
+        assert any(f['kind'] == 'see-through' and f['where'] == 'wk-corner' and 'opacity 0.8' in f['detail'] for f in dimmed_found), dimmed_found
     finally:
         context.close()
 
@@ -673,22 +750,25 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         context.close()
 
 
-@pytest.mark.parametrize('start,write,expected,end_axis', [
-    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'instant'})", [40, 0], None),
-    ([0, 100], "g.scrollTo({left:40, behavior:'instant'})", [40, 100], None),
-    ([100, 0], """let reads = 0, conversions = 0;
+# Each move: where the grid stands, the move, where it must end, and the axis whose `scrollend` is awaited.
+AT_ONCE = {
+    'explicit-top': ([0, 100], "g.scrollTo({left:40, top:0, behavior:'instant'})", [40, 0], None),
+    'omitted-top': ([0, 100], "g.scrollTo({left:40, behavior:'instant'})", [40, 100], None),
+    'explicit-left': ([100, 0], """let reads = 0, conversions = 0;
       const options = {top:40, behavior:'instant', get left() {
         if (this !== options) throw Error('wrong getter receiver');
         reads++; return {valueOf() { conversions++; return 0; }};
       }};
       g.scroll(options);
       if (reads !== 1 || conversions !== 1) throw Error('expected one getter and one conversion');""", [0, 40], None),
-    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'instant'})", [100, 40], None),
-    ([100, 100], "g.scrollTop = 0", [100, 0], None),
-    ([100, 100], "g.scrollLeft = 0", [0, 100], None),
-    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'instant'})", [40, 100], None),
-    ([0, 100], "g.scrollTo('40', null)", [40, 0], None),
-    ([100, 100], """const error = Error('coordinate conversion'), bad = {valueOf() { throw error; }};
+    'undefined-left': ([100, 0], "g.scroll({left:undefined, top:40, behavior:'instant'})", [100, 40], None),
+    'scrollTop': ([100, 100], "g.scrollTop = 0", [100, 0], None),
+    'scrollLeft': ([100, 100], "g.scrollLeft = 0", [0, 100], None),
+    'relative-zero': ([0, 100], "g.scrollBy({left:40, top:0, behavior:'instant'})", [40, 100], None),
+    'numeric-overload': ([0, 100], "g.scrollTo('40', null)", [40, 0], None),
+}
+REFUSED = {
+    'failed-conversion': ([100, 100], """const error = Error('coordinate conversion'), bad = {valueOf() { throw error; }};
       const fails = async call => {
         try { await call(); } catch (e) { if (e === error) return; throw e; }
         throw Error('native scroll accepted the invalid coordinate');
@@ -697,16 +777,20 @@ def test_scroll_before_a_same_axis_clamp_survives_delivery_and_redraw(browser, l
         fails(() => g.scroll({left:0, get top() { throw error; }})),
         fails(() => g.scrollTo({left:0, top:bad, behavior:'smooth'}))]);""",
      [100, 100], None),
-    ([0, 100], "g.scrollTo({left:40, behavior:'smooth'})", [40, 100], 0),
-    ([0, 100], "g.scrollTo({left:40, top:0, behavior:'smooth'})", [40, 0], 0),
-    ([100, 0], "g.scroll({left:undefined, top:40, behavior:'smooth'})", [100, 40], 1),
-    ([0, 100], "g.scrollBy({left:40, top:0, behavior:'smooth'})", [40, 100], 0),
-    ([0, 100], "g.style.scrollBehavior = 'smooth'; g.scrollLeft = 40", [40, 100], 0),
-    ([0, 100], "g.scrollTo({left:0, behavior:'smooth'})", [0, 100], None),
-], ids=['explicit-top', 'omitted-top', 'explicit-left', 'undefined-left', 'scrollTop', 'scrollLeft',
-        'relative-zero', 'numeric-overload', 'failed-conversion', 'smooth-omitted-top', 'smooth-explicit-top',
-        'smooth-undefined-left', 'smooth-relative-zero', 'smooth-scrollLeft', 'smooth-no-op'])
-def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, start, write, expected, end_axis):
+}
+SMOOTH = {
+    'smooth-omitted-top': ([0, 100], "g.scrollTo({left:40, behavior:'smooth'})", [40, 100], 0),
+    'smooth-explicit-top': ([0, 100], "g.scrollTo({left:40, top:0, behavior:'smooth'})", [40, 0], 0),
+    'smooth-undefined-left': ([100, 0], "g.scroll({left:undefined, top:40, behavior:'smooth'})", [100, 40], 1),
+    'smooth-relative-zero': ([0, 100], "g.scrollBy({left:40, top:0, behavior:'smooth'})", [40, 100], 0),
+    'smooth-scrollLeft': ([0, 100], "g.style.scrollBehavior = 'smooth'; g.scrollLeft = 40", [40, 100], 0),
+    'smooth-no-op': ([0, 100], "g.scrollTo({left:0, behavior:'smooth'})", [0, 100], None),
+}
+
+
+@pytest.mark.parametrize('moves', [AT_ONCE, REFUSED, SMOOTH], ids=['at-once', 'refused', 'smooth'])
+def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_server, h, moves):
+    """Every move of a group on one open rota: each starts at its own place on a freshly drawn grid."""
     w = busy_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 500}, route=f"planner/{w['id']}")
     try:
@@ -714,39 +798,42 @@ def test_grid_scroll_after_regrowth_keeps_the_addressed_axes(browser, live_serve
         pick_view(page, 'Week')
         grid = page.locator('.planner-main .wk-scroller')
         give_week_grid_two_scroll_axes(grid)
-        page.wait_for_function(PUT_BACK_DONE)
-        grid.evaluate("(g, [left, top]) => g.scrollTo({left, top, behavior:'instant'})", start)
-        move_during_fit(grid, start, """async (g, endAxis) => {
-          const offset = () => [g.scrollLeft, g.scrollTop], range = () => [g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight];
-          const child = g.firstElementChild, before = offset(), full = range();
-          child.style.setProperty('display', 'none');
-          const short = offset(), shortRange = range();
-          child.style.removeProperty('display');
-          const from = offset(), regrown = range();
-          if (endAxis !== null) g.addEventListener('scrollend', e => {
-            if (e.isTrusted && e.target === g) window.fitScrollEnd = offset()[endAxis];
-          });
-          """ + write + """;
-          return {before, full, short, shortRange, from, regrown};
-        }""", end_axis)
-        search = page.get_by_role('searchbox').first
-        search.fill('Extended')
-        page.wait_for_function('() => window.fitMove')
-        move = page.evaluate('window.fitMove')
-        assert move.get('before') == start and move['full'] == move['regrown'] and min(move['full']) > 100, move
-        assert move['short'] == move['shortRange'] == move['from'] == [0, 0], move
-        placement = 'g => [g.scrollLeft, g.scrollTop, Math.min(g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight) > 100]'
-        if end_axis is not None:
-            page.wait_for_function('at => window.fitScrollEnd === at', arg=expected[end_axis])
-            page.wait_for_function("([left, top]) => { const g = document.querySelector('.planner-main .wk-scroller');"
-                                   " return g?.scrollLeft === left && g.scrollTop === top; }", arg=expected)
-        page.wait_for_function(PUT_BACK_DONE)
-        assert grid.evaluate(placement) == [*expected, True]
-        old = grid.element_handle()
-        search.fill('')
-        page.wait_for_function('old => !old.isConnected', arg=old)
-        page.wait_for_function(PUT_BACK_DONE)
-        assert grid.evaluate(placement) == [*expected, True]
+        for name, (start, write, expected, end_axis) in moves.items():
+            print('move:', name)  # shown with a failure, a wait's too
+            page.evaluate('() => { delete window.fitMove; delete window.fitScrollEnd; }')
+            page.wait_for_function(PUT_BACK_DONE)
+            grid.evaluate("(g, [left, top]) => g.scrollTo({left, top, behavior:'instant'})", start)
+            move_during_fit(grid, start, """async (g, endAxis) => {
+              const offset = () => [g.scrollLeft, g.scrollTop], range = () => [g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight];
+              const child = g.firstElementChild, before = offset(), full = range();
+              child.style.setProperty('display', 'none');
+              const short = offset(), shortRange = range();
+              child.style.removeProperty('display');
+              const from = offset(), regrown = range();
+              if (endAxis !== null) g.addEventListener('scrollend', e => {
+                if (e.isTrusted && e.target === g) window.fitScrollEnd = offset()[endAxis];
+              });
+              """ + write + """;
+              return {before, full, short, shortRange, from, regrown};
+            }""", end_axis)
+            search = page.get_by_role('searchbox').first
+            search.fill('Extended')
+            page.wait_for_function('() => window.fitMove')
+            move = page.evaluate('window.fitMove')
+            assert move.get('before') == start and move['full'] == move['regrown'] and min(move['full']) > 100, move
+            assert move['short'] == move['shortRange'] == move['from'] == [0, 0], move
+            placement = 'g => [g.scrollLeft, g.scrollTop, Math.min(g.scrollWidth - g.clientWidth, g.scrollHeight - g.clientHeight) > 100]'
+            if end_axis is not None:
+                page.wait_for_function('at => window.fitScrollEnd === at', arg=expected[end_axis])
+                page.wait_for_function("([left, top]) => { const g = document.querySelector('.planner-main .wk-scroller');"
+                                       " return g?.scrollLeft === left && g.scrollTop === top; }", arg=expected)
+            page.wait_for_function(PUT_BACK_DONE)
+            assert grid.evaluate(placement) == [*expected, True]
+            old = grid.element_handle()
+            search.fill('')
+            page.wait_for_function('old => !old.isConnected', arg=old)
+            page.wait_for_function(PUT_BACK_DONE)
+            assert grid.evaluate(placement) == [*expected, True]
     finally:
         context.close()
 
@@ -1103,16 +1190,26 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
         context.close()
 
 
-@pytest.mark.parametrize('role', ['admin', 'coordinator'])
-def test_no_sticky_block_lets_content_through(browser, live_server, h, role):
-    w = busy_draft(h)
-    context, page = sign_in(browser, live_server, role, route=f"planner/{w['id']}" if role == 'coordinator' else None)
-    guard = Sticky(page, role)
+def test_no_sticky_block_lets_content_through(browser, live_server, h):
+    """Every page, tab and first opened item of an administrator, who holds the coordinator's pages and more."""
+    busy_draft(h)
+    context, page = sign_in(browser, live_server, 'admin')
+    guard = Sticky(page, 'admin')
     try:
-        if role == 'coordinator':
-            schedule(page, guard, w, open_first=False)
         for address in surfaces(page):
             crawl(page, guard, address)
+    finally:
+        context.close()
+    guard.done()
+
+
+def test_no_sticky_block_lets_an_open_draft_through(browser, live_server, h):
+    """What only a coordinator with a draft open has: its layouts, the session editor and a form step by step."""
+    w = busy_draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
+    guard = Sticky(page, 'coordinator')
+    try:
+        schedule(page, guard, w, open_first=False)
     finally:
         context.close()
     guard.done()
@@ -1244,7 +1341,7 @@ def test_phone_week_grid_day_header_stays_below_toolbar_on_scroll(browser, live_
                 && parseFloat(g.style.getPropertyValue('--wk-head-h') || '0') > 0
                 && s.scrollHeight - s.clientHeight > 24;
             }""")
-            settle(page)
+            settle_sticky(page)
             probe = page.evaluate("""() => {
               const doc = document.scrollingElement;
               const bar = document.querySelector('.planner-toolbar');

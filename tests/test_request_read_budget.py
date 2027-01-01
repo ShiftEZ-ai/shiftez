@@ -3,12 +3,13 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import db as database, main, models as m
 from apps.api.db import transaction
 from apps.api.services import availability, read_projections, workspace_access
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, DEPARTMENT_MEMBER_ROLES
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_planning_groups_drafts import private
@@ -16,9 +17,9 @@ from .test_planning_groups_drafts import private
 
 READS = {
     "/api/me": 17,
-    "/api/home": 60,
+    "/api/home": 36,
     "/api/workspaces?limit=50": 30,
-    "/api/requests/all?for_me=true": 55,
+    "/api/requests/all?for_me=true": 20,
 }
 
 
@@ -47,22 +48,22 @@ def test_foreground_endpoint_select_budgets(request, backend):
 
     engine = h.app.state.engine
     observed = {}
-    event.listen(engine, 'before_cursor_execute', count)
+    once_a_minute.listen(engine, count)
     try:
         for path in READS:
             selects = 0
             assert client.get(path).status_code == 200
             observed[path] = selects
     finally:
-        event.remove(engine, 'before_cursor_execute', count)
+        once_a_minute.remove(engine, count)
 
     assert all(count <= READS[path] for path, count in observed.items()), observed
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, monkeypatch):
+    h = request.getfixturevalue(backend)  # before the clock stops: a first use builds the shared template
     freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=timezone.utc))
-    h = request.getfixturevalue(backend)
     populated_reads(h)
     client = h.client('coordinator')
     home, requests = '/api/home', '/api/requests/all'
@@ -100,26 +101,26 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
     monkeypatch.setattr(workspace_access, '_workspace_graph_criteria', count_workspace)
     monkeypatch.setattr(availability, 'requests_etag', count_tag)
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', count_sql)
+    once_a_minute.listen(engine, count_sql)
     try:
         for path, headers, status, budget in (
                 (home, {}, 200, 13),
-                (requests, {}, 200, 13),
-                (requests, {'If-None-Match': first.headers['etag']}, 304, 11)):
+                (requests, {}, 200, 11),
+                (requests, {'If-None-Match': first.headers['etag']}, 304, 9)):
             selects = relationship_options = workspace_builds = 0
             assert client.get(path, headers=headers).status_code == status
             assert 0 < selects <= budget, (path, status, selects)
             assert workspace_builds == 1, (path, status, workspace_builds)
             assert relationship_options == 0, (path, status, relationship_options)
     finally:
-        event.remove(engine, 'before_cursor_execute', count_sql)
-    assert tag_queries == [4, 4]
+        once_a_minute.remove(engine, count_sql)
+    assert tag_queries == [2, 2]
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatch):
+    h = request.getfixturevalue(backend)  # before the clock stops: a first use builds the shared template
     freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=timezone.utc))
-    h = request.getfixturevalue(backend)
     populated_reads(h)
     draft = private(h)
     with transaction(h.app.state.engine, write=True) as db:
@@ -128,7 +129,7 @@ def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatc
         request_row.workspace_id = draft['id']
     if 'programme_lead' not in h.seed['identities']:
         identity(h, 'programme_lead', ['programme_lead'])
-    clients = {role: h.client(role) for role in ROLE_NAMES}
+    clients = {role: h.client(role) for role in DEPARTMENT_MEMBER_ROLES}
     # Freeze the refusal correlation ID and force full projections for both reads.
     monkeypatch.setattr(main, 'secrets', SimpleNamespace(token_hex=lambda _size: 'a' * 24))
     monkeypatch.setattr(read_projections, 'cached_department', lambda _db, _actor, _kind, _stamp, build, **_: build())
@@ -138,7 +139,7 @@ def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatc
         for role, client in clients.items():
             for path in ('/api/home', '/api/requests/all'):
                 response = client.get(path)
-                assert response.status_code == (403 if path.endswith('/all') and role in {'credentialer', 'operator', INSTALLATION_ADMIN_ROLE} else 200)
+                assert response.status_code == (403 if path.endswith('/all') and role in {'credentialer', 'operator', INSTALLATION_ADMIN_ROLE, BILLING_ROLE} else 200)
                 result[role, path] = response.content, response.headers.get('etag')
         return result
 

@@ -80,7 +80,7 @@ def test_person_filter_keeps_a_swap_received_by_that_person(browser, live_server
         expect(rows(page)).to_have_count(1)
         # Waiting for colleague is a built-in status view: the views button names it, Filter counts the person only (X-01).
         # F-C2: the list's own view rules are counted after the person's ("1 active, N from the view").
-        expect(page.get_by_role('button', name=re.compile(rf'^Filter: {re.escape(item["recipient_name"])} \(1 active(, \d+ from the view)?\)$'))).to_be_visible()
+        expect(page.get_by_role('button', name=re.compile(rf'^Filter: {re.escape(item["recipient_name"])}, (1 active|\d+: 1 active, \d+ from the view)$'))).to_be_visible()
         # Wait for the status read before clicking the row this filter returned.
         expect(page.locator("#main .requests .dt-body")).to_have_attribute("aria-busy", "false")
         rows(page).locator("td[data-col=type]").click()

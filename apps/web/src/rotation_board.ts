@@ -1,19 +1,24 @@
-import {el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {catalogueForm} from './openers.js';
+import {formButton,shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
+import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
-import {get,command,instant,request,sessionChanged} from './api.js';
+import {get,command,instant,onSessionReset,request,sessionChanged} from './api.js';
 import type {Change,DragSpec,Drop} from './timeline_drag.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,readViews,openingView,type FilterState,type SavedView,type SortValue} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {peopleChoices,programmePeople} from './form_facts.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {skeleton,settle} from './loading.js';
-import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
+import {HUES,timelineView,timelineAgenda,timelineSettings,timelineMini,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
+import {timelineWindow,lengthWords,dayNumber,dayOf,plusMonths} from './timeline_dates.js';
 import type {Row} from './types.js';
-import {TABLE_CONDITION_DEFINITIONS,REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
-import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
+import {REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
+import {menu,opens,opensForm} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 
 /**
@@ -26,7 +31,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
  * phone, as an agenda) and asks for a change. The server (GET /api/rotation-board) decides who is shown and what leave says.
  */
 type Board={start:string;end:string;people:Row[];memberships:Row[];rotations:Row[];leave:Row[];changes:Row[];
-  names:Record<'programmes'|'cohorts'|'rotation_types'|'services',Record<string,string>>;choices:RotationBoardChoices;can_plan:boolean;can_note:boolean;reference_leave_conflicts?:string[]};
+  names:Record<'programmes'|'cohorts'|'rotation_types'|'services',Record<string,string>>;/** Short codes, for bars too narrow for a name. */codes?:Partial<Record<'rotation_types'|'services',Record<string,string>>>;choices:RotationBoardChoices;can_plan:boolean;can_enrol:boolean;can_note:boolean;reference_leave_conflicts?:string[]};
 type Group=''|'programme'|'cohort'|'now';
 type Density='comfortable'|'compact';
 /** `filters` + `conditions`: the shared Filter (table_view.ts conditionFilter) over the board's properties; the rest is
@@ -67,6 +72,8 @@ const view:View=(()=>{const d:View={from:'',...DEFAULTS};
     return {...d,...kept,zoom,filters,from:from?String(from).length===7?from+'-01':String(from):''};}catch{return d;/* private mode: defaults */}})();
 const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(view));}catch{/* not kept */}};
 let search='',searchOptions:SearchOptions|undefined,full=false;
+// The next person on this device starts from the defaults, not from this person's filters and search.
+onSessionReset(()=>{Object.assign(view,{from:''},structuredClone(DEFAULTS));search='';searchOptions=undefined;full=false;});
 
 type Saved=SavedView<TableViewDefinition>;
 const definition=():TableViewDefinition=>({layout:'timeline',filters:view.filters,...(view.conditions?{conditions:view.conditions}:{}),group:view.group,sort:view.sort,
@@ -106,21 +113,30 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   const external=(id:string)=>membershipsOf(id).some(m=>m.external);
   const changeOf=(rotationId:string)=>changesBy.get(rotationId);
   const referenceConflicts=new Set(board.reference_leave_conflicts);
-  const rotationName=(r:Row)=>named('rotation_types',r.rotation_type_id)||named('services',r.service_id)||'Rotation';
+  const rotationServices=(r:Row)=>r.include_service_ids?.length?r.include_service_ids:(r.service_id?[r.service_id]:[]);
+  const rotationServiceNames=(r:Row)=>rotationServices(r).map((id:string)=>named('services',id)).filter(Boolean).join(', ');
+  const rotationName=(r:Row)=>named('rotation_types',r.rotation_type_id)||rotationServiceNames(r)||'Rotation';
+  /** What a bar too narrow for that name says instead (the server's short-code rule). */
+  const rotationCode=(r:Row)=>board.codes?.rotation_types?.[r.rotation_type_id]||rotationServices(r).map((id:string)=>board.codes?.services?.[id]||'').filter(Boolean).join(', ');
   // Each value of Colour by shown (a rotation type, service or cohort) gets its own hue, in name order, so neighbouring
   // blocks differ; by rotation type, a rotation with none takes its service's. A rotation with neither is slate.
   // shortcut: the hue follows the values shown in these months; give them a stored colour if it must never move.
   const byName=(m:Record<string,string>)=>Object.entries(m).sort((x,y)=>x[1].localeCompare(y[1])).map(([id])=>id);
   // Types offered in the palette too, so a chip and the bar it becomes share their hue.
   const kinds=view.colourBy==='rotation_type'?[...byName({...board.choices.rotation_types,...board.names.rotation_types}),...byName({...board.choices.services,...board.names.services})]:byName(board.names[view.colourBy==='service'?'services':'cohorts']);
-  const keyOf=(r:Row)=>view.colourBy==='rotation_type'?r.rotation_type_id||r.service_id:view.colourBy==='service'?r.service_id:r.cohort_id;
+  const keyOf=(r:Row)=>view.colourBy==='rotation_type'?r.rotation_type_id||rotationServices(r)[0]:view.colourBy==='service'?rotationServices(r)[0]:r.cohort_id;
   const colour=(r:Row)=>{const i=kinds.indexOf(keyOf(r));return i<0?'slate':HUES[i%HUES.length];};
   /** A rotation's colour in the key (the timeline's legend): what its hue stands for, in the hues' order. */
   const colourKey=(r:Row):NonNullable<Bar['keys']>=>{const k=keyOf(r);
     // A rotation with nothing to colour it by is slate: that, too, is in the key.
     if(!k)return [{key:'colour:none',mark:'tl-block duty-slate',words:view.colourBy==='rotation_type'?'No rotation type':view.colourBy==='service'?'No clinic':'No cohort',order:0.999}];
-    const words=view.colourBy==='rotation_type'?(r.rotation_type_id?named('rotation_types',r.rotation_type_id):named('services',r.service_id)):named(view.colourBy==='service'?'services':'cohorts',k);
+    const words=view.colourBy==='rotation_type'?(r.rotation_type_id?named('rotation_types',r.rotation_type_id):rotationServiceNames(r)):view.colourBy==='service'?rotationServiceNames(r):named('cohorts',k);
     return [{key:'colour:'+k,mark:`tl-block duty-${colour(r)}`,words,order:(kinds.indexOf(k)+1)/(kinds.length+1)}];};
+  /** What a bar is, and its dates. */
+  const datesCard=(what:string,from:string,to:string):Node[]=>[el('strong',{},what),el('div',{class:'muted'},`${span(from,to)} · ${lengthWords(from,to)}`)];
+  /** …and the code with its full name, in the bar's colour where that colour means the same rotation. */
+  const codeKey=(r:Row,colours:NonNullable<Bar['keys']>):NonNullable<Bar['keys']>=>{const code=rotationCode(r),words=rotationName(r),same=colours.find(k=>k.words===words);
+    return code&&code!==words?[{key:'code:'+(r.rotation_type_id||r.service_id),mark:'code-chip'+(same?' duty-'+colour(r):''),code,words,order:same?.order??2}]:[];};
   const nowDay=today>=start&&today<end?today:start;
   const current=(id:string)=>rotationsOf(id).find(r=>r.starts_on<=nowDay&&r.ends_on>nowDay);
   const away=(id:string,day=today)=>leaveOf(id).some(x=>x.starts_on<=day&&x.ends_on>day);
@@ -171,30 +187,31 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const rots=rotationsOf(p.id),bars:Bar[]=[],zones:Zone[]=[];
     // Each layer on its own: a change waiting shows with Rotations hidden, as long as "Changes waiting" is on.
     for(const r of rots){const change=changeOf(r.id),label=rotationName(r),ext=r.department_available===false;
-      if(on('rotations'))bars.push({id:r.id,start:r.starts_on,end:r.ends_on,label,style:'block',hue:colour(r),external:ext,meta:lengthWords(r.starts_on,r.ends_on),marks:change?['clock']:[],keys:colourKey(r),
+      const colours=colourKey(r);
+      if(on('rotations'))bars.push({id:r.id,start:r.starts_on,end:r.ends_on,label,brief:rotationCode(r),style:'block',hue:colour(r),external:ext,meta:lengthWords(r.starts_on,r.ends_on),marks:change?['clock']:[],keys:[...colours,...codeKey(r,colours)],
         aria:`${label}, ${span(r.starts_on,r.ends_on)}${ext?', away from department duties':''}${change?', change requested':''}`,open:()=>rotationPanel(r),card:()=>rotationCard(r)});
       const v=change?.proposed||{};
       if(change&&on('changes')&&v.starts_on&&v.ends_on){const what=named('rotation_types',v.rotation_type_id)||named('services',v.service_id)||label;
-        bars.push({id:'change:'+change.id,start:v.starts_on,end:v.ends_on,label:`${what} · proposed`,short:'Proposed',style:'pending',keys:[{key:'mark:changes',mark:'tl-pending',words:'Changes waiting',order:1.3}],
-          aria:`Change waiting: ${what}, ${span(v.starts_on,v.ends_on)}`,open:()=>rotationPanel(r)});}}
+        bars.push({id:'change:'+change.id,start:v.starts_on,end:v.ends_on,label:`${what} · proposed`,brief:'Proposed',style:'pending',keys:[{key:'mark:changes',mark:'tl-pending',words:'Changes waiting',order:1.3}],
+          aria:`Change waiting: ${what}, ${span(v.starts_on,v.ends_on)}`,open:()=>rotationPanel(r),card:()=>datesCard(`${what} · proposed`,String(v.starts_on),String(v.ends_on))});}}
     leaveOf(p.id).forEach((x,i)=>{const kind=x.kind==='protected_time'?'protected':'leave';if(!on(kind))return;
       const label=x.label+(x.stage==='waiting'?' · waiting':'');
       bars.push({id:`leave:${p.id}:${i}`,start:x.starts_on,end:x.ends_on,label,style:kind,aria:`${label}, ${span(x.starts_on,x.ends_on)}`,
         keys:[kind==='leave'?{key:'mark:leave',mark:'tl-leave',words:'Leave',order:1.1}:{key:'mark:protected',mark:'tl-protected',words:'Academic & protected time',order:1.2}],
-        card:()=>[el('strong',{},label),el('div',{class:'muted'},`${span(x.starts_on,x.ends_on)} · ${lengthWords(x.starts_on,x.ends_on)}`)]});});
+        card:()=>datesCard(label,x.starts_on,x.ends_on)});});
     // Overlapping days, joined where they touch: one zone and one badge per stretch.
     const shared=rots.flatMap(r=>overlaps(r).filter(o=>r.id<o.other.id)).sort((a,b)=>a.start.localeCompare(b.start));
     for(const o of shared){const last=zones.at(-1);if(last&&o.start<=last.end){if(o.end>last.end)last.end=o.end;}else zones.push({start:o.start,end:o.end,label:'',tone:'error'});}
     for(const z of zones)z.label=`Overlap · ${dayNumber(z.end)-dayNumber(z.start)} d`;
     if(board.can_plan&&!deps.mine&&on('plan'))for(const [a,b] of unplanned(p.id))
-      bars.push({id:`plan:${p.id}:${a}`,start:a,end:b,label:`Plan rotations · ${span(a,b)} not planned`,short:'Plan',style:'plan',aria:`Plan rotations · ${span(a,b)} not planned`,
-        keys:[{key:'mark:plan',mark:'tl-plan',words:'Months not planned',order:1.4}],open:()=>planDialog([p.id],{from:a})});
+      bars.push({id:`plan:${p.id}:${a}`,start:a,end:b,label:'Plan',brief:'',style:'plan',aria:`Plan rotations · ${span(a,b)} not planned`,
+        keys:[{key:'mark:plan',mark:'tl-plan',words:'Months not planned',order:1.4}],open:()=>planDialog([p.id],{from:a}),card:()=>datesCard('Not planned',a,b)});
     // What the group heading already says is not repeated under each trainee (LIVE-08): grouped by programme, only
     // their other programmes; grouped by cohort, only their other cohorts.
     const heading=deps.mine?'':groupOf(p),others=(names:string[])=>names.filter(n=>n!==heading).join(', ');
     const sub=view.props.map(k=>k==='programme'?others(membershipsOf(p.id).map(m=>named('programmes',m.programme_id))):k==='cohort'?others([...new Set(rots.map(r=>named('cohorts',r.cohort_id)))]):'').filter(Boolean).join(' · ');
     const home=membershipsOf(p.id).find(m=>m.external);
-    return {id:p.id,name:String(p.display_name),label:personName(p.id,String(p.display_name)),sub,bars,zones,tags:[...(home?[{text:'EXT',tip:'External rotator · '+(home.home_programme||'another programme'),key:{key:'tag:ext',mark:'wk-tag ext',code:'EXT',words:'External rotator',order:2}}]:[]),
+    return {id:p.id,person:true,name:String(p.display_name),label:personName(p.id,String(p.display_name)),sub,bars,zones,tags:[...(home?[{text:'EXT',tip:'External rotator · '+(home.home_programme||'another programme'),key:{key:'tag:ext',mark:'wk-tag ext',code:'EXT',words:'External rotator',order:2}}]:[]),
       ...(p.notes?[{text:String(p.notes),tip:plural(p.notes,'note'),icon:'edit' as const,class:'rb-notes'}]:[])],flag:zones.length?'Two rotations overlap':undefined,open:deps.mine?undefined:()=>traineePanel(p)};
   };
   /** Stretches of four weeks or more in a membership, within the days shown, with no rotation planned. */
@@ -214,7 +231,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       sync=()=>{};
       foot.replaceChildren();
       box.append(empty('No programmes yet','Create a programme, add its trainees, then plan their rotations.',
-        board.can_plan?button('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
+        board.can_plan?formButton('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
       return;
     }
     const toolbar=collectionToolbar({key:'rotation-board',label:'Rotation board',
@@ -244,8 +261,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     box.append(toolbar.root);sync=toolbar.sync;toolbar.shown(shown.length,board.people.length,['trainee','trainees']);
     // No dead ends (P-17): once a programme exists, prompt for programme members before planning rotations.
     if(!board.people.length){box.append(empty(deps.mine?'No rotations in these months':`No trainees in ${win.label}`,
-      deps.mine?'Your programme lead plans your rotations; they show here once saved.':'Add people to a programme, then plan their rotations.',
-      !deps.mine&&board.can_plan?button('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
+      deps.mine?'Your programme lead plans your rotations; they show here once saved.':!board.can_enrol?'A coordinator adds people to a programme; then you can plan their rotations.':'Add people to a programme, then plan their rotations.',
+      !deps.mine&&board.can_enrol?formButton('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
     // Show all is the toolbar's filtered strip, just above.
     if(!shown.length){box.append(empty('No one matches',`None of ${plural(board.people.length,'trainee')} match${search?` “${search}” and`:''} these filters.`,null,'filter'));return;}
     // The key, always below the view (DL-063, D-147: no Legend toggle): only what this view draws, on a phone too.
@@ -293,14 +310,14 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const more=opens(iconButton('More rotation actions','dots',event=>menu(event.currentTarget as HTMLElement,'Rotation actions',[
       {label:'Copy rotations forward',icon:'copy',run:copyDialog,hint:'Recreate a year for the same trainees'},
       {label:'Import reference rotations',icon:'upload',run:referenceImportDialog},
-      {label:'Add programme members',icon:'people',run:()=>catalogueForm(ctx,'programme_memberships'),hint:'Local trainees or external rotators'},
+      ...(board.can_enrol?[{label:'Add programme members',icon:'people' as const,run:()=>catalogueForm(ctx,'programme_memberships'),hint:'Local trainees or external rotators'}]:[]),
       {label:'Rotation templates',icon:'layers',run:()=>ctx.navigate('programmes/rotation_templates'),hint:'Prebuilt plans to reuse'}],{placement:'below-end'})),'menu');
     // Plan rotations needs trainees: until then it says why (and the empty board holds the one primary). A missing
     // cohort is said in the dialog itself, which every Plan action opens, with the step that creates one.
-    const why=!board.people.length?'Add programme members first':'';
+    const why=!board.people.length?board.can_enrol?'Add programme members first':'Ask a coordinator to add programme members first':'';
     // aria-disabled (not disabled): it keeps focus and its tooltip, and pressing it says why.
     const plan=button('Plan rotations',()=>why?notify(why+'.','info'):planDialog(),why?'secondary':'primary',why?{'aria-disabled':'true','data-tip':why}:{});
-    return [plan,more];
+    return [why?plan:opensForm(plan),more];
   }
   /** The department's programmes this board can plan for (none yet: the board's first step is to create one). */
   function programmes(){return (ctx.catalogues.programmes||[]).filter(p=>p.active!==false);}
@@ -319,8 +336,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function palette(){
     if(!view.palette)return el('div',{class:'rb-palette closed'},iconButton('Show the rotations palette','chevronRight',()=>{view.palette=true;keep();redraw();}),el('span',{'aria-hidden':'true'},'Rotations'));
     const chip=(drop:Drop,extra:Node|null=null)=>el('button',{type:'button',class:`rb-chip${drop.hue?' duty-'+drop.hue:''}`,'data-drop':JSON.stringify(drop),'aria-roledescription':'draggable',
-      'aria-label':`${drop.label}, ${lengthWords_(drop.length)}: drag onto a row, or press Enter to place it on the row last focused`},
-      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
+      'aria-label':shownName([drop.label,lengthWords_(drop.length)],'drag onto a row, or press Enter to place it on the row last focused')},
+      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),' ',el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
     const types=Object.entries(board.choices.rotation_types).map(([id,label])=>chip({kind:'type',id,label,length:lengthOf(id),hue:hueOfType(id)}));
     const plans=templates().map(t=>{const blocks=(t.blocks||[]) as RotationBlock[],stripe=el('span',{class:'rb-stripe','aria-hidden':'true'},...blocks.map(b=>{
         const i=el('i',{class:'duty-'+hueOfType(b.rotation_type_id||b.service_id||'')});i.style.setProperty('--n',String(b.unit==='months'?b.length*4.345:b.length));return i;}));
@@ -365,7 +382,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function rotationCard(r:Row):Node[]{const change=changeOf(r.id);
     return [el('div',{class:'tl-card-head'},el('span',{class:`tl-swatch tl-block duty-${colour(r)}`,'aria-hidden':'true'}),el('strong',{},rotationName(r)),change?statusBadge('waiting','Change waiting'):null),
       el('div',{class:'muted'},fullNameOf(person(r.person_id))),
-      ruleFacts([['Dates',`${span(r.starts_on,r.ends_on)} · ${lengthWords(r.starts_on,r.ends_on)}`],['Type',typeWords(r)],['Service',named('services',r.service_id)||'Not set'],['Cohort',named('cohorts',r.cohort_id)||'—']]),
+      ruleFacts([['Dates',`${span(r.starts_on,r.ends_on)} · ${lengthWords(r.starts_on,r.ends_on)}`],['Type',typeWords(r)],['Service',rotationServiceNames(r)||'Not set'],['Excluded services',(r.exclude_service_ids||[]).map((id:string)=>named('services',id)).filter(Boolean).join(', ')||'None'],['Cohort',named('cohorts',r.cohort_id)||'—']]),
       el('div',{class:'tl-card-foot'},'Click to open')];}
   function rotationPanel(r:Row){
     const p=person(r.person_id),change=changeOf(r.id),own=!!ctx.me.person_id&&r.person_id===ctx.me.person_id,list=rotationsOf(r.person_id),i=list.findIndex(x=>x.id===r.id);
@@ -377,7 +394,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
           el('p',{},'This historical rotation was recorded for reference with an existing leave conflict.'))]:[]),
         ...clashes.map(o=>el('section',{class:'rb-card err'},el('h3',{},icon('alert'),`Overlaps ${rotationName(o.other)} · ${plural(dayNumber(o.end)-dayNumber(o.start),'day')}`),
         el('p',{},`${span(o.start,o.end)} are in both. A trainee is on one rotation at a time: change the dates of one of them.`),
-        board.can_plan?el('div',{class:'actions'},withStar(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
+        board.can_plan?el('div',{class:'actions'},withStar(formButton('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
       // Dates: the months around the rotation (one before, one after), it and the days it shares with another.
       const from=plusMonths(r.starts_on,-1),until=plusMonths(lastIncludedDate(r.ends_on),2);
       const overview=()=>el('div',{class:'rb-overview'},el('h3',{},'Dates'),
@@ -385,12 +402,12 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
           bars:[{id:r.id,start:r.starts_on,end:r.ends_on,label:rotationName(r),style:'block',hue:colour(r),external:r.department_available===false,meta:lengthWords(r.starts_on,r.ends_on),aria:''}],
           zones:clashes.map(o=>({start:o.start,end:o.end,label:'',tone:'error' as const}))}),
         ruleFacts([['Trainee',fullNameOf(p)],['Dates',`${span(r.starts_on,r.ends_on)} · ${lengthWords(r.starts_on,r.ends_on)}`],['Rotation type',named('rotation_types',r.rotation_type_id)||'Not set'],
-          ['Service',named('services',r.service_id)||'Not set'],['Cohort',named('cohorts',r.cohort_id)||'—'],['Department duties',typeWords(r)]]),
+          ['Service',rotationServiceNames(r)||'Not set'],['Excluded services',(r.exclude_service_ids||[]).map((id:string)=>named('services',id)).filter(Boolean).join(', ')||'None'],['Cohort',named('cohorts',r.cohort_id)||'—'],['Department duties',typeWords(r)]]),
         ...conflictCards(),
         change?(()=>{const v=change.proposed||{};
           return el('section',{class:'rb-card wait'},el('h3',{},icon('clock'),'Change waiting'),
-            el('p',{},[named('rotation_types',v.rotation_type_id),named('services',v.service_id)].filter(Boolean).join(' · ')||rotationName(r),' · ',span(v.starts_on,v.ends_on)),
-            decides(change)?el('div',{class:'actions'},button('Approve',()=>decide(change,true,close),'primary small'),button('Decline',()=>decide(change,false,close),'secondary small'))
+            el('p',{},[named('rotation_types',v.rotation_type_id),v.include_service_ids?.length?v.include_service_ids.map((id:string)=>named('services',id)).join(', '):named('services',v.service_id)].filter(Boolean).join(' · ')||rotationName(r),' · ',span(v.starts_on,v.ends_on)),
+            decides(change)?el('div',{class:'actions'},formButton('Approve',()=>decide(change,true,close),'primary small'),formButton('Decline',()=>decide(change,false,close),'secondary small'))
               :el('p',{class:'muted'},own?'Waiting for your programme lead.':'A programme lead decides it in Requests.'));})():null);
       const count=(text:string,n:number)=>el('span',{},text,' ',el('span',{class:'tab-count'},String(n)));
       const tabList:[string,Child,()=>Node][]=[['overview','Overview',overview],
@@ -399,10 +416,10 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       if(!deps.mine)tabList.push(['history','History',()=>historyOf(r)]);
       body.append(tabs('Rotation',tabList));
       const acts:HTMLElement[]=[];
-      if(own&&!change)acts.push(button('Request a change',()=>{close();changeDialog(r);},'primary'));
+      if(own&&!change)acts.push(formButton('Request a change',()=>{close();changeDialog(r);},'primary'));
       if(board.can_plan){
-        acts.push(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
-        const remove=button('Remove',()=>coverConfirmation('Remove rotation','','Remove',
+        acts.push(formButton('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
+        const remove=formButton('Remove',()=>coverConfirmation('Remove rotation','','Remove',
           reason=>({kind:'rotation.remove',payload:{items:[{id:r.id,revision:r.revision}],reason}}),
           async result=>{notify(result.message,result.removed?'success':'warning');close();await ctx.refresh();}),'ghost danger');
         if(!change)acts.push(remove);
@@ -431,16 +448,22 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function changeDialog(r:Row){
     formDialog('Request a rotation change',`${rotationName(r)} · ${span(r.starts_on,r.ends_on)}. Your programme lead decides; nothing changes until then.`,form=>{
       // Every active type and service can be asked for (not only those on the board); the current one stays even if retired.
-      const options=(kind:'rotation_types'|'services',current:string)=>[...(current&&!(current in board.choices[kind])?[{value:current,label:board.names[kind][current]||current}]:[]),
-        ...Object.entries(board.choices[kind]).map(([value,label])=>({value,label}))];
+      const options=(kind:'rotation_types'|'services',current:string|string[])=>{
+        const kept=[...new Set((Array.isArray(current)?current:current?[current]:[]).filter(id=>id&&!(id in board.choices[kind])))];
+        return [...kept.map(value=>({value,label:board.names[kind][value]||value})),
+          ...Object.entries(board.choices[kind]).map(([value,label])=>({value,label}))];
+      };
       const type=select('Rotation type',options('rotation_types',r.rotation_type_id||''),r.rotation_type_id||'',false);
-      const service=select('Service',options('services',r.service_id||''),r.service_id||'',false);
+      const serviceIds=rotationServices(r),excludedIds=(r.exclude_service_ids||[]) as string[];
+      const serviceOptions=options('services',[...serviceIds,...excludedIds]);
+      const service=multi('Included services',serviceOptions,serviceIds,'None');
+      const excluded=multi('Excluded services',serviceOptions,excludedIds,'None');
       const from=field('From','date',r.starts_on,{required:true}),until=field('Until (included)','date',r.ends_on,{required:true});
       lastDayIncluded(until.input);
       const why=area('Why',' ',3);why.input.value='';why.input.required=true;why.input.minLength=3;why.wrap.classList.add('span-2');
       why.wrap.setAttribute('data-private','');  // never in a feedback screenshot
-      form.append(type.wrap,service.wrap,dateRange('Dates',from,until),why.wrap);
-      return async()=>{const x=await command<{message:string}>('rotation.request_change',{rotation_id:r.id,rotation_type_id:type.input.value||null,service_id:service.input.value||null,
+      form.append(type.wrap,service.wrap,excluded.wrap,dateRange('Dates',from,until),why.wrap);
+      return async()=>{const included=service.values(),x=await command<{message:string}>('rotation.request_change',{rotation_id:r.id,rotation_type_id:type.input.value||null,service_id:included.length===1?included[0]:null,include_service_ids:included,exclude_service_ids:excluded.values(),
         starts_on:dateValue(from.input),ends_on:dateValue(until.input),private_reason:why.input.value});notify(x.message);await ctx.refresh();};
     },'Send request');
   }
@@ -457,7 +480,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       const leave=leaveOf(p.id);
       if(leave.length)body.append(el('h3',{},'Leave and protected time'),el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?statusBadge('waiting','Waiting'):null))));
       if(!memberships.length&&!list.length&&!leave.length)body.append(emptyLine('Nothing in these months.'));
-      if(board.can_plan)body.append(el('div',{class:'actions'},button('Plan rotations',()=>planDialog([p.id]),'secondary'),button('Record protected time',()=>protectedDialog(p),'secondary')));
+      if(board.can_plan)body.append(el('div',{class:'actions'},formButton('Plan rotations',()=>planDialog([p.id]),'secondary'),formButton('Record protected time',()=>protectedDialog(p),'secondary')));
       if(board.can_note){const notes=el('section',{class:'rb-notes-list','data-private':''});  // never in a feedback screenshot
         body.append(notes);drawNotes(p,notes);}
     }});
@@ -483,7 +506,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       try{({notes}=await get<{notes:Row[]}>(`/api/people/${p.id}/trainee-notes`));}
       catch(e){if(!sessionChanged(e)&&host.isConnected)list.replaceChildren(readFailed('the notes',e,()=>void drawList()));return;}
       list.replaceChildren(...notes.map(n=>el('article',{class:'rb-note'},el('p',{},n.body),el('small',{class:'muted'},`${n.author_name} · ${formatDate(n.updated_at||n.created_at,deps.zone)}`),
-        n.mine?el('div',{class:'actions'},button('Edit',()=>formDialog('Edit note','',form=>{const t=area('Note',n.body,4);t.wrap.classList.add('span-2');form.append(t.wrap);
+        n.mine?el('div',{class:'actions'},formButton('Edit',()=>formDialog('Edit note','',form=>{const t=area('Note',n.body,4);t.wrap.classList.add('span-2');form.append(t.wrap);
           return async()=>{await command('trainee_note.update',{body:t.input.value},n.id,n.revision);notify('Note saved.');await refresh();};}),'ghost small'),
           button('Delete',async()=>{await command('trainee_note.delete',{},n.id,n.revision);notify('Note deleted.');await refresh();},'ghost small danger')):null)));
     }
@@ -544,14 +567,11 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   }
   function referenceImportDialog(){
     formDialog('Import reference rotations','Choose a JSON file with a rotations list. Each row needs person_id, cohort_id, starts_on, ends_on, and a rotation_type_id or service_id. The end date is exclusive.',form=>{
-      const file=field('Reference file','file','',{required:true,accept:'.json,application/json'});
+      const file=textFile('Reference file',{accept:'.json,application/json',limit:REFERENCE_ROTATION_FILE_LIMIT,tooLarge:'Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.'});
       const reason=area('Reason','');reason.input.required=true;
       form.append(file.wrap,reason.wrap);
       return async()=>{
-        const picked=file.input.files?.[0];
-        if(!picked)throw new Error('Choose a reference file.');
-        if(picked.size>REFERENCE_ROTATION_FILE_LIMIT)throw new Error('Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.');
-        const payload:ReferenceRotationImport={file_text:await picked.text(),reason:reason.input.value};
+        const payload:ReferenceRotationImport={file_text:await file.text(),reason:reason.input.value};
         const review=await request<ReferenceRotationReview>('/api/rotation-board/reference-preview',{
           method:'POST',body:JSON.stringify(payload)});
         formDialog('Review reference rotations',plural(review.count,'rotation')+' to record for reference.',confirmation=>{

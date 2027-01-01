@@ -87,9 +87,10 @@ def test_edit_can_worsen_person_minimum_but_keeps_must_fix_submission_gate(pg):
     finding = next(f for f in result['validation']['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM')
     assert finding['severity'] == 'error'
     assert result['validation']['valid'] is False
-    assert result['fix_list']['summary']['submit_blocked']
+    fixes = pg.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")
+    assert fixes['summary']['submit_blocked'] and result['fix_list_delta']['summary']['submit_blocked']
     assert any(cause['level'] == 'must' and finding['code'] in {
-        row['code'] for row in cause.get('evidence', [])} for cause in result['fix_list']['causes'])
+        row['code'] for row in cause.get('evidence', [])} for cause in fixes['causes'])
     assert pg.lifecycle(result['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 

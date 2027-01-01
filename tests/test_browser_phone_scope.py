@@ -15,7 +15,8 @@ from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
-from .test_browser import PRIOR_APP, browser, live_server, prior_app_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
+from .test_browser import unfold, PRIOR_APP, browser, live_server, prior_app_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
+from .test_browser_fairness_dashboard import against_guide
 from .test_browser_requests import published, day, new_request
 
 pytestmark = pytest.mark.browser
@@ -184,15 +185,16 @@ def test_phone_navigation_lists_only_phone_views(browser, live_server, h, role, 
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_every_role_lands_on_a_usable_home_on_a_phone(browser, live_server, h, role):
     """H-04 / N-04: no account lands on "Best on a desktop" (whose Back to Home looped onto itself): Home is always the
-    phone Home, the menu lists it, and nothing offers Home while on Home."""
+    phone Home, the menu lists it, and nothing offers Home while on Home. The Billing manager's one page is their Home."""
+    start = 'configuration' if role == 'billing' else 'home'
     _role_ready(h, role)
     context, page = phone(browser, live_server, role, 'dark')
     try:
-        expect_loaded(page, 'home')
+        expect_loaded(page, start)
         expect(page.locator('#main .desktop-only')).to_have_count(0)
         expect(page.get_by_role('button', name='Back to Home', exact=True)).to_have_count(0)
-        expect(page.locator('#main .home-needs')).to_be_visible()
-        assert 'home' in nav(page)
+        expect(page.locator('#main .config-pane[data-kind=billing]' if role == 'billing' else '#main .home-needs')).to_be_visible()
+        assert start in nav(page)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()
@@ -283,7 +285,7 @@ def test_staff_open_my_hours_directly_on_a_phone(browser, live_server, h, theme)
         expect(page.locator('.topbar h1')).to_have_text('My hours')
         expect(page.get_by_role('tab')).to_have_count(0)
         expect(page.locator('[data-section=score]')).to_have_count(0)
-        dist = page.locator('[data-section=distribution]')
+        dist = against_guide(page)
         expect(dist.locator('h2')).to_have_text('Your duties')
         expect(dist.locator('.fx-drow')).to_have_count(1)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -345,6 +347,29 @@ def test_schedule_planning_notice_opens_the_published_schedule_on_a_phone(browse
         # The Fix list's All checks keeps its two actions.
         page.evaluate('a => location.hash = a', DESKTOP_ONLY[0][0])
         expect(notice(page, 'Fix list').get_by_role('button')).to_have_text(['Back to Home', 'Continue anyway'])
+    finally:
+        context.close()
+
+
+def test_the_planning_notice_takes_the_place_of_the_published_schedule(browser, live_server, h):
+    """A draft's link opened while the published schedule is on screen: the notice stands alone, never under the grid."""
+    draft = _schedule_planning_draft(h)
+    context, page = phone(browser, live_server, 'coordinator', route='schedule')
+    try:
+        expect(page.locator('#main .planner-main')).to_be_visible()
+        page.locator('.planner-toolbar button:visible').first.focus()
+        page.evaluate('a => location.hash = a', f"schedule/week?edit={draft['id']}")
+        box = notice(page, 'Schedule planning')
+        expect(page.locator('#main')).to_be_focused()
+        expect(page.locator('#main .planner-main, .planner-bar')).to_have_count(0)
+        assert page.locator('#main > *').count() == 1
+        box.get_by_role('button', name=OPEN_PUBLISHED, exact=True).click()
+        expect(page.locator('#main .planner-main')).to_be_visible()
+        expect(page.locator('#main .desktop-only')).to_have_count(0)
+        page.go_back()
+        notice(page, 'Schedule planning').get_by_role('button', name='Continue anyway', exact=True).click()
+        expect(page.locator('#main .planner-main')).to_be_visible()
+        expect(page.locator('#main .desktop-only')).to_have_count(0)
     finally:
         context.close()
 
@@ -682,9 +707,9 @@ def test_widening_past_the_phone_width_closes_the_phone_menu(browser, live_serve
 
 
 def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser, live_server, h):
-    """At 390px on Schedule Month and Week, the toolbar follows the shared DESIGN.md and Tab reading order
-    (Saved view -> period -> Search -> View settings) with Calendar layout inside View settings (never in the toolbar),
-    and pressing Escape dismisses Schedule tools without leaving a lingering tooltip over Today."""
+    """At 390px on Schedule Month and Week, the toolbar is one row (the dates, and one button for Search, view and filters); opened, Search and
+    then the saved view and View settings follow in Tab reading order, with Calendar layout inside View settings (never in
+    the toolbar), and pressing Escape dismisses Schedule tools without leaving a lingering tooltip over Today."""
     _published_staff(h)
     context, page = phone(browser, live_server, 'staff', route=f'schedule/month/{day()}')
     try:
@@ -692,32 +717,23 @@ def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser,
             if route != f'schedule/month/{day()}':
                 navigate(page, route)
             bar = page.locator('#main .planner-toolbar')
-            saved = bar.locator('> .dt-saved')
-            nav = bar.locator('> .wk-nav')
-            search = bar.locator('> .dt-search-wrap')
-            view_btn = bar.locator('> .dt-tool.dt-glyph')
-            expect(saved).to_be_visible()
-            expect(nav).to_be_visible()
-            expect(search).to_be_visible()
-            expect(view_btn).to_be_visible()
+            unfold(page)
+            for part in ('.dt-saved', '.wk-nav', '.dt-search-wrap', '.dt-tool.dt-glyph'):
+                expect(bar.locator('> ' + part)).to_be_visible()
             expect(bar.locator('> .pv-range')).to_have_count(0)
             geo = page.evaluate("""() => {
-              const bar = document.querySelector('#main .planner-toolbar');
-              const saved = bar.querySelector(':scope > .dt-saved');
-              const label = saved.querySelector('.dt-tool-label');
-              const nav = bar.querySelector(':scope > .wk-nav');
-              const search = bar.querySelector(':scope > .dt-search-wrap');
-              const tool = bar.querySelector(':scope > .dt-tool.dt-glyph');
+              const bar = document.querySelector('#main .planner-toolbar'), at = s => bar.querySelector(':scope > ' + s);
+              const label = at('.dt-saved').querySelector('.dt-tool-label');
               const r = n => { const b = n.getBoundingClientRect(); return {x: b.x, y: b.y, w: b.width, h: b.height, bottom: b.bottom}; };
-              return {saved: r(saved), labelText: label.textContent.trim(), labelW: label.getBoundingClientRect().width,
-                      labelScroll: label.scrollWidth, labelClient: label.clientWidth,
-                      nav: r(nav), search: r(search), tool: r(tool)};
+              return {saved: r(at('.dt-saved')), labelText: label.textContent.trim(), labelW: label.getBoundingClientRect().width,
+                      labelScroll: label.scrollWidth, labelClient: label.clientWidth, fold: r(at('.dt-fold')),
+                      nav: r(at('.wk-nav')), search: r(at('.dt-search-wrap')), tool: r(at('.dt-tool.dt-glyph'))};
             }""")
             assert geo['labelText'] == 'Default view' and geo['labelW'] >= 60 and geo['labelScroll'] <= geo['labelClient'] + 1, geo
-            # Shared slot order matching visual and Tab order: Saved view -> period -> Search -> View settings.
-            assert geo['nav']['y'] >= geo['saved']['bottom'] - 2, geo
+            # On screen as Tab meets them: the dates and the two buttons, Search, then the view tools.
+            assert geo['fold']['y'] < geo['nav']['bottom'] and geo['fold']['x'] >= geo['nav']['x'] + geo['nav']['w'] - 1, geo
             assert geo['search']['y'] >= geo['nav']['bottom'] - 2, geo
-            assert geo['tool']['y'] >= geo['search']['bottom'] - 2, geo
+            assert geo['saved']['y'] >= geo['search']['bottom'] - 2 and geo['tool']['x'] >= geo['saved']['x'] + geo['saved']['w'] - 1, geo
         # Schedule tools opened and dismissed with Escape leaves no lingering tooltip over Today.
         page.get_by_role('button', name='Schedule tools', exact=True).click()
         expect(page.get_by_role('menu', name='Schedule tools', exact=True)).to_be_visible()

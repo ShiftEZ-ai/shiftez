@@ -1,6 +1,10 @@
 """A handover needs a real, uninterrupted meeting between two qualified people."""
 from copy import deepcopy
 from datetime import timedelta
+LEGACY_VALIDATORS = tuple(f'manual-core-{n}' for n in range(1, 130))
+LEGACY_COMPILERS = tuple(f'cp-sat-{n}' for n in range(1, 127))
+LEGACY_ALGORITHMS = tuple(f'bounded-greedy-{n}' for n in range(1, 98))
+
 
 import pytest
 
@@ -11,6 +15,7 @@ from tests.golden_checks import feasible, solve
 from tests.test_conversion_safety_kinds import store_level
 from tests.test_organisation_isolation import runtime, tenants  # noqa: F401
 from tests.test_rule_catalogue_api import approve, line, propose
+from tests.test_older_problems_stop import switch_older_problems
 
 
 KIND = 'handover_overlap'
@@ -351,7 +356,7 @@ def test_count_each_configured_service_once_at_a_shared_boundary(h):
     keys = {issue_key(f): f['detail']['service_id'] for f in visible}
     assert summary['repair_counts'] == rota_summary(check, compact=True)['repair_counts']
     assert summary['repair_counts']['blocking_tasks'] == len(summary['repair_tasks']) == 2
-    assert {o['finding_key'] for o in summary['observations']} == keys.keys()
+    assert {o['issue_key'] for o in summary['observations']} == keys.keys()
     assert {f['key'] for f in summary['findings']} == keys.keys()
     assert {tuple(t['finding_keys']) for t in summary['repair_tasks']} == {(k,) for k in keys}
     for finding in summary['findings']:
@@ -562,25 +567,24 @@ def test_previous_handover_checks_and_proposals_are_stale():
     current = toolchain(7)
     assert application_recheckable({'input_manifest': {'components': {'toolchain': digest(current)}},
                                     'quota_policy_limit': 7}, {})
-    for validator in ('manual-core-65', 'manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69', 'manual-core-70',
-                      'manual-core-71', 'manual-core-72'):
+    for validator in LEGACY_VALIDATORS:
         old = digest({**current, 'validator': validator})
         snapshot = {'input_manifest': {'components': {'toolchain': old}}, 'quota_policy_limit': 7}
         assert not application_recheckable(snapshot, {})
     cp = {'generation_engine': 'cp_sat', 'compiler_version': current['compiler']}
     assert application_recheckable(cp, {'algorithm_version': current['compiler']})
-    for compiler in ('cp-sat-56', 'cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62', 'cp-sat-63', 'cp-sat-64'):
+    for compiler in LEGACY_COMPILERS:
         assert not application_recheckable({'generation_engine': 'cp_sat', 'compiler_version': compiler},
                                            {'algorithm_version': compiler})
         assert not application_recheckable({**cp, 'compiler_version': compiler}, {'algorithm_version': current['compiler']})
         assert not application_recheckable(cp, {'algorithm_version': compiler})
     assert application_recheckable({}, {'algorithm_version': ALGORITHM_VERSION})
-    for algorithm in ('bounded-greedy-46', 'bounded-greedy-47', 'bounded-greedy-48', 'bounded-greedy-49', 'bounded-greedy-50',
-                      'bounded-greedy-51', 'bounded-greedy-52'):
+    for algorithm in LEGACY_ALGORITHMS:
         assert not application_recheckable({}, {'algorithm_version': algorithm})
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 6})
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 7})
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 8})
+    assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 9})
 
 
 def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
@@ -597,13 +601,12 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
         token = workspace.validation['fingerprint']
         assert current_check(db, workspace, token)
         db.expunge(workspace)
-        for previous in ('manual-core-69', 'manual-core-70', 'manual-core-71', 'manual-core-72'):
+        for previous in LEGACY_VALIDATORS:
             workspace.validation = {**workspace.validation, 'engine_version': previous}
             assert not current_check(db, workspace, token)
 
 
-@pytest.mark.parametrize('previous', ['bounded-greedy-49', 'cp-sat-60', 'bounded-greedy-50', 'cp-sat-61',
-                                      'bounded-greedy-51', 'cp-sat-62', 'bounded-greedy-52', 'cp-sat-63', 'cp-sat-64'])
+@pytest.mark.parametrize('previous', (*LEGACY_VALIDATORS, *LEGACY_COMPILERS, *LEGACY_ALGORITHMS))
 def test_pre_handover_job_cannot_be_applied(h, previous):
     assert_stale_job_refused(h, previous)
 
@@ -653,6 +656,7 @@ def test_amendment_rechecks_handover_only_skill(h, side):
     row = handover(h, who={'conditions': [{'field': 'capability_ids', 'values': [skill['id']]}]})
     activate(h, row)
     published = h.publish(scheduled(h, row))
+    switch_older_problems(h, True)  # the gap comes with the withdrawn grant, not with a change of the rota
     draft = h.workspace(base=published['publication_id'])
     pair = {s['id'] for s in h.detail(draft)['shifts']}
     assert len(pair) == 2

@@ -8,6 +8,7 @@ from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.time import aware
 from packages.domain.validation import policy_applies
+from .engine_runs import LEFT_OPEN, finished_run
 from .test_generation_superseded_apply import apply, group, run
 from .test_live_zero_limits import empty_for_person, overtime_draft, tighten
 from .test_rule_catalogue_api import line, person as person_scope
@@ -100,10 +101,8 @@ def test_approved_person_maximum_resolves_once_in_check_solvers_and_apply(h, sty
     check_cap_rows(h, draft, source, {allowed: 2, capped: 0})
     data = empty_for_person(h.snapshot(draft), allowed)
     for generate in (greedy_generate, cp_sat_generate):
-        result = generate(deepcopy(data), 2)
-        assert [row['participant']['person_id'] for row in result['additions']] == [allowed, allowed], (
-            generate.__module__, result['status'], result.get('message'),
-            [(row['code'], row.get('field'), row.get('message')) for row in result.get('issues', [])])
+        result = finished_run(generate, data, 2)
+        assert [row['participant']['person_id'] for row in result['additions']] == [allowed, allowed]
     job = run(h, draft, population=group(allowed))
     assert [row['participant']['person_id'] for row in job['result']['additions']] == [allowed, allowed]
     receipt = apply(h, draft, job)['reconciliation']
@@ -142,7 +141,7 @@ def test_approved_catalogue_successor_narrows_a_captured_zero(h):
             if row['person_id'] == person and row['policy_id'] in affected] == [(current['id'], 2)]
     data = empty_for_person(h.snapshot(draft), person)
     for generate in (greedy_generate, cp_sat_generate):
-        assert len(generate(deepcopy(data), 2)['additions']) == 2
+        finished_run(generate, data, 2)
 
 
 @pytest.mark.parametrize('control', ['no_person_line', 'person_line_proposed', 'more_specific_zero'])
@@ -161,7 +160,7 @@ def test_zero_still_binds_when_no_approved_specific_positive_line_wins(h, contro
     check_cap_rows(h, draft, source, {person: 0})
     data = empty_for_person(h.snapshot(draft), person)
     for generate in (greedy_generate, cp_sat_generate):
-        assert generate(deepcopy(data), 2)['additions'] == []
+        finished_run(generate, data, 0)
 
 
 def test_approved_person_maximum_outranks_a_people_tag_zero(h):
@@ -221,19 +220,25 @@ def test_broader_strength_change_preserves_a_captured_person_zero(h):
     live = activate(h, propose_cap(h, [advisory, personal], current=original))
     assert live['definition']['rule']['lines'][1]['numbers']['max']['level'] is None
 
-    def assert_mandatory_zero(findings):
-        finding, = [row for row in findings if row['code'] == 'MAX_DUTIES' and row['person_id'] == person
-                    and row['severity'] == 'error']
-        assert finding['rule_id'] == original['id'] and finding['detail']['maximum'] == 0
+    from packages.domain.conditions import with_older_limits
+    from packages.domain.validation import evaluate
 
+    def assert_preserved_zero(findings, *, severity, older=False):
+        finding, = [row for row in findings if row['code'] == 'MAX_DUTIES' and row['person_id'] == person
+                    and row['severity'] == severity]
+        assert finding['rule_id'] == original['id'] and finding['detail']['maximum'] == 0
+        assert bool(finding['detail'].get('older_version')) is older
+
+    # Under #4746, Submit accepts once the broader line turns the inherited personal zero advisory, so draft
+    # validation notes the preserved captured zero as an older-version warning while Auto-schedule still enforces it.
     check = h.lifecycle(draft, 'validate')['validation']
-    assert_mandatory_zero(check['findings'])
+    assert_preserved_zero(check['findings'], severity='warning', older=True)
     before = h.snapshot(draft)
+    assert_preserved_zero(evaluate(with_older_limits(before))['findings'], severity='error')
     data = empty_for_person(before, person)
     for generate in (greedy_generate, cp_sat_generate):
-        assert generate(deepcopy(data), 2)['additions'] == []
+        finished_run(generate, data, 0, LEFT_OPEN)
 
     receipt = apply(h, draft, job)['reconciliation']
-    assert receipt['status'] == 'unresolved' and receipt['addition_indexes'] == []
-    assert_mandatory_zero([row for placement in receipt['conflicting_placements'] for row in placement['findings']])
+    assert receipt['status'] == 'revalidation_required' and receipt['addition_indexes'] == []
     assert h.snapshot(draft) == before

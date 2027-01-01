@@ -85,12 +85,12 @@ def test_workload_and_target_numbers_use_the_rules_line_sentence(client_modules)
     assert words(client_modules, 0, {**quota, 'numbers': {'max': {'value': 3, 'level': 'mandatory'}}}) ==         ['', 'At most 3 duties per calendar week · Mandatory', 'Personal workload']
     assert said({**quota, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}) == 'At least 2 duties per calendar week · Mandatory'
     hours = {**quota, 'measure': 'hours', 'period': {'kind': 'rolling', 'days': 14}}
-    assert said({**hours, 'numbers': {'target': {'value': 4, 'level': 'medium'}}}) == 'About 4 hours in any 14 days · Advisory · medium'
+    assert said({**hours, 'numbers': {'target': {'value': 4, 'level': 'medium'}}}) == 'About 4 hours in any 14 calendar days · Advisory · medium'
     assert said({**hours, 'numbers': TARGET['numbers'], 'goal_measure': 'duties', 'goal_period': {'kind': 'month'}}) == (
-        'About 4 hours in any 14 days · Advisory · medium')
+        'About 4 hours in any 14 calendar days · Advisory · medium')
     assert said({**quota, 'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'}}}) ==         'Between 1 and 3 duties per calendar week · Mandatory'
-    # Cleared (was "Remove personal maximum"): the Rules' None chip says "No maximum for this line".
-    assert said({**quota, 'numbers': {'max': {'value': None, 'level': None}}}) == 'No maximum'
+    # Cleared (was "Remove personal maximum"): the Rules' chip says "No limit for this line".
+    assert said({**quota, 'numbers': {'max': {'value': None, 'level': None}}}) == 'No limit'
     target = {**TARGET, 'goal_measure': 'hours', 'goal_period': {'kind': 'rolling', 'months': 12, 'days': None},
               'measure': 'hours', 'period': None}
     assert words(client_modules, 0, target) == [
@@ -147,7 +147,7 @@ def test_personal_target_agrees_with_rules_and_fairness(client_modules, parent, 
             'starts_on': '2026-12-20', 'ends_on': '2026-12-22'}
     assert row_words(client_modules, 0, [fact])[0][:2] == ['20–21 Dec 2026', f'About 2 {words} · Advisory · medium']
     script = (SHIM + f"const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
-              f"const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
+              f"const g=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});"
               f"const f=await import({json.dumps((client_modules / 'fairness.js').as_uri())});"
               "const {rule,line,goal}=JSON.parse(process.argv[1]),names={label:(_,v)=>v,tag:()=>undefined};"
               "const e={...g.RULE_CATALOGUE_V2.find(x=>x.id===rule.id),rule:{definition:{rule}}},s=m.settingsOf(e);"

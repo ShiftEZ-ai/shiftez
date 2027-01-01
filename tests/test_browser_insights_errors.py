@@ -55,13 +55,13 @@ def test_exports_draw_every_download_when_the_versions_people_fail(browser, live
     try:
         navigate(page, 'insights/exports')
         expect(source(page)).to_have_value(current['id'])
-        # Only the Personal calendar row depends on the version's people: it says so; the other rows still download.
-        calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
+        # Only the One person’s duties row depends on the version's people: it says so; the other rows still download.
+        calendar = page.locator('#main .export-row').filter(has_text='One person’s duties')
         expect(calendar).to_contain_text('Couldn’t load the people in this version.')
-        expect(calendar.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_disabled()
+        expect(calendar.get_by_role('button', name='Download One person’s duties', exact=True)).to_be_disabled()
         expect(page.locator('#main')).not_to_contain_text('Cannot convert')
         with page.expect_download() as got:
-            page.get_by_role('button', name='Download Duties CSV', exact=True).click()
+            page.get_by_role('button', name='Download Every duty', exact=True).click()
         assert got.value.failure() is None and got.value.suggested_filename == 'published-assignments.csv'
     finally:
         context.close()
@@ -76,18 +76,18 @@ def test_personal_calendar_download_waits_for_a_person(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'insights/exports')
-        calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
+        calendar = page.locator('#main .export-row').filter(has_text='One person’s duties')
         person = calendar.get_by_label('Person', exact=True)
         expect(person).to_have_value('')
         expect(person.locator('option[value=""]')).to_have_text('Choose a person')
-        download = calendar.get_by_role('button', name='Download Personal calendar', exact=True)
+        download = calendar.get_by_role('button', name='Download One person’s duties', exact=True)
         expect(download).to_be_disabled()
         # Idle is calm: nothing red; the disabled Download carries the reason for screen readers.
         expect(page.locator('#main .field-error, #main .notice.error')).to_have_count(0)
         expect(download).to_have_accessible_description('Choose a person to download.')
         why = calendar.locator('.sr-only').filter(has_text='Choose a person to download.')
         # The other downloads do not wait for the person picker.
-        expect(page.get_by_role('button', name='Download Workload CSV', exact=True)).to_be_enabled()
+        expect(page.get_by_role('button', name='Download Hours per person', exact=True)).to_be_enabled()
         person.select_option(other)
         expect(download).to_be_enabled()
         expect(why).to_have_count(0)
@@ -101,7 +101,7 @@ def test_personal_calendar_download_waits_for_a_person(browser, live_server, h):
 
 def test_exports_are_usable_while_the_versions_people_are_still_loading(browser, live_server, h):
     """I-13 (review maintenance): the downloads do not wait for the version's people. With that read held, the page is shown
-    and another download works; the Personal calendar row fills in once the people arrive."""
+    and another download works; the One person’s duties row fills in once the people arrive."""
     pubs = two_versions(h)
     current = next(p for p in pubs if p['sequence'] == 1)  # Oct (current month at TEST_NOW)
     held = []
@@ -112,10 +112,10 @@ def test_exports_are_usable_while_the_versions_people_are_still_loading(browser,
         page.evaluate("location.hash = 'insights/exports'")  # navigate() would wait for the held read
         wait_held(page, held)
         expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'exports')
-        calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
+        calendar = page.locator('#main .export-row').filter(has_text='One person’s duties')
         expect(calendar).to_contain_text('Loading the people in this version')
         with page.expect_download() as got:
-            page.get_by_role('button', name='Download Duties CSV', exact=True).click()
+            page.get_by_role('button', name='Download Every duty', exact=True).click()
         assert got.value.failure() is None and got.value.suggested_filename == 'published-assignments.csv'
         held.pop().continue_()
         expect(calendar.get_by_label('Person', exact=True)).to_be_visible()

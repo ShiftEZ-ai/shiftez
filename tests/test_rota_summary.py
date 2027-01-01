@@ -12,6 +12,7 @@ from packages.domain.validation import evaluate
 from packages.domain.score import schedule_score
 from packages.contracts.schemas import ScheduleScore, ROLE_NAMES
 from packages.domain.time import aware
+from . import once_a_minute
 from .clock_support import freeze_clock
 
 
@@ -157,6 +158,49 @@ def test_summary_api_is_current_scoped_and_read_only(h):
     assert h.detail(w)['workspace']['revision'] == w['revision']
 
 
+def test_worker_summary_is_lean_and_matches_full_summary(h, monkeypatch):
+    w = h.shift(h.workspace('Worker summary'), people=[])['workspace']
+    full = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+
+    counts = {'lean': 0, 'full': 0}
+    current = None
+    def count_sql(_conn, _cursor, statement, _parameters, _context, _many):
+        if current is not None and statement.lstrip().upper().startswith(('SELECT', 'WITH')):
+            counts[current] += 1
+    once_a_minute.listen(h.app.state.engine, count_sql)
+    try:
+        current = 'full'
+        full_response = h.client('coordinator').get(f"/api/workspaces/{w['id']}/summary")
+        from apps.api.services import rota_summary as summary_service
+        original_summary = summary_service.workspace_summary
+        monkeypatch.setattr(summary_service, 'workspace_summary',
+                            lambda *args, **kwargs: pytest.fail('worker view built the full rota summary'))
+        current = 'lean'
+        lean_response = h.client('coordinator').get(f"/api/workspaces/{w['id']}/summary?view=worker")
+        monkeypatch.setattr(summary_service, 'workspace_summary', original_summary)
+    finally:
+        once_a_minute.remove(h.app.state.engine, count_sql)
+
+    assert lean_response.status_code == 200
+    lean = lean_response.json()
+    assert set(lean) == {'workspace_id', 'revision', 'worker_liveness', 'worker_heartbeat_max_age_seconds', 'checking'}
+    assert lean == {**{key: full[key] for key in lean if key != 'checking'}, 'checking': full['fix_list']['summary']['checking']}
+    assert counts['lean'] < counts['full']
+    assert full_response.status_code == 200
+
+    assert h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=other", status=422)
+    omitted = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+    explicit = h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=full")
+    stable = ('workspace_id', 'revision', 'fingerprint', 'fix_list', 'sessions')
+    assert {key: omitted[key] for key in stable} == {key: full[key] for key in stable}
+    assert {key: explicit[key] for key in stable} == {key: full[key] for key in stable}
+    causes = h.get('coordinator', f"/api/workspaces/{w['id']}/summary?view=causes")
+    assert set(causes) == {'workspace_id', 'revision', 'fingerprint', 'observations', 'repair_tasks', 'cause_groups'}
+    assert causes['workspace_id'] == full['workspace_id']
+
+    h.get('staff', f"/api/workspaces/{w['id']}/summary?view=worker", status=403)
+
+
 def test_gap_and_previous_source_metadata_are_independent_of_list_page(h):
     before = h.workspace('September', '2026-09-01', '2026-09-29')
     after = h.workspace('October', '2026-10-01', '2026-10-29')
@@ -182,6 +226,7 @@ def test_summary_cannot_read_a_foreign_department_workspace(h):
         db.flush()
         wid = workspace.id
     h.get('coordinator', '/api/workspaces/' + wid + '/summary', status=404)
+    h.get('coordinator', '/api/workspaces/' + wid + '/summary?view=worker', status=404)
 
 
 @pytest.mark.parametrize('minimum,people,expected', [(1, 1, 1), (2, 1, 2), (2, 2, 2)])
@@ -453,26 +498,25 @@ def test_summary_observation_contract_keeps_existing_role_and_privacy_scope(h, r
     summary = h.get('summary-reader', f"/api/workspaces/{w['id']}/summary", status=200 if allowed else 403)
     if allowed:
         assert summary['observations'] and summary['repair_tasks']
-        assert all(set(o) == {'id','finding_key','code','severity','shift_id','person_id','rule_id','rule_version','remediation_type','start','end','line','slot'} for o in summary['observations'])
+        assert all(set(o) == {'id','finding_key','issue_key','code','severity','shift_id','person_id','rule_id','rule_version','remediation_type','start','end','line','slot'} for o in summary['observations'])
         assert 'private_reason' not in str(summary)
 
 
 def test_list_fingerprints_hold_shared_rows_across_workspaces(h):
-    from sqlalchemy import event
     for n in range(3):
         h.shift(h.workspace('List ' + str(n)), people=[])
     queries = []
     def counted(connection, cursor, statement, *args):
         if 'FROM departments ' in statement or 'FROM organisations ' in statement:
             queries.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', counted)
+    once_a_minute.listen(h.app.state.engine, counted)
     try:
         h.get('coordinator', '/api/workspaces?limit=1')
         one = list(queries)
         queries.clear()
         rows = h.get('coordinator', '/api/workspaces?limit=3')['workspaces']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', counted)
+        once_a_minute.remove(h.app.state.engine, counted)
     assert len(rows) == 3 and all(row['health']['fresh'] for row in rows)
     assert len(queries) == len(one)  # Shared fingerprint reads do not grow once per workspace.
 
@@ -545,3 +589,79 @@ def test_generation_fix_lists_deduplicates_same_session_replacements_without_mut
         'removals': [{'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1}],
     }
     assert sum(row['changes'] for row in generation_fix_lists(source, swap_people)['changes_by_cause']) == 2
+
+
+def test_remember_fix_list_reset_since_runs_rota_summary_once_and_matches_two_pass_output(monkeypatch):
+    import packages.domain.rota_summary as rs
+
+    def make_check(evaluated_at):
+        return {
+            'valid': False,
+            'error_count': 1,
+            'warning_count': 1,
+            'evaluated_at': evaluated_at,
+            'coverage': [
+                {'shift_id': 's1', 'required': 2, 'available_eligible': 1, 'places_needed': 2, 'places_open': 1, 'status': 'gap'},
+            ],
+            'findings': [
+                {'severity': 'error', 'code': 'COVERAGE_GAP', 'shift_id': 's1', 'message': 'Short one person'},
+                {'severity': 'warning', 'code': 'REST', 'rule_id': 'r1', 'shift_id': 's1', 'person_id': 'p1',
+                 'start': '2026-10-04T08:00:00Z', 'message': 'Rest advisory'},
+            ],
+            'fix_list_context': {
+                'sources': {},
+                'people': {'p1': 'Person One'},
+                'focus_ids': ['s1'],
+                'person_shift_ids': {'p1': ['s1']},
+                'sessions': {'s1': {'locked': False, 'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z'}},
+                'timezone': 'UTC',
+                'workspace': {'id': 'ws-1', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
+            },
+        }
+
+    # Reference two-pass result (previous=None triggers reset_since=True).
+    at = '2026-10-04T09:00:00+00:00'
+    ref = make_check(at)
+    first_causes = rs.rota_summary(ref, compact=True)['fix_list']['causes']
+    ref['fix_list_state'] = {
+        'previous_ids': [],
+        'since': {'at': at, 'day': '2026-10-04', 'ids': [c['id'] for c in first_causes]},
+    }
+    ref_after = rs.rota_summary(ref, compact=True)['fix_list']
+    ref['fix_list_delta'] = rs.fix_list_delta(None, ref_after)
+
+    calls = 0
+    real_fix_list = rs.fix_list
+
+    def counted_fix_list(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_fix_list(*args, **kwargs)
+
+    monkeypatch.setattr(rs, 'fix_list', counted_fix_list)
+
+    # Without summary_cache: computes fix_list once and matches reference byte-for-byte.
+    fresh = make_check(at)
+    rs.remember_fix_list(None, fresh)
+    assert calls == 1
+    assert fresh['fix_list_state'] == ref['fix_list_state']
+    assert fresh['fix_list_delta'] == ref['fix_list_delta']
+
+    # With summary_cache: still computes fix_list once (not twice).
+    calls = 0
+    cached_check = make_check(at)
+    rs.remember_fix_list(None, cached_check, summary_cache={})
+    assert calls == 1
+    assert cached_check['fix_list_state'] == ref['fix_list_state']
+    assert cached_check['fix_list_delta'] == ref['fix_list_delta']
+
+    # With previous present and submitted=True (reset_since=True): one pass for previous, one for current.
+    calls = 0
+    next_at = '2026-10-04T10:00:00+00:00'
+    submitted_check = make_check(next_at)
+    rs.remember_fix_list(fresh, submitted_check, submitted=True)
+    assert calls == 2
+    assert submitted_check['fix_list_state']['since'] == {
+        'at': next_at, 'day': '2026-10-04', 'ids': [c['id'] for c in first_causes],
+    }
+    assert submitted_check['fix_list_delta']['summary']['since'] == {'at': next_at, 'cleared': 0, 'new': 0}

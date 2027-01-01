@@ -7,7 +7,7 @@ from playwright.sync_api import Error as PlaywrightError, expect
 
 from .browser_acceptance_support import shot
 from .test_advisory_undo_fingerprint import advisory_rota
-from .test_browser import browser, fill_sign_in, live_server, open_rota, sign_in  # noqa: F401 (fixtures)
+from .test_browser import wait_held, browser, fill_sign_in, live_server, open_rota, sign_in  # noqa: F401 (fixtures)
 from .test_browser_autoschedule_review import DESKTOP, TWO
 from .test_planner_redo import move_to, people
 
@@ -135,7 +135,7 @@ def test_old_toast_cannot_undo_an_earlier_edit_after_toolbar_undo(browser, live_
     try:
         open_rota(page, workspace['id'])
         page.evaluate("""async ({id, revision, keys}) => {
-            const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+            const app = document.querySelector('script[type=module]').src;
             const {command} = await import(new URL('api.js', app));
             const {notify} = await import(new URL('dom.js', app));
             await command('issues.resolve', {workspace_id: id, action: 'accept', keys, reason: 'Accept advisory'},
@@ -205,6 +205,7 @@ def test_redo_shows_beside_undo_from_the_undo_reply(browser, live_server, h):
         with command(page, 'workspace.undo') as undone:
             undo.click()
         assert undone.value.ok, undone.value.text()
+        wait_held(page, held)
         redo = page.locator('.planner-bar').get_by_role('button', name='Redo', exact=True)
         expect(redo).to_be_visible()
         expect(redo).to_have_attribute('data-tip', 'Redo (Ctrl Shift Z)')

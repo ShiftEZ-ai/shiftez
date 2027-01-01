@@ -6,13 +6,15 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
+from .test_browser import browser, holding, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held, drawn_people, cover_cells  # noqa: F401
+from .test_browser_session_address import escape_from_nowhere
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
 
 pytestmark = pytest.mark.browser
 MON = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
 TUE = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+SENTENCES = '**/api/workspaces/*/rules-explained*'
 _UNEXPLAINED = "Can\u2019t explain this rule right now. Its check still applies."
 
 
@@ -70,6 +72,7 @@ def test_rota_rules_panel_names_live_and_removed_tags(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
     w, rules = rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}"); errors = []
@@ -92,10 +95,10 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         page.keyboard.press('Escape')
         expect(panel).to_be_hidden()
         # Staff 02 has their own number in the duty limit: a marker with words, not colour alone.
-        mark = page.locator('.pchip').filter(has_text='Staff 02').locator('.rk-mark')
+        mark = drawn_people(page, 'Staff 02').locator('.rk-mark')
         expect(mark).to_have_attribute('aria-label', re.compile('Own number'))
         # Staff 02's session panel: which rules count here, and their own number wins over the rule's 5.
-        page.locator('.pchip').filter(has_text='Staff 02').click()
+        drawn_people(page, 'Staff 02').click()
         person = page.get_by_role('dialog').filter(has_text='Rules applied here')
         row = rule_row(person, 'Weekly duty limit')
         # The row is the rule's sentence (Why panel v2); the person's own number is said in the opened row.
@@ -113,7 +116,9 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         clinic.locator('.rk-row-head').click()
         spot = page.locator('.rk-spot.locked')
         expect(spot).to_contain_text(re.compile(r'applies to \d+ (person|people) · 1 session · 1 day'))
-        spot.evaluate('n => Promise.all(n.getAnimations().map(a => a.finished))')  # the bar's pop-in animation
+        # The bar's pop-in animation. A redraw puts a new bar there and ends the old one's: wait for the bar that stays.
+        page.wait_for_function('''() => {const bar = document.querySelector('.rk-spot.locked');
+            return !!bar && bar.getAnimations().every(a => a.playState !== 'running');}''')
         assert spot.bounding_box()['x'] + spot.bounding_box()['width'] <= page.locator('.rk-panel').bounding_box()['x']  # not under the panel
         # Nor while it pops in, which it does again on every redraw: the first frame of that animation, held still.
         first = spot.evaluate('''n => {n.style.animation = 'none'; n.offsetWidth; n.style.animation = '';
@@ -122,7 +127,7 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
             pop.finish(); return {right, panel};}''')
         assert first['right'] <= first['panel'], first
         expect(page.locator('.pchip.rk-hit')).to_have_count(1)
-        expect(page.locator('.pchip.rk-hit')).to_contain_text('Staff 02')
+        expect(drawn_people(page, 'Staff 02').and_(page.locator('.rk-hit'))).to_have_count(1)
         # DL-069 keeps dimmed content opaque and moves it to the neutral muted token so the hue is not the only cue.
         muted = page.evaluate("""() => { const probe = document.createElement('span'); probe.style.color = 'var(--muted)'; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }""")
         dimmed_chip = page.locator('.pchip:not(.rk-hit)[data-rk]').first
@@ -137,7 +142,7 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         pick_view(page, 'People')
         expect(page.locator('.pg-name.rk-hit')).to_contain_text('Staff 02')
         pick_view(page, 'Coverage')
-        expect(page.locator('.cov-cell.rk-hit')).to_have_count(1)
+        expect(cover_cells(page).and_(page.locator('.rk-hit'))).to_have_count(1)
         # List: the rows are sessions; only Staff 02's is lit, the others dim.
         pick_view(page, 'List')
         page.locator('.planner-toolbar').hover()  # Leave any rule preview revealed beneath View settings.
@@ -148,6 +153,63 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         assert dimmed_row.evaluate('n => getComputedStyle(n).opacity') == '1'
         assert dimmed_row.evaluate('n => getComputedStyle(n).color') == muted
         assert not errors
+    finally:
+        context.close()
+
+
+# Where the new Schedule draws the places a rule applies to: the view, the places, and what in Week they look like. A phone
+# lists the days in every view.
+HIGHLIGHTED = [('month', '.wl-line', 'name'), ('month', '.wl-day-head', 'day'), ('day', '.wl-session', 'name'), ('day', '.pchip', 'name'),
+               ('coverage', '.wl-cell', 'name'), ('year', '.wl-yc', 'name')]
+ON_A_PHONE = [('month', '.ag-item', 'name'), ('month', '.ag-head', 'day')]
+DRAWN = """async places => {
+  // At rest: the ring and the colours fade in.
+  for (let moving; (moving = document.getAnimations().filter(a => a.playState === 'running' && a.effect?.getTiming().iterations !== Infinity)).length;)
+    await Promise.allSettled(moving.map(a => a.finished));
+  const token = name => {const n = document.body.appendChild(document.createElement('i')); n.style.color = `var(${name})`;
+    const c = getComputedStyle(n).color; n.remove(); return c;};
+  const look = n => {const c = getComputedStyle(n); return {ring: c.boxShadow, fill: c.backgroundColor, words: c.color};};
+  const all = [...document.querySelectorAll(`.planner-main.rk-dim :is(${places})[data-rk]`)];
+  return {lit: all.filter(n => n.matches('.rk-hit')).map(look), dimmed: all.filter(n => !n.matches('.rk-hit')).map(look),
+    accent: token('--accent'), muted: token('--muted'), neutral: [token('--sub'), token('--subtle'), token('--surface'), 'rgba(0, 0, 0, 0)']};}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_a_highlighted_rule_looks_the_same_in_every_view(browser, live_server, h, scheme):
+    """#5092: the places a rule applies to have Week's ring in every view of the new Schedule, a day Week's line below it; the
+    others step back to a neutral fill. Read from what is drawn: a class without a style is no highlight."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import settled
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False, color_scheme=scheme)
+    try:
+        route = lambda view: f"schedule/{view}/2026-10-05?edit={w['id']}"
+        show_new(page, route('week'))
+        planner_tool(page, 'Rules in this rota')
+        rule_row(page.get_by_role('dialog', name='Rules in this rota'), 'Review clinic hours').locator('.rk-row-head').click()
+        lit = lambda places: page.locator(f".planner-main.rk-dim :is({places}).rk-hit")
+        expect(lit('.wk-cell .pchip')).to_have_count(1)
+        week = {'name': page.evaluate(DRAWN, '.wk-cell .pchip')['lit'][0], 'day': page.evaluate(DRAWN, '.wk-day')['lit'][0]}
+        wrong = []
+
+        def look(where, places, like):
+            expect(lit(places)).to_have_count(1)
+            seen = page.evaluate(DRAWN, places)
+            assert seen['accent'] in week[like]['ring'], week
+            if seen['lit'][0]['ring'] != week[like]['ring'] or like == 'day' and seen['lit'][0]['fill'] != week['day']['fill']:
+                wrong.append((where, places, 'applies', seen['lit'][0]))
+            assert seen['dimmed'] or where == 'day', (where, places)
+            wrong.extend((where, places, 'does not apply', n) for n in seen['dimmed']
+                         if n['ring'] != 'none' or n['fill'] not in seen['neutral'] or n['words'] != seen['muted'])
+        for view, places, like in HIGHLIGHTED:
+            show_new(page, route(view))
+            look(view, places, like)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        for view, places, like in ON_A_PHONE:
+            page.evaluate("r => {location.hash = r;}", route(view))
+            settled(page)
+            look('phone ' + view, places, like)
+        assert not wrong, wrong
     finally:
         context.close()
 
@@ -205,6 +267,28 @@ def test_a_rule_preview_ends_when_its_row_is_drawn_again(browser, live_server, h
         page.keyboard.press('Enter')
         expect(fold).to_have_attribute('aria-expanded', 'false')
         expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+    finally:
+        context.close()
+
+
+def test_escape_clears_a_locked_rule_before_it_closes_the_session_panel(browser, live_server, h):
+    """With the focus on nothing one Escape does one thing: the rule's highlight first, then the panel."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
+    try:
+        open_planner(page, w, open_first=False)
+        page.locator('#schedule-view .pchip').filter(has_text='Staff 02').click()
+        session = page.locator('.wk-panel')
+        session.get_by_role('tab', name='Rules', exact=True).click()
+        rules = session.get_by_role('list', name='Rules for this session', exact=True)
+        rule_row(rules, 'Review clinic hours').locator('.rk-row-head').click()
+        locked = page.locator('.rk-spot.locked')
+        expect(locked).to_contain_text('Review clinic hours')
+        escape_from_nowhere(page)
+        expect(locked).to_have_count(0)
+        expect(session).to_be_visible()
+        escape_from_nowhere(page)
+        expect(session).to_have_count(0)
     finally:
         context.close()
 
@@ -270,6 +354,41 @@ def test_an_open_hover_card_fills_in_when_the_rule_map_arrives(browser, live_ser
         expect(card).to_contain_text('rules apply')
         expect(card).to_contain_text('Rest between duties')
         expect(card).not_to_contain_text('Loading the rules')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('where', ['rota', 'person'])
+def test_a_rule_change_being_typed_stays_when_the_sentences_arrive(browser, live_server, h, where):
+    """The rows are drawn again once the rules' sentences are here. The change being typed keeps its number, its
+    justification and the cursor, in the rota's panel and in a person's list on a session, and can then be used."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        with holding(page) as held:
+            held.hold(SENTENCES)
+            open_planner(page, w)
+            if where == 'rota':
+                planner_tool(page, 'Rules in this rota')
+                rows = page.get_by_role('dialog', name='Rules in this rota')
+            else:
+                page.locator('#schedule-view .pchip').filter(has_text='Staff 02').click()
+                rows = page.locator('.wk-panel').get_by_role('list', name='Rules applied to this assignment', exact=True)
+            row = rule_row(rows, 'Weekly duty limit')
+            rule_action(row, 'Adjust for this rota')
+            wait_held(page, held[SENTENCES])
+            number, why = row.get_by_role('spinbutton'), row.get_by_label('Justification', exact=True)
+            number.fill('4')
+            why.press_sequentially('Agreed with')
+            page.evaluate("() => {window.old = document.activeElement.closest('[data-rk-row]');}")
+            held.release(SENTENCES)
+        page.wait_for_function('() => !window.old.isConnected')  # the rows are drawn again
+        page.keyboard.type(' the department')
+        expect(number).to_have_value('4')
+        expect(why).to_have_value('Agreed with the department')
+        row.get_by_role('button', name='Use for this rota', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='changed for this rota')).to_be_visible()
+        assert h.detail(w)['workspace']['rule_adjustments'][0]['amount'] == 4
     finally:
         context.close()
 
@@ -697,8 +816,11 @@ def test_department_sized_rule_map_stays_fast_in_the_browser(department_sized_ru
 
 
 @pytest.mark.wall_benchmark
-def test_department_sized_rule_map_cpu_budget(department_sized_rule_map):
+@pytest.mark.both_looks
+def test_department_sized_rule_map_cpu_budget(department_sized_rule_map, record_property):
     _, timings = department_sized_rule_map
+    for step in ('pin', 'highlight'):
+        record_property(step + '_ms', round(timings[step]))
     # Budgets far above a developer machine (tens of milliseconds) so slow shared runners still pass.
     assert timings['pin'] < 2500 and timings['highlight'] < 1500
 

@@ -1,20 +1,30 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
-from sqlalchemy import Integer, JSON, Text, literal_column, and_, or_, case, cast, column, func, literal, select, true, tuple_, type_coerce
+from types import SimpleNamespace
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import Integer, JSON, Text, bindparam, literal_column, and_, or_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
 from apps.api.errors import require
-from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILITY, candidate_evidence_count,
-                                    effective_input_fingerprint, job_ids, job_read_metadata, job_reconciliation_columns,
+from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILITY, PROPOSAL_DIGEST,
+                                    PROPOSAL_DIGEST_VERSION, candidate_evidence_count, proposal_content_digest,
+                                    effective_input_fingerprint, job_read_metadata, job_reconciliation_columns,
                                     job_result_metadata, job_result_projection, job_result_with_reconciliation,
-                                    job_run_context, projected_input_fingerprint, public_generation_result, public_job_reconciliation,
-                                    reconciliation_metadata, valid_candidate_rows, valid_result_shape, without_round_evidence)
+                                    job_run_context, public_generation_result, public_job_reconciliation,
+                                    reconciliation_metadata, without_round_evidence)
+from packages.contracts.schemas import RankedTurnRow
+from apps.api.serialization import (job_ids, projected_input_fingerprint, valid_candidate_rows, valid_result_shape)
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from .generation_resume import generation_boolean, generation_flag
 
+# The largest integer a SQLite or PostgreSQL bigint parameter binds.
+SIGNED_BIGINT_MAX = 2 ** 63 - 1
+# Stored ranked rows are checked against the page's own row schema before any reply is built from them.
+RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
+
 
 def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None):
-    """Include ordered page visibility when the caller might reuse a cached history."""
+    """With `history`, also the ordered page visibility and the rotas of its runs, for a caller that might reuse it."""
     from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
              else m.Job.workspace_id == workspace_id)
@@ -25,33 +35,65 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     filters, offset, limit = history
     stamp = totals.subquery()
     versions = history_versions(db)
-    page = select(*versions, m.Job.id, m.Job.revision, m.Job.attempts,
+    page = select(*versions, case((m.Job.kind == 'generation', m.Job.workspace_id)).label('run_workspace_id'),
+                  m.Job.id, m.Job.revision, m.Job.attempts,
                   m.Job.created_at, m.Job.seq).where(*filters).order_by(
                       m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit).subquery()
-    rows = db.execute(select(stamp, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
+    rows = db.execute(select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
                       .select_from(stamp.outerjoin(page, true()))
                       .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
-    return tuple(rows[0][:5]), [tuple(row[5:]) for row in rows if row[5] is not None]
+    return tuple(rows[0][:5]), [tuple(row[6:]) for row in rows if row[6] is not None], {row[5] for row in rows if row[5]}
+
+
+def currency_stamp(db, actor, workspace_ids):
+    """What decides, besides a run's own row, whether the runs of these rotas are current: the marks of a stored
+    fingerprint, each rota's own. The rotas and their baselines are one read, the linked earlier drafts at most one."""
+    from apps.api.snapshots import context_draft_hints, remember_baseline_hint
+    from apps.api.workspace_baselines import latest_baseline_id
+    from .workspace_reads import fingerprint_environment
+    if not workspace_ids:
+        return None
+    W, B = m.Workspace, m.WorkspaceBaseline
+    rotas = db.execute(select(W.id, W.department_id, W.revision, W.content_revision, W.status, W.starts_on, W.context_draft_id,
+                              B.id.label('baseline_id'), B.payload_hash).outerjoin(B, B.id == latest_baseline_id())
+                       .where(W.id.in_(workspace_ids), W.department_id == actor.department_id).order_by(W.id)).all()
+    contexts = context_draft_hints(db, rotas)
+    return [fingerprint_environment(db, actor), *(
+        (rota.id, rota.revision, rota.content_revision, rota.status,
+         remember_baseline_hint(db, rota, rota.baseline_id, rota.payload_hash), contexts.get(rota.id)) for rota in rotas)]
+
+
+def _build_history_versions(dialect_name):
+    """Use the physical row version, even for a repair which did not bump revision."""
+    if dialect_name == 'postgresql':
+        # Moving an unchanged feasibility payload from staging to inline
+        # storage does not change its public history or logical revision.
+        return (case((m.Job.kind == 'generation', literal_column('jobs.xmin::text'))).label('xmin_text'),
+                case((m.Job.kind == 'generation', literal_column('jobs.ctid::text'))).label('ctid_text'))
+    # SQLite has no per-row MVCC identifier. Limit hashes to the requested page.
+    return tuple(case((m.Job.kind == 'generation', func.sha256_hex(func.coalesce(source, '')))).label(name)
+                 for name, source in (('source', m.Job.result), ('detail', m.Job.result_summary), ('indexed', m.Job.read_metadata)))
+
+
+_HISTORY_VERSIONS = {'sqlite': _build_history_versions('sqlite'), 'postgresql': _build_history_versions('postgresql')}
 
 
 def history_versions(db):
-    """Use the physical row version, even for a repair which did not bump revision."""
-    if db.get_bind().dialect.name == 'postgresql':
-        # Moving an unchanged feasibility payload from staging to inline
-        # storage does not change its public history or logical revision.
-        return [case((m.Job.kind == 'generation', literal_column('jobs.xmin::text'))).label('xmin_text'),
-                case((m.Job.kind == 'generation', literal_column('jobs.ctid::text'))).label('ctid_text')]
-    # SQLite has no per-row MVCC identifier. Limit hashes to the requested page.
-    return [case((m.Job.kind == 'generation', func.sha256_hex(func.coalesce(source, '')))).label(name)
-            for name, source in (('source', m.Job.result), ('detail', m.Job.result_summary), ('indexed', m.Job.read_metadata))]
+    dialect = db.get_bind().dialect.name
+    return list(_HISTORY_VERSIONS.get(dialect) or _build_history_versions(dialect))
+
+
+def _dialect_handle(dialect_name):
+    return SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name=dialect_name)))
 
 
 def json_fields(db, source, names, joins, *, known_object=False, path=()):
     """Parse a PostgreSQL JSON object once for all requested keys, keeping unrelated evidence in storage."""
     if db.get_bind().dialect.name == 'sqlite':
         return {key: source.op('->', return_type=JSON)('$.' + '.'.join((*path, key))) for key in names}
-    if path:
-        source = source[path]
+    for key in path:
+        # A record of its own: a path expression named twice below would parse the whole stored document twice.
+        source = json_fields(db, source, (key,), joins)[key]
     obj = source if known_object else case((func.json_typeof(source) == 'object', source), else_=literal({}, JSON))
     record = func.json_to_record(obj).table_valued(*(column(name, JSON) for name in names)).render_derived(
         with_types=True).lateral()
@@ -59,9 +101,10 @@ def json_fields(db, source, names, joins, *, known_object=False, path=()):
     return {key: record.c[key] for key in names}
 
 
-def result_state_column(db):
+def _build_result_state_column(dialect_name):
     """Classify the same physical row as the projection. Keep large JSON out of the sort and the client."""
-    sqlite = db.get_bind().dialect.name == 'sqlite'
+    db = _dialect_handle(dialect_name)
+    sqlite = dialect_name == 'sqlite'
     root = func.json_type(m.Job.result) if sqlite else func.json_typeof(m.Job.result)
     joins = []
     identity = ('status', 'solver_status', 'algorithm_version', 'lookahead', 'proof_scope', 'completion', 'diagnostic_proposal')
@@ -123,6 +166,16 @@ def result_state_column(db):
     return case((m.Job.kind != 'generation', 'ordinary'),
                 ((root == 'object').is_not(True), 'absent'),
                 (visible.is_not(None) & (visible != 'true'), 'private'), else_=state)
+
+
+_RESULT_STATE_COLUMN = {'sqlite': _build_result_state_column('sqlite'),
+                        'postgresql': _build_result_state_column('postgresql')}
+
+
+def result_state_column(db):
+    dialect = db.get_bind().dialect.name
+    expr = _RESULT_STATE_COLUMN.get(dialect)
+    return expr if expr is not None else _build_result_state_column(dialect)
 
 
 def unvalidated_checkpoint_column(db):
@@ -264,9 +317,11 @@ def retained_reconciliations(db, classified):
             for job, receipt, people in candidates.values() if people <= permitted[job.department_id]}
 
 
+_RECONCILIATION_COLUMN = case((m.Job.kind == 'generation', job_reconciliation_columns()[0]))
+
+
 def reconciliation_column():
-    receipt, _, _ = job_reconciliation_columns()
-    return case((m.Job.kind == 'generation', receipt))
+    return _RECONCILIATION_COLUMN
 
 
 def projected_job_metadata(db, classified):
@@ -333,41 +388,61 @@ def legacy_run_context(db, job):
     return job_run_context({'workspace': {'starts_on': start, 'ends_on': end}, 'focus_ids': ids, 'shifts': shifts})
 
 
-def status_metadata(db, job_id, *, version=None):
-    """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
+def _build_status_metadata_query(dialect_name, has_version):
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
-    inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'}]
-    paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
+    from .hand_over import KEY as HANDED_OVER
+    from .recovery_wait import KEY as RECOVERY_WAIT
+    db = _dialect_handle(dialect_name)
+    inputs = tuple(key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'})
+    paths = (('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
              ('solver_status',), ('score',), ('score_completed',), ('search_elapsed_seconds',), ('search_stop',),
              ('stop_reason',), ('continuation',), ('on_conflict',), ('resume_available',),
              ('planning_group_version_id',), ('planning_context',), ('lookahead',), ('proof_scope',), ('completion',),
              ('error_detail',), ('generation_scope',), ('generation_scope_source',),
-             *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
-             *[('summary', key) for key in JOB_SUMMARY_FIELDS]]
-    boolean_paths = {('validation', 'valid'), ('score_completed',), ('diagnostic_proposal',), ('resume_available',)}
+             *(('validation', key) for key in ('valid', 'error_count', 'warning_count')),
+             *(('summary', key) for key in JOB_SUMMARY_FIELDS))
+    boolean_paths = frozenset({('validation', 'valid'), ('score_completed',), ('diagnostic_proposal',), ('resume_available',)})
+    # PostgreSQL parses a JSON document again for every path expression, and a kept run's metadata holds its whole
+    # reconciliation. Take each part's fields in one pass there, and read deeper paths from those small values.
+    sqlite, joins = dialect_name == 'sqlite', []
+    parts = {} if sqlite else {
+        'input_snapshot': json_fields(db, m.Job.read_metadata, [*inputs, 'input_manifest', 'generation_manifest'],
+                                      joins, path=('input_snapshot',)),
+        'result': json_fields(db, m.Job.read_metadata, [*dict.fromkeys(path[0] for path in paths), 'generation_manifest'],
+                              joins, path=('result',))}
+
+    def at(*path):
+        """One value of the read metadata. A JSON null reads as absent here: `metadata_type` tells them apart."""
+        if len(path) < 2 or path[0] not in parts:
+            return m.Job.read_metadata[path]
+        value = parts[path[0]][path[1]]
+        return value[path[2:]] if len(path) > 2 else value
+
     result_columns = []
     for path in paths:
         result_path = ('result', *path)
         if path in boolean_paths:
-            column = generation_boolean(db, m.Job.read_metadata, *result_path)
+            col = (generation_boolean(db, m.Job.read_metadata, *result_path) if sqlite
+                   else generation_boolean(db, at(*result_path[:2]), *result_path[2:]))
         elif path == ('search_elapsed_seconds',):
-            column = _search_seconds_column(db, m.Job.read_metadata, result_path)
+            col = _search_seconds_column(db, m.Job.read_metadata, result_path) if sqlite else at(*result_path)
         else:
-            column = m.Job.read_metadata[result_path]
-        result_columns.append(column)
+            col = at(*result_path)
+        result_columns.append(col)
 
-    def metadata_type(*path):
-        if db.get_bind().dialect.name == 'sqlite':
+    def metadata_type(*path, exact=False):
+        if sqlite:
             return func.json_type(m.Job.read_metadata, '$.' + '.'.join(path))
-        return func.json_typeof(m.Job.read_metadata[path])
+        # Only `exact` tells a JSON null from an absent key.
+        return func.json_typeof(m.Job.read_metadata[path] if exact else at(*path))
 
     def input_type(*path):
-        return metadata_type('input_snapshot', *path)
+        return metadata_type('input_snapshot', *path, exact=True)
 
     def digest(*path):
         # Read one extra character to reject a matching prefix on a longer string.
         return case((metadata_type(*path).in_(('text', 'string')),
-                     func.substr(m.Job.read_metadata[path].as_string(), 1, 65)))
+                     func.substr(at(*path).as_string(), 1, 65)))
 
     def launch_columns(source):
         path = (source, 'generation_manifest')
@@ -377,26 +452,50 @@ def status_metadata(db, job_id, *, version=None):
                   for item in (metadata_type(*generation, key), digest(*generation, key))))
 
     input_launch = launch_columns('input_snapshot')
-    query = select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
+    query = select(*[at('input_snapshot', key) for key in inputs],
         *result_columns, input_type('generation_engine'), input_type('input_manifest'),
         digest('input_snapshot', 'input_manifest', 'components', 'toolchain'),
         digest('input_snapshot', 'input_manifest', 'token'),
         *input_launch, *launch_columns('result'),
-        metadata_type('input_fingerprint'), m.Job.read_metadata['input_fingerprint'].as_string(),
+        metadata_type('input_fingerprint', exact=True), m.Job.read_metadata['input_fingerprint'].as_string(),
         m.Job.input_fingerprint, input_type(),
-        result_state_column(db),
-        m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts
-        ).where(m.Job.id == job_id)
-    if version is not None:
-        query = query.where(m.Job.revision == version[0], m.Job.attempts == version[1])
-    values = db.execute(query).one_or_none()
+        _RESULT_STATE_COLUMN[dialect_name] if dialect_name in _RESULT_STATE_COLUMN else _build_result_state_column(dialect_name),
+        m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.read_metadata[RECOVERY_WAIT],
+        m.Job.read_metadata[HANDED_OVER]
+        ).select_from(m.Job)
+    for part in joins:
+        query = query.join(part, true())
+    query = query.where(m.Job.id == bindparam('job_id'))
+    if has_version:
+        query = query.where(m.Job.revision == bindparam('revision'), m.Job.attempts == bindparam('attempts'))
+    return query, inputs, paths, boolean_paths, len(input_launch)
+
+
+_STATUS_METADATA_QUERIES = {
+    ('sqlite', False): _build_status_metadata_query('sqlite', False),
+    ('sqlite', True): _build_status_metadata_query('sqlite', True),
+    ('postgresql', False): _build_status_metadata_query('postgresql', False),
+    ('postgresql', True): _build_status_metadata_query('postgresql', True),
+}
+
+
+def status_metadata(db, job_id, *, version=None):
+    """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
+    from .hand_over import KEY as HANDED_OVER
+    from .recovery_wait import KEY as RECOVERY_WAIT
+    dialect = db.get_bind().dialect.name
+    key = (dialect, version is not None)
+    query, inputs, paths, boolean_paths, input_launch_len = (
+        _STATUS_METADATA_QUERIES.get(key) or _build_status_metadata_query(*key))
+    params = {'job_id': job_id} if version is None else {'job_id': job_id, 'revision': version[0], 'attempts': version[1]}
+    values = db.execute(query, params).one_or_none()
     if values is None:
         # A new lease or completion intervened. Never attach its evidence to the previous status.
         return {'input_snapshot': {}, 'result': None, 'input_fingerprint': None}
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     offset = len(inputs) + len(paths)
     (engine_type, manifest_type, saved, token, *launch_values, fingerprint_type, metadata_fingerprint,
-     column_fingerprint, snapshot_type, state, kind, status, revision, attempts) = values[offset:]
+     column_fingerprint, snapshot_type, state, kind, status, revision, attempts, waiting, handed) = values[offset:]
     metadata_missing = snapshot_type != 'object'
     if engine_type == 'null':
         snapshot['generation_engine'] = None
@@ -413,7 +512,7 @@ def status_metadata(db, job_id, *, version=None):
                                for key, kind, value in (('toolchain', tool_type, tools), ('build_digest', build_type, build))
                                if kind not in (None, 'null')}}
 
-    if (launch := launch_projection(launch_values[:len(input_launch)])) is not None:
+    if (launch := launch_projection(launch_values[:input_launch_len])) is not None:
         snapshot['generation_manifest'] = launch
     result = {}
     for path, value in zip(paths, values[len(inputs):offset]):
@@ -434,7 +533,7 @@ def status_metadata(db, job_id, *, version=None):
     else:
         result = checkpoint_result(result, state)
     if (result or status in ('queued', 'running')) and (
-            launch := launch_projection(launch_values[len(input_launch):])) is not None:
+            launch := launch_projection(launch_values[input_launch_len:])) is not None:
         result = {**(result or {}), 'generation_manifest': launch}
     projection = {'input_snapshot': snapshot, 'result': result}
     if fingerprint_type is not None:
@@ -445,10 +544,11 @@ def status_metadata(db, job_id, *, version=None):
             'result': job_result_metadata(result, include_error_detail=True) if result else None,
             # A null projection has no safe fingerprint.  In particular, never expose
             # the deferred request token stored in jobs.input_fingerprint.
-            'input_fingerprint': fingerprint}
+            'input_fingerprint': fingerprint,
+            RECOVERY_WAIT: waiting, HANDED_OVER: handed}
 
 
-def complete_validation_delta(db, job, workspace):
+def complete_validation_delta(db, job, workspace, *, actor=None):
     """Return the compact terminal-check envelope used by the planner settle path.
 
     The retained projection is the public validation result without private
@@ -468,6 +568,7 @@ def complete_validation_delta(db, job, workspace):
     if not isinstance(validation, dict) or not isinstance(validation.get('findings'), list) or not isinstance(validation.get('coverage'), list):
         return None
     from apps.api.snapshots import cheap_fingerprints
+    from packages.domain.rota_summary import normalized_check
     watermark = validation.get('fingerprint')
     current = (workspace.status == 'draft' and workspace.archived_at is None and checked_revision == workspace.revision
                and bool(watermark) and watermark == cheap_fingerprints(
@@ -492,10 +593,59 @@ def complete_validation_delta(db, job, workspace):
     inputs = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision).join(
         m.Department, m.Department.organisation_id == m.Organisation.id).where(
         m.Department.id == workspace.department_id)).one()
+    manifest = projection.get('input_manifest')
+    dirty_hint = manifest.get('dirty_hint') if isinstance(manifest, dict) else None
+    inputs_verified = (
+        isinstance(dirty_hint, dict)
+        and dirty_hint.get('input_revision') == inputs.input_revision
+        and dirty_hint.get('availability_revision') == inputs.availability_revision
+        and dirty_hint.get('content_revision') == workspace.content_revision
+    )
+    checked_inputs = None
+    extra = {}
+    if current and not partial and summary is not None and not workspace.base_publication_id and inputs_verified:
+        from .read_projections import input_stamp
+        request_key = db.scalar(select(m.Job.input_snapshot['validation_request_key'].as_string())
+                                .where(m.Job.id == job.id))
+        checked_inputs = {
+            'workspace_id': workspace.id,
+            'revision': checked_revision,
+            'content_revision': workspace.content_revision,
+            'input_revision': inputs.input_revision,
+            'availability_revision': inputs.availability_revision,
+            'fingerprint': watermark,
+            'matches_queued_inputs': bool(request_key) and request_key == input_stamp(db, workspace),
+        }
+        if actor is not None:
+            from . import reviews
+            from .planning import edit_availability
+            from .workspace_access import access_record
+            undo, can_redo = edit_availability(db, actor, workspace)
+            extra.update(
+                can_undo=undo['can_undo'],
+                undo_edit=undo['undo_edit'],
+                can_redo=can_redo,
+                reviewer_involved=reviews.contributed(db, workspace, actor.identity_id),
+            )
+            if access_record(db, workspace)['purpose'] == 'integrated':
+                from .rota_summary import workspace_fix_list
+                combined = workspace_fix_list(db, actor, workspace)
+                extra.update(
+                    review_items=combined['review_items'],
+                    planning_context=combined['planning_context'],
+                    linked_summary=combined['planning_context']['held'],
+                )
+    projected_validation = {key: value for key, value in validation.items()
+                            if key not in ('checked_revision', 'submission_issue')}
+    projected_validation = without_round_evidence(normalized_check(projected_validation))
+    if actor is not None:
+        from .series_conflicts import finding_actions
+        projected_validation = finding_actions(db, actor, projected_validation)
     return {'kind': 'complete_check', 'workspace_id': workspace.id, 'revision': checked_revision,
             'current_input_revision': inputs.input_revision, 'current_availability_revision': inputs.availability_revision,
             'current_fingerprint': watermark, 'partial': partial, 'stale': not current,
-            'validation': without_round_evidence(validation), 'health': summary}
+            'checked_inputs': checked_inputs,
+            'validation': projected_validation, 'health': summary, **extra}
 
 
 def result_stale(job, projection, current_fingerprint, source_digest, *, input_fingerprint=...):
@@ -558,17 +708,22 @@ def proposals(db, actor, workspaces):
     drafts = {w.id: w for w in workspaces if w.status == 'draft'}
     if not drafts:
         return {}
-    ranked = select(m.Job.id, func.row_number().over(partition_by=m.Job.workspace_id,
-        order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')).where(
-            m.Job.department_id == actor.department_id, m.Job.workspace_id.in_(drafts),
-            m.Job.kind == 'generation', m.Job.status == 'succeeded').subquery()
     from .jobs import superseded_flag
-    rows = db.execute(select(m.Job, superseded_flag(db, m.Job), result_state_column(db), reconciliation_column())
-                      .join(ranked, ranked.c.id == m.Job.id)
-                      .where(ranked.c.position == 1).options(
-                          load_only(m.Job.id, m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.workspace_id,
-                                    m.Job.department_id,
-                                    m.Job.input_fingerprint, m.Job.read_metadata, m.Job.created_at))).all()
+    fields = load_only(m.Job.id, m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.workspace_id,
+                       m.Job.department_id, m.Job.input_fingerprint, m.Job.read_metadata, m.Job.created_at)
+    base = select(m.Job, superseded_flag(db, m.Job), result_state_column(db), reconciliation_column()).options(fields)
+    if len(drafts) == 1:
+        wid = next(iter(drafts))
+        rows = db.execute(base.where(
+            m.Job.department_id == actor.department_id, m.Job.workspace_id == wid,
+            m.Job.kind == 'generation', m.Job.status == 'succeeded'
+        ).order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1)).all()
+    else:
+        ranked = select(m.Job.id, func.row_number().over(partition_by=m.Job.workspace_id,
+            order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')).where(
+                m.Job.department_id == actor.department_id, m.Job.workspace_id.in_(drafts),
+                m.Job.kind == 'generation', m.Job.status == 'succeeded').subquery()
+        rows = db.execute(base.join(ranked, ranked.c.id == m.Job.id).where(ranked.c.position == 1)).all()
     projections = projected_job_metadata(db, [(job, state, receipt) for job, _, state, receipt in rows])
     found = {}
     for job, superseded, _, _ in rows:
@@ -584,12 +739,14 @@ def proposals(db, actor, workspaces):
     return found
 
 
+_COMPLETED_FEASIBILITY_PAYLOAD = select(m.JobFeasibilityResult.payload).where(
+    m.JobFeasibilityResult.job_id == m.Job.id, m.JobFeasibilityResult.attempt == m.Job.attempts,
+    m.Job.kind == 'feasibility', m.Job.status == 'succeeded',
+).correlate(m.Job).scalar_subquery()
+
+
 def completed_feasibility_payload():
-    payload = m.JobFeasibilityResult
-    return select(payload.payload).where(
-        payload.job_id == m.Job.id, payload.attempt == m.Job.attempts,
-        m.Job.kind == 'feasibility', m.Job.status == 'succeeded',
-    ).correlate(m.Job).scalar_subquery()
+    return _COMPLETED_FEASIBILITY_PAYLOAD
 
 
 def full_job_result(db, job):
@@ -598,6 +755,104 @@ def full_job_result(db, job):
         if stored is not None:
             return stored
     return job.result
+
+
+def proposal_identity(job_id, fingerprint, completed_at, content):
+    """One run's reviewable result: its inputs and the versioned digest of its whole stored result.
+
+    `content` is `proposal_content_digest`: changes, named links, validation, status, proofs, history, evidence and
+    diagnostics, never a later receipt, so an unchanged result stays retryable. A result without a current digest
+    (a legacy row, a projection never written) has no identity: it cannot be bound to a review, and a strict result
+    is then refused rather than identified by its inputs alone.
+    """
+    from packages.domain.input_manifest import digest
+    if not isinstance(content, dict) or content.get('version') != PROPOSAL_DIGEST_VERSION:
+        return None
+    stamp = completed_at.isoformat() if hasattr(completed_at, 'isoformat') else completed_at
+    return digest(['proposal', PROPOSAL_DIGEST_VERSION, job_id, fingerprint, stamp, content.get('digest')])
+
+
+def page_identity(proposal, phase, diagnostic_index, shift_id):
+    from packages.domain.input_manifest import digest
+    return None if proposal is None else digest([proposal, phase, diagnostic_index, shift_id])
+
+
+def row_proposal_identity(job):
+    """The identity of the result projection loaded on this row, read in the statement that loaded what is shown."""
+    return proposal_identity(job.id, job.input_fingerprint, job.completed_at,
+                             (job.result_summary or {}).get(PROPOSAL_DIGEST))
+
+
+def require_reviewed(db, job, reviewed):
+    """Refuse a preview or Apply of a run whose result changed after its review.
+
+    The identity is recomputed from the stored result itself and must also match the projection reviewers read, so a
+    stale or missing projection fails closed. A result with a ranked turn order needs the reviewed identity: omitting
+    it never skips the check.
+    """
+    strict = 'ranked_turns' in ((job.result or {}).get('validation') or {})
+    require(reviewed is not None or not strict, 'PROPOSAL_REVIEW_REQUIRED',
+            'Review the current proposal before applying it.', 409)
+    if reviewed is None:
+        return
+    actual = proposal_identity(job.id, job.input_fingerprint, job.completed_at, proposal_content_digest(job.result))
+    require(actual is not None and reviewed == actual == row_proposal_identity(job), 'PROPOSAL_CHANGED',
+            'This proposal changed after it was reviewed. Review the current proposal before applying it.', 409)
+
+
+def ranked_turn_page(db, job, *, offset, limit):
+    """One page of a run's ranked turn rows with the identity of the result they come from.
+
+    One statement returns the requested rows, how many rows the report has and the identity, so a replaced result
+    cannot mix with them. The database extracts only that page (never every row, the frozen input or the rest of the
+    result) and its top-level ORDER BY sets report order on every backend, with no reliance on aggregate input order.
+    A report without rows has none; a row list or row that is not the stored shape (including a row object whose fields
+    do not match the row schema) is refused, never shown or read as missing.
+    """
+    path = ('validation', 'ranked_turns', 'rows')
+    if db.bind.dialect.name == 'sqlite':
+        json_path = '$.' + '.'.join(path)
+        kind = func.json_type(m.Job.result, json_path)
+        entries = func.json_each(m.Job.result, json_path).table_valued('key', 'type', column('value', JSON))
+        row, row_kind, ordinal, first = entries.c.value, entries.c['type'], cast(entries.c.key, Integer), 0
+        total = case((kind == 'array', func.json_array_length(m.Job.result, json_path)), else_=0)
+    else:
+        found = m.Job.result[path]
+        kind = func.json_typeof(found)
+        rows = case((kind == 'array', found), else_=literal([], JSON))
+        entries = func.json_array_elements(rows).table_valued(
+            column('row', JSON), with_ordinality='ordinal').render_derived()
+        row, ordinal, first = entries.c.row, entries.c.ordinal, 1
+        row_kind = func.json_typeof(row)
+        total = func.json_array_length(rows)
+    # A position past the largest signed 64-bit parameter is past every row either database can store: it is an empty
+    # page, read without binding the position.
+    window = (and_(ordinal >= offset + first, ordinal < offset + limit + first)
+              if offset + limit + first <= SIGNED_BIGINT_MAX else false())
+    # Only object rows are decoded; any other value stays in the database and refuses the page.
+    page = (select(case((row_kind == 'object', row)).label('row'), row_kind.label('row_kind'), ordinal.label('ordinal'))
+            .select_from(m.Job).join(entries, true()).where(m.Job.id == job.id, kind == 'array', window)
+            .order_by(ordinal).limit(limit).subquery('ranked_page'))
+    meta = select(total.label('total'), kind.label('kind'), m.Job.input_fingerprint, m.Job.completed_at,
+                  m.Job.result_summary[PROPOSAL_DIGEST].label('content')).where(m.Job.id == job.id).subquery('ranked_meta')
+    loaded = db.execute(select(meta, page.c.row, page.c.row_kind, page.c.ordinal).select_from(meta)
+                        .outerjoin(page, true()).order_by(page.c.ordinal)).all()
+    # The run went away after it was scoped: the same answer as a run that was never there.
+    require(bool(loaded), 'NOT_FOUND', 'Record not found', 404)
+    head, shown = loaded[0], [entry for entry in loaded if entry.ordinal is not None]
+    rows = [entry.row for entry in shown]
+    readable = head.kind in (None, 'array') and all(entry.row_kind == 'object' for entry in shown)
+    if readable:
+        # An object row with a missing, extra or malformed field (nested ones too) is refused here, never left to
+        # reply validation, whose error would carry the stored values into the logs. The refusal is raised outside
+        # this handler, so it carries no chained validation error either.
+        try:
+            RANKED_ROWS.validate_python(rows)
+        except ValidationError:
+            readable = False
+    require(readable, 'RANKED_TURNS_UNREADABLE', 'The turn order rows could not be read', 500)
+    return {'rows': rows, 'total': head.total or 0, 'offset': offset, 'limit': limit,
+            'proposal_identity': proposal_identity(job.id, head.input_fingerprint, head.completed_at, head.content)}
 
 
 def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
@@ -614,9 +869,16 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         require(row is not None, 'EVIDENCE_CHANGED', 'This run changed. Reload its explanation', 409)
         return row
 
-    raw = None
+    raw = proposal = None
     if job.read_metadata is None:
-        raw = matching_row(select(m.Job.result).where(*version))[0] or {}
+        # The legacy payload, its projection and its identity come from one statement, never a second read.
+        loaded = matching_row(select(m.Job.result, m.Job.result_summary, m.Job.input_fingerprint, m.Job.completed_at)
+                              .where(*version))
+        raw = loaded.result or {}
+        projected = (loaded.result_summary or {}).get(PROPOSAL_DIGEST)
+        # A projection that no longer digests the payload shown identifies nothing.
+        proposal = proposal_identity(job.id, loaded.input_fingerprint, loaded.completed_at, projected
+                                     if projected == proposal_content_digest(raw) else None)
     if job.kind == 'generation' and raw is not None and (not valid_result_shape(raw) or unvalidated_checkpoint(raw)):
         raw = {}
     if raw is not None and not (top_level and CANDIDATE_EVIDENCE_REF in raw):
@@ -635,21 +897,36 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         if shift_id:
             candidates = [row for row in candidates if row.get('shift_id', value.get('shift_id')) == shift_id]
         return {**(stats or {'total': 0, 'eligible': 0, 'reasons': {}}),
-                'candidates': candidates[offset:offset + limit], 'diagnostic_count': count}
-    stats = m.Job.result_summary['evidence', *stats_path]
-    fallback = m.Job.result_summary['evidence', *group, 'shift_id'].as_string() if diagnostic_index is not None else literal(None)
-    sqlite = db.bind.dialect.name == 'sqlite'
+                'candidates': candidates[offset:offset + limit], 'diagnostic_count': count,
+                'proposal_identity': proposal, 'identity': page_identity(proposal, phase, diagnostic_index, shift_id)}
+    sqlite, joins = db.bind.dialect.name == 'sqlite', []
+    # PostgreSQL parses the summary, the size of the whole result, once for its two keys instead of once for each path.
+    kept = None if sqlite else json_fields(db, m.Job.result_summary, ('evidence', PROPOSAL_DIGEST), joins)
+
+    def summary_value(key, *path):
+        if sqlite:
+            return m.Job.result_summary[(key, *path)] if path else m.Job.result_summary[key]
+        return kept[key][path] if path else kept[key]
+
+    stats = summary_value('evidence', *stats_path)
+    fallback = summary_value('evidence', *group, 'shift_id').as_string() if diagnostic_index is not None else literal(None)
 
     def array(value):
         kind = func.json_type(value) if sqlite else func.json_typeof(value)
         return case((kind == 'array', value), else_=literal([], JSON))
 
-    count = (func.json_array_length(array(m.Job.result_summary['evidence', *diagnostics]))
+    count = (func.json_array_length(array(summary_value('evidence', *diagnostics)))
              if diagnostic_index is not None else literal(0))
     # The same statement picks the format and reads its rows, including during worker completion.
     reference = m.Job.result[CANDIDATE_EVIDENCE_REF] if top_level else literal(None, JSON)
     summary = select(stats.label('stats'), fallback.label('evidence_shift'), count.label('diagnostic_count'),
-                     reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'))
+                     reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'),
+                     m.Job.input_fingerprint.label('fingerprint'), m.Job.completed_at.label('completed_at'),
+                     summary_value(PROPOSAL_DIGEST).label('content'),
+                     summary_value('evidence', CANDIDATE_EVIDENCE_REF).label('projected_reference'))
+    summary = summary.select_from(m.Job)
+    for part in joins:
+        summary = summary.join(part, true())
     summary = summary.where(*version).cte('metadata')
     result = func.coalesce(completed_feasibility_payload(), m.Job.result) if phase else m.Job.result
     if sqlite:
@@ -667,7 +944,7 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         candidate_shift = case((func.json_typeof(candidate['shift_id']).is_(None), summary.c.evidence_shift),
                                else_=candidate['shift_id'].as_string())
     page = select(candidate.label('candidate'), ordinal.label('ordinal')).select_from(m.Job).join(entries, true()).join(
-        summary, true()).where(m.Job.id == job.id)
+        summary, true()).where(*version)
     if shift_id:
         page = page.where(candidate_shift == shift_id).offset(offset)
     else:
@@ -694,11 +971,18 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         first_row = select(evidence.ordinal).where(evidence.job_id == job.id, evidence.ordinal == 0).exists()
         artifact_present = case((external, first_row), else_=artifact_present)
     # Counts, diagnostic context and candidate rows share one PostgreSQL READ COMMITTED statement snapshot.
-    stats, count, reference, candidates, artifact_present, unvalidated = matching_row(select(
+    stats, count, reference, candidates, artifact_present, unvalidated, *identity, projected_reference = matching_row(select(
         summary.c.stats, summary.c.diagnostic_count, summary.c.reference,
-        type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated))
+        type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated, summary.c.fingerprint,
+        summary.c.completed_at, summary.c.content, summary.c.projected_reference))
+    # Rows, counts and identity come from one statement, so a replaced result cannot mix with them. The counts and
+    # identity are projections: rows from any other artifact than the one they describe are refused, even at equal count.
+    require(not top_level or projected_reference == reference, 'EVIDENCE_NOT_FOUND',
+            'This explanation is unavailable', 404)
+    proposal = proposal_identity(job.id, *identity)
+    identities = {'proposal_identity': proposal, 'identity': page_identity(proposal, phase, diagnostic_index, shift_id)}
     if unvalidated:
-        return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0}
+        return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0, **identities}
     stats = stats or {'total': 0, 'eligible': 0, 'reasons': {}}
     require(valid_candidate_rows(candidates) and isinstance(stats, dict) and type(stats.get('total')) is int
             and len(candidates) == min(limit, max(0, stats['total'] - offset)),
@@ -708,7 +992,7 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         require(row_count is not None and (row_count == 0 or artifact_present)
                 and (shift_id is not None or stats['total'] == row_count),
                 'EVIDENCE_NOT_FOUND', 'This explanation is unavailable', 404)
-    return {**stats, 'candidates': candidates, 'diagnostic_count': count or 0}
+    return {**stats, 'candidates': candidates, 'diagnostic_count': count or 0, **identities}
 
 
 def reconciliation_page(db, job_id, section, offset, limit):

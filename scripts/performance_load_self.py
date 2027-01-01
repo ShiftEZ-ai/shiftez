@@ -54,6 +54,7 @@ LIVE_DUTIES = 6  # Duties each writer keeps, so a long run does not grow the rot
 SLOT_HOURS = (6, 10, 14, 18)
 SIGN_IN_SECONDS = 900  # The most that everybody together may take to sign in
 RUN_WAIT_SECONDS = 900
+LOCK_LIMIT_MS = 3000  # The product's command_lock_timeout_ms
 GROWTH_PERCENT = 20
 SLOW_REQUEST_MS = 3000  # A slower request stays in the log that a failed run leaves.
 REASON = "Synthetic load run"
@@ -718,15 +719,22 @@ def lock_waits(db):
 
 
 def explain_timeouts(commands, waits, since, until):
-    """What each command that gave up on a lock was waiting for. The log gives the moment and the samples give the reason:
-    the longest wait seen in the second before is the one that ran out."""
+    """What each command that gave up on a lock was waiting for. The log gives the moment and how far the command had come,
+    the samples show who waited then. A sample does not name its command, so only a wait that fits is taken: not the write
+    lock while the command was still preparing, and no wait that had already lasted longer than a lock may take. Without
+    exactly one that fits, the report says so."""
     found = []
     for command in commands:
         if "gave_up" not in command or not since <= command["gave_up"] <= until:
             continue
-        near = [wait for wait in waits if -1.5 <= wait["at"] - command["gave_up"] <= 0.1]
-        wait = max(near, key=lambda wait: wait["waited_ms"], default=None)
-        found.append({"command": command["kind"], **({"for": "not seen"} if wait is None else {
+        asked = "prepared" in command and not command.get("locked")  # It had asked for the write lock and not got it.
+        last = {}
+        for wait in waits:
+            left = (command["gave_up"] - wait["at"]) * 1000
+            if -100 <= left <= 1500 and (wait["for"] == "the write lock") == asked and 1000 <= wait["waited_ms"] + left <= LOCK_LIMIT_MS + 300:
+                last[wait["pid"]] = wait
+        wait = next(iter(last.values())) if len(last) == 1 else None
+        found.append({"command": command["kind"], **({"for": "not seen" if not last else "not clear: several waited"} if wait is None else {
             key: wait[key] for key in ("for", "waited_ms", "holder_ms", "holder_writes")})})
     return found
 

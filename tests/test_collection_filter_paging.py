@@ -42,7 +42,8 @@ def test_outbox_negative_and_or_filters_find_older_event_beyond_first_page(both,
     assert [r['id'] for r in page['outbox']] == [expected]
 
 
-def test_requests_condition_tree_filters_complete_sources_and_stage_counts(both):
+@pytest.mark.parametrize('field', ['status', 'stage'])  # the client sends stage
+def test_requests_condition_tree_filters_complete_sources_and_stage_counts(both, field):
     h = both
     with transaction(h.app.state.engine, write=True) as db:
         db.add_all(request_row(h, h.seed['people'][0], 'Synthetic pending', day=n) for n in range(105))
@@ -50,7 +51,7 @@ def test_requests_condition_tree_filters_complete_sources_and_stage_counts(both)
         db.add(old)
         db.flush()
         expected = old.id
-    tree = {'match': 'all', 'conditions': [{'field': 'status', 'op': 'none', 'values': ['waiting']},
+    tree = {'match': 'all', 'conditions': [{'field': field, 'op': 'none', 'values': ['waiting']},
         {'match': 'any', 'conditions': [{'field': 'type', 'values': ['other']},
                                       {'field': 'person_id', 'values': [h.seed['people'][1]]}]}]}
     page = read(h, '/api/requests/all', tree, 'approver')

@@ -1,4 +1,4 @@
-"""The review-gate check, run against a synthetic GitHub API, and its job in ci.yml."""
+"""The review-gate check, run against a synthetic GitHub API, and its workflow, review-gate.yml."""
 from email.message import Message
 import io
 import json
@@ -39,7 +39,7 @@ def gate(monkeypatch, tmp_path, capsys):
     """Run the check on a synthetic pull request; returns its exit code, output, step summary and requests."""
     summary = tmp_path / "summary.md"
 
-    def run(files=(ROUTINE,), labels=(), comments=(), reviews=(), size=100, answer=None, permission=403, **environment):
+    def run(files=(ROUTINE,), labels=("kind:ci",), comments=(), reviews=(), size=100, answer=None, permission=403, **environment):
         rows = {"/pulls/42/files": [file if isinstance(file, dict) else {"filename": file} for file in files],
                 "/issues/42/comments": list(comments), "/pulls/42/reviews": list(reviews)}
         requests = []
@@ -52,7 +52,8 @@ def gate(monkeypatch, tmp_path, capsys):
             if answer and (replaced := answer(path)):
                 return replaced
             if path == "/issues/42":
-                return Answer({"labels": [{"name": name} for name in labels]})
+                return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1",
+                               "labels": [{"name": name} for name in labels]})
             if path.startswith("/collaborators/"):
                 if isinstance(permission, int):
                     raise HTTPError(API, permission, "Refused", Message(), None)
@@ -94,7 +95,7 @@ def test_a_routine_pull_request_passes_without_reading_any_review(gate):
 def test_a_critical_path_waits_for_a_verdict(gate, path):
     code, output, summary, _ = gate(files=[ROUTINE, path])
     assert code == 1
-    expected = "Waiting for independent cross-provider review: post VERDICT: GO (abc1234) and re-run review-gate"
+    expected = "Waiting for independent cross-provider review: post VERDICT: GO (abc1234) on a line of its own"
     for text in (output, summary):
         assert expected in text and f"`{path}`" in text and ROUTINE not in text
 
@@ -116,9 +117,117 @@ def test_a_change_longer_than_github_lists_is_critical(gate):
 def test_a_label_makes_a_routine_pull_request_wait_for_the_same_verdict(gate):
     code, output, *_ = gate(labels=["kind:ci", "needs-review"])
     assert code == 1 and "label `needs-review`" in output
-    assert gate(labels=["needs-review"], comments=[said(f"VERDICT: GO ({OLD[:7]})")])[0] == 1
-    assert gate(labels=["needs-review"], comments=[said(GO)])[0] == 0
+    assert gate(labels=["kind:ci", "needs-review"], comments=[said(f"VERDICT: GO ({OLD[:7]})")])[0] == 1
+    assert gate(labels=["kind:ci", "needs-review"], comments=[said(GO)])[0] == 0
     assert gate(labels=["kind:ci"])[0] == 0
+
+
+@pytest.mark.parametrize("body", ["Closes #123", "Fixes #1", "Resolves #2", "Refs #3", "No issue: trivial doc tweak"])
+def test_routine_pull_request_accepts_issue_reference_or_opt_out(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    assert gate(answer=answer)[0] == 0
+
+
+@pytest.mark.parametrize("body", ["", "No issue:", "No issue:   "])
+def test_routine_pull_request_requires_issue_reference_or_reason(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR body must include" in output
+
+
+@pytest.mark.parametrize("body", ["No issue:\n\n## What", "No issue:   \nnext", "Closes #0", "Closes\n#123", None])
+def test_routine_pull_request_rejects_faulty_issue_metadata(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR body must include" in output
+
+
+@pytest.mark.parametrize("body", [(ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8"), "<!-- Closes #123 -->"])
+def test_html_comments_cannot_satisfy_issue_metadata(gate, body):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": body, "labels": [{"name": "kind:docs"}]})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR body must include" in output
+
+
+@pytest.mark.parametrize("labels", [[], ["kind:"], [{"name": "kind:   "}]])
+def test_routine_pull_request_requires_non_empty_kind_label(gate, labels):
+    answer = None if all(isinstance(label, str) for label in labels) else lambda path: Answer(
+        {"user": {"login": "synthetic-author"}, "body": "Closes #1", "labels": labels}) if path == "/issues/42" else None
+    code, output, *_ = gate(labels=labels if answer is None else ("kind:docs",), answer=answer)
+    assert code == 1 and "PR labels must include" in output
+
+
+@pytest.mark.parametrize("labels", [["kind:bug"], [{"name": None}]])
+def test_malformed_labels_fail_closed(gate, labels):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1", "labels": labels})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "malformed pull request labels" in output
+
+
+def test_user_none_is_not_exempt_from_metadata(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": None, "body": None, "labels": []})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR metadata is incomplete" in output
+
+
+def test_bot_like_branch_and_title_do_not_exempt_a_non_bot(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "synthetic-author"}, "body": "", "title": 'Revert "dependabot/thing"',
+                           "head": {"ref": "dependabot/thing"}, "labels": []})
+    code, output, *_ = gate(answer=answer)
+    assert code == 1 and "PR metadata is incomplete" in output
+
+
+def test_missing_metadata_requirements_are_reported_together(gate):
+    code, output, *_ = gate(labels=[], answer=lambda path: Answer({"user": {"login": "synthetic-author"}, "body": "No issue:", "labels": []}) if path == "/issues/42" else None)
+    assert code == 1 and "PR body must include" in output and "PR labels must include" in output
+
+
+@pytest.mark.parametrize("login", ["dependabot[bot]", "renovate[bot]", "github-actions[bot]"])
+def test_automated_bot_authors_are_exempt_from_metadata(gate, login):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": login}, "body": "", "labels": []})
+    assert gate(answer=answer)[0] == 0
+    assert gate(files=[CRITICAL], answer=answer, comments=[said(GO)])[0] == 0
+
+
+def test_mixed_case_bot_author_is_exempt_from_metadata(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "Dependabot[bot]"}, "body": "", "labels": []})
+    assert gate(answer=answer)[0] == 0
+
+
+def test_critical_bot_pull_request_still_requires_a_verdict(gate):
+    def answer(path):
+        if path == "/issues/42":
+            return Answer({"user": {"login": "Dependabot[bot]"}, "body": "", "labels": []})
+    code, output, *_ = gate(files=[CRITICAL], answer=answer)
+    assert code == 1 and "Waiting for independent" in output
+
+
+def test_critical_pull_request_with_verdict_still_requires_metadata(gate):
+    code, output, *_ = gate(files=[CRITICAL], labels=[], answer=lambda path: Answer({"user": {"login": "synthetic-author"}, "body": "", "labels": []}) if path == "/issues/42" else None, comments=[said(GO)])
+    assert code == 1 and "PR metadata is incomplete" in output and "Critical review passed" in output
+
+
+def test_critical_pull_request_reports_missing_verdict_and_metadata(gate):
+    code, output, *_ = gate(files=[CRITICAL], labels=[], answer=lambda path: Answer({"user": {"login": "synthetic-author"}, "body": "", "labels": []}) if path == "/issues/42" else None)
+    assert code == 1 and "PR metadata is incomplete" in output and "Waiting for independent" in output
 
 
 @pytest.mark.parametrize("where", ["comments", "reviews"])
@@ -277,22 +386,244 @@ def test_a_file_name_cannot_start_a_workflow_command(gate):
     assert "infra/x ::warning::forged" in output
     assert [line for line in output.splitlines() if line.startswith("::")] == [
         "::error title=review-gate::Waiting for independent cross-provider review: "
-        "post VERDICT: GO (abc1234) and re-run review-gate"]
+        "post VERDICT: GO (abc1234) on a line of its own"]
 
 
-def test_the_job_is_fast_read_only_and_separate_from_every_other_job():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    # PyYAML reads the "on" key as True. Other pull request types, such as labeled, would run every test job again.
-    assert workflow[True]["pull_request"] is None
-    job = workflow["jobs"]["review-gate"]
+RUN = {"id": 900, "workflow_id": 7, "path": ".github/workflows/review-gate.yml", "status": "completed",
+       "conclusion": "failure", "created_at": "2026-12-23T10:00:00Z"}
+RUNS = "/actions/runs"
+RERUN = ("POST", "/actions/runs/900/rerun")
+
+
+@pytest.fixture
+def comment(monkeypatch, capsys):
+    """Run --rerun-from-comment on a synthetic comment; returns its exit code, output and (method, path) requests."""
+    def run(body=GO, association="MEMBER", *, runs=(RUN,), size=100, state="open", head=HEAD, permission=403,
+            status=201, answered_by=API, answer=None, **environment):
+        requests = []
+
+        def urlopen(request, timeout):
+            assert timeout > 0 and request.get_header("Authorization") == "Bearer synthetic"
+            assert request.get_header("Accept") == "application/vnd.github+json"
+            assert request.get_header("X-github-api-version") == "2022-11-28"
+            address = urlsplit(request.full_url)
+            assert f"{address.scheme}://{address.netloc}" == API
+            path, method = address.path.removeprefix("/repos/example/synthetic"), request.get_method()
+            requests.append((method, path))
+            if answer:
+                answer(path)
+            if method == "POST":
+                assert request.data == b"{}"
+                if status >= 400:
+                    raise HTTPError(API, status, "Refused", Message(), None)
+                reply = Answer({})
+                reply.status, reply.url = status, f"{answered_by}{address.path}"
+                return reply
+            if path == "/pulls/42":
+                return Answer({"state": state, "head": {"sha": head}})
+            if path == PERMISSION:
+                if isinstance(permission, int):
+                    raise HTTPError(API, permission, "Refused", Message(), None)
+                return Answer({"permission": permission})
+            assert path == RUNS
+            query = parse_qs(address.query)
+            page = int(query.pop("page", ["1"])[0])
+            assert query == {"event": ["pull_request"], "head_sha": [head], "per_page": ["100"]}
+            following = (f'<{API}{address.path}?event=pull_request&head_sha={head}&per_page=100&page={page + 1}>; '
+                         'rel="next"')
+            return Answer({"total_count": len(runs), "workflow_runs": list(runs)[(page - 1) * size:page * size]},
+                          following if len(runs) > page * size else None)
+
+        monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+        for name, value in {"PR_NUMBER": "42", "COMMENT_BODY": body, "COMMENT_AUTHOR": "synthetic-reviewer",
+                            "COMMENT_ASSOCIATION": association, "REPO": "example/synthetic", "GH_TOKEN": "synthetic",
+                            "CI_REVIEW_APPROVERS": "", "WORKFLOW_FILE": "review-gate.yml", "GITHUB_API_URL": API,
+                            **environment}.items():
+            monkeypatch.setenv(name, value)
+        code = ci_review_gate.main(["--rerun-from-comment"])
+        return code, capsys.readouterr().out, requests
+
+    return run
+
+
+@pytest.mark.parametrize("body", [GO, f"**{GO}**", f"No findings.\r\n\r\n{GO}\r\n", f"VERDICT: GO ({OLD})\n{GO}",
+                                  f"VERDICT: GO ({HEAD.upper()})"])
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+@pytest.mark.parametrize("status", [201, 202, 204])
+def test_a_maintainers_verdict_comment_reruns_the_check(comment, body, conclusion, status):
+    code, output, requests = comment(body, runs=[{**RUN, "conclusion": conclusion}], status=status)
+    assert code == 0 and "Re-running review-gate for abc1234: run 900" in output
+    assert requests == [("GET", "/pulls/42"), ("GET", RUNS), RERUN]
+
+
+@pytest.mark.parametrize("fallback", [{"permission": "admin"}, {"permission": "maintain"}, {"permission": "write"},
+                                      {"CI_REVIEW_APPROVERS": "someone, Synthetic-Reviewer"}])
+def test_a_private_members_verdict_comment_reruns_the_check(comment, fallback):
+    code, _, requests = comment(association="CONTRIBUTOR", **fallback)
+    assert code == 0 and requests[-1] == RERUN
+
+
+def test_only_the_newest_run_counts(comment):
+    older = {**RUN, "id": 800, "created_at": "2026-12-23T09:00:00Z"}
+    assert comment(runs=[older, RUN])[2][-1] == RERUN
+    assert comment(runs=[{**older, "conclusion": "success"}, RUN])[2][-1] == RERUN
+    code, output, requests = comment(runs=[older, {**RUN, "conclusion": "success"}])
+    assert code == 0 and "run 900 has already passed" in output and RERUN not in requests
+
+
+@pytest.mark.parametrize("path", [".github/workflows/review-gate.yml", ".github/workflows/review-gate.yml@refs/heads/main"])
+def test_a_run_that_a_ruleset_requires_is_found_by_its_file(comment, path):
+    # Such a run has a workflow ID of its own, which the list of the file's ordinary runs leaves out.
+    code, output, requests = comment(runs=[{**RUN, "workflow_id": 8, "path": path}])
+    assert code == 0 and "run 900" in output and requests[-1] == RERUN
+
+
+def test_the_newest_run_of_each_workflow_id_counts(comment):
+    required = {**RUN, "id": 901, "workflow_id": 8, "created_at": "2026-12-23T10:00:01Z"}
+    code, output, requests = comment(runs=[RUN, required])
+    assert code == 0 and "run 900" in output and "run 901" in output
+    assert requests[-2:] == [RERUN, ("POST", "/actions/runs/901/rerun")]
+    for settled in ({"conclusion": "success"}, {"status": "in_progress", "conclusion": None}):
+        code, _, requests = comment(runs=[RUN, {**required, **settled}])
+        assert code == 0 and [path for method, path in requests if method == "POST"] == [RERUN[1]]
+
+
+def test_a_run_of_another_file_is_never_rerun(comment):
+    others = [{**RUN, "id": number, "path": path} for number, path in enumerate([
+        ".github/workflows/ci.yml", ".github/workflows/old-review-gate.yml", ".github/workflows/review-gate.yml.md",
+        "review-gate.yml", "dynamic/review-gate.yml"], 1)]
+    code, output, requests = comment(runs=others)
+    assert code == 0 and "has no pull request run for abc1234" in output and requests[-1] == ("GET", RUNS)
+    assert comment(runs=[*others, RUN])[2][-1] == RERUN
+
+
+def test_every_page_of_runs_is_read(comment):
+    others = [{**RUN, "id": number, "path": ".github/workflows/ci.yml"} for number in range(1, 6)]
+    _, _, requests = comment(runs=[*others, RUN], size=2)
+    assert requests[1:] == [("GET", RUNS)] * 3 + [RERUN]
+
+@pytest.mark.parametrize("case,reason,asked", [
+    ({"body": f"Please post {GO}"}, "on a line of its own", 0),
+    ({"body": f"> {GO}"}, "on a line of its own", 0),
+    ({"body": f"VERDICT: NO_GO ({HEAD[:7]})"}, "on a line of its own", 0),
+    ({"body": ""}, "on a line of its own", 0),
+    ({"COMMENT_AUTHOR": ""}, "no author", 0),
+    ({"association": "NONE"}, "may not approve", 1),
+    ({"association": "CONTRIBUTOR", "permission": "read"}, "may not approve", 1),
+    ({"association": "CONTRIBUTOR", "permission": 500}, "may not approve", 1),
+    ({"association": "", "CI_REVIEW_APPROVERS": "someone"}, "may not approve", 1),
+    ({"state": "closed"}, "the pull request is closed", 1),
+    ({"body": f"VERDICT: GO ({OLD[:7]})"}, "the head commit is now abc1234", 1),
+    ({"runs": []}, "has no pull request run for abc1234", 2),
+    ({"runs": [{**RUN, "status": "in_progress", "conclusion": None}]}, "already in_progress", 2),
+    ({"runs": [{**RUN, "status": "queued", "conclusion": None}]}, "already queued", 2),
+    ({"runs": [{**RUN, "conclusion": "success"}]}, "already passed", 2)])
+def test_any_other_comment_starts_no_run_and_says_why(comment, case, reason, asked):
+    code, output, requests = comment(**case)
+    assert code == 0 and "No re-run: " in output and reason in output and "::error" not in output
+    assert len(requests) == asked and not [path for method, path in requests if method != "GET"]
+
+
+@pytest.mark.parametrize("status,reason", [(403, "HTTP Error 403"), (500, "HTTP Error 500"), (200, "HTTP 200")])
+def test_a_refused_rerun_fails_loudly(comment, status, reason):
+    code, output, requests = comment(status=status)
+    assert code == 1 and requests[-1] == RERUN
+    assert "::error title=review-gate::review-gate could not be re-run" in output and reason in output
+
+
+def test_a_rerun_goes_only_to_the_api_over_https(comment, monkeypatch):
+    code, output, _ = comment(answered_by="https://elsewhere.example.test")
+    assert code == 1 and "another host" in output
+    monkeypatch.setattr(ci_review_gate, "urlopen", lambda *_, **__: pytest.fail("sent the token"))
+    with pytest.raises(ci_review_gate.GateError, match="https"):
+        ci_review_gate.post("http://api.example.test/repos/example/synthetic/actions/runs/900/rerun", "synthetic")
+
+
+@pytest.mark.parametrize("path", ["/pulls/42", RUNS])
+def test_an_unreadable_answer_never_reruns_and_fails(comment, path):
+    def answer(requested):
+        if requested == path:
+            raise OSError("no route")
+
+    code, output, requests = comment(answer=answer)
+    assert code == 1 and "could not be re-run" in output and RERUN not in requests
+
+
+@pytest.mark.parametrize("name,value", [
+    ("PR_NUMBER", ""), ("REPO", ""), ("GH_TOKEN", ""), ("WORKFLOW_FILE", ""),
+    ("PR_NUMBER", "42/../7"), ("REPO", "example"), ("WORKFLOW_FILE", "../ci.yml")])
+def test_a_bad_rerun_input_fails_before_any_request(comment, name, value):
+    code, output, requests = comment(**{name: value})
+    assert code == 1 and name in output and not requests
+
+
+def test_a_comment_cannot_start_a_workflow_command(comment):
+    _, output, _ = comment(association="NONE\n::warning::forged")
+    assert not [line for line in output.splitlines() if line.startswith("::")]
+
+
+def workflow(name="review-gate.yml"):
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+
+def test_the_workflow_starts_only_for_pull_requests_and_comments_and_reads_by_default():
+    gate = workflow()
+    # PyYAML reads the "on" key as True.
+    assert gate[True] == {"pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]},
+                          "issue_comment": {"types": ["created", "edited"]}}
+    assert gate["permissions"] == {"contents": "read"}
+    assert set(gate["jobs"]) == {"review-gate", "rerun-on-verdict"}
+    # A cancelled run would leave the check red or missing, so no run may cancel or wait for another.
+    assert "concurrency" not in gate and not [job for job in gate["jobs"].values() if "concurrency" in job]
+
+
+def test_every_pull_request_run_does_the_check():
+    # A skipped job counts as passed. So the job's only condition is the event, whatever its type, and no step has one.
+    job = workflow()["jobs"]["review-gate"]
+    assert job["if"] == "github.event_name == 'pull_request'"
+    for part in (job, *job["steps"]):
+        assert "continue-on-error" not in part
+    assert not [step for step in job["steps"] if "if" in step]
+
+
+def test_no_other_workflow_reports_the_same_check():
+    names = [job.get("name", key) for path in (ROOT / ".github/workflows").iterdir()
+             for key, job in workflow(path.name)["jobs"].items()]
+    assert names.count("review-gate") == 1
+    assert "review-gate" not in workflow("ci.yml")["jobs"]
+
+
+def test_the_check_is_fast_and_read_only():
+    job = workflow()["jobs"]["review-gate"]
     assert job["name"] == "review-gate" and job["if"] == "github.event_name == 'pull_request'"
     assert job["runs-on"] == "ubuntu-24.04" and job["timeout-minutes"] == 5 and "needs" not in job
     assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
-    assert not [name for name, other in workflow["jobs"].items() if "review-gate" in other.get("needs", [])]
     checkout, check = job["steps"]
-    assert checkout["with"] == {"persist-credentials": False}
+    assert checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    assert checkout["with"] == {"ref": "main", "persist-credentials": False}
     assert check["run"] == "python3 scripts/ci_review_gate.py"
     assert check["env"] == {
         "PR_NUMBER": "${{ github.event.pull_request.number }}", "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
         "REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}",
         "CI_REVIEW_APPROVERS": "${{ vars.CI_REVIEW_APPROVERS }}"}
+
+
+def test_the_rerun_job_runs_only_code_from_main_and_reads_the_comment_from_the_environment():
+    job = workflow()["jobs"]["rerun-on-verdict"]
+    assert job["name"] == "Rerun review-gate on verdict"
+    assert job["if"] == ("github.event_name == 'issue_comment' && github.event.issue.pull_request != null "
+                         "&& contains(github.event.comment.body, 'VERDICT:')")
+    assert job["runs-on"] == "ubuntu-24.04" and job["timeout-minutes"] == 5 and "needs" not in job
+    assert job["permissions"] == {"actions": "write", "contents": "read", "pull-requests": "read"}
+    checkout, rerun = job["steps"]
+    # Without a ref or repository, a comment's run checks out the default branch.
+    assert checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+    assert checkout["with"] == {"persist-credentials": False}
+    assert rerun["run"] == "python3 scripts/ci_review_gate.py --rerun-from-comment"
+    assert rerun["env"] == {
+        "PR_NUMBER": "${{ github.event.issue.number }}", "COMMENT_BODY": "${{ github.event.comment.body }}",
+        "COMMENT_AUTHOR": "${{ github.event.comment.user.login }}",
+        "COMMENT_ASSOCIATION": "${{ github.event.comment.author_association }}",
+        "REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}",
+        "CI_REVIEW_APPROVERS": "${{ vars.CI_REVIEW_APPROVERS }}", "WORKFLOW_FILE": "review-gate.yml"}

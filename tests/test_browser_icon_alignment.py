@@ -4,6 +4,7 @@ desktop rail and on a phone with its drawer open."""
 import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser_message_room import home_drawn
 
 pytestmark = pytest.mark.browser
 
@@ -45,6 +46,7 @@ def sweep(page, role, width):
     found = []
     for key in PAGES[role]:
         navigate(page, key)
+        home_drawn(page)
         found += [f'{role} {width} #{key}: {line}' for line in page.evaluate(MEASURE)]
         if width < 720:
             # The phone drawer: its head (logo, Close menu), search and navigation.
@@ -108,6 +110,7 @@ def test_phone_targets_are_44px(browser, live_server, h, scheme):
         try:
             for key in ('home', 'schedule', 'requests', 'inbox'):
                 navigate(page, key)
+                home_drawn(page)
                 found += targets(page, f'{role} #{key}')
             page.locator('.topbar .mobile-account').click()
             expect(page.get_by_role('menuitem', name='Send feedback')).to_be_visible()

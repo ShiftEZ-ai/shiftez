@@ -22,7 +22,7 @@ GUARD = re.compile(r"if\(([^()]|\([^()]*\))*?\b[\w.?]+\.isConnected([^()]|\([^()
 
 ALLOWED = {
     'ai_provider.ts': 2,  # redrawn after a save or a Test (user actions on the shown page)
-    'app.ts': 6,  # print dialog; which-rule lookup and rule history (panels, user-run); exceptions table (dock/person panel); inbox popover; outbox paging (user)
+    'app.ts': 5,  # print dialog; which-rule lookup and rule history (panels, user-run); exceptions table (dock/person panel); inbox popover
     'bulk.ts': 1,  # a shown list's redraw (whenPageMounts handles the unshown case)
     'bulk_change.ts': 1,  # dialog
     'date_sets.ts': 1,  # dock panel
@@ -32,7 +32,6 @@ ALLOWED = {
     'integrations.ts': 1,  # after a save
     'loading.ts': 1,  # `!time.isConnected`: appends its own clock once, not a late-answer guard
     'planner_people.ts': 1,  # redraw requested by a later event, never during the build
-    'published_changes.ts': 1,  # dock panel
     'rotation_board.ts': 2,  # tabs of a dock panel
     'rule_simplify.ts': 2,  # dock panel
     'sign_in_config.ts': 1,  # after a save

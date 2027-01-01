@@ -7,8 +7,54 @@ from apps.api.errors import Problem
 from apps.api.services.policies import activate_policies
 from apps.worker.main import process_one
 from packages.contracts.schemas import Command
+from copy import deepcopy
 from dataclasses import replace
 from apps.api.main import create_app
+from tests.governance_support import identity
+from tests.unit_seed import PgTemplatePool, SqliteScenarioPool
+
+
+def _preauth_roles(harness):
+    for role in ('admin', 'approver', 'coordinator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _contextual_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('contextual-feasibility'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    pool._base_settings = deepcopy(pool.harness.settings)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _contextual_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(request):
+    if getattr(request, 'param', 'sqlite') == 'postgresql':
+        pool = request.getfixturevalue('_contextual_pg_pool')
+        with pool.test_harness() as harness:
+            yield harness
+        return
+    pool = request.getfixturevalue('_contextual_sqlite_pool')
+    pool.harness._settings = deepcopy(pool._base_settings)
+    yield pool.prepare_test()
 
 
 def activate(h, policy, job_id, acknowledge=False):
@@ -167,7 +213,64 @@ def assert_repair_interleaving(h, monkeypatch, policy, selected, peer, mode, cha
             ('STALE_INPUTS', True, 0), ('RULE_INTRODUCES_CONFLICT', True, 0)}
 
 
-@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def impossible_cap(h):
+    """A weekly cap that no rota can meet and its proposed correction: where every case of the reviewed repair starts.
+
+    No check has run and no worker has reported yet, so nothing in it depends on how long ago it was built."""
+    rule = {'kind': 'max_duties', 'maximum': 0, 'window': 'week'}
+    active = h.policy(rule)
+    w = h.shift(h.workspace('Repair an impossible workload cap'), people=[])['workspace']
+    proposer = identity(h, 'repair_proposer', ['coordinator', 'approver'])
+    h.command('admin', 'self_approval.grant', {'identity_id': proposer, 'actions': ['rule.activate'],
+        'starts_on': '2026-01-01', 'ends_on': '2027-01-01', 'reason': 'Synthetic review permission'})
+    policy = repair_replacement(h, active, {**rule, 'maximum': 1}, role='repair_proposer',
+                                name='Corrected weekly workload cap')
+    return active, w, proposer, policy
+
+
+@pytest.fixture(scope='module')
+def _impossible_cap_sqlite_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(
+        tmp_path_factory.mktemp('impossible-cap'),
+        template_path,
+        seed,
+        base_setup=_preauth_roles,
+    )
+    pool._base_settings = deepcopy(pool.harness.settings)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture(scope='module')
+def _impossible_cap_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def repair(request):
+    """`impossible_cap` is restored into a fresh app and database for every case."""
+    if request.param == 'postgresql':
+        pool = request.getfixturevalue('_impossible_cap_pg_pool')
+        with pool.test_harness() as harness:
+            made = harness.restore_scenario('impossible-cap', impossible_cap)
+            yield harness, *deepcopy(made)
+    else:
+        pool = request.getfixturevalue('_impossible_cap_sqlite_pool')
+        pool.harness._settings = deepcopy(pool._base_settings)
+        pool.prepare_test()
+        made = pool.restore('impossible-cap', impossible_cap)
+        yield pool.harness, *deepcopy(made)
+
+
+@pytest.mark.parametrize('repair', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('scenario', ['repair', 'timeout', 'stale', 'contradictory_receipt', 'real_peers',
                                       'contradictory_older', 'solitary_claim', 'bad_phase', 'bad_status', 'bad_proof',
                                       'proposed_timeout', 'new_warning', 'stripped_alone', 'forged_ordinary',
@@ -188,21 +291,12 @@ def assert_repair_interleaving(h, monkeypatch, policy, selected, peer, mode, cha
     *(pytest.param(('sibling', shape, warm), id=f'{shape}-{"warm" if warm else "cold"}')
       for shape in ('frozen-both-partial', 'frozen-both-missing-basis', 'frozen-both-invalid-basis',
                     'frozen-both-extra', 'frozen-distinct') for warm in (False, True))])
-def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, monkeypatch, scenario):
-    from copy import deepcopy
+def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(repair, monkeypatch, scenario):
     from sqlalchemy import select
     from packages.domain import feasibility
-    from tests.governance_support import identity
     from tests.test_rule_check_comparison import finding
 
-    rule = {'kind': 'max_duties', 'maximum': 0, 'window': 'week'}
-    active = h.policy(rule)
-    w = h.shift(h.workspace('Repair an impossible workload cap'), people=[])['workspace']
-    proposer = identity(h, 'repair_proposer', ['coordinator', 'approver'])
-    h.command('admin', 'self_approval.grant', {'identity_id': proposer, 'actions': ['rule.activate'],
-        'starts_on': '2026-01-01', 'ends_on': '2027-01-01', 'reason': 'Synthetic review permission'})
-    policy = repair_replacement(h, active, {**rule, 'maximum': 1}, role='repair_proposer',
-                                name='Corrected weekly workload cap')
+    h, active, w, proposer, policy = repair
     use_checked_activation(h)
     w = h.detail(w)['workspace']
     before = h.detail(w)['shifts']

@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pydantic import ValidationError  # noqa: E402
 from sqlalchemy import select  # noqa: E402
-from apps.api import models as m  # noqa: E402
+from apps.api import live, models as m  # noqa: E402
 from apps.api.auth import require_role  # noqa: E402
 from apps.api.db import make_engine, transaction  # noqa: E402
 from apps.api.errors import Problem, require  # noqa: E402
@@ -86,6 +86,7 @@ def repair(db, actor, *, apply=False, reason=''):
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
         action='policy.repair_private_metadata', target_id=None, reason=repair_reason,
         detail={'rules': result['rules']}, correlation_id=str(uuid.uuid4())))
+    live.announce(db, actor.department_id, 'policy.repair_private_metadata')
     return result
 
 

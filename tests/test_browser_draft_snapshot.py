@@ -25,6 +25,15 @@ def is_baseline_apply(request):
             and (request.post_data_json or {}).get("kind") == "workspace.baseline.refresh.apply")
 
 
+def open_comparison(dialog):
+    """The review says what changed in lines; its values and choices are folded unless one needs a decision."""
+    values = dialog.locator("summary").filter(has_text=re.compile(r"^Compare (and choose|values)$"))
+    expect(values).to_be_visible()
+    if not values.evaluate("s => s.parentElement.open"):
+        values.click()
+    expect(dialog.get_by_role("table")).to_be_visible()
+
+
 def open_draft(page, origin, draft, width):
     address = f"schedule/week/{draft['starts_on']}?edit={draft['id']}"
     page.goto(f"{origin}/#{address}", wait_until="domcontentloaded")
@@ -78,7 +87,7 @@ def test_custom_draft_baseline_survives_reload_and_opens_refresh_review(browser,
             expect(refresh).to_contain_text("No department changes since this baseline was saved")
             expect(apply).to_have_count(0)
         else:
-            expect(refresh.get_by_role("table")).to_be_visible()
+            open_comparison(refresh)
             decisions = preview["conflicts"] or any(row["safety"] or row.get("decision_group") or row.get("settings_changes")
                                                      for row in preview["changes"])
             expect(refresh.get_by_role("columnheader", name="Decision")).to_have_count(int(bool(decisions)))
@@ -449,6 +458,7 @@ def test_second_duty_review_shows_fresh_timing_and_records_the_decision(browser,
         with page.expect_response(lambda response: response.url.endswith(path)) as opened:
             planner_tool(page, "Refresh draft baseline")
         dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
+        open_comparison(dialog)
         record = dialog.get_by_role("region", name=duty["name"], exact=True)
         sides = record.get_by_role("region", name="Start time", exact=True).get_by_role("definition")
         decision = dialog.get_by_label("Decision for Duties and places", exact=True)
@@ -508,6 +518,7 @@ def test_fresh_review_shows_the_current_personal_target_for_a_paused_goal(browse
         first = opened.value.json()
         [rule_row] = [r for c in first["changes"] for r in c.get("rule_changes", []) if r["id"] == rule["id"]]
         dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
+        open_comparison(dialog)
         sides = dialog.get_by_role("region", name=rule_row["name"], exact=True).get_by_role("definition")
         def target(n):
             return re.compile(rf": aim for {n} duties\b")
@@ -572,6 +583,7 @@ def check_shared_review(browser, live_server, h, width, height):
         with page.expect_response(lambda r: r.url.endswith(path)) as first:
             planner_tool(page, "Refresh draft baseline")
         dialog = page.get_by_role("dialog", name="Refresh draft baseline", exact=True)
+        open_comparison(dialog)
         choice = dialog.get_by_label("Decision for score and auto-schedule defaults", exact=True)
         display = dialog.get_by_label("Decision for Display defaults", exact=True)
         shared = dialog.get_by_role("row").filter(has_text="Score and fairness / Auto-schedule settings")

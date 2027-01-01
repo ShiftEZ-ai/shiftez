@@ -267,6 +267,8 @@ def test_late_supervisor_reply_cannot_replace_newer_selection(browser, live_serv
         wait_held(page, held)
         page.mouse.move(0, 0)
         expect(page.get_by_role('tooltip')).to_have_count(0)
+        page.keyboard.press('Escape')  # the name typed in the search goes first, then the panel
+        expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_value('')
         page.keyboard.press('Escape')
         expect(panel).to_have_count(0)
         enter_manual_fill(page, case['shift'])
@@ -297,7 +299,9 @@ def test_no_qualified_supervisor_cannot_assign_or_bypass(browser, live_server, h
         panel, result = open_manual_place(page, case['workspace'], case['shift'])
         row = next(r for r in result['candidates'] if r['person_id'] == case['trainee'])
         card = trainee_card(page, panel, row)
-        expect(card).to_contain_text(re.compile('supervis', re.I))
+        # The reason stands once, in the heading above the people it is about (#4645).
+        expect(page.locator('.wk-panel .wk-blocked-group').filter(has=page.get_by_text(row['display_name'], exact=True))
+               ).to_contain_text(re.compile('supervis', re.I))
         expect(card.get_by_role('button', name=re.compile('Assign|Break rule', re.I))).to_have_count(0)
         assert h.detail(case['workspace']) == case['before']
         shot(page, 'manual-no-supervisor-1440-dark', full_page=False)

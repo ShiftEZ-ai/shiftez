@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from apps.api import live
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, route_fetch
+from .test_browser import browser, live_server, route_fetch, wait_held
 from .test_browser_autoschedule_review import _open, _run, FOUR, DESKTOP
 from .browser_acceptance_support import shot
 
@@ -85,8 +85,8 @@ def test_preview_chosen_separates_failed_and_retained_rounds_and_discards_late_r
                 if request.method != 'GET' and '/selection-preview?' not in request.url else None)
         page.route('**/api/planner/selection-preview?*', lambda route: pending.append(route))
         region = dialog.get_by_role('region', name='Chosen changes preview')
-        with page.expect_request('**/api/planner/selection-preview?*'):
-            preview.click()
+        preview.click()
+        wait_held(page, pending)
         expect(dialog.get_by_text('Checking chosen changes…')).to_be_visible()
         pending.pop().fulfill(json=receipt)
         expect(region.get_by_role('heading')).to_have_text('1 of 2 chosen changes retained')
@@ -108,14 +108,14 @@ def test_preview_chosen_separates_failed_and_retained_rounds_and_discards_late_r
         for reason, message in [('changed_links', 'The proposed pairings changed'),
                                 ('missing_opportunity', 'Review eligibility'),
                                 ('invalid_inputs', 'Check the session settings')]:
-            with page.expect_request('**/api/planner/selection-preview?*'):
-                preview.click()
+            preview.click()
+            wait_held(page, pending)
             pending.pop().fulfill(json={**receipt, 'rejected_rounds': {
                 **report, 'decision': 'unverified', 'reason': reason}})
             expect(region).to_contain_text(message)
             expect(region).not_to_contain_text(reason.replace('_', ' '))
-        with page.expect_request('**/api/planner/selection-preview?*'):
-            preview.click()
+        preview.click()
+        wait_held(page, pending)
         expect(dialog.get_by_text('Checking chosen changes…')).to_be_visible()
         dialog.locator('[data-table="schedule-additions"] tbody').get_by_role('checkbox').first.uncheck()
         with page.expect_response('**/api/planner/selection-preview?*'):
@@ -166,7 +166,10 @@ def test_a_better_run_says_causes_cleared_and_what_is_still_to_fix(browser, live
         expect(stats.locator('.auto-stat').filter(has_text='Open places')).to_contain_text('±0')
         expect(stats).not_to_contain_text('Blocking')
         still = review.get_by_role('region', name='Still to fix')
-        expect(still.get_by_role('button', name='See the clash', exact=True)).to_be_visible()
+        expect(still.locator('li[data-cause]')).to_contain_text(CLASH_CAUSE['sentence'])
+        # The review only reads the run: what to do about a cause is in the saved draft's Fix list, which has its own place.
+        expect(review.get_by_role('button', name='See the clash', exact=True)).to_have_count(0)
+        expect(review.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True)).to_be_visible()
         expect(panel.locator('.auto-foot .button.primary')).to_have_text('Apply 2 changes')  # one primary
         shot(page, f"fe-a-a3-better-{view['width']}-{scheme}")
     finally:

@@ -457,7 +457,7 @@ def test_weekend_days_come_from_the_department_setting(browser, live_server, h):
     the Schedule/planner (isWeekend)."""
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         weekend = page.get_by_role('group', name='Weekend days')
         expect(weekend.get_by_label('Friday', exact=True)).to_be_checked()
         weekend.get_by_label('Friday', exact=True).uncheck()

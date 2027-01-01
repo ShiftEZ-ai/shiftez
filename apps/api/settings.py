@@ -17,6 +17,10 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
+from packages.contracts.release_version import (
+    validate_commit_sha,
+    validate_release_version,
+)
 from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
@@ -342,6 +346,8 @@ class Settings:
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout_seconds: int = 5
+    # Cap waiting serialized writers per process before DB pool checkout so reads and /health/ready stay served.
+    db_max_waiting_writers: int = 6
     db_idle_tx_timeout_minutes: int = 5  # 0 disables the PostgreSQL idle-transaction default.
     # Catalogue fragments are large JSON strings; keep a measured, configurable per-process bound.
     catalogue_cache_entries: int = 256
@@ -354,7 +360,7 @@ class Settings:
     catalogue_build_wait_seconds: int = 60
     # Memory safety bounds; losing history requests a full refresh instead of dropping changes.
     live_history_size: int = 128
-    live_history_topics: int = 1024
+    live_history_topics: int = 1024  # for each organisation
     workspace_read_max_days: int = 92
     workspace_read_page_size: int = 500
     # Measured 540-session read baseline is <256 MiB; reclaim above twice that.
@@ -377,10 +383,14 @@ class Settings:
     rate_agent_metadata_host_per_minute: int = 10
     rate_agent_metadata_peer_per_minute: int = 20
     rate_agent_metadata_deployment_per_minute: int = 120
-    bulk_max_items: int = 2000
+    bulk_max_items: int = 10000
     bulk_direct_max: int = 50
     bulk_staged_days: int = 14
     rate_bulk_preview_per_minute: int = 30
+    bulk_resolve_max: int = 50000
+    bulk_page_size: int = 200
+    bulk_chunk_size: int = 250
+    bulk_async_threshold: int = 1000
     rate_exports_per_minute: int = 30
     rate_feed_per_hour: int = 60
     rate_feed_address_per_hour: int = 3000  # calendar services (and a reverse proxy) share addresses across many feeds
@@ -399,6 +409,7 @@ class Settings:
     worker_supersession_retry_max_seconds: int = 600
     worker_heartbeat_max_age_seconds: int = 180
     smtp_private_host_allowlist: str = ""
+    smtp_sender_allowlist: str = ""  # addresses or domains the deployment's mail account and private relays may send as; empty: any
     worker_poll_seconds: int = 2
     worker_claim_max_defer_seconds: int = 20
     worker_interactive_slots: int = 2
@@ -414,6 +425,9 @@ class Settings:
     worker_email_budget_seconds: int = 5
     monitor_events_per_minute: int = 60
     status_directory: str = "/data/status"
+    # Optional runtime release identity (CalVer/SemVer id and 40-hex commit SHA).
+    release_id: str = ""
+    release_commit: str = ""
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
 
@@ -443,6 +457,7 @@ class Settings:
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
             smtp_private_host_allowlist=env_alias("SMTP_PRIVATE_HOST_ALLOWLIST", ""),
+            smtp_sender_allowlist=env_alias("SMTP_SENDER_ALLOWLIST", ""),
             feedback_github_token=secret_from_env("FEEDBACK_GITHUB_TOKEN", optional=True),
             feedback_github_repo=os.getenv("FEEDBACK_GITHUB_REPO", "").strip(),
             fmuc_data_key=secret_from_env_alias("DATA_KEY", optional=True),
@@ -455,6 +470,8 @@ class Settings:
             worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
             monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
+            release_id=os.getenv("SHIFTEZ_RELEASE_ID", "").strip(),
+            release_commit=os.getenv("SHIFTEZ_RELEASE_COMMIT", "").strip(),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
@@ -466,6 +483,7 @@ class Settings:
                             "rate_agent_metadata_peer_per_minute", "rate_agent_metadata_deployment_per_minute",
                             "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
+                            "bulk_resolve_max", "bulk_page_size", "bulk_chunk_size", "bulk_async_threshold",
                             "generation_resume_days", "push_acceptance_max_age_days", "feasibility_second_pass_seconds", "proposal_subset_search_percent",
                             "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
@@ -475,7 +493,7 @@ class Settings:
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
-                            "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow",
+                            "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow", "db_max_waiting_writers",
                             "db_idle_tx_timeout_minutes", "catalogue_cache_entries", "verified_baseline_cache_entries", "catalogue_build_wait_seconds", "memory_reclaim_threshold_mb",
                             "live_history_size", "live_history_topics",
                             "workspace_read_max_days", "workspace_read_page_size",
@@ -525,6 +543,20 @@ class Settings:
                                           or self.legacy_client_prefix == "rota"):
             raise RuntimeError("ROTA_LEGACY_CLIENT_PREFIX must be 2 to 32 lowercase letters, digits, _ or -, start with a "
                                "letter and differ from rota")
+        if self.release_id:
+            try:
+                validate_release_version(self.release_id)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_ID must be a valid SemVer or CalVer version"
+                ) from None
+        if self.release_commit:
+            try:
+                validate_commit_sha(self.release_commit)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_COMMIT must be a 40-character hex commit SHA"
+                ) from None
         if not 1 <= self.feasibility_second_pass_seconds <= 600:
             raise RuntimeError('ROTA_FEASIBILITY_SECOND_PASS_SECONDS must be from 1 to 600')
         if not 1 <= self.proposal_subset_search_percent <= 99:
@@ -577,6 +609,7 @@ class Settings:
             raise RuntimeError("ROTA_MEMORY_RECLAIM_THRESHOLD_MB must be non-negative")
         for name, minimum, maximum in (("db_pool_size", 1, 100),
                                         ("db_max_overflow", 0, 100),
+                                        ("db_max_waiting_writers", 1, 100),
                                         ("catalogue_cache_entries", 1, 4096),
                                         ("verified_baseline_cache_entries", 1, 4096),
                                         ("catalogue_build_wait_seconds", 1, 600),

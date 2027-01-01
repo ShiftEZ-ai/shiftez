@@ -8,15 +8,17 @@ type Draft={id:string;status?:unknown;archived_at?:unknown;context_draft_id?:unk
 export const laterDrafts=<T extends Draft>(rows:readonly T[],earlierId:string)=>
   rows.filter(w=>w.id!==earlierId&&w.status==='draft'&&!w.archived_at&&w.context_draft_id===earlierId);
 
-/** The check's request: the same proposal payload Apply sends, with both drafts at the revisions the page holds. */
-export function continuationInput(job:{id:string;workspace_id:string},chosen:Chosen,earlierRevision:number,laterId:string,laterRevision:number):ContinuationPreviewInput{
-  return {proposal:{workspace_id:job.workspace_id,job_id:job.id,reason:'Checked the later draft before applying',...chosen},
+/** The check's request: the same proposal payload Apply sends (the reviewed result's identity included), with both
+ *  drafts at the revisions the page holds. */
+export function continuationInput(job:{id:string;workspace_id:string;proposal_identity?:string|null},chosen:Chosen,earlierRevision:number,laterId:string,laterRevision:number):ContinuationPreviewInput{
+  return {proposal:{workspace_id:job.workspace_id,job_id:job.id,reason:'Checked the later draft before applying',...chosen,
+    ...(job.proposal_identity?{reviewed_identity:job.proposal_identity}:{})},
     earlier_revision:earlierRevision,later_workspace_id:laterId,later_revision:laterRevision};
 }
 
-/** A result belongs to one proposal, one exact selection and both drafts at their revisions; any other key drops it. */
+/** A result belongs to one reviewed proposal, one exact selection and both drafts at their revisions; any other key drops it. */
 export const continuationKey=(input:ContinuationPreviewInput)=>{const p=input.proposal,sorted=(xs?:number[]|null)=>xs?[...xs].sort((a,b)=>a-b):null;
-  return JSON.stringify([p.job_id,p.workspace_id,input.earlier_revision,input.later_workspace_id,input.later_revision,sorted(p.addition_indexes),sorted(p.removal_indexes)]);};
+  return JSON.stringify([p.job_id,p.workspace_id,p.reviewed_identity??null,input.earlier_revision,input.later_workspace_id,input.later_revision,sorted(p.addition_indexes),sorted(p.removal_indexes)]);};
 
 /** A live change to either draft clears the result; a pulse that names nothing (null) may have changed either. */
 export const touchesDrafts=(changes:readonly LiveChange[]|null|undefined,ids:readonly string[])=>
@@ -27,7 +29,8 @@ export type ContinuationOutcome=ContinuationPreview['status']|'stale'|'proposal'
 export function continuationOutcome(reply:ContinuationPreview|null,code?:string):ContinuationOutcome{
   if(reply)return reply.status;
   if(code==='STALE_REVISION'||code==='STALE_INPUTS')return 'stale';
-  if(code==='RECONCILIATION_REQUIRED')return 'proposal';
+  // The proposal itself changed after its review: it is reviewed again, never checked under the old identity.
+  if(code==='RECONCILIATION_REQUIRED'||code==='PROPOSAL_CHANGED'||code==='PROPOSAL_REVIEW_REQUIRED')return 'proposal';
   if(code==='ALLOCATION_QUALITY_HELD')return 'allocation_quality_held';
   if(code==='RUN_SUPERSEDED')return 'superseded';
   if(code==='CHECK_BUSY')return 'busy';

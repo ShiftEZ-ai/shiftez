@@ -163,7 +163,7 @@ def test_data_health_duplicate_code_read_failure_never_claims_healthy(browser, l
         note = health.locator('.read-unavailable')
         expect(note).to_be_visible()
         expect(note).to_contain_text('Couldn’t load the duplicate rank code check.')
-        expect(health).not_to_contain_text('Nothing missing today')
+        expect(health).not_to_contain_text(re.compile('Nothing missing|No rule is waiting'))
 
         page.unroute('**/api/catalogues/categories/duplicate-codes')
         with page.expect_response(lambda r: '/duplicate-codes' in r.url and r.status == 200):
@@ -229,10 +229,14 @@ def test_provider_activity_first_load_and_refresh_failure_preserves_last_list(br
         expect(page.locator('.ai-provider')).to_contain_text('sample-model')
         expect(page.locator('.ai-provider .ai-calls-head')).to_contain_text('Updated ')
 
-        # Trigger a refresh while /calls fails (toggle AI switch): last call stays visible with stale unavailable notice.
+        # Trigger a refresh while /calls fails (add a provider): last call stays visible with stale unavailable notice.
         page.unroute('**/api/ai-providers/calls')
         page.route('**/api/ai-providers/calls', _fail_500)
-        page.locator('.ai-provider').get_by_role('switch', name='Read rota files with AI').check()
+        page.get_by_role('button', name='Add provider', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add provider', exact=True)
+        dialog.get_by_label('Name', exact=True).fill('Synthetic provider')
+        dialog.get_by_label('Model', exact=True).fill('synthetic-model')
+        dialog.get_by_role('button', name='Add provider', exact=True).click()
         stale = page.locator('.ai-provider .read-unavailable.is-stale')
         expect(stale).to_be_visible()
         expect(stale).to_contain_text('Showing activity from ')

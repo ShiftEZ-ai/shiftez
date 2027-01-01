@@ -13,13 +13,14 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-from sqlalchemy import Date, DateTime, delete, event, func, select
+from sqlalchemy import Date, DateTime, delete, func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.snapshots import fingerprint
 from packages.contracts.schemas import SeriesDefinition
 from packages.domain.recurrence import expand
+from tests import once_a_minute
 from tests.scheduler_departments import START, department
 from tests.test_performance_budget import check_budgets, python_budget
 
@@ -109,13 +110,13 @@ def measure(h, name, operation, monkeypatch=None, target=None):
     # Exclude collection of earlier fixtures in a reused pytest worker, as in scheduler performance tests.
     # GC remains enabled during the request, so its own allocation/collection costs are measured.
     gc.collect()
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     began, cpu = time.perf_counter(), time.process_time()
     try:
         result = operation()
     finally:
         elapsed, cpu_elapsed = time.perf_counter() - began, time.process_time() - cpu
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
         if target:
             for module, attribute, real in originals:
                 monkeypatch.setattr(module, attribute, real)
@@ -339,11 +340,13 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     assert observations['created']['setup']['created'] == 768
     expected_work = ([768], Counter(expand_dated=30, materialise_occurrence=768),
                      Counter(snapshot_inputs=1, external_sessions=768, external_assignments=2304))
-    # Prepared writes and previews independently reconstruct the candidate in each transaction;
-    # only the pure validation is reused, computed between transactions with no lock held.
+    # A prepared write reconstructs the candidate in each transaction; the pure validation is reused, computed between
+    # transactions with no lock held. Creation reuses the prepared baseline's snapshot inputs while no input has moved,
+    # and adding reuses the preparation's snapshots too.
     prepared_work = (expected_work[0], *(Counter({key: value * 2 for key, value in part.items()})
                                        for part in expected_work[1:]))
-    assert observations['create_checks'] == prepared_work
+    assert observations['create_checks'] == (expected_work[0], prepared_work[1],
+                                             prepared_work[2] - Counter(snapshot_inputs=1))
     copied = observations['copied']
     assert copied['setup']['created'] == 768 and copied['validation']['valid']
     assert observations['copy_checks'] == ([768], Counter())
@@ -352,13 +355,14 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     assert all(person['start'] == row['start'] and person['end'] == row['end']
                for row in copied_shifts for person in row['participants'])
     assert observations['previewed']['counts']['created_count'] == 768
-    for key, repeats in (('create_series_snapshots', 2), ('preview_series_snapshots', 4), ('add_series_snapshots', 2)):
+    # The preview was asked for twice (once to warm), and each needs one trial.
+    for key, repeats in (('create_series_snapshots', 2), ('preview_series_snapshots', 2), ('add_series_snapshots', 2)):
         assert Counter(observations[key]) == Counter({sid: repeats for sid in set(observations[key])})
         assert len(set(observations[key])) == 30, 'Serialize each template once per expansion, not per occurrence'
-    assert observations['preview_checks'] == prepared_work
+    assert observations['preview_checks'] == expected_work, 'A preview reads its inputs and runs its trial once'
     assert not observations['before_add'], 'Preview never saves sessions'
     assert observations['added']['created_count'] == observations['added_count'] == 768
-    assert observations['add_checks'] == prepared_work
+    assert observations['add_checks'] == ([768], prepared_work[1], expected_work[2])
     assert observations['added']['validation']['error_count'] == observations['previewed']['validation']['error_count']
     assert observations['after_undo'] == observations['before_add'], 'One Undo restores the entire recurring-session batch'
     request.node.user_properties.append(('backend_scale', json.dumps(metrics)))
@@ -420,11 +424,11 @@ def test_revalidation_reuses_department_policy_context(h):
 
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, workspace['id'])
-        event.listen(h.app.state.engine, 'before_cursor_execute', department_read)
+        once_a_minute.listen(h.app.state.engine, department_read)
         try:
             result = revalidate(db, row)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', department_read)
+            once_a_minute.remove(h.app.state.engine, department_read)
     assert result['valid'] and result['score']['score'] == 100
     assert len(reads) == 1, 'Snapshot, swap scope and score reuse one department policy context'
 
@@ -535,9 +539,8 @@ def test_recurring_creation_reuses_immutable_snapshot_inputs(h, monkeypatch):
     assert response.status_code == 200, response.text
     result = response.json()
     assert result['setup']['created'] == 1
-    # Preparation and the authoritative writer are separate transactions; each acquires its own raw inputs once.
-    assert len(calls) == 2
-    assert calls[0][0] is not calls[1][0]
+    # Preparation acquires raw inputs once and the authoritative writer reuses the prepared baseline while no input has moved.
+    assert len(calls) == 1
     assert all(data == frozen for data, frozen in calls), 'Template and final checking leave raw inputs unchanged'
     validation = h.detail(result['workspace'])['workspace']['validation']
     canonical = h.snapshot(result['workspace'])

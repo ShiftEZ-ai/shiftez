@@ -657,12 +657,31 @@ def test_scoped_check_retains_untouched_issued_coverage_without_rechecking(h):
 
 
 def test_an_absence_that_leaves_a_gap_cannot_be_sent(h):
+    from .test_older_problems_stop import switch_older_problems
+
     pub, shifts = issued(h)
+    switch_older_problems(h, False, absence_can_publish_uncovered=False)
     result = change(h, pub, shifts[0], kind='absence', person_id=None)
     assert not result['validation']['valid']
     assert result['changes'][0]['must_fix']
     error = h.command('coordinator', 'publication.changes.submit', {'reason': 'Attempt to send an uncovered absence'}, target=pub, revision=result['workspace']['revision'], status=422)
     assert error['error']['code'] == 'VALIDATION_FAILED'
+
+    # With Setting 2 enabled (default), the same uncovered absence still records the mandatory gap,
+    # surfaces it as an open point, and requires explicit per-point approver confirmation.
+    switch_older_problems(h, False, absence_can_publish_uncovered=True)
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Send uncovered absence for confirmation'},
+                     target=pub, revision=result['workspace']['revision'])
+    ws, [item] = sent['workspace'], sent['review_items']
+    assert item['kind'] == 'absence_open_point'
+    assert h.command('approver', 'workspace.approve', {'reason': 'Missing'}, ws['id'], ws['revision'],
+                     status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
+    approved = h.command('approver', 'workspace.approve', {
+        'reason': 'Confirmed open place',
+        'decisions': [{'item_id': item['id'], 'kind': 'absence_open_point', 'accept': True,
+                       'evidence_hash': item['source']['evidence_hash']}],
+    }, ws['id'], ws['revision'])
+    assert approved['workspace']['status'] == 'approved'
 
 
 def test_all_change_authors_remain_excluded_from_independent_review(h):
@@ -879,6 +898,8 @@ def test_narrowing_legacy_rule_checks_every_context_without_changing_publication
 
 
 def test_remaining_absence_rebinds_ids_checks_and_followup_cover_after_urgent_publish(h):
+    from .test_older_problems_stop import switch_older_problems
+
     pub, shifts = issued(h)
     configure_urgent(h)
     first = change(h, pub, shifts[0])
@@ -889,13 +910,20 @@ def test_remaining_absence_rebinds_ids_checks_and_followup_cover_after_urgent_pu
     new_pub = h.lifecycle(approved, 'publish')['publication_id']
     pending = h.get('coordinator', f'/api/publications/{new_pub}/pending-changes')
     remaining = pending['changes'][0]
-    assert remaining['must_fix']
     source = h.get('coordinator', '/api/publications/' + new_pub)['snapshot']['shifts'][1]
     assert remaining['shift_id'] == source['id']
     assert remaining['assignment_id'] == source['participants'][0]['id']
+    assert not pending['workspace']['validation']['valid']
+    assert pending['absence_open_points'] and pending['absence_open_points'][0]['shift_id'] == source['id']
+    # Under Setting 2 = False, the rebound remaining absence stops submission directly.
+    switch_older_problems(h, False, absence_can_publish_uncovered=False)
+    strict_pending = h.get('coordinator', f'/api/publications/{new_pub}/pending-changes')
+    assert strict_pending['changes'][0]['must_fix']
+    switch_older_problems(h, False, absence_can_publish_uncovered=True)
     covered = h.command('coordinator', 'publication.change', {'kind': 'add', 'shift_id': remaining['shift_id'],
         'person_id': h.seed['people'][2], 'reason': 'Arrange remaining cover'}, target=new_pub, revision=pending['workspace']['revision'])
     assert covered['validation']['valid']
+    assert not covered['absence_open_points']
     assert h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the remaining cover'}, target=new_pub,
         revision=covered['workspace']['revision'])['workspace']['status'] == 'submitted'
 
@@ -943,11 +971,25 @@ def test_absence_report_serializer_uses_planning_roles_and_legacy_other_fallback
     row = SimpleNamespace(kind='absence_report', person_id='owner', private_reason='Legacy private reason',
                           details={'note': 'Legacy note'})
     department = SimpleNamespace(leave_reason_display='details')
-    operator = SimpleNamespace(person_id='other', permits=lambda *roles: 'operator' in roles)
-    assert set(PLANNING_ROLES) == {'admin', 'coordinator', 'approver', 'programme_lead', 'auditor'}
-    assert leave_wording(department, operator, row) == {}
-    coordinator = SimpleNamespace(person_id='other', permits=lambda *roles: 'coordinator' in roles)
+    operator = SimpleNamespace(person_id='other', support_grant_id=None, permits=lambda *roles: 'operator' in roles)
+    assert set(PLANNING_ROLES) == {'admin', 'coordinator', 'approver', 'auditor'}
+    lead = SimpleNamespace(person_id='reader', support_grant_id=None, permits=lambda *roles: 'programme_lead' in roles)
+    assert leave_wording(department, lead, row) == {}
+    coordinator = SimpleNamespace(person_id='other', support_grant_id=None, permits=lambda *roles: 'coordinator' in roles)
     assert leave_wording(department, coordinator, row) == {'absence_reason': 'Legacy private reason', 'note': 'Legacy note'}
+
+
+@pytest.mark.parametrize('mode', ['none', 'type', 'details'])
+def test_pending_changes_follow_the_departments_wording(h, mode):
+    pub, shifts = issued(h)
+    identity(h, 'pending_programme_lead', ['programme_lead'], h.seed['people'][0])
+    leave_display(h, mode)
+    change(h, pub, shifts[0], absence_reason='Own private absence')
+    change(h, pub, shifts[1], absence_reason='Colleague private absence')
+    pending = h.get('pending_programme_lead', f'/api/publications/{pub}/pending-changes')
+    assert len(pending['changes']) == 2
+    assert all('absence_reason' not in row for row in pending['changes'])
+    assert 'Own private absence' not in str(pending) and 'Colleague private absence' not in str(pending)
 
 
 @pytest.mark.parametrize('mode', ['none', 'type', 'details'])

@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, reads_settled, sign_in, pick_view, open_rota, navigate, view_settings, choose_radio, choose_layout, close_popover  # noqa: F401
+from .test_browser_loading import hold_frames
 from .test_planner_why import why
 from .rules_support import rule_row
 
@@ -458,6 +459,22 @@ def test_next_best_says_when_only_they_clear_the_publication_cap(browser, live_s
         panel.get_by_label('Person', exact=True).select_option(tired)
         expect(panel.locator('.why .wk-loading')).to_have_count(0)
         expect(panel.get_by_role('region', name=re.compile(r'^Assigned')).locator('.why-runner-up').filter(has_text=words)).not_to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_person_just_assigned_is_seen_even_when_their_chip_never_moves(browser, live_server, h):
+    """A new chip started at opacity 0: painted at its first frame, the place still looked open."""
+    w, night, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        panel = open_why(page, w)
+        hold_frames(page)
+        panel.get_by_role('region', name=re.compile(r'^Could work here')).get_by_role('button', name=re.compile('^Assign ')).first.click()
+        chip = page.locator(f'.pchip.is-new[data-shift="{night["id"]}"]')
+        expect(chip).to_have_count(1)
+        assert chip.evaluate("n => n.getAnimations().map(a => a.animationName)") == ['pv-pop']
+        assert float(chip.evaluate('n => getComputedStyle(n).opacity')) >= .35
     finally:
         context.close()
 

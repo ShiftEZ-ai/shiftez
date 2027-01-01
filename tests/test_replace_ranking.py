@@ -90,6 +90,7 @@ def _build_supervision_scan(h):
 
 # The reference before the indexes, using canonical finding identities and named supervision plans.
 def reference_replacements(source, targets, people):
+    from packages.domain.validation import joining_fields
     shifts = {row['id']: row for row in copy.deepcopy(source['shifts']) if row['id'] in set(source['focus_ids'])}
     work = {**source, 'shifts': [shifts.get(row['id'], row) for row in source['shifts']]}
     rows = []
@@ -104,26 +105,43 @@ def reference_replacements(source, targets, people):
         elif shift['locked'] or shift['cancelled']:
             row['why'] = 'The session is locked or cancelled'
         else:
-            best, _ = reference_check_people(work, shift, seat, people, best=True)
+            # Whoever can lead the team and supervise the trainees as the one replaced did comes first; the evaluator
+            # itself judges each of them in that role. Nobody can: the place is covered without it, and the row says so.
+            holds = {'team_lead': bool(seat.get('team_lead')),
+                     'trainee_ids': [p['id'] for p in shift['participants'] if p['supervisor_person_id'] == person_id]}
+            best = reference_check_people(work, shift, seat, people, best=True, holds=holds, own_role=True)[0] if any(holds.values()) else []
+            taken = {name: held for name, held in holds.items() if held} if best else {}
+            if not best:
+                best, _ = reference_check_people(work, shift, seat, people, best=True, own_role=True)
             if not best:
                 row['why'] = 'No one free who no rule stops'
             else:
                 pick = best[0]
                 row.update(replacement_id=pick['person_id'], replacement_name=pick['display_name'], status=pick['status'],
                            findings=pick['findings'])
+                # The role and overtime are those of whoever comes, never the ones of the person who leaves.
+                own = joining_fields(staffing.people_index(work)['fast'], shift, pick['person_id'], seat)
+                row.update(own)
                 supervisor = ((pick.get('supervision') or {}).get('proposal') or {}).get('supervisor_person_id')
                 if supervisor:
                     row['supervisor_person_id'] = supervisor
-                seat.update(person_id=pick['person_id'], supervisor_person_id=supervisor, team_lead=False, fixed=False)
+                row.update(taken)
+                if any(holds.values()) and not taken:
+                    row['left'] = [name for name, held in holds.items() if held]
+                for other in shift['participants']:
+                    if other['id'] in taken.get('trainee_ids', []):
+                        other['supervisor_person_id'] = pick['person_id']
+                seat.update(person_id=pick['person_id'], supervisor_person_id=supervisor,
+                            team_lead=taken.get('team_lead', False), fixed=False, **own)
         rows.append(row)
     return rows
 
 
-def reference_check_people(source, shift, replaced, candidates, best=False):
+def reference_check_people(source, shift, replaced, candidates, best=False, holds=None, own_role=False):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware
-    from packages.domain.validation import qualification_failures, categories_for
+    from packages.domain.validation import joining_fields, qualification_failures, categories_for
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = {'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False, 'segments': []}
     if replaced:
@@ -249,8 +267,9 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
         own = {d[0]['id'] for d in mine}
         keep = [row for row in live if row['id'] in near or row['id'] in own or row['id'] == shift['id']]
         people = {pid} | {p['person_id'] for row in keep for p in row['participants']}
-        candidate = {**slot, 'person_id': pid, 'fixed': False, 'supervisor_person_id': None, 'team_lead': False,
-                     'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        candidate = {**slot, **(joining_fields(full, shift, pid, replaced) if own_role else {}), 'person_id': pid, 'fixed': False, 'supervisor_person_id': None,
+                     'team_lead': bool(holds and holds['team_lead']), 'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        others = [dict(p, supervisor_person_id=pid) if holds and p['id'] in holds['trainee_ids'] else p for p in kept]
         subjects = {pid} | outgoing
         # Keep ranking and reduced checks naive; named pairing belongs to the shared manual-supervision owner.
         planned = staffing.supervision_plan(ref_index, shift, kept, candidate, info, require_proposal=best,
@@ -274,7 +293,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                        _staffing_selection_cache={})
         # Use the complete before/after duty lists and dated facts, with no assignment or contribution index.
         base_quota = quota_baseline(subjects)
-        proposal = dict(shift, participants=kept + [candidate])
+        proposal = dict(shift, participants=others + [candidate])
         quota_source = {**{name: full[name] for name in PERSON_ROWS if name in full}, '_person_rows': full['_person_rows'],
                         'shifts': [proposal if row['id'] == shift['id'] else row for row in full['shifts']]}
         trial = evaluate({**reduced, 'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
@@ -856,3 +875,138 @@ def test_a_50_issue_replace_ranks_once_per_preview_within_budget(replace_ranking
 def test_a_50_issue_replace_ranking_time(replace_ranking_measurement, record_property):
     *_, elapsed = replace_ranking_measurement
     check_budgets(record_property, {'ranking': (elapsed, 1)})
+
+
+def test_a_stand_in_takes_the_trainee_over_as_the_reference_does(h):
+    """The random batches reach this only by chance: a supervisor with a trainee on the session is replaced."""
+    from tests.test_manual_supervision_staffing import checked
+    _, source, _, trainee, supervisor, candidate = _supervised_world(h)
+    shift = source['shifts'][0]
+    proposal = checked(source, shift, trainee)['supervision']['proposal']
+    shift['participants'].append({**proposal, 'id': 'trainee', 'shift_id': shift['id'], 'fixed': False})
+    targets = {(shift['id'], supervisor): ['replace']}
+    grants = [g for g in source['grants'] if g['person_id'] != candidate]
+    source['grants'] = grants + [{**g, 'id': 'candidate-' + g['id'], 'person_id': candidate} for g in grants if g['person_id'] == supervisor]
+    rows = best_replacements(source, targets, {candidate})
+    assert (rows[0]['replacement_id'], rows[0]['trainee_ids']) == (candidate, ['trainee'])
+    assert reference_replacements(source, targets, {candidate}) == rows
+    # Without the right to supervise nobody takes the trainee over, and both say so.
+    source['grants'] = grants
+    rows = best_replacements(source, targets, {candidate})
+    assert 'trainee_ids' not in rows[0]
+    assert reference_replacements(source, targets, {candidate}) == rows
+
+
+def test_best_replacement_keeps_ok_ahead_of_earlier_warning_and_matches_unreachable_target(h):
+    """An earlier advisory warning never beats a later clean ('ok') pick, while an unreachable COVERAGE_TARGET
+    (target > len(kept) + 1) matches the reference's exact first-warning pick and findings."""
+    old, first_raw, second_raw = h.seed['people']
+    w = fast_shift(h, fast_workspace(h), people=[old])['workspace']
+    source = h.snapshot(w)
+    shift = source['shifts'][0]
+    first, second = sorted((first_raw, second_raw),
+                           key=lambda pid: staffing.best_order_key(0, 0, pid, shift['id']))
+    # Give the higher-ranked candidate an advisory daily cap so they are 'warn', while the second candidate is 'ok'.
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, {'person_id': first}, severity='advisory')
+    w = h.refresh_draft_baseline(w)
+    source = h.snapshot(w)
+    shift = source['shifts'][0]
+    targets = {(shift['id'], old): ['replace']}
+    rows = best_replacements(source, targets, set(source['people']))
+    assert rows == reference_replacements(source, targets, set(source['people']))
+    assert (rows[0]['replacement_id'], rows[0]['status'], rows[0]['findings']) == (second, 'ok', [])
+
+    # Unreachable advisory target (target=3 on a 1-seat shift, outgoing unavailable so baseline has COVERAGE_GAP):
+    # no single-seat replacement can reach target=3, so the first non-blocked candidate ('warn') wins with exact parity.
+    source['availability'].append({'id': 'old-away', 'person_id': old, 'kind': 'recorded_leave',
+                                   'start': shift['start'], 'end': shift['end']})
+    shift['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=3)
+    # Remove the personal advisory cap so both candidates hit only the unreachable COVERAGE_TARGET warning.
+    source['policies'] = [p for p in source['policies'] if p['definition']['rule']['kind'] != 'max_duties']
+    rows = best_replacements(source, targets, set(source['people']))
+    assert rows == reference_replacements(source, targets, set(source['people']))
+    assert rows[0]['replacement_id'] == first and rows[0]['status'] == 'warn'
+    assert [f['code'] for f in rows[0]['findings']] == ['COVERAGE_TARGET']
+
+
+@pytest.mark.parametrize('trainee_blocked', [False, True])
+def test_best_replacement_parity_for_split_consecutive_run_and_supervised_trainee_boundaries(h, trainee_blocked):
+    """Exact parity vs reference on (1) removing a seat that splits an outgoing person's consecutive-day breach and
+    (2) supervised trainee trials with existing duties near mandatory rest and quota boundaries."""
+    w, _, orig_shift, trainee, supervisor, other = _supervised_world(h)
+    h.policy({'kind': 'max_consecutive_days', 'maximum': 2})
+    h.policy({'kind': 'min_rest', 'hours': 12})
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 2,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-12'})
+    w = h.refresh_draft_baseline(w)
+    # Build a 6-day consecutive run for `other` (5..10 Oct); replacing day 7 splits [5..10] into [5..6] & [8..10].
+    for day in range(5, 11):
+        w = fast_shift(h, w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                       end=f'2026-10-{day:02}T12:00:00+02:00', people=[other])['workspace']
+    if trainee_blocked:
+        # Place trainee on an adjacent evening duty that triggers mandatory MIN_REST on the target shift.
+        w = fast_shift(h, w, start='2026-10-04T21:00:00+02:00',
+                       end='2026-10-05T03:00:00+02:00', people=[trainee])['workspace']
+    else:
+        # Place trainee on an unrelated later duty so lazy person_baseline + reduced supervision_plan both exercise.
+        w = fast_shift(h, w, start='2026-10-08T16:00:00+02:00',
+                       end='2026-10-08T20:00:00+02:00', people=[trainee])['workspace']
+    source = h.snapshot(w)
+    # 1. Supervised shift (2026-10-04): add a second seat for `sup_old` alongside `supervisor`, replace with `trainee`.
+    sup_old = 'replaced-sup-seat'
+    source['people'][sup_old] = {**source['people'][other], 'id': sup_old}
+    sup_shift = next(s for s in source['shifts'] if s['id'] == orig_shift['id'])
+    sup_seat = {**sup_shift['participants'][0], 'id': 'sup-old-seat', 'person_id': sup_old}
+    sup_shift['participants'].append(sup_seat)
+    # 2. Middle shift of `other`'s 6-day consecutive run (2026-10-07): removing `other` splits [5..10] into [5..6] & [8..10].
+    mid_shift = next(s for s in source['shifts'] if s['start'].startswith('2026-10-07'))
+    targets = {(sup_shift['id'], sup_old): ['k-sup'], (mid_shift['id'], other): ['k-mid']}
+    candidates = {trainee, supervisor, other}
+    actual = best_replacements(source, targets, candidates)
+    expected = reference_replacements(source, targets, candidates)
+    assert actual == expected
+    assert actual[0]['replacement_id'] == (None if trainee_blocked else trainee)
+    assert actual[1]['replacement_id'] is None
+
+
+def test_allocation_preference_complete_partial_keeps_full_supervision_commitments_and_ranking_parity(h, monkeypatch):
+    """Canonical `allocation_preference` (session_priority) must trigger full supervision commitments on the
+    complete-partial reduced-supervision path and disable single-session cover shortcuts in replace ranking."""
+    from packages.domain import fill_priority
+
+    p1, p2, p3 = h.seed['people'][:3]
+    w = fast_workspace(h, start='2026-10-05', end='2026-10-07')
+    first = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p1])
+    second = fast_shift(h, first['workspace'], start='2026-10-06T08:00:00+02:00',
+                        end='2026-10-06T12:00:00+02:00', people=[p2])
+    h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 1}, {}, severity='advisory')
+    w = h.refresh_draft_baseline(second['workspace'])
+    source = h.snapshot(w)
+    shift_a = next(s for s in source['shifts'] if s['start'].startswith('2026-10-05'))
+    shift_b = next(s for s in source['shifts'] if s['start'].startswith('2026-10-06'))
+
+    previous = evaluate(source, explain_findings=False, session_parts=True)
+    seen_commitments = []
+    real_groups = fill_priority.mandatory_order_groups
+
+    def spy_groups(data, shifts, focus):
+        seen_commitments.append({pid: list(rows) for pid, rows in (data.get('_supervision_commitments') or {}).items()})
+        return real_groups(data, shifts, focus)
+
+    monkeypatch.setattr(fill_priority, 'mandatory_order_groups', spy_groups)
+    inc = evaluate(
+        source,
+        previous_scope={'complete': True, 'assignment_only': True, 'previous': previous,
+                        'shifts': {shift_a['id']}, 'people': {p1}},
+        explain_findings=False,
+    )
+    assert seen_commitments, 'mandatory_order_groups must run for active allocation_preference session_priority'
+    # p2 is only on shift_b (outside partial['shifts']); full supervision commitments must still include p2.
+    assert p2 in seen_commitments[-1] and any(sid == shift_b['id'] for sid, *_ in seen_commitments[-1][p2])
+    assert inc['findings'] == previous['findings']
+
+    # Replace ranking must also treat allocation_preference(session_priority) as a cross-session rule and match reference.
+    idx = staffing.people_index(source)
+    assert idx['cross_session_covered_rules'] is True
+    targets = {(shift_a['id'], p1): ['k-alloc']}
+    assert best_replacements(source, targets, {p1, p2, p3}) == reference_replacements(source, targets, {p1, p2, p3})

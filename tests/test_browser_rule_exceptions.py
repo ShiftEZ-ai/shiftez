@@ -8,7 +8,7 @@ from .test_browser import browser, choose, live_server, navigate, route_fetch, s
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def _who(field, value):
@@ -197,8 +197,8 @@ def test_rule_exceptions_instead_of_is_absent_for_ambiguous_cases(browser, live_
         if case == 'mixed_safety':
             apply_line = item.locator(f'li[data-line="{lines[1]["id"]}"]')
             expect(apply_line.locator('.rt-ln-num')).to_contain_text('No duties')
-            expect(apply_line.get_by_role('img', name='Safety line. Rota adjustments may only tighten protection. '
-                                         'Reducing mandatory department protection needs independent approval.',
+            expect(apply_line.get_by_role('img', name='Safety line. A rota may only make it stricter; '
+                                         'weakening it needs an independent approval.',
                                          exact=True)).to_have_count(1)
         if case == 'not_in_force':
             future_line = item.locator(f'li[data-line="{lines[1]["id"]}"]')

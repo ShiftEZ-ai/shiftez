@@ -6,6 +6,9 @@ from uuid import uuid4
 from apps.api import models as m, snapshots
 from packages.domain import input_manifest
 from packages.domain.rota_summary import cause_summary
+# Loaded before a test replaces a name in snapshots: on a first import they would keep the stand-in for good.
+import apps.api.services.jobs  # noqa: F401
+import apps.api.services.reviews  # noqa: F401
 
 
 Row = namedtuple('Row', 'id revision catalogue_revision input_revision availability_revision')

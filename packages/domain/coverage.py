@@ -5,6 +5,7 @@ from .time import aware
 
 COVERAGE_CONTRACT = 'cover-places-v2'
 PENDING_ASSIGNMENT_COVERAGE = '_pending_assignment_coverage'
+COUNTED_SESSIONS = '_counted_sessions'
 
 COVERAGE_PLACE_CODES = frozenset({'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP',
                                 'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP', 'SUPERVISION_LEVEL', 'OPEN_EXTRA_COVER'})
@@ -37,6 +38,20 @@ def replace_session_coverage(rows, refreshed):
     return [row for row in rows if row['shift_id'] not in shifts] + refreshed
 
 
+def counted_sessions(check, input_revision, availability_revision):
+    """Sessions an edit counted anew from the rota after the change, while the inputs it counted with still hold.
+
+    Every other session waiting for its check still has its old places: a reader must not show those."""
+    held = (check or {}).get(COUNTED_SESSIONS) or {}
+    return sorted(held.get('shift_ids') or ()) if held.get('inputs') == [input_revision, availability_revision] else []
+
+
+def open_while_waiting(rows, waiting, counted):
+    """The rows that hold while a check runs: of a changed session only the open places counted after its change."""
+    return [row for row in rows if row['shift_id'] not in waiting
+            or row['shift_id'] in counted and row.get('places_open', 0) > 0]
+
+
 def coverage_rows(check):
     """Enrich older retained checks without mutating evidence or inventing missing requirements."""
     from .validation import finding_observations
@@ -55,6 +70,26 @@ def coverage_rows(check):
             requirements.append(finding.get('detail') or {})
         result.append({**row, **coverage_places(row, requirements)})
     return result
+
+
+def planned_places(shift, rows):
+    """One duty's staffing as it was planned, for its whole length: the places its stored `rows` need and the people on it.
+    Who is available is no part of it, nor is where the check divided the duty. A duty with supervision counts the places
+    its type asks for: how many its supervision and its rules need was stored for the people available."""
+    from .validation import is_open_extra_cover
+    definition = (shift.get('type_snapshot') or {}).get('definition') or {}
+    supervised = definition.get('supervision')
+    closed = next((row['status'] for row in rows if row['status'] in {'cancelled', 'closed'}), None)
+    parts = [(0 if closed else max(row.get('required') or 0, 0 if supervised else row.get('places_needed') or 0),
+              row.get('scheduled') or 0) for row in rows]
+    needed = max(need for need, _ in parts)
+    missing = max(0, *(need - on for need, on in parts))
+    planned = max(needed - missing, min(on for _, on in parts))
+    return {'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'], 'required': needed, 'scheduled': planned,
+            'available_eligible': planned,  # the name the pages count people by; here the people planned
+            'places_needed': needed, 'places_filled': needed - missing, 'places_open': missing,
+            'status': closed or ('gap' if missing and not is_open_extra_cover(definition)  # extra cover may stay open
+                                 else 'covered' if needed else 'not_staffed')}
 
 
 def session_supervision_counts(rows):

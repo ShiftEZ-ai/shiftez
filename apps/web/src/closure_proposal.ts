@@ -5,7 +5,7 @@
 import {el,area,field,button,badge,icon,plural,readFailed,table,checkTarget,armed,disabledWhy,inlineCheck,formatDay,formatTime,labelOf} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {dockPanel} from './side_panel.js';
-import {get,request,command,UnavailableChange} from './api.js';
+import {get,reconcileClosures,command,UnavailableChange} from './api.js';
 import {fullNameOf} from './person_label.js';
 import {awayReason,type AwayPerson} from './planner_logic.js';
 import {checkTree} from './check_tree.js';
@@ -93,7 +93,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
           });
           const why=reason.input.value.trim();
           if(why.length>=REASON_LIMITS.min)params.set('reason',why);
-          await request(`/api/workspaces/${encodeURIComponent(String(w.id))}/reconcile-closures?${params.toString()}`,{method:'POST'});
+          await reconcileClosures(String(w.id),params);
         }catch(e){if(e instanceof UnavailableChange)refused=e.message;throw e;}
         finally{applying=false;drawSelection();}
         close();await ctx.refresh();focusBack()?.focus();

@@ -172,7 +172,8 @@ class _PinnedTransport(httpx.BaseTransport):
             addresses = socket.getaddrinfo(host, request.url.port or (443 if request.url.scheme == "https" else 80),
                                            type=socket.SOCK_STREAM)
             peers = [ipaddress.ip_address(row[4][0]) for row in addresses]
-            if not peers or any(ip.is_unspecified or ip.is_multicast for ip in peers):
+            if not peers or any(ip.is_unspecified or ip.is_multicast or ip.is_link_local for ip in
+                                 [getattr(peer, "ipv4_mapped", None) or peer for peer in peers]):
                 raise ValueError
             public = [(getattr(ip, "ipv4_mapped", None) or ip).is_global for ip in peers]
             if not self.allow_private and not all(public):

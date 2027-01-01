@@ -1,6 +1,8 @@
 """Rolled-back planning preparation; only exact current evidence may replay under the writer lock."""
 import pickle
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import event
@@ -11,12 +13,30 @@ from packages.domain.input_manifest import manifest
 
 # These handlers have no external side effects; their database preparation always rolls back.
 KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'workspace.target_override', 'workspace.undo', 'workspace.redo',
-         'workspace.publish', 'shift.create', 'shift.update', 'shift.action', 'shift.copy',
+         'workspace.publish', 'workspace.restore', 'shift.create', 'shift.update', 'shift.action', 'shift.copy',
          'draft.move', 'draft.swap', 'series.expand', 'series.reconcile',
          'workspace.merge.preview', 'workspace.merge.apply',
          'publication.change', 'publication.change.undo', 'publication.changes.submit'}
+# A preview of these commands reads nothing from its trial after its last check, so it needs one trial (``PreviewTrial``).
+# A move or a swap compares that check with the rota inside the trial, so its preview still replays.
+SINGLE_TRIAL_KINDS = frozenset({'shift.create', 'shift.update', 'shift.action', 'shift.copy', 'series.expand',
+                                'series.reconcile', 'workspace.undo', 'workspace.redo'})
 # Prepared checks for these commands are restored outside the writer so replay avoids deep-copying under the lock.
-RESTORED_REPLAY_KINDS = frozenset({'shift.update', 'workspace.create'})
+RESTORED_REPLAY_KINDS = SINGLE_TRIAL_KINDS | {'workspace.create', 'publication.change', 'publication.change.undo'}
+
+
+@dataclass
+class PreviewTrial:
+    """What one preview trial read and wrote, kept after it rolled back while its last checks compute with no lock held.
+
+    ``evidence`` and ``events`` prove later that nothing the trial decided on has moved. ``conclusions`` has, for each
+    deferred check in order, what the request still does with its result: ``conclude(db, workspace, computed)``."""
+    evidence: dict
+    events: list  # the clock-dependent occurrences of every snapshot this request's trials read
+    conclusions: list = field(default_factory=list)
+    before: dict | None = None
+    sessions: list = field(default_factory=list)  # every session of the rota as the trial left it
+    reply: dict | None = None
 
 
 def command_id(db):
@@ -39,6 +59,7 @@ def bind(db, plan, *, replay=False):
                                        'validation_baselines': plan.setdefault('validation_baselines', {}),
                                        'prepared_snapshots': plan.setdefault('prepared_snapshots', {}),
                                        'summary_cache': plan.setdefault('summary_cache', {}),
+                                       'expansion': plan.setdefault('expansion', {}),
                                        'next_snapshot': 0,
                                        'pending_checks': [], 'next_id': 0, 'next_check': 0, 'replay': replay}
     def assign_id(_db, row):
@@ -58,7 +79,9 @@ def restore_replay(plan, within_deadline=lambda: None):
             values[index] = pickle.loads(data)
         return values
 
-    plan['restored_snapshots'] = restored((index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
+    # A finished preview trial needs only its checks; should it have to replay, that pass restores the snapshots it reads.
+    plan['restored_snapshots'] = {} if plan.get('trial') else restored(
+        (index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
     plan['restored_checks'] = restored((index, result) for index, (_, result) in enumerate(plan['checks']))
 
 
@@ -92,6 +115,18 @@ def write_deadline(engine):
     return database.time.monotonic() + settings.command_write_budget_ms / 1000
 
 
+@contextmanager
+def lock_limit_ends_trial():
+    """Raise ``TrialLockBusy`` for PostgreSQL's lock limit. Only around a pass that always rolls back, never a write."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        yield
+    except OperationalError as error:
+        if getattr(error.orig, 'sqlstate', None) == '55P03':
+            raise TrialLockBusy() from error
+        raise
+
+
 def preview_pass(engine, operation, *, deadline, context=None):
     """Run one rolled-back pass of a synchronous preview under the request's ``deadline``.
 
@@ -104,16 +139,11 @@ def preview_pass(engine, operation, *, deadline, context=None):
     from apps.api.db import retry_write
     if engine.dialect.name != 'postgresql':
         return retry_write(engine, operation, attempts=1, deadline=deadline, context=context)
-    from sqlalchemy.exc import OperationalError
     trial = engine.execution_options(isolation_level='REPEATABLE READ')
 
     def bounded(db):
-        try:
+        with lock_limit_ends_trial():
             return operation(db)
-        except OperationalError as error:
-            if getattr(error.orig, 'sqlstate', None) == '55P03':
-                raise TrialLockBusy() from error
-            raise
 
     return retry_write(trial, bounded, attempts=1, deadline=deadline, serialize=False, context=context)
 
@@ -216,9 +246,14 @@ def within_budget(db):
 
 def command_evaluate(db, data, **kwargs):
     from . import planning
+    from apps.api.version import release_evidence
     if check := db.info.get('_check_budget'):
         data = {**data, '_check_budget': check}
-    return command_compute(db, 'validation', data, lambda: planning.evaluate(data, **kwargs), options=kwargs)
+    result = command_compute(db, 'validation', data, lambda: planning.evaluate(data, **kwargs), options=kwargs)
+    # Persist the exact redacted release that produced this check. This is evidence metadata,
+    # separate from the input fingerprint so a release upgrade cannot masquerade as a data change.
+    return ({**result, 'release_evidence': result.get('release_evidence') or release_evidence()}
+            if isinstance(result, dict) else result)
 
 
 class ComputePreparation(Exception):
@@ -233,4 +268,4 @@ class RollbackPreparation(Exception):
 
 
 class TrialLockBusy(Exception):
-    """A rolled-back preview pass reached its lock limit; it wrote nothing, so a fresh pass may follow."""
+    """A rolled-back pass reached its lock limit; it wrote nothing, so a fresh pass may follow."""

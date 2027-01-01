@@ -4,11 +4,15 @@ import json
 
 import pytest
 
+from scripts import postgres_perf_measure
 from scripts.postgres_perf_measure import (
     ACKNOWLEDGEMENT,
     CollectionRefusal,
+    _optional_query,
     _plan_fingerprint,
+    collect_database,
     load_fingerprints,
+    validate_database_url,
     validate_gate,
     validate_select,
 )
@@ -42,3 +46,49 @@ def test_plan_fingerprint_drops_predicates_and_keeps_shape():
                                           "Actual Rows": 2, "Plans": []}})
     assert result["nodes"] == [{"node_type": "Index Scan", "actual_rows": 2}]
     assert "secret" not in json.dumps(result)
+
+
+class Transaction:
+    """PostgreSQL's savepoint rules: any error, including an unknown savepoint, refuses everything until a rollback."""
+    description = [("backends",)]
+
+    def __init__(self):
+        self.savepoints, self.aborted = [], False
+
+    def execute(self, sql):
+        rollback = sql.startswith("ROLLBACK TO SAVEPOINT ")
+        name = sql.rsplit(" ", 1)[-1]
+        if self.aborted and not rollback:
+            raise RuntimeError("current transaction is aborted")
+        if sql.startswith("SAVEPOINT "):
+            self.savepoints.append(name)
+        elif sql == "SELECT fails" or (rollback or sql.startswith("RELEASE ")) and name not in self.savepoints:
+            self.aborted = True
+            raise RuntimeError(sql)
+        elif rollback:
+            self.aborted = False
+        elif sql.startswith("RELEASE "):
+            self.savepoints.remove(name)
+
+    def fetchall(self):
+        return [(3,)]
+
+
+def test_a_failed_optional_query_leaves_the_transaction_usable():
+    cursor = Transaction()
+    assert _optional_query(cursor, "SELECT fails") == (None, {"kind": "RuntimeError"})
+    assert not cursor.aborted and cursor.savepoints == []
+    assert _optional_query(cursor, "SELECT works") == ({"backends": 3}, None)
+    assert not cursor.aborted and cursor.savepoints == []
+
+
+@pytest.mark.postgres
+def test_a_failed_optional_query_is_a_warning_in_a_complete_snapshot(pg, monkeypatch):
+    monkeypatch.setattr(postgres_perf_measure, "ACTIVITY_SQL", "SELECT 1 / 0 AS backends")
+    snapshot = collect_database(validate_database_url(pg.settings.database_url), 5, 2_000,
+                                [{"name": "one", "sql": "SELECT 1"}], {"status": "not_exposed"})
+    assert snapshot["warnings"] == [{"section": "database_backend_activity",
+                                     "error": {"kind": "DivisionByZero", "sqlstate": "22012"}}]
+    assert snapshot["database_backend_activity"] == {"status": "unavailable"}
+    assert snapshot["lock_waits"]["locks"] >= 1
+    assert [row["status"] for row in snapshot["approved_explain"]] == ["collected"]

@@ -75,7 +75,8 @@ def test_capture_preserves_empty_leaves_private_values_sticky_and_top_layers(bro
               try {
                 const at=source.getBoundingClientRect(),s=(await window.importBundle('feedback_capture.js')).snapshot();
                 const copy=s.root.querySelector('#capture-'+kind),px=n=>`${Math.round(n*100)/100}px`;
-                return {empty:!source.hasChildNodes(),position:copy.style.position,
+                // What is said to screen readers lives in the open window (loading.ts say): it is not the window's content.
+                return {empty:[...source.childNodes].every(n=>n.matches?.('[aria-live]')),position:copy.style.position,
                   actual:[copy.style.left,copy.style.top,copy.style.width,copy.style.height],
                   expected:[at.left,at.top,at.width,at.height].map(px),backdrops:s.root.querySelectorAll('.fb-backdrop').length};
               } finally {source[closing]();}

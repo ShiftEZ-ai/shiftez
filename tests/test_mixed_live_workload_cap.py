@@ -12,6 +12,7 @@ from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.solver_provenance import policy_id
 from packages.domain.validation import evaluate
+from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 from .test_assignment_override_reason import payload
 from .test_generation_superseded_apply import apply, group, run
 from .test_rule_catalogue_api import line, person as person_scope
@@ -116,8 +117,7 @@ def test_late_positive_cap_in_mixed_safety_rule_binds_each_path(request, backend
     else:
         data = solver_inputs(h, draft, person)
         generate = greedy_generate if path == 'greedy' else cp_sat_generate
-        result = generate(deepcopy(data), 2)
-        assert result['additions'] == result['removals'] == []
+        assert finished_run(generate, data, 0, LEFT_OPEN)['removals'] == []
         if path == 'cp_sat':
             models = []
             prepared = generate(data, 2, feasibility_only=True, _on_model=models.append)
@@ -149,7 +149,7 @@ def test_mixed_safety_cap_stays_consistent_across_check_generation_and_apply(req
         assert cap_findings(findings, person) == []
 
     data = solver_inputs(h, draft, person)
-    result = cp_sat_generate(data, 2)
+    result = finished_run(cp_sat_generate, data, ends=LEFT_OPEN if late else COMPLETE)
     assert result['removals'] == []
     expected = [] if late else [(target['id'], person)]
     assert [(row['shift_id'], row['participant']['person_id']) for row in result['additions']] == expected

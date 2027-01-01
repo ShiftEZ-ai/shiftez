@@ -5,30 +5,36 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, route_fetch, save_dialog, wait_held, wait_until  # noqa: F401
+from .test_browser import reads_settled, browser, live_server, sign_in, navigate, route_fetch, save_dialog, wait_held, wait_until  # noqa: F401
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
 
 
-def test_a_return_shows_the_draft_at_once_even_when_the_rota_list_is_slow(browser, live_server, h):
-    """SW3-B-03b: after Return to coordinator the page shows the returned draft (no Approve, no Return) at once; it no
-    longer waits minutes on a read of the whole rota list, nor keeps "Waiting for approval" when that read fails."""
+def test_a_return_shows_the_draft_at_once_without_reading_the_rota_list(browser, live_server, h):
+    """SW3-B-03b: after Return to coordinator the page shows the returned draft (no Approve, no Return) at once: it reads
+    this rota again, never the whole rota list (minutes under load), so a slow or failed list cannot keep "Waiting for
+    approval" on the page."""
     w = h.lifecycle(h.shift(h.workspace('Return reply'))['workspace'], 'submit')['workspace']
     context, page = sign_in(browser, live_server, 'approver', DESKTOP)
     try:
+        lists = []
+        page.on('request', lambda request: lists.append(request.url) if '/api/workspaces?' in request.url else None)
         navigate(page, 'planner/' + w['id'])
+        page.reload()
         page.get_by_role('button', name='Return to coordinator', exact=True).click()
         form = page.get_by_role('dialog', name='Return to coordinator', exact=True)
         form.get_by_label('Reason', exact=True).fill('Cover the Thursday clinic first')
-        page.route('**/api/workspaces?*', lambda route: route.fulfill(status=502, body='Bad gateway'))
+        assert lists  # a fresh page does read the list
+        lists.clear()
         save_dialog(form, 'Return to coordinator')
         expect(page.locator('.toast').filter(has_text='Returned to the coordinator.')).to_be_visible()
         expect(page.get_by_role('button', name='Return to coordinator', exact=True)).to_have_count(0)
         expect(page.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+        reads_settled(page)
+        assert lists == []
         assert h.detail(w)['workspace']['status'] == 'draft'
     finally:
-        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
@@ -95,6 +101,7 @@ def test_home_review_of_a_rule_change_opens_its_proposal(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_new_line_picked_from_the_rules_list_opens_in_its_editor(browser, live_server, h):
     """SW3-B-15: "+ New line in <rule>" on the Rules list, then a choice, opens the rule page with that new (unsaved) line
     in its editor; it used to land on "This line is not available in the current rule" with the line gone."""
@@ -301,6 +308,7 @@ def test_a_self_approval_permission_offers_only_the_work_its_grantee_can_do(brow
         page.unroute_all(behavior='ignoreErrors')
         context.close()
 
+@pytest.mark.both_looks
 def test_the_published_footer_counts_causes_as_the_fix_list_does(browser, live_server, h):
     """SX-13 (SW3-B-09): the published footer read "50 checks could improve" while the rota's Fix list said "5 could
     improve"; it now says the Fix list's causes the server sends, and the count of stored checks no longer shows."""

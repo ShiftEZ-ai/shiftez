@@ -10,9 +10,10 @@ from ortools.sat.python import cp_model
 from packages.domain.cp_sat import generate
 from packages.domain.proposal_reconciliation import reconcile
 from packages.domain.rule_lines import expand
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, prepare_draft_type_safety
 from tests.golden_checks import feasible, place, shift
 from tests.golden_safety import policy
+from tests.test_stored_check_after_apply import assert_check_current
 
 
 @pytest.fixture(scope='module')
@@ -87,6 +88,47 @@ def test_strict_rounds_include_eligible_zero_peers(supervision, members, holders
                                    if p['person_id'] not in supervisors], skewed, strict=True):
             trainee['supervisor_person_id'] = supervisors[index]
         assert evaluate(candidate)['weekly_rounds']['decision'] == 'avoidable'
+
+
+@pytest.mark.parametrize('before', [
+    pytest.param('new', id='new-draft'),
+    pytest.param(None, id='older-not-supervised'),
+    pytest.param({'trainees_per_supervisor': None}, id='older-no-limit'),
+    pytest.param({'trainees_per_supervisor': 4}, id='older-higher-limit'),
+])
+def test_an_older_draft_is_spread_by_the_supervision_of_today(supervision, before):
+    """Every #5315 weekly-rounds row has the same answer from generation and the check."""
+    data, _, _ = weekly(supervision, 5, 3)
+    [session] = data['shifts']
+    duty = data['types'][session['assignment_type_id']]
+    for definition in (duty['definition'], session['type_snapshot']['definition']):
+        definition['supervision'].update(trainees_per_supervisor=2)
+    new = generate(deepcopy(data), 5, deterministic=True)
+    if before == 'new':
+        old = new
+    else:
+        stored = session['type_snapshot']['definition']
+        stored['supervision'] = before and {**stored['supervision'], **before}
+        duty['revision'] = session['type_revision'] + 1
+        data['_draft_type_safety'] = prepare_draft_type_safety(data, data['shifts'])
+        old = generate(data, 5, deterministic=True)
+    spread = [sorted(len(cell['links']) for cell in result['validation']['weekly_rounds']['supervisors']) for result in (old, new)]
+    assert old['status'] == new['status'] and spread == [[1, 2, 2]] * 2
+    candidate = feasible(data, old)
+    checked = evaluate(candidate)
+    generated = old['validation']['weekly_rounds']
+    assert (generated['decision'], generated['reason']) == (checked['weekly_rounds']['decision'], checked['weekly_rounds']['reason']) == ('proven', 'OPTIMAL')
+    assert checked['valid']
+    if before == {'trainees_per_supervisor': 4}:
+        supervisors = [p['person_id'] for p in candidate['shifts'][0]['participants']
+                       if p['participation'] == 'supervisor']
+        worse = deepcopy(candidate)
+        for duty in worse['shifts']:
+            for participant in duty['participants']:
+                if participant['participation'] == 'trainee':
+                    participant['supervisor_person_id'] = supervisors[0]
+        refused = evaluate(worse)
+        assert not refused['valid'] and refused['weekly_rounds']['decision'] == 'avoidable'
 
 
 def test_prior_locked_duty_outside_focus_and_distinct_trainees(supervision):
@@ -737,7 +779,6 @@ def department_check(supervision):
         start = monotonic()
         edit = evaluate_assignments(data, assignment_scope(data, [], changed))
         elapsed = monotonic() - start
-        assert elapsed < 5
         assert edit['scope'] == 'command_changes' and 'weekly_rounds' not in edit
         assert not timings
         start, cpu = monotonic(), process_time()
@@ -760,6 +801,7 @@ def test_weekly_department_cpu_budget(department_check):
 
 @pytest.mark.wall_benchmark
 def test_weekly_department_scale(department_check, record_property):
+    assert department_check['edit'] < 5
     for key, value in department_check.items():
         record_property(key + '_seconds', value)
     record_property('weekly_decision', 'proven')
@@ -866,6 +908,8 @@ def test_weekly_proof_requires_the_report_and_its_literal_solver_reason(supervis
         assert not accepted({**report, 'reason': reason})
     assert not accepted({**report, 'rules': []})
     assert not accepted({**report, 'decision': 'not_applicable'})
+    # An empty fingerprint identifies no roster, even when the check holds the same empty value.
+    assert not current_round_proof({**data, 'fingerprint': ''}, {**validation, 'fingerprint': '', 'weekly_rounds': report})
 
 
 @pytest.mark.parametrize('strict_job', ['sqlite', pytest.param('pg', marks=pytest.mark.postgres)], indirect=True)
@@ -948,6 +992,7 @@ def test_strict_apply_rejects_stale_build_then_reloads_every_named_link(strict_j
         applied = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
         assert readers
     assert applied['reconciliation']['status'] == 'applied'
+    assert_check_current(h, applied['workspace'], selection_proof='weekly_rounds')
     reloaded = h.detail(applied['workspace'])
     assert {(s['id'], p['person_id'], p['supervisor_person_id']) for s in reloaded['shifts']
             for p in s['participants'] if p['participation'] == 'trainee'} == pairs

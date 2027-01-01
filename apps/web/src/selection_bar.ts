@@ -1,4 +1,4 @@
-import {el,icon,menu,menuSource,opens,armed,disarmKey,reportError,type IconName,type MenuItem} from './dom.js';
+import {el,icon,menu,menuSource,opens,armed,disarmKey,reportError,toggleClass,type IconName,type MenuItem} from './dom.js';
 import {observeSize} from './loading.js';
 
 /** One action on the selected records. `primary` is solid accent (one per bar), `more` goes into the ⋯ menu, `danger`
@@ -10,9 +10,11 @@ export interface SelectionAction{label:string;icon:IconName;run:()=>unknown;tip?
 export interface SelectionState{count:number;noun:[string,string];
   /** The line under "selected" (e.g. "lines in Duties per week", "issues · On leave or away"); the noun when not given. */
   detail?:string;
-  /** What is selected (e.g. its ids). Drawn again for the same key, an armed action stays armed; for a page that draws
-   *  a new bar on every redraw (the Schedule), with the bar's `id`, an open ⋯ More moves to the new bar (D-057). */
-  key?:string;actions:SelectionAction[];clear:()=>void}
+  /** What is selected (e.g. its ids), always given: an answer that arrives draws the bar again, and only the key tells
+   *  that it is still the same selection. An action's open window then moves to its new button with what was typed, and
+   *  an armed action stays armed. For a page that draws a new bar on every redraw (the Schedule), with the bar's `id`,
+   *  an open ⋯ More moves to the new bar (D-057). */
+  key:string;actions:SelectionAction[];clear:()=>void}
 
 const run=(a:SelectionAction)=>{try{const r=a.run();if(r instanceof Promise)r.catch(reportError);}catch(e){reportError(e);}};
 const live=new Set<{root:HTMLElement;clear:()=>void;place:()=>void}>();
@@ -25,6 +27,23 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
   for(const b of live){if(!b.root.isConnected){live.delete(b);continue;}
     const host=b.root.parentElement;if(!b.root.hidden&&(t===document.body||host?.contains(t))){e.preventDefault();b.clear();return;}}
 });
+
+/** Sync `.has-selection-bar` on `<html>` and `.page-planner` so CSS needs no `html:has(.selection-bar:not([hidden]))`. */
+export function syncSelectionBars(){
+  if(typeof document==='undefined')return;
+  let any=false;
+  for(const b of live){
+    if(!b.root.isConnected){live.delete(b);continue;}
+    if(!b.root.hidden)any=true;
+  }
+  if(!any&&typeof document.querySelector==='function')any=!!document.querySelector('.selection-bar:not([hidden])');
+  toggleClass(document.documentElement,'has-selection-bar',any);
+  if(typeof document.querySelectorAll==='function'){
+    for(const p of document.querySelectorAll<HTMLElement>('.page-planner')){
+      toggleClass(p,'has-selection-bar',typeof p.querySelector==='function'&&!!p.querySelector('.selection-bar:not([hidden])'));
+    }
+  }
+}
 
 /**
  * The one selection bar for every collection: a dark bar floating over the bottom of its list (centred on it, never
@@ -56,11 +75,12 @@ export function selectionBar(o:{label?:string;id?:string}={}){
   let unwatch=()=>{},watched:Element|null=null;
   function show(s:SelectionState|null){
     root.hidden=!s||!s.count;state=s&&s.count?s:null;folded=-1;
-    if(!s||!s.count){extra=[];drawnKey=undefined;disarmKey(armPrefix);root.replaceChildren();return;}
+    if(!s||!s.count){extra=[];drawnKey=undefined;disarmKey(armPrefix);root.replaceChildren();syncSelectionBars();return;}
     entry.clear=s.clear;if(root.isConnected)live.add(entry);
     draw(s,0);
     const host=root.parentElement;if(host&&host!==watched){unwatch();unwatch=observeSize(host,()=>place());watched=host;}
     place();
+    syncSelectionBars();
   }
   function draw(s:SelectionState,fold:number){
     folded=fold;

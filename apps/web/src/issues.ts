@@ -1,15 +1,16 @@
 import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,alive,spanLabel,type Child,departmentToday} from './dom.js';
-import {dataTable,type Column} from './table_view.js';
+import {dataTable,tableState,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {command,request,sessionRefusal,UnavailableChange,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
-import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey} from './findings.js';
+import {leaveDates,leavePill,issueKind,findingNumbers,leadRejectionText,alsoShort,causeText,causeHead,acceptedIn,issueKey,findingDays,takesOver,type Taken} from './findings.js';
 import type {FillIssue} from './planner_week.js';
 import {cancelButtons,type Clash} from './double_booking.js';
-import {RULE_KINDS,catalogueEntryOf,allowsException} from './forms.js';
+import {RULE_KINDS,catalogueEntryOf,allowsException} from './form_facts.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {FindingCauseGroup} from './generated.js';
+import {FIX_LIST_PAGE_SIZE} from './fix_facts.js';
 import {SEVERITY_WORDS,levelCounts} from './issue_marker.js';
 import {personFixMenu,tableKey} from './rule_catalogue.js';
 import type {Context} from './forms.js';
@@ -31,7 +32,7 @@ export interface IssuesHooks{
    *  it was opened for kept in view there. */
   fill:(workspaceId:string,s:Row,issue?:FillIssue)=>void;
   /** The exception request form, filled in for every chosen issue (forms.ts exceptionForm). */
-  exceptions:(items:{policy_id:string;person_id:string;day:string}[],done:()=>void)=>void;
+  exceptions:(items:{policy_id:string;person_id:string;day:string;until:string}[],done:()=>void)=>void;
   /** The check's canonical cause groups (the rota summary's `cause_groups`), shared with the Schedule's issue cards. */
   /** The Schedule's own cause cards (one per server cause group holding any of these issues), with their fixes: what a
    *  cause group of this table opens, as the one issue list. `close` closes what it sits in before a fix moves the view. */
@@ -48,7 +49,7 @@ export interface IssuesHooks{
 export {issueKey};
 
 type Issue={key:string;f:Row;shift?:Row;resolved?:string;saving?:string;failed?:{retry?:()=>void;plan?:Preview}};
-type Preview={plan:Row[];plan_hash:string};
+type Preview={plan:(Row&Taken)[];plan_hash:string};
 
 /** The counts line. A batch's or an Undo's reply can come before its complete check (DESIGN.md: an eligible assignment save
  *  finishes before some limits are checked; the worker runs the rest): its counts are the reply's own, so the line says
@@ -99,7 +100,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   const rows:Issue[]=[];
   // An issue in the check: a new row, or its row again (open, or Accepted while it is accepted) when a batch or Undo brings it back.
   const add=(f:Row)=>{const key=issueKey(f),row={key,f,shift:f.shift_id?shifts.get(f.shift_id):undefined,
-      resolved:(w.accepted_issues||[]).some((a:Row)=>a.key===key)?'Accepted':undefined},had=rows.find(r=>r.key===key);
+      resolved:acceptedIn(w)(f)?'Accepted':undefined},had=rows.find(r=>r.key===key);
     if(had)Object.assign(had,row);else rows.push(row);};
   for(const f of (w.validation?.findings||[]) as Row[])add(f);
   // Issues that share a cause the server named (no eligible people, no sessions to fill, capacity short…) are grouped
@@ -137,7 +138,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   // Dates stay whole while the recorded explanation wraps normally.
   const detail=(r:Issue):Child=>r.f.leave?el('span',{},dateUnits([leaveDates(r.f.leave)]),r.f.leave.note?' · '+r.f.leave.note:'',alsoShort(r.f)?' · '+alsoShort(r.f):''):findingNumbers(r.f);
   // What the fill panel keeps in view for a session's issue: its rule (or kind), why, and its numbers.
-  const fillIssue=(r:Issue):FillIssue=>({key:r.key,title:kind(r),detail:[causeText(r.f)||r.f.message,findingNumbers(r.f)].filter(Boolean).join(' · '),...(r.f.rule_id?{rule_id:r.f.rule_id}:{}),severity:r.f.severity});
+  const fillIssue=(r:Issue):FillIssue=>({key:r.key,title:kind(r),detail:[causeText(r.f)||r.f.message,findingNumbers(r.f),leadRejectionText(r.f)].filter(Boolean).join(' · '),...(r.f.rule_id?{rule_id:r.f.rule_id}:{}),severity:r.f.severity});
   // What is wrong, in plain words first: the server's cause ("there are no UCC sessions in this rota: needs 1; 0
   // exist…") or what the check said; then how strong the rule is and the numbers behind it (F5).
   const plain=(r:Issue)=>{const f=r.f,cause=causeText(f),msg=f.message&&f.message!==ruleName(f)?String(f.message):'';
@@ -155,7 +156,8 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     if(r.failed)return failedMark(r.failed.retry);
     if(r.resolved)return savedMark(r.resolved);
     const p=planFor(r.key);if(!p)return '';
-    return p.replacement_id?el('strong',{},'→ '+p.replacement_name):el('span',{class:'muted'},p.why||'No one free: stays open');};
+    const also=p.replacement_id?takesOver(p):'';
+    return p.replacement_id?el('div',{class:'issue-reason'},el('strong',{},'→ '+p.replacement_name),also?el('small',{class:'muted'},also):''):el('span',{class:'muted'},p.why||'No one free: stays open');};
 
   // ---- Selection and the one bar of batch actions (selection_bar.ts) ----
   const selected=new Set<string>(),bar=selectionBar({label:'Bulk actions'});
@@ -163,6 +165,8 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   const picked=()=>open().filter(r=>selected.has(r.key));
   const advisoryOnly=()=>picked().every(r=>r.f.severity!=='error');
   const excepted=(r:Issue)=>{const p=rule(r.f);return !!(p&&p.status==='active'&&allowsException(p)&&r.f.person_id&&(r.shift||r.f.start));};
+  // For all the days its issue is about: one day of a week or a run would change nothing.
+  const exceptionFor=(r:Issue)=>({policy_id:r.f.rule_id as string,person_id:r.f.person_id as string,...findingDays(r.f,zone,r.shift)!});
   const keys=()=>picked().map(r=>r.key);
   // Actions follow what is selected: a person on a session can be replaced or unassigned; an open place is filled.
   const actions=():SelectionAction[]=>{const people=picked().some(r=>r.f.person_id&&r.shift),gap=picked().find(r=>r.shift&&!r.f.person_id);return [
@@ -171,12 +175,12 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       {label:'Unassign',icon:'close' as const,run:()=>resolve('unassign',keys(),'Unassigned')}]:[]),
     // Only what the selection allows is offered, never an action that would then refuse (G-36).
     ...(picked().some(excepted)?[{label:'Exception…',icon:'shield' as const,run:()=>{const chosen=picked().filter(excepted);
-      h.exceptions(chosen.map(r=>({policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal((r.shift?.start||r.f.start) as string,zone).slice(0,10)})),clearSelection);}}]:[]),
+      h.exceptions(chosen.map(exceptionFor),clearSelection);}}]:[]),
     ...(advisoryOnly()?[{label:'Accept',icon:'check' as const,run:()=>resolve('accept',keys(),'Accepted')}]:[]),
     ...(picked().some(r=>r.f.shift_id)?[{label:'Remove sessions',icon:'trash' as const,danger:true,run:()=>resolve('remove',keys(),'Session removed')}]:[]),
   ];};
   const synced=()=>{const n=picked().length,kinds=[...new Set(picked().map(kind))];
-    bar.show(fresh&&n?{count:n,noun:['issue','issues'],detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
+    bar.show(fresh&&n?{count:n,noun:['issue','issues'],key:keys().sort().join(),detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
 
   // ---- Table ----
   const facet=(r:Issue,value:string)=>r.resolved?'Resolved':value;
@@ -196,7 +200,10 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     {key:'severity',label:'Severity',hidden:true,cell:()=>'',facet:r=>facet(r,SEVERITY_WORDS[r.f.severity==='error'?'error':'warning'])},
     {key:'cause',label:'Cause',hidden:true,cell:()=>'',facet:r=>{const c=causeOf.get(r.key);return facet(r,c?`${c} · ${kind(r)}`:kind(r));}},  // the rule named too: two rules' causes never share a group
   ];
-  const table=dataTable<Issue>({id:'resolve-issues',noun:['check','checks'],rows,rowId:r=>r.key,columns,pageSize:2000,groupLimit:4,
+  const table=dataTable<Issue>({id:'resolve-issues',noun:['check','checks'],rows,rowId:r=>r.key,columns,groupLimit:4,
+    // Each group opens on its first rows and says how many more it has, so groups are never cut across pages; an
+    // ungrouped list is read a page at a time.
+    get pageSize(){return tableState('resolve-issues')?.group?Math.max(1,rows.length):FIX_LIST_PAGE_SIZE;},
     // The Fix list's level words (DESIGN.md): "2 must fix · 1 could improve", never "issues".
     // Saved views from before the level words filter on Mandatory and Advisory: they still match.
     filterAliases:{severity:{Mandatory:SEVERITY_WORDS.error,Advisory:SEVERITY_WORDS.warning}},
@@ -223,20 +230,21 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       // A double booking: cancel either session from its row (Undo in the message).
       ...(!r.resolved&&r.f.detail?.overlap?cancelButtons(r.f.detail.overlap as Clash,reload):[]),
       // A person's limit dated on this session: the same exception the bar offers, where the rule allows one (never safety).
-      ...(canEdit&&fresh&&!r.resolved&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.shift!.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
+      ...(canEdit&&fresh&&!r.resolved&&excepted(r)?[button('Exception…',()=>h.exceptions([exceptionFor(r)],()=>redraw()),'ghost small')]:[]),
       button('Show on schedule',()=>h.showOnSchedule(w.id,r.shift!),'ghost small')]  // said in words, not an unexplained icon
       // An issue over a period (no session): its rule for that person (Which rule applies, the numbers and lines), an
       // exception where the rule allows one, and Accept for an advisory one — the same actions the bar offers (SR-20).
       :r.resolved?[]:[...(r.f.rule_id&&h.openRule?[fixMenu(r)||button('Open rule',()=>h.openRule!(r.f.rule_id,r.f.person_id),'secondary small')]:[]),
-        ...(canEdit&&fresh&&excepted(r)?[button('Exception…',()=>h.exceptions([{policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal(r.f.start as string,zone).slice(0,10)}],()=>redraw()),'ghost small')]:[]),
+        ...(canEdit&&fresh&&excepted(r)?[button('Exception…',()=>h.exceptions([exceptionFor(r)],()=>redraw()),'ghost small')]:[]),
         ...(canEdit&&fresh&&r.f.severity!=='error'?[button('Accept',()=>void resolve('accept',[r.key],'Accepted').catch(reportError),'ghost small')]:[])]});
   // B4: a person short under a catalogue line gets ⋯ (Relax for <name>…, Open line N) where its binding line is known.
   function fixMenu(r:Issue):HTMLElement|null{const f=r.f,p=rule(f),d=f.detail||{},lines=(p?.definition?.rule?.lines||[]) as Row[];
     const n=d.line_id?lines.findIndex(l=>l.id===d.line_id):typeof d.line==='number'?d.line:-1,win=(f.window||{}) as Row;
     if(!canEdit||!fresh||!h.context||!f.person_id||f.severity!=='error'||n<0||!lines[n]||!(win.start||f.start))return null;
-    const day=(x:string)=>toLocal(x,zone).slice(0,10);
+    const days=findingDays(f,zone)!;
     return personFixMenu(h.context(),{rule_id:f.rule_id,person_id:f.person_id,person_name:who(r),binding_line_id:lines[n].id,binding_line_no:n+1,
-      week_from:day(win.start||f.start),week_to:day(win.end||f.end||win.start||f.start),workspace_id:w.id,workspace_name:w.name,workspace_revision:w.revision,policy:p},{openLine:()=>h.openRule!(f.rule_id,f.person_id)});}
+      week_from:days.day,week_to:days.until,workspace_id:w.id,workspace_name:w.name,workspace_revision:w.revision,
+      finding_keys:[r.key],policy:p},{openLine:()=>h.openRule!(f.rule_id,f.person_id)});}
   const redraw=()=>{table.refresh();synced();};
   // A draft edit is checked again by the server; a change elsewhere leaves this check stale, which the page then says.
   // A redraw of the page (a refresh, a live update) that read the rota before this change was sent may have replaced it
@@ -326,9 +334,9 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   undoInPlace(done=>{
     if(!table.root.isConnected||!done.every(d=>(d.kind==='workspace.undo'||d.kind==='workspace.redo')&&d.result?.workspace?.id===w.id&&d.result.issues))return false;
     for(const {result} of done){patch(result);
-      const gone=new Set<string>(result.issues.removed),accepted=new Set<string>((w.accepted_issues||[]).map((a:Row)=>a.key));
+      const gone=new Set<string>(result.issues.removed),accepted=acceptedIn(w);
       rows.splice(0,rows.length,...rows.filter(r=>!gone.has(r.key)));
-      for(const r of rows)if(r.resolved==='Accepted'&&!accepted.has(r.key))r.resolved=undefined;
+      for(const r of rows)if(r.resolved==='Accepted'&&!accepted(r.f))r.resolved=undefined;
       for(const f of result.issues.added as Row[])add(f);}
     clearPlan();undoSlot.replaceChildren();lastBatch=null;for(const k of [...selected])if(!open().some(r=>r.key===k))selected.delete(k);
     keepFocus();return true;

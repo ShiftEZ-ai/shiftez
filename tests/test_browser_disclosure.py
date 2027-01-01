@@ -9,7 +9,7 @@ from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 # Every details class the web client gives a <summary> (grep "el('details'" in apps/web/src), and a bare one.
-CLASSES = ['', 'pc-more', 'auto-how', 'auto-run-details', 'candidate-details', 'fx-table', 'rule-history', 'issue-fold',
+CLASSES = ['', 'auto-how', 'auto-run-details', 'candidate-details', 'fx-table', 'rule-history', 'issue-fold',
            'issue-why', 'fb-details', 'fb-count-list', 'review-strip panel', 'rc-source', 'rs-map', 'wk-basis', 'hint',
            'auto-advanced']
 MARKERS = """() => [...document.querySelectorAll('summary')].filter(s => s.getClientRects().length).flatMap(s => {

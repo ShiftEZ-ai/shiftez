@@ -2,11 +2,12 @@
 busy button says so ("Checking impact…", as the status line says "Checking the impact"); it reads "Saving…" only once
 the write starts. A save whose impact is already shown says only "Saving…"; a result to read stops the save and gives
 the button back. Real compiled dom.ts, loading.ts and configuration_impact.ts in Node, through the one form submit
-handler (formInto), with the small fake DOM and virtual clock of the toast test (no real waits)."""
+handler (formInto), with the toast test's small fake DOM on the virtual clock (no real waits)."""
 import json
 import subprocess
 
-from .test_client_toast_save import CLOCK, FAKE_DOM
+from .client_clock import RUNNING_CLOCK
+from .test_client_toast_save import FAKE_DOM
 
 SCRIPT = r"""
 N.prototype.scrollIntoView=function(){};
@@ -69,7 +70,7 @@ console.log(JSON.stringify(out));
 
 
 def test_a_save_says_it_is_checking_the_impact_until_it_writes(client_modules):
-    script = FAKE_DOM + CLOCK + SCRIPT.replace('DOM', json.dumps((client_modules / 'dom.js').as_uri()), 1).replace(
+    script = FAKE_DOM + RUNNING_CLOCK + SCRIPT.replace('DOM', json.dumps((client_modules / 'dom.js').as_uri()), 1).replace(
         'IMPACT', json.dumps((client_modules / 'configuration_impact.js').as_uri()), 1)
     result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -183,7 +184,7 @@ console.log(JSON.stringify(out));
 
 
 def test_configuration_impact_row_hides_when_clean_and_labels_check_again(client_modules):
-    script = FAKE_DOM + CLOCK + VISIBILITY_SCRIPT.replace('DOM', json.dumps((client_modules / 'dom.js').as_uri()), 1).replace(
+    script = FAKE_DOM + RUNNING_CLOCK + VISIBILITY_SCRIPT.replace('DOM', json.dumps((client_modules / 'dom.js').as_uri()), 1).replace(
         'IMPACT', json.dumps((client_modules / 'configuration_impact.js').as_uri()), 1)
     result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -225,7 +226,7 @@ def test_configuration_impact_row_hides_when_clean_and_labels_check_again(client
 
 
 def test_catalogue_save_is_independent_of_optional_impact_and_reports_staffing_proposals(client_modules):
-    script = FAKE_DOM + CLOCK + r"""
+    script = FAKE_DOM + RUNNING_CLOCK + r"""
 globalThis.window=globalThis;
 const events=new EventTarget();
 for(const method of ['addEventListener','removeEventListener','dispatchEvent'])window[method]=events[method].bind(events);

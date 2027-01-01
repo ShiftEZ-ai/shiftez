@@ -1,4 +1,5 @@
-import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames,toLocal} from './dom.js';
+import {shiftDay} from './date_picker.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -10,35 +11,77 @@ export const publishedAbsenceLabel=(count:number,own=false)=>own
 import type {Row} from './types.js';
 import type {Issue} from './issue_marker.js';
 import {clashText,type Clash} from './double_booking.js';
-import {FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
+import {JOB_STOPS,FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask,type SolverExclusionCount} from './generated.js';
+import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 /** Plain wording for rule-check findings, by code: what is wrong and, where useful, what to do.
  *  Applied once to every server response (api.ts), so every screen says the same thing.
  *  The engine's own text stays on the finding as `technical`. */
 const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
-/** A closed day carries the calendar's reason and the owning place in the server's words. */
-export function findingMessage(f:Finding):string{
-  const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
-  return (closure?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
+/** A finding code in short words, for the list of people and a refusal's one line. */
+export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:PLAIN.TIME_OVERLAP,UNAVAILABLE:'Recorded leave or unavailability at this time.'};
+/** What is wrong, in the same words wherever a finding is read. Where the contract has no words, the check's own stay: they
+ *  say who is away, or which supervisor or limit is missing.
+ *  Two carry the server's own words: a closed day its calendar's reason and place, a session that is too long its length,
+ *  the limit and the duty type that sets it. Someone who is not eligible reads each cause. */
+function programmeMissingMessage(names?:readonly string[]):string{
+  const base=PLAIN.PROGRAMME_MISSING;
+  const clean=[...new Set((names||[]).map(n=>typeof n==='string'?n.trim():'').filter(Boolean))];
+  if(!clean.length)return base;
+  const listed=clean.length===1?clean[0]:clean.length===2?`${clean[0]} or ${clean[1]}`
+    :clean.length<=4?`${clean.slice(0,-1).join(', ')} or ${clean.at(-1)}`:`${clean.slice(0,3).join(', ')}, or ${clean.length-3} more`;
+  return `${base}: ${listed}`;
 }
-/** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
-export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
+export function findingMessage(f:Finding):string{
+  const own=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length||f.code==='DURATION_LIMIT',causes=f.code==='NOT_ELIGIBLE'&&f.detail?.qualification_failures;
+  if(own&&String(f.message||''))return String(f.message);
+  if(causes)return causes.map(c=>c==='PROGRAMME_MISSING'?programmeMissingMessage(f.detail?.required_programme_names):plainCode(c)).filter(Boolean).join(' · ')||String(f.message||f.code||'');
+  if(f.code==='PROGRAMME_MISSING'){
+    if(f.detail?.required_programme_names?.length)return programmeMissingMessage(f.detail.required_programme_names);
+    if(typeof f.message==='string'&&f.message.startsWith(PLAIN.PROGRAMME_MISSING+': '))return f.message;
+  }
+  return plainCode(f.code)||String(f.message||f.code||'');
+}
+/** One finding of someone who could take a place, in words. */
+export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||findingMessage(f as Finding);
+export type ReasonLine={finding:Row;text:string};
+/** Every reason once, in the server's order; the same words of several rules or periods say how often. */
+const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on every key: worked out once for each answer
+export function reasonLines(c:Row):ReasonLine[]{
+  const held=linesOf.get(c.findings);if(held)return held;
+  const by=new Map<string,Row[]>();
+  for(const f of c.findings as Row[]){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
+  const lines=[...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
+  linesOf.set(c.findings,lines);return lines;
+}
+/** Advice the server found but did not send (past its limit; what blocks is always sent). */
+export const reasonsCut=(c:Row)=>Math.max(0,Number(c.findings_total||0)-(c.findings as Row[]).length);
+export const cutWords=(cut:number)=>`${cut} more, not listed here. The rota’s check lists them once this is saved.`;
+/** Warnings in words: up to three, else the first two and "+N more" that opens them all (mouse, keyboard and touch). */
+export function warningLines(c:Row,who:string,line:(r:ReasonLine)=>HTMLElement):HTMLElement[]{
+  const all=reasonLines(c),few=all.length+reasonsCut(c)>3?all.slice(0,2):all;
+  return [...few.map(line),...(all.length+reasonsCut(c)>few.length?[moreReasons(c,few.length,who,['warning','warnings'])]:[])];
+}
+/** The "+2 more" beside the `shown` first reasons: the true number that is not shown; it opens every one the server sent. */
+export const moreReasons=(c:Row,shown:number,who:string,noun:[string,string]=['reason','reasons'])=>{
+  const all=reasonLines(c),cut=reasonsCut(c),total=all.length+cut,said=cut?`show ${all.length} of ${total}`:`show all ${total}`;
+  const more=overflowMore(total-shown,noun,{all:total,of:`for ${who}`,action:said,title:noun[1][0].toUpperCase()+noun[1].slice(1),
+    list:()=>[...all.map(r=>r.text),...(cut?[cutWords(cut)]:[])],attrs:{'data-tip':said[0].toUpperCase()+said.slice(1)}});
+  more.append(' more');return more;};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
 export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'Assign or restore one first.',ATTACHMENT_PAIRING:'Pair them first.',LEAD_GAP:'Set who leads that session first, or make both changes together.',SUPERVISION_GAP:'Add a supervisor first, or add both together.'};
 /** Why an auto-schedule run stopped or did not start, by its error code (DL-049): the one place these words live. */
 export const RUN_ERROR_WORDS={
   SOLVER_RULE_INCOMPATIBLE:{head:(n:number)=>n?`${plural(n,'rule line')} can’t be scheduled automatically`:'A rule can’t be scheduled automatically',
-    body:(n:number)=>n?'Change these lines, then run auto-schedule again:':'Change the lines marked on Rules, then run auto-schedule again.',action:'Open Rules'},
-  ACCESS_REVOKED:{head:'This run could not finish',body:'Check your access and try again.'},
-  unknown:{head:'This run could not finish',body:'This run stopped. Run auto-schedule again. If it stops again, send feedback.',action:'Send feedback'},
+    body:(n:number,kind:StopKind)=>n?`Change these lines, then ${kind==='validation'?'check again':'run auto-schedule again'}:`:jobStop(kind,'SOLVER_RULE_INCOMPATIBLE').next,action:'Open Rules'},
 } as const;
 /** One rule line a run can't schedule: its rule, its line number (when the issue names one) and the server's reason. */
 export type RunLine={rule_id:string;line:number|null;reason:string};
 /** A run error's words and the lines it names: SOLVER_RULE_INCOMPATIBLE's issues (rule_id, field
  *  "definition.rule.lines.<n>…", message) become one line each; every other code names none. `total`: the server's full
  *  issue count (job.error_detail.total); beyond the list it adds Open Rules for the rest. */
-export function runError(code:string,issues?:unknown,total?:number):{head:string;body:string;action:'rules'|'feedback'|null;lines:RunLine[]}{
+export function runError(code:string,issues?:unknown,total?:number,kind:StopKind='generation'):{head:string;body:string;action:'rules'|'feedback'|null;lines:RunLine[]}{
   if(code==='SOLVER_RULE_INCOMPATIBLE'){
     const seen=new Map<string,RunLine>();
     for(const i of Array.isArray(issues)?issues as Record<string,unknown>[]:[]){if(!i?.rule_id)continue;
@@ -48,35 +91,29 @@ export function runError(code:string,issues?:unknown,total?:number):{head:string
     // A capped list (total beyond what came) still names what came, and Open Rules shows the rest: total counts issues, not
     // lines, so it never inflates the head.
     const capped=Array.isArray(issues)&&(total??0)>issues.length;
-    return {head:w.head(lines.length),body:w.body(lines.length),action:!lines.length||capped?'rules':null,lines};
+    return {head:w.head(lines.length),body:w.body(lines.length,kind),action:!lines.length||capped?'rules':null,lines};
   }
-  if(code==='ACCESS_REVOKED')return {...RUN_ERROR_WORDS.ACCESS_REVOKED,action:null,lines:[]};
-  return {head:RUN_ERROR_WORDS.unknown.head,body:RUN_ERROR_WORDS.unknown.body,action:'feedback',lines:[]};
+  const stop=jobStop(kind,code);
+  return {head:kind==='validation'?'The check stopped':'This run could not finish',body:jobStopWords(stop),
+    action:code==='RANKED_TURNS_READ_ONLY'?'rules':offersReport(stop.advice,code)?'feedback':null,lines:[]};
 }
 /** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
- *  Never exposes a raw SCREAMING_SNAKE_CASE code. */
+ *  Never exposes a raw SCREAMING_SNAKE_CASE code. A run's and a rota check's codes are in the contract's table (job_stops.ts). */
 export const JOB_ERROR_WORDS:Readonly<Record<string,string>>={
-  STALE_INPUTS:'Inputs changed while it ran — run again',
   ISSUE_GONE:'Issue is no longer open',
-  SOLVER_RULE_INCOMPATIBLE:'A rule can’t be scheduled automatically',
-  ACCESS_REVOKED:'Access changed while it ran',
-  FORBIDDEN:'Access was denied',
-  WORKER_LEASE_EXPIRED:'Interrupted before it finished — run again',
   WORKER_LOST:'Interrupted before it finished — run again',
-  STALE_SCHEDULER:'Updated while it ran — run again',
   MERGE_CONFLICT:'Would add a must-fix — preview again',
   MERGE_RULE_CHANGED:'Rules changed during the merge — preview again',
   MERGE_STALE:'Rota changed during the merge — preview again',
-  NOT_FOUND:'Record is no longer available',
-  WORKFLOW_STATE:'Rota state changed while it ran',
-  DATABASE_UNAVAILABLE:'Temporarily unavailable — run again',
   INTERNAL_ERROR:'Stopped unexpectedly — run again',
   SCORE_READING_INTERRUPTED:'Interrupted before it finished — run again',
 };
-export function jobErrorWords(code:unknown):string{
+/** `kind`: the job's. A run's or a rota check's unlisted code is a fault to report; another kind's is asked to run again. */
+export function jobErrorWords(code:unknown,kind?:unknown):string{
   const key=String(code||'').trim();
   if(!key)return '';
-  return JOB_ERROR_WORDS[key]||'Stopped before it finished — run again';
+  if(kind==='generation'||kind==='validation')return jobStop(kind,key).label;
+  return JOB_ERROR_WORDS[key]||(Object.hasOwn(JOB_STOPS.generation,key)?jobStop('generation',key).label:'Stopped before it finished — run again');
 }
 // shortcut: the server's generic refusal sentences, matched at the end of its message (planning.py, swaps.py); a reworded
 // one is kept as a prefix, only longer. The patterns are only ever removed, never shown; each one's words say what was not done.
@@ -87,7 +124,16 @@ const GENERIC:[RegExp,string][]=[[/This edit introduces a conflict that a manual
  *  distinct one says them in place of the generic server sentence; a specific server prefix (the blocker it names) stays.
  *  With none, a generic sentence still names what is wrong: what was not done, then the first mandatory finding's words
  *  (the checks under it say who and when). Otherwise the server's message is unchanged. */
+/** A refusal's words, then each duty of another rota that stands in the way (acknowledged_gaps.py): the first three, and how many more. */
 export function refusalText(message:string,details:unknown):string{
+  const all=(details as {findings?:Row[]}|null|undefined)?.findings;
+  const base=refusedWords(message,details),step=(details as {exchange_in_one_step?:unknown}|null|undefined)?.exchange_in_one_step===true;
+  const said=step?`${base.replace(/[.!?]?$/,'.')} To exchange two duties, drag one person onto the other.`:base;
+  const others=[...new Set((Array.isArray(all)?all:[]).filter(f=>f?.severity==='error'&&(f.detail as Row|undefined)?.other_duty)
+    .map(f=>`${findingMessage(f as Finding).replace(/[.]$/,'')}: ${findingNumbers(f)}.`))];
+  return others.length?[/[.!?]$/.test(said)?said:said+'.',...others.slice(0,3),...(others.length>3?[`And ${others.length-3} more.`]:[])].join(' '):said;
+}
+function refusedWords(message:string,details:unknown):string{
   const found=(details as {findings?:{code?:unknown;message?:unknown;severity?:unknown}[]}|null|undefined)?.findings,list=Array.isArray(found)?found:[];
   // What is wrong: the client's words, else the finding's own message (a lead gap is also "more leads than allowed").
   const wrong=(c:string)=>FINDING_WORDS[c]||String(list.find(f=>String(f?.code)===c)?.message||'');
@@ -99,7 +145,7 @@ export function refusalText(message:string,details:unknown):string{
   return first&&generic?[prefix,generic.lead,first].filter(Boolean).map(end).join(' '):message;
 }
 
-/** How leave shows (Configuration › Department settings): the server only sends `leave` as far as the setting allows
+/** How leave shows (Configuration › Department details): the server only sends `leave` as far as the setting allows
  *  (apps/api/services/leave_disclosure.py); this only words what arrived. */
 export type Leave={type:string;starts_on:string;ends_on:string;note?:string};
 export const LEAVE_DISPLAY_CHOICES=[{value:'none',label:'Hidden: only “on leave or away”'},{value:'type',label:'Type and dates'},{value:'details',label:'Type, dates and note'}];
@@ -107,8 +153,12 @@ let leaveDisplay='type',leaveViewer='';
 export const setLeaveDisplay=(value:unknown,viewer?:string|null)=>{leaveDisplay=typeof value==='string'?value:'type';leaveViewer=viewer||'';};
 /** The department's active leave types (GET /api/leave-types, every role), for the Type picker and colours. */
 let leaveTypeList:Row[]=[];
-export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;};
+let leaveTypesError:unknown=null;
+export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;leaveTypesError=null;};
 export const leaveTypes=()=>leaveTypeList;
+/** Why the leave types could not be read; null once they were (an empty list then means there are none). */
+export const setLeaveTypesUnread=(error:unknown)=>{leaveTypesError=error;};
+export const leaveTypesUnread=()=>leaveTypeList.length?null:leaveTypesError;
 /** A leave's type as this reader may see it: their own always; someone else's unless the department hides it. Only a
  *  recorded type (`leave_type_id`); the server's fallback words for other kinds ("Off duty") are not a type. */
 export const leaveTypeName=(r:Row)=>r.leave_type_id&&r.leave_type_name&&(r.person_id===leaveViewer||leaveDisplay!=='none')?String(r.leave_type_name):'';
@@ -126,8 +176,7 @@ export const leaveText=(l:Leave)=>[l.type,leaveDates(l),l.note].filter(Boolean).
 export const issueKind=(f:{code?:string;message?:string;[k:string]:unknown},ruleName?:string)=>ruleName||(f.code==='UNAVAILABLE'?leaveLabel():f.code==='TIME_OVERLAP'?'Double-booked':String(f.message));
 /** The leave type as a pill, beside the person on an issue or a Why row. */
 export const leavePill=(l:Leave|undefined)=>l?badge(l.type,'info'):'';
-const unavailable=(f:{leave?:Leave})=>f.leave?leaveText(f.leave):leaveDisplay==='none'?'On leave or away at this time (the reason stays private)':'On leave or away at this time';
-type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
+type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};detail?:{qualification_failures?:string[];programme_ids?:string[];required_programme_names?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
 type Rota={starts_on?:unknown;ends_on?:unknown;validation?:unknown;workspace?:Rota};
 type Span={starts_on?:string;ends_on?:string};
 /** Rewrites findings in place (anything with a code and message that belongs to a check: it has a severity or a session; API errors are left alone).
@@ -149,7 +198,7 @@ export function plainFindings<T>(value:T):T{
     if(Array.isArray(node)){for(const item of node)walk(item,rota);return;}
     const f=node as Finding,r=node as Rota;
     rota=typeof r.workspace?.starts_on==='string'?r.workspace as Span:typeof r.starts_on==='string'&&'validation' in r?r as Span:rota;
-    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?unavailable(f):overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
+    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?sayFinding(f as Row):overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
     // Rota and window ends are exclusive days.
     if(f.outside_rota&&f.window&&rota?.starts_on&&!f.reach){const a=localDay(f.window.start);
       f.reach=a<rota.starts_on?'before':typeof rota.ends_on==='string'&&a>=rota.ends_on?'after':undefined;}
@@ -165,7 +214,46 @@ export function plainFindings<T>(value:T):T{
 const REASON_WORDS:Record<string,string>={LEAVE:'on leave',AWAY:'away on another rotation',CLASH:'already working then',REST:'would break rest',
   HOURS:'at their limit',PROTECTED:'on protected time',SUPERVISOR:TEAM_PROBLEM_WORDS.needs.toLowerCase(),'NOT ELIGIBLE':'not eligible',RULE:'would break a rule',
   FREE:'free, but needed elsewhere by the schedule'};
-export const reasonText=(r:{kind?:string;rule?:string|null})=>(REASON_WORDS[r.kind||'RULE']||REASON_WORDS.RULE)+(r.rule&&r.kind!=='LEAVE'?` (${r.rule})`:'');
+/** Code-specific words keep a newly surfaced solver finding actionable when an older adapter still tags it RULE. */
+const REASON_CODE_WORDS:Readonly<Record<string,string>>={
+  ATTACHMENT_PAIRING:'not paired with their attached supervisor',SUPERVISION_RANK:'would leave supervision rank requirements unmet',
+  SUPERVISOR_CAPACITY:'would exceed supervision capacity',SUPERVISOR_SCOPED_CAPACITY:'would exceed supervision capacity for a group',
+  EXTERNAL_CLASSIFICATION_UNKNOWN:'needs external duty classification',SUPERVISION_UNAVAILABLE:'no eligible supervisor',
+  DUTY_NOT_EDITABLE:'session outside this run',OUTSIDE_GENERATION_POPULATION:'outside the selected group',
+  USUAL_ASSIGNEES_FIXED:'session keeps its usual assignees',ELIGIBILITY_ENDED:'clinic eligibility ended',
+};
+export const reasonText=(r:{kind?:string;code?:string;rule?:string|null})=>
+  (REASON_CODE_WORDS[r.code||'']||REASON_WORDS[r.kind||'']||REASON_WORDS.RULE)+(r.rule&&r.kind!=='LEAVE'?` (${r.rule})`:'');
+
+/** Typed candidate exclusions are the canonical code source when the summary's legacy `unusable` label is generic. */
+const exclusionReasons=(p:Row):[string,number][]=>{
+  const rows=Object.entries((p.unusable||{}) as Record<string,number>);
+  const typed=new Map<string,number>();
+  for(const x of (p.exclusion_counts||[]) as SolverExclusionCount[]){
+    const label=REASON_CODE_WORDS[x.code],count=Number(x.people||0);
+    if(label&&count>0)typed.set(label,(typed.get(label)||0)+count);
+  }
+  if(!typed.size)return rows;
+  let absorbed=0;
+  for(const [label,count] of typed){
+    const existing=rows.findIndex(([word])=>word===label);
+    if(existing>=0){
+      const prior=Number(rows[existing][1]);
+      absorbed+=Math.max(0,count-prior);
+      rows[existing]=[label,Math.max(prior,count)];
+    }else{
+      absorbed+=count;
+      rows.push([label,count]);
+    }
+  }
+  const generic=rows.findIndex(([label])=>label==='not eligible for this session');
+  if(generic>=0){
+    const remaining=Number(rows[generic][1])-absorbed;
+    if(remaining>0)rows[generic]=[rows[generic][0],remaining];
+    else rows.splice(generic,1);
+  }
+  return rows;
+};
 
 /** A rule finding's numbers in words, from the validator's detail: "8 h rest (needs 12 h)", "would maintenance duties (max 5)". */
 const COUNTED:Record<string,string>={MAX_HOURS:'h',MAX_DUTIES:'duties',CONSECUTIVE_DAYS:'days in a row',CONSECUTIVE_WEEKENDS:'weekends'};
@@ -183,14 +271,23 @@ export function alsoShort(f:Row):string{
   const derived=((((f.detail||{}) as Row).derived_findings||[]) as Row[]).map(x=>DERIVED[x.code]?.(x.detail||{},x)).filter(Boolean);
   return derived.length?'Also '+derived.join(' · '):'';
 }
+/** ", also over 40": what is broken beside the number just said. */
+export const alsoOver=(amounts:readonly unknown[],word='over')=>amounts.length?`, also ${word} ${amounts.map(num).join(' and ')}`:'';
+const PAST:Record<string,string>={QUOTA_ABOVE_MAXIMUM:'over',QUOTA_ABOVE_TARGET:'over',QUOTA_BELOW_MINIMUM:'under',QUOTA_BELOW_TARGET:'under'};
+/** The rule's other numbers broken by the same count (validation.py keeps them inside the one issue): accepting the number
+ *  said first leaves these. Another count, an accepted one or the same amount is not said here. */
+function alsoBroken(f:Row,d:Row):string{
+  const word=PAST[f.code],same=((d.derived_findings||[]) as Row[]).filter(x=>word&&PAST[x.code]===word&&!x.detail?.override_applied&&x.detail?.metric===d.metric&&num(x.detail?.actual)===num(d.actual)&&x.detail?.amount!==d.amount);
+  return alsoOver([...new Set(same.map(x=>Number(x.detail.amount)))].sort((a,b)=>word==='over'?a-b:b-a),word);
+}
 function counted(f:Row):string{
   const d=(f.detail||{}) as Row,also=alsoShort(f);
   if(also)return also;
   if(d.required_hours!=null&&d.actual_hours!=null&&Number(d.actual_hours)<0)return `overlaps another duty (needs ${num(d.required_hours)} h between)`;
   if(d.required_hours!=null&&d.actual_hours!=null)return `${num(d.actual_hours)} h ${f.code==='TRAVEL_BUFFER'?'between duties':'rest'} (needs ${num(d.required_hours)} h)`;
-  if(d.proration&&d.actual!=null&&d.amount!=null)return `${num(d.actual)} of ${num(d.amount)}${prorated(d.proration)}`;
+  if(d.proration&&d.actual!=null&&d.amount!=null)return `${num(d.actual)} of ${num(d.amount)}${prorated(d.proration)}${alsoBroken(f,d)}`;
   // A count over a period that was not prorated: the server's own "3 of 4" (quotas.py display), never worked out here.
-  if(typeof d.display==='string'&&d.display)return d.display;
+  if(typeof d.display==='string'&&d.display)return d.display+alsoBroken(f,d);
   const n=d.actual??d.days??d.weekends;
   return d.maximum!=null&&n!=null?`would be ${num(n)}${COUNTED[f.code]?' '+COUNTED[f.code]:''} (max ${num(d.maximum)})`:'';
 }
@@ -205,8 +302,33 @@ export function outsideRota(f:Row):string{
   const span=days%7?`${days}-day`:`${days/7}-week`;
   return f.reach?`From the ${span} ${f.reach==='before'?'look-back before':'look-ahead after'} this rota (${dates})`:`Counted over ${dates}, partly outside this rota`;
 }
-/** A finding's numbers and, when its rule window reaches outside the rota, that window: shown beside every issue's details. */
-export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f)].filter(Boolean).join(' · ');
+/** The duty of another rota that a rest, next-day or overlap finding is about ("with Night, Sat 10 Oct 20:00–08:00, in
+ *  Rota A (4–10 Oct 2026)"), so that the planner knows where to go (series_conflicts.py neighbour_duties). */
+function otherDuty(f:Row):string{
+  const o=((f.detail||{}) as Row).other_duty as {rota:string;duty:string;starts_on:string;ends_on:string;start:string;end:string}|undefined,zone=departmentTimeZone();
+  return o?`with ${o.duty}, ${formatDay(o.start,zone)} ${formatTime(o.start,zone)}–${formatTime(o.end,zone)}, in ${o.rota} (${spanLabel(o.starts_on+'T00:00:00Z',o.ends_on+'T00:00:00Z','UTC')})`:'';
+}
+/** A finding's numbers, its rule window when that reaches outside the rota, and the other rota's duty: shown beside every
+ *  issue's details. */
+export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f),otherDuty(f)].filter(Boolean).join(' · ');
+/** Compact, privacy-safe lead-gap evidence.  The server sends only dimension codes and counts. */
+const LEAD_DIMENSION_WORDS:Record<string,string>={
+  availability:'unavailable',rotation:'away on rotation',restriction:'restricted',rank:'rank eligibility',
+  membership:'department membership',service_eligibility:'service eligibility',programme:'programme eligibility',
+  capability:'capability',eligibility:'eligibility',inactive:'inactive',lead_qualification:'lead qualification',
+  continuity:'whole-duty continuity',priority_tier:'priority tier',rest:'rest',conflicting_duty:'conflicting duty',
+};
+export const leadRejectionText=(f:Row):string=>{
+  if(f.code!=='LEAD_GAP')return '';
+  const d=(f.detail||{}) as Row;
+  const dimensions=(f.lead_rejection_dimensions?.length?f.lead_rejection_dimensions:d.lead_rejection_dimensions||[]) as Row[];
+  if(!dimensions.length)return '';
+  const words=dimensions.map(x=>`${x.count} ${LEAD_DIMENSION_WORDS[String(x.code)]||String(x.code).replaceAll('_',' ')}`);
+  const tiers=(f.lead_tier_summary?.length?f.lead_tier_summary:d.lead_tier_summary||[]) as Row[];
+  const priority=dimensions.some(x=>x.code==='priority_tier');
+  const tierWords=tiers.length?` · ${tiers.map(x=>`tier ${x.tier}: ${x.candidate_count} candidate${x.candidate_count===1?'':'s'}${x.selected?(priority?' first tier':' selected'):' eligible'}`).join(', ')}`:'';
+  return `Rejected lead eligibility: ${words.join(', ')}${tierWords}`;
+};
 
 // ---- Why a breach happened (server: packages/domain/finding_causes.py), said once for every screen ----------------
 /** Names of configured records (clinics, duty types, places), given once by the app so every screen words causes alike. */
@@ -225,18 +347,20 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
-type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'|'earlier_days'|'earlier_amount'|'unmatched_days'>>;
 const explicitStatus={fixed:'fixed amount',zero:'no counted days',full:'full amount',prorated:'prorated'};
 const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
 /** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
-export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>)=>{
+export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>)=>{
   if(p.status&&p.status!=='prorated')return `${p.configured_amount} · ${explicitStatus[p.status]} · ${p.amount}`;
   if(p.status==='prorated')return `${p.configured_amount} prorated to ${p.numerator}/${p.denominator} → ${p.amount}`;
   const basis=p.basis==='eligible_duty_days'?'eligible duty days'
     :p.basis==='countable_session_days'?'matching session days'
     :p.basis==='rotation_weekdays'?'rotation weekdays'
     :'working days';
-  return `${p.configured_amount} prorated by ${basis}${prorationDays(p)}`;
+  const own=p.counted_days==null?'':'the days this rule counts';
+  const away=!own||(p.working_days??0)<(p.full_working_days??0);
+  return `${p.configured_amount} prorated by ${[away?basis+prorationDays(p):'',own].filter(Boolean).join(' and ')}`;
 };
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
@@ -248,7 +372,12 @@ export const prorated=(p?:ProrationLike|null)=>{
     :'days';
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
   const days=prorationDays(p);
-  const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
+  const own=p.counted_days==null?'':`${num(p.kept_days??0)} of ${num(p.counted_days)} days this rule counts`;
+  const whole=own&&!plan&&p.working_days>=p.full_working_days;
+  // The server's proration_notes: days an earlier rota already carries, and chosen days without a duty to count.
+  const earlier=p.earlier_days?`, after ${num(p.earlier_days)} earlier with ${num(p.earlier_amount??0)}`:'';
+  const unmatched=p.unmatched_days?`, ${num(p.unmatched_days)} without a duty this rule counts`:'';
+  const body=`${whole?'':`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}${own?', ':''}`}${own}${earlier}${unmatched}`;
   if(p.status)return ` (${explicitStatus[p.status]}, ${body})`;
   const hasAmounts=p.configured_amount!=null&&p.amount!=null;
   if(!p.full_working_days&&(!hasAmounts||p.amount===p.configured_amount))return ` (${body}, configured amount retained)`;
@@ -262,6 +391,8 @@ const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:
   capacity_short:{head:w=>`too few ${w||'matching'} places for everyone`,why:(c,w,d)=>`Needs ${needs(c)}; at most ${num(c.possible??0)} possible from ${sessionsOf(c.sessions_found,w)} ${d}`.trim()},
   person_unavailable:{head:w=>`on leave or away when the ${w||'matching'} sessions run`,why:(c,w,d)=>`${sessionsOf(c.sessions_found,w)} exist ${d}, but they are on leave or away for them`},
   partial_window:{head:()=>'only part of the rule period is in this rota',why:c=>`In this rota ${num(c.days_available??0)} of ${num(c.days_in_window)} days; needs ${needs(c)}, has ${num(c.actual??0)}`},
+  // The server names the maximum and says both sides in one sentence.
+  maximum_below_minimum:{head:()=>'a maximum stands against this minimum',why:c=>c.maximum?.text||`Needs ${needs(c)}; at most ${num(c.possible??0)} possible`},
   // The counts only: whether a run fills them is its fix (the Run auto-schedule hint), never claimed here.
   unfilled:{head:w=>`${w||'matching'} places are free but not assigned`,why:c=>`Needs ${needs(c)}; ${num(c.possible??0)} possible, ${num(c.actual??0)} assigned`},
   allocation_order_skipped:{head:()=>'a later place is used while an earlier place is open',why:c=>`${num(c.actual??0)} of ${num(c.required)} filled in the earlier session`},
@@ -314,8 +445,20 @@ export function mergeCauseGroups(groups:FindingCauseGroup[],tasks:RotaRepairTask
  *  evidence, not identity: the issue belongs to its person and window. */
 export const issueKey=(f:Row)=>[...['code','rule_id','shift_id','person_id','start'].map(k=>k==='shift_id'&&/^QUOTA_(ABOVE|BELOW)_/.test(String(f.code))?'':f[k]||''),
   ...(f.code==='CATALOGUE_VALIDITY_CHANGED'?['catalogue','record_id'].map(k=>f.detail?.[k]||''):[]),
+  ...(f.code==='PLACE_CAPACITY_INCREASED'?[f.detail?.resource_id||'']:[]),
   ...(f.detail?.transfer_id?[f.detail.transfer_id]:[])].join('|');
+/** Whether an issue is accepted. One accepted before its finding moved to this rota's own duty holds under the key it had
+ *  then (rota_summary.py acceptance). */
+export const acceptedIn=(w:Row|null|undefined)=>{const keys=new Set(((w?.accepted_issues||[]) as Row[]).map(a=>a.key));
+  return (f:Row):boolean=>keys.has(issueKey(f))||!!f.detail?.stood_on&&keys.has(issueKey({...f,shift_id:f.detail.stood_on}));};
 // A shared session can carry independent transfers. Keep other run cards grouped by person and session.
+/** The days a finding is about, in the rota's time zone: its whole week, month or run, or those of its session. `until`:
+ *  the first day after them. An exception or a relaxed limit for fewer days leaves the finding as it is. */
+export function findingDays(f:Partial<Row>,zone:string,session?:Partial<Row>):{day:string;until:string}|null{
+  const w=(f.window||{}) as Row,from=w.start||f.start||session?.start,to=w.end||f.end||(f.start?null:session?.end)||from;if(!from)return null;
+  const day=(at:number)=>toLocal(new Date(at).toISOString(),zone).slice(0,10),a=Date.parse(from);
+  return {day:day(a),until:shiftDay(day(Math.max(a,Date.parse(to)-1)),1)};
+}
 export const runIssueKey=(f:Row)=>f.detail?.transfer_id?issueKey(f):f.shift_id||f.person_id?
   `${f.shift_id}|${f.person_id}`:`${f.code}|${f.start}|${f.message}`;
 /** Whether a proposal's problem is already in the draft: 'draft' (the same issue with the same numbers), 'changed' (the
@@ -348,7 +491,7 @@ export const sinceLabel=(since:Since,count?:number)=>count!=null?`${count} new o
 export const sinceBadge=(since:Since,count?:number)=>badge(sinceLabel(since,count),since==='draft'?'neutral':'warn','issue-since');
 /** What fixes an open place's main reason: add a free person, ask for an exception, or give people eligibility, a skill
  *  or a rank (People), reactivate people, or change a rule. */
-export type PlaceFix='free'|'exception'|'eligibility'|'skill'|'rank'|'inactive'|'rule'|'';
+export type PlaceFix='free'|'exception'|'eligibility'|'programme'|'skill'|'rank'|'inactive'|'rule'|'';
 // People who are not in the department now: never the main reason while anyone else is ruled out for something fixable.
 const OUTSIDE=new Set(['marked inactive','without current department membership']);
 /** The one reason that decides an open place, from the server's reasons (solver_summary.py: `people` could have worked it
@@ -361,12 +504,12 @@ export function placeReason(p:Row,who:(id:string)=>string):{text:string;fix:Plac
     const counts=new Map<string,number>();
     // Protected time names its rule when one rule protects them all (the server counts "restricted by <rule>").
     const restricted=Object.keys(p.unusable||{}).filter(t=>t.startsWith('restricted by ')),protectedBy=restricted.length===1?` (${restricted[0].slice(14)})`:'';
-    for(const x of people){const t=x.leave?'on leave':reasonText({kind:x.kind,rule:x.rule})+(x.kind==='PROTECTED'&&!x.rule?protectedBy:'');counts.set(t,(counts.get(t)||0)+1);}
+    for(const x of people){const t=x.leave?'on leave':reasonText({kind:x.kind,code:x.code,rule:x.rule})+(x.kind==='PROTECTED'&&!x.rule?protectedBy:'');counts.set(t,(counts.get(t)||0)+1);}
     const parts=[...counts].sort((a,b)=>b[1]-a[1]);
     return {text:people.length===1?`The only person who could work it, ${who(people[0].person_id)}, is ${parts[0][0]}`
       :`Nobody who could work it is free: ${parts.map(([t,n])=>`${n} ${t}`).join(', ')}`,fix:people.some(x=>x.rule_id)?'exception':''};
   }
-  const ruled=Object.entries((p.unusable||{}) as Record<string,number>).sort((a,b)=>b[1]-a[1]);
+  const ruled=exclusionReasons(p).sort((a,b)=>b[1]-a[1]);
   const inside=ruled.filter(([t])=>!OUTSIDE.has(t)),pick=(re:RegExp)=>(inside.length?inside:ruled).find(([t])=>re.test(t))?.[0];
   const skill=pick(/required skill/),rank=pick(/allowed rank/),clinic=pick(/^missing clinic eligibility/),rule=pick(/^restricted by/);
   if(skill)return {text:skill.includes(': ')?`Nobody who can work here has the skill ${skill.split(': ')[1]}`:'Nobody who can work here has the required skill',fix:'skill'};
@@ -381,8 +524,15 @@ export function placeReason(p:Row,who:(id:string)=>string):{text:string;fix:Plac
 /** An open place from the auto-schedule summary: the main reason on the card, everyone's reasons behind Why. */
 export function openPlaceIssue(p:Row,who:(id:string)=>string,title:string,session:string,actions:Issue['actions']=[]):Issue{
   const people:Row[]=p.people||[];
-  return {severity:'error',words:title,session,reason:p.people||p.unusable?placeReason(p,who).text:String(p.message||''),fold:true,
-    why:people.map(x=>({who:who(x.person_id),reason:x.leave?leaveText(x.leave):reasonText({kind:x.kind,rule:x.rule})})),
+  return {severity:'error',words:title,session,reason:p.people||p.unusable||p.exclusion_counts?.length?placeReason(p,who).text:String(p.message||''),fold:true,
+    why:people.map(x=>({who:who(x.person_id),reason:x.leave?leaveText(x.leave):reasonText({kind:x.kind,code:x.code,rule:x.rule})})),
     // The people listed by name are not counted again ("3 people unavailable"): only those ruled out by eligibility.
-    more:Object.entries((p.unusable||{}) as Record<string,number>).filter(([why])=>!people.length||!/^(unavailable|away on rotation|restricted by)/.test(why)).map(([why,n])=>`${plural(n,'person','people')} ${why}`),actions};
+    more:exclusionReasons(p).filter(([why])=>!people.length||!/^(unavailable|away on rotation|restricted by)/.test(why)).map(([why,n])=>`${plural(n,'person','people')} ${why}`),actions};
 }
+/** One place of a replacement plan (apps/api/services/issues.py best_replacements): what the stand-in takes over beside the duty, and what `left` says nobody free can. */
+export type Taken={team_lead?:boolean;trainee_ids?:readonly string[];left?:readonly string[]};
+/** What the one away does on this duty that nobody free can take over: it stays to be chosen after the change is saved. */
+export const leftToChoose=(r:Taken):string[]=>(r.left||[]).map(k=>k==='team_lead'?'the team lead':'the supervisor');
+/** The same place in words, for a plan about to be saved: "leads the team · nobody free can be the supervisor". */
+export const takesOver=(r:Taken):string=>{const left=leftToChoose(r);
+  return [r.team_lead?'leads the team':'',r.trainee_ids?.length?`supervises ${plural(r.trainee_ids.length,'trainee')}`:'',left.length?`nobody free can be ${left.join(' or ')}`:''].filter(Boolean).join(' · ');};

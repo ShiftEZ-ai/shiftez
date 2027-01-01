@@ -1,5 +1,5 @@
 import {abortSlot, latestSignal, request} from './api.js';
-import {byLabel, el, readFailed, select, type Choice} from './dom.js';
+import {byLabel, distinct, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
 import {selectSearch} from './picker.js';
@@ -64,7 +64,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   const status = el('div', {class: 'hint span-2'});
   let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty', failure: unknown;
   let choices: Choice[] = [], choiceById = new Map<string, Choice>(), optionsTemplate: DocumentFragment | null = null;
-  let sharing = false, pending: AbortController | undefined;
+  let sharing = false, pending: AbortController | undefined, reading: Promise<void> | undefined;
   let retained = new Map<string, string>(), savedNames: Record<string, string> = {}, hasSavedNames = false;
 
   function buildTemplate() {
@@ -73,10 +73,23 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       return;
     }
     const frag = document.createDocumentFragment();
-    const proto = select('', choices, '', true, undefined, false).input;
-    for (const child of Array.from(proto.children)) {
-      if (child instanceof HTMLOptionElement && child.value === '' && (child.hidden || child.getAttribute('hidden') !== null) && child.disabled) continue;
-      frag.append(child);
+    const groups = new Map<string, HTMLOptGroupElement>();
+    for (const c of distinct(choices)) {
+      const placed = !!(c.group && c.groupOrder !== undefined);
+      const option = document.createElement('option');
+      option.value = c.value;
+      option.textContent = c.label;
+      if (c.disabled) option.disabled = true;
+      if (c.hint) option.setAttribute('data-hint', c.hint);
+      if (c.divider) option.setAttribute('data-divider', '');
+      if (placed) {
+        option.setAttribute('data-group', c.group!);
+        option.setAttribute('data-group-order', String(c.groupOrder));
+      }
+      if (!c.group || placed) { frag.append(option); continue; }
+      let g = groups.get(c.group);
+      if (!g) { g = document.createElement('optgroup'); g.label = c.group; groups.set(c.group, g); frag.append(g); }
+      g.append(option);
     }
     optionsTemplate = frag;
   }
@@ -85,6 +98,9 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     status.replaceChildren(...state === 'loading' ? [skeleton('line', 'Loading people…')]
       : state === 'failed' ? [readFailed('the people list', failure, () => void load(day), 'the people list')] : []);
     status.hidden = !status.firstChild;
+    // While a refused save says the same beside its button, this box steps back (app.css).
+    if (state === 'failed') status.setAttribute('data-list-failed', '');
+    else status.removeAttribute('data-list-failed');
     for (const field of fields) field.draw();
   }
 
@@ -96,8 +112,12 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     return '/api/people-picker?' + params;
   };
 
-  async function load(on?: string) {
-    if (day === on && (state === 'loading' || state === 'ready')) return;
+  function load(on?: string): Promise<void> {
+    if (day === on && (state === 'loading' || state === 'ready')) return reading ?? Promise.resolve();
+    const mine: Promise<void> = read(on).finally(() => { if (reading === mine) reading = undefined; });
+    return reading = mine;
+  }
+  async function read(on?: string) {
     day = on;
     pending?.abort();
     if (workspace && !day) { state = 'empty'; draw(); settled?.(); return; }
@@ -311,5 +331,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   }
 
   draw();
-  return {picker, load, status, ready, requireReady};
+  return {picker, load, status, ready, requireReady,
+    // For a save that comes sooner than the list (needed_read.ts).
+    pending: () => reading, failed: () => state === 'failed' ? failure ?? new Error() : undefined, again: () => load(day)};
 }

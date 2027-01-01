@@ -9,6 +9,7 @@ from ortools.sat.python import cp_model
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .test_generation_apply_scale import completed_proposal
 from .test_governed_leadership import activate, line, proposal
 from .test_rule_catalogue_api import approve, propose, line as rule_line, person
@@ -45,26 +46,53 @@ def stored(h, sid):
 @contextmanager
 def assignment_writes(h):
     writes = []
+    sqlite_returning_before = {}
+
+    def before_capture(connection, cursor, statement, parameters, context, executemany):
+        if (connection.dialect.name == 'sqlite'
+                and context.compiled is not None
+                and context.compiled.statement.is_delete
+                and context.compiled.statement.table.name == 'assignments'
+                and context.compiled.returning):
+            sqlite_returning_before[id(context)] = {
+                row[0] for row in cursor.connection.execute('SELECT id FROM assignments')
+            }
+
     def capture(connection, cursor, statement, parameters, context, executemany):
         if context.compiled is not None and context.compiled.statement.is_dml and context.compiled.statement.table.name == 'assignments':
-            writes.append((statement, deepcopy(context.compiled_parameters), cursor.rowcount))
+            before_ids = sqlite_returning_before.pop(id(context), None)
+            if before_ids is not None:
+                # SQLite does not populate cursor.rowcount for DELETE ... RETURNING before rows are exhausted;
+                # compare actual stored assignment IDs before and after the statement on the same connection.
+                after_ids = {row[0] for row in cursor.connection.execute('SELECT id FROM assignments')}
+                removed_ids = before_ids - after_ids
+                count = len(removed_ids)
+            else:
+                removed_ids = None
+                count = cursor.rowcount
+            writes.append((statement, deepcopy(context.compiled_parameters), count, removed_ids))
+
+    once_a_minute.listen(h.app.state.engine, before_capture)
     event.listen(h.app.state.engine, 'after_cursor_execute', capture)
     try:
         yield writes
     finally:
+        once_a_minute.remove(h.app.state.engine, before_capture)
         event.remove(h.app.state.engine, 'after_cursor_execute', capture)
 
 
 def assert_writes(writes, deleted=(), inserted=()):
     """Inspect executed DML, including bound IDs, so identity coercion cannot satisfy this test."""
     deletes, inserts = [], []
-    for sql, parameters, count in writes:
+    for sql, parameters, count, removed_ids in writes:
         verb = sql.split()[0].upper()
         assert verb != 'UPDATE', (sql, parameters)
         if verb == 'DELETE':
             assert 'assignments.id IN (' in sql, sql
             deletes.extend(pid for values in parameters for pid in values.values())
             assert count == len(deleted)
+            if removed_ids is not None:
+                assert removed_ids == set(deleted)
         else:
             assert verb == 'INSERT', sql
             inserts.extend(values['person_id'] for values in parameters)
@@ -161,10 +189,10 @@ def test_flag_change_cannot_reuse_an_old_override_decision(h):
     assert original[pid]['override_reason']
     value = payload(workspace, shift)
     next(p for p in value['participants'] if p['person_id'] == pid)['overtime'] = True
-    with assignment_writes(h) as writes:
-        refused = h.command('coordinator', 'shift.update', value, revision=workspace['revision'], status=422)
+    refused = h.command('coordinator', 'shift.update', value, revision=workspace['revision'], status=422)
     assert refused['error']['code'] == 'PERSON_UNAVAILABLE'
-    assert not writes and stored(h, shift['id']) == original
+    # The check a reasoned save must pass answers first (#4765): what it tried is rolled back, nothing is kept.
+    assert stored(h, shift['id']) == original
     value['override_reason'] = 'New reviewed decision for overtime during a zero duty limit'
     with assignment_writes(h) as writes:
         result = h.command('coordinator', 'shift.update', value, revision=workspace['revision'])

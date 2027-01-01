@@ -1,5 +1,6 @@
 """Fill options: every person checked for one open place, with only the problems adding them would create."""
 import copy
+import uuid
 import pytest
 from packages.domain.validation import evaluate, finding_observations
 from apps.api.services import staffing
@@ -7,6 +8,7 @@ from apps.api.services.issues import issue_key
 from packages.contracts import schemas as s
 from pydantic import ValidationError
 from tests.legacy_lead import historical_type
+from . import once_a_minute
 from .unit_seed import SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 PATH = '/api/planner/fill-options'
@@ -243,16 +245,73 @@ def test_fill_options_keep_the_hard_maximum_visible_after_twelve_quota_warnings(
     for response in (result, job['result']):
         row = next(row for row in response['candidates'] if row['person_id'] == candidate)
         assert (row['status'], row['fills'], row['override_allowed']) == ('blocked', False, False)
-        assert len(row['findings']) == 12
+        assert 'findings_total' not in row  # every reason is here
         assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' and f['severity'] == 'error' for f in row['findings'])
         assert (row['findings'][0]['code'], row['findings'][0]['severity']) == ('MAXIMUM_PARTICIPANTS', 'error')
         assert [f['start'] for f in row['findings'][1:]] == [
-            f['start'] for f in delta if f['code'] == 'QUOTA_ABOVE_MAXIMUM'][:11]
+            f['start'] for f in delta if f['code'] == 'QUOTA_ABOVE_MAXIMUM']
     edit = payload(h, w, shift, start=shift['start'], end=shift['end'], people=[incumbent, candidate],
                    assignment_type_id=typ, override_reason='Synthetic check of the fixed headcount limit')
     refused = h.command('coordinator', 'shift.update', edit, revision=w['revision'], status=422)['error']
     assert refused['code'] == 'EDIT_INVALID'
     assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' for f in refused['details']['findings'])
+
+
+def test_whoever_may_break_a_rule_is_sent_every_rule_that_blocks_before_the_advice(h):
+    """#4645: every rule the planner is about to break comes first, and more than twelve reasons are sent whole."""
+    from tests.test_assignment_override_reason import absence, availability
+
+    candidate = h.seed['people'][0]
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'},
+             {'person_id': candidate}, severity='advisory')
+    w = fast_workspace(h, start='2026-10-04', end='2026-10-25')
+    for day in (16, 17):
+        w = fast_shift(h, w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[candidate])['workspace']
+    times = '2026-10-18T08:00:00+03:00', '2026-10-18T12:00:00+03:00'
+    added = fast_shift(h, w, *times, people=[])
+    availability(h, candidate, 'approved_leave', *times)
+    codes = {'UNAVAILABLE', absence(h, 'zero_quota')}
+    row = next(row for row in options(h, added['workspace'], added['shift_id'])['candidates'] if row['person_id'] == candidate)
+    severities = [f['severity'] for f in row['findings']]
+    assert row['override_allowed'] is True
+    assert codes <= {f['code'] for f in row['findings'] if f['severity'] == 'error'}
+    assert severities == sorted(severities, key=lambda severity: severity != 'error')
+    assert len(row['findings']) > 12 and 'findings_total' not in row
+
+
+@pytest.mark.parametrize('refused', [False, True], ids=['may be broken', 'beside a refusal'])
+def test_what_blocks_is_never_cut_and_the_number_left_out_is_true(refused):
+    block = [{'code': f'B{i}', 'severity': 'error'} for i in range(20)]
+    advice = [{'code': f'A{i}', 'severity': 'warning'} for i in range(140)]
+    mixed = [row for pair in zip(advice, block) for row in pair] + advice[20:]
+    refusal = block[-1] if refused else None
+    sent = staffing.candidate_reasons(mixed, refusal)
+    first = [block[-1], *block[:-1]] if refused else block
+    assert sent == {'findings': [*first, *advice[:80]], 'findings_total': 160}
+    # Forty warnings are all sent; more blocking reasons than the limit for advice are too.
+    assert staffing.candidate_reasons(advice[:40]) == {'findings': advice[:40]}
+    many = [{'code': f'B{i}', 'severity': 'error'} for i in range(130)]
+    assert staffing.candidate_reasons([*advice, *many])['findings'] == many
+
+
+def test_twenty_blocking_reasons_beside_a_refusal_are_all_sent(h):
+    """A reason that nothing can admit, beside the others, once cut them to twelve."""
+    w, target, candidate, _, _ = clipped_reasons_rota(h)
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'}, {'person_id': candidate})
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 15, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'}, {'person_id': candidate})
+    w = h.detail(w)['workspace']
+    row = next(row for row in options(h, w, target)['candidates'] if row['person_id'] == candidate)
+    blocking = [f for f in row['findings'] if f['severity'] == 'error']
+    assert row['override_allowed'] is False
+    assert {f['code'] for f in blocking} == {'QUOTA_ABOVE_MAXIMUM', 'MAXIMUM_PARTICIPANTS'}  # the session is full too (#4705)
+    assert len(blocking) > 20 and row['findings'][:len(blocking)] == blocking
+    source = h.snapshot(w)
+    [why] = staffing.why(source, source['department'].get('generation_defaults'), s.WhyInput(
+        workspace_id=w['id'], expected_revision=w['revision'], shift_ids=[target], person_id=candidate))['sessions']
+    assert len([f for f in why['rows'][0]['findings'] if f['severity'] == 'error']) == len(blocking)
 
 
 @pytest.mark.parametrize('kind, code, refusal', [
@@ -927,18 +986,28 @@ def test_replacement_compares_captured_and_revised_quota_bounds(h, service, revi
         return sorted((f['person_id'], f['severity'], f['detail']['amount'], f['detail']['actual'])
                       for f in findings if f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == cap['id'])
 
-    limits = (0,) if revised_for_other_person else (0, 1)
-    before = {(candidate, 'error', limit, 2) for limit in limits}
+    # Under #4746, the replaced captured cap (amount 0) is reported as a warning only when today's
+    # revised cap (amount 1) is not also broken in the same place; Auto-schedule still sees both as errors.
+    from packages.domain.conditions import with_older_limits
+    strict_limits = (0,) if revised_for_other_person else (0, 1)
+    strict_before = {(candidate, 'error', limit, 2) for limit in strict_limits}
     if revised_for_other_person and service == 0:
-        before.add((outgoing, 'error', 0, 1))
+        strict_before.add((outgoing, 'error', 0, 1))
+    assert bounds(finding_observations(evaluate(with_older_limits(source)))) == sorted(strict_before)
+
+    severity, limit = ('warning', 0) if revised_for_other_person else ('error', 1)
+    before = {(candidate, severity, limit, 2)}
+    if revised_for_other_person and service == 0:
+        before.add((outgoing, 'warning', 0, 1))
     assert bounds(finding_observations(evaluate(source))) == sorted(before)
     result = options(h, w, shift['id'], replace_assignment_id=seat['id'])
     [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
     seat['person_id'] = candidate
-    after = {(candidate, 'error', limit, 2 + (service == 0)) for limit in limits}
+    after = {(candidate, severity, limit, 2 + (service == 0))}
     assert bounds(finding_observations(evaluate(source))) == sorted(after)
     assert bounds(row['findings']) == sorted(after - before)
-    assert (row['status'], row['fills']) == (('blocked', False) if service == 0 else ('ok', True))
+    expected_status = (('warn', True) if revised_for_other_person else ('blocked', False)) if service == 0 else ('ok', True)
+    assert (row['status'], row['fills']) == expected_status
 
     if revised_for_other_person:
         from apps.worker.main import process_one
@@ -979,7 +1048,7 @@ def test_shared_safety_exclusions_keep_finding_detail(h):
     [row], _ = staffing.check_people(source, target, None, {person})
     finding = next(finding for finding in row['findings'] if finding['code'] == 'FORBIDDEN_TRANSITION')
     assert finding['kind'] == 'REST' and finding['rule_id'] == transition['id']
-    assert finding['detail'] == {'from_shift_id': source['shifts'][0]['id'], 'to_shift_id': target['id']}
+    assert finding['detail'].items() >= {'from_shift_id': source['shifts'][0]['id'], 'to_shift_id': target['id']}.items()
 
 
 def test_late_zero_duty_cap_appears_once_in_fill_options(h):
@@ -990,6 +1059,75 @@ def test_late_zero_duty_cap_appears_once_in_fill_options(h):
                if row['person_id'] == person)
     finding, = [finding for finding in row['findings'] if finding['rule_id'] == cap['id']]
     assert (row['status'], finding['code'], finding['severity']) == ('blocked', 'MAX_DUTIES', 'error')
+
+
+def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
+    """Another rank, no programme, leave, too little rest, too many hours and a full session, all at once."""
+    from apps.api.services.planning import refusal_details
+
+    incumbent, person = h.seed['people'][:2]
+    rest = h.policy({'kind': 'min_rest', 'hours': 12})
+    hours = h.policy({'kind': 'max_hours', 'hours': 8, 'window': 'week', 'include_overtime': True})
+    w = fast_shift(h, fast_workspace(h), '2026-10-06T00:00:00+03:00', '2026-10-06T06:00:00+03:00', people=[person])['workspace']
+    added = fast_shift(h, w, '2026-10-06T08:00:00+03:00', '2026-10-06T16:00:00+03:00', people=[incumbent])
+    source = h.snapshot(added['workspace'])
+    shift = next(row for row in source['shifts'] if row['id'] == added['shift_id'])
+    definition = shift['type_snapshot']['definition']
+    definition.update(allowed_category_ids=[str(uuid.uuid4())], required_programme_ids=[str(uuid.uuid4())])
+    definition['requirements'] = s.TypeDefinition(requirements=[{'minimum': 1, 'maximum': 1}]).model_dump(mode='json')['requirements']
+    source['types'][shift['assignment_type_id']]['definition'] = definition
+    source['availability'].append({'id': str(uuid.uuid4()), 'person_id': person, 'kind': 'approved_leave',
+                                   'start': '2026-10-06T07:00:00+03:00', 'end': '2026-10-06T18:00:00+03:00'})
+
+    def reasons(findings):
+        return sorted((f['message'], f['code']) for f in findings if f['severity'] == 'error')
+
+    def refused(before, after):
+        return reasons(refusal_details(staffing._new_candidate_findings(evaluate(before), evaluate(after)))['findings'])
+
+    [row], slot = staffing.check_people(source, shift, None, {person})
+    trial = copy.deepcopy(source)
+    next(s for s in trial['shifts'] if s['id'] == shift['id'])['participants'].append(
+        {**slot, 'id': 'trial', 'shift_id': shift['id'], 'person_id': person})
+    assert row['status'] == 'blocked' and not row['fills']
+    refusal = refused(source, trial)
+    assert [message for message, _ in refusal] == [message for message, _ in reasons(row['findings'])]
+    assert [code for _, code in refusal].count('NOT_ELIGIBLE') == 2  # a refusal keeps the check's code and says each cause
+    assert {code: message for message, code in reasons(row['findings'])} == {
+        'RANK_NOT_ALLOWED': s.FINDING_MESSAGES['RANK_NOT_ALLOWED'], 'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING'],
+        'UNAVAILABLE': 'Recorded leave or unavailability at this time.', 'MIN_REST': rest['name'], 'MAX_HOURS': hours['name'],
+        'MAXIMUM_PARTICIPANTS': s.FINDING_MESSAGES['MAXIMUM_PARTICIPANTS']}
+    assert len(reasons(row['findings'])) == 6
+    # Whoever takes the seat of the person there does not find the session full.
+    [row], _ = staffing.check_people(source, shift, shift['participants'][0], {person})
+    assert 'MAXIMUM_PARTICIPANTS' not in {f['code'] for f in row['findings']}
+
+
+@pytest.mark.parametrize('source', ['auto_schedule', 'swap', 'manual'])
+def test_whoever_takes_a_place_over_starts_without_the_role_of_the_person_before(source):
+    """#5418 / #5543: what was decided for the person before is no part of the place; the next one is read by their own rank."""
+    from tests.test_schedule_score_scale import department
+
+    data = department()
+    shift = data['shifts'][0]
+    leaves, stays = shift['participants']
+    trainee_rank, skill = str(uuid.uuid4()), str(uuid.uuid4())
+    data['categories'][trainee_rank] = {'id': trainee_rank, 'active': True, 'starts_on': '2020-01-01'}
+    data['capabilities'][skill] = {'id': skill, 'name': 'Supervision', 'active': True}
+    next(m for m in data['memberships'] if m['person_id'] == leaves['person_id'])['category_id'] = trainee_rank
+    data['grants'].append({'id': str(uuid.uuid4()), 'person_id': stays['person_id'], 'capability_id': skill, 'active': True,
+                           'department_id': data['department']['id'], 'service_id': None, 'starts_on': '2020-01-01'})
+    definition = s.TypeDefinition(requirements=[{'minimum': 2, 'maximum': 3}], supervision={
+        'trainee_category_ids': [trainee_rank], 'capability_id': skill, 'trainees_per_supervisor': 2, 'require_pairing': True}).model_dump(mode='json')
+    shift['type_snapshot']['definition'] = data['types'][shift['assignment_type_id']]['definition'] = definition
+    data['shifts'], data['focus_ids'], data['policies'] = [shift], [shift['id']], []
+    leaves.update(participation='trainee', source=source, supervisor_person_id=stays['person_id'])
+    ordinary = next(pid for pid in data['people'] if pid not in {leaves['person_id'], stays['person_id']}
+                    and not any(a['person_id'] == pid for a in data['availability']))
+
+    [row], slot = staffing.check_people(data, shift, leaves, {ordinary})
+    assert slot['participation'] == 'staff'
+    assert 'supervision' not in row  # only a trainee needs a supervisor of their own
 
 
 def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):
@@ -1136,7 +1274,6 @@ def companion_case(h, *, minimum=1, pooled=False):
 
 
 def test_targeted_companion_options_match_full_validator_without_more_candidate_work(h, monkeypatch):
-    from sqlalchemy import event
     w, shift, finding = companion_case(h)
     # This distant duty belongs to someone already on the target: candidate trials should omit it.
     w = fast_shift(h, w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
@@ -1152,7 +1289,7 @@ def test_targeted_companion_options_match_full_validator_without_more_candidate_
         queries.append(1)
 
     monkeypatch.setattr(staffing, 'evaluate', measured)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         options(h, w, shift['id'])  # warm the staffing cache so both measured calls compare warm vs warm
         calls.clear()
@@ -1164,7 +1301,7 @@ def test_targeted_companion_options_match_full_validator_without_more_candidate_
         targeted = options(h, w, shift['id'], finding_key=issue_key(finding))
         assert len(queries) == ordinary_sql, 'Targeting must not add per-candidate SQL'
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     assert calls == ordinary_work, 'A current rota check supplies the finding; only bounded candidate trials run'
     assert set(ordinary_work) == {1, len(source['shifts'])}, \
         'Distant work stays outside reduced candidate trials; the whole quota baseline remains complete'

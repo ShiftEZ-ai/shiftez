@@ -1,0 +1,88 @@
+{
+  "releases": [
+    {
+      "version": "0.1.10",
+      "title": "Faster rota planning and more accurate staffing checks",
+      "summary": "Large departments can create workspaces and expand recurring sessions faster. Planning now accounts for calendar exceptions and individual places closed by absence.",
+      "published_at": "2026-12-31T15:31:41Z",
+      "items": [
+        {"kind": "new", "text": "An absence can close one place in a session while leaving the other places open."},
+        {"kind": "improved", "text": "Requests and leave records retain their original source when edited."},
+        {"kind": "improved", "text": "Creating a workspace and expanding a series of recurring sessions take less time in large departments."},
+        {"kind": "improved", "text": "Auto-scheduling reserves separate time for the search and the results summary, and generates summaries faster."},
+        {"kind": "fixed", "text": "Recurring sessions respect closed days and partial-day changes to operating hours, including overnight hours."},
+        {"kind": "fixed", "text": "Team lead rules now check who the rule applies to and who can fill the role across the relevant clinics and dates."},
+        {"kind": "fixed", "text": "The Rules inspector shows who each rule covers, including future changes, and displays the correct quota measure and period."}
+      ]
+    },
+    {
+      "version": "0.1.9",
+      "title": "Interactive exported schedules, safety accuracy, and faster planning",
+      "summary": "Exported web schedules are now interactive, clinical safety and auto-scheduling checks handle partial absences and cross-rota travel more accurately, and schedule editing and reporting are faster.",
+      "published_at": "2026-12-29T05:08:44Z",
+      "items": [
+        {"kind": "new", "text": "Exported web schedules are interactive so recipients can filter and inspect duties offline."},
+        {"kind": "new", "text": "Department settings for changes to a published rota: whether older problems stop a change defaults to No, and whether an absence can be published before cover defaults to Yes with approver confirmation of each open point."},
+        {"kind": "improved", "text": "Reasons why someone cannot take a duty are now shown once per cause, with expandable lists when many reasons apply."},
+        {"kind": "improved", "text": "Faster schedule editing, rule checking, published-rota updates, supervisor options, and audit exports."},
+        {"kind": "improved", "text": "Right-to-left side-panel resizing, locale formatting, and person profile focus behave smoothly across pages."},
+        {"kind": "fixed", "text": "Overlapping leave bookings are excluded when counting minimum cover, and partial absences trim kept duty intervals during auto-scheduling."},
+        {"kind": "fixed", "text": "Cross-rota travel limits apply consistently whichever duty is checked, and concurrent team-lead checks match validation during auto-scheduling."},
+        {"kind": "fixed", "text": "Weekday-filtered quota proration, split-draft rounding, and department-scoped unreadable rule errors report accurately."},
+        {"kind": "fixed", "text": "A duty that has already started stays visible until it ends even when its rota is archived, and older unrelated problems no longer block changes to a published rota."},
+        {"kind": "fixed", "text": "The Fix list marks items as Must fix only when they block submission, and duplicate gaps across draft and current lists are reported once."},
+        {"kind": "fixed", "text": "Notifications reach the right reviewers and replacement-rota staff, and setup asks for weekend days before the Rules step."}
+      ]
+    },
+    {
+      "version": "0.1.8",
+      "title": "Clearer request notices, cleaner draft handovers, and readable problem exports",
+      "summary": "Request notifications now state exact dates and status, draft takeovers start clean, and exported problem lists name people directly.",
+      "published_at": "2026-12-28T19:34:40Z",
+      "items": [
+        {"kind": "new", "text": "Request notifications show the exact days requested and where the request currently stands."},
+        {"kind": "improved", "text": "Exported problem lists name each person directly instead of showing an internal identifier, with Session ID placed in the last column."},
+        {"kind": "fixed", "text": "Taking over a place in a draft starts without carrying over the previous person's role, overtime flag, or supervisor."},
+        {"kind": "fixed", "text": "Merging a private draft preserves unchecked roles exactly as reviewed."},
+        {"kind": "fixed", "text": "Open editing popovers stay intact when live updates refresh the page in the background."},
+        {"kind": "fixed", "text": "Undoing bulk People changes continues to work when contact details are hidden."}
+      ]
+    },
+    {
+      "version": "0.1.7",
+      "title": "Today-first phone schedules, clearer operations, and major speed improvements",
+      "summary": "Phone schedules open directly at today, Operations leads with a clear status verdict, safety and swap handling are tighter, and schedules and rules load much faster.",
+      "published_at": "2026-12-28T17:19:47Z",
+      "items": [
+        {"kind": "new", "text": "Month and Week views on a phone open directly at today with earlier days folded neatly out of the way."},
+        {"kind": "new", "text": "Operations opens with a single clear status verdict, and People shows clinic workloads as compact bars and counts."},
+        {"kind": "improved", "text": "Substantial speed improvements across schedule loading, rule checks, auto-scheduling preparation, bulk published-duty edits, and fairness views."},
+        {"kind": "improved", "text": "Pages stay steady when fonts load, rotation names stay readable on the Rotation board, and people searches persist across schedule views."},
+        {"kind": "fixed", "text": "Rank and skills are always evaluated for the day of the duty regardless of who placed the assignment."},
+        {"kind": "fixed", "text": "Each duty stays in one agreed swap at a time, trainees move with their swap where required, and swap offers clearly state who confirms next."},
+        {"kind": "fixed", "text": "Copying or moving sessions across a daylight-saving clock change keeps the intended local clock time."},
+        {"kind": "fixed", "text": "Tight turnaround indicators follow the department's configured minimum rest, and Billing managers can open plan pages directly."},
+        {"kind": "security", "text": "Refined support-access sign-out and approval checks, consistent role refusals on score imports, and automatic sign-in verification after reconnecting."}
+      ]
+    },
+    {
+      "version": "0.1.6",
+      "title": "Redesigned Schedule and Rules, Print & Export studio, and What's new",
+      "summary": "A major update introducing the redesigned Schedule and Rules experience, Print & Export studio, in-app What's new release notes, expanded organisation and billing management, and stronger safety and isolation safeguards.",
+      "published_at": "2026-12-27T13:11:24Z",
+      "items": [
+        {"kind": "new", "text": "Redesigned Schedule and Rules pages open by default with a unified details panel for days, clinics, duties, groups, and rules."},
+        {"kind": "new", "text": "Print & Export studio builds custom schedule sheets with configurable rows, columns, coverage bars, and web page export."},
+        {"kind": "new", "text": "In-app What's new page shares release notes with every organisation alongside staged optional feature rollouts."},
+        {"kind": "new", "text": "Manage events, email settings, repeating wishes, closures, organisations, and billing plans directly in the app."},
+        {"kind": "new", "text": "Person cards group every detail at once, hover cards preview key facts, and administrators can review organisation-wide audit history with before-and-after values."},
+        {"kind": "improved", "text": "Overnight sessions belong to the rota in which they start, saved views remember options and tab order, and live updates resume smoothly after reconnects."},
+        {"kind": "improved", "text": "Excel and grouped CSV exports respect active searches, use real dates, and clearly indicate when anything is filtered out."},
+        {"kind": "fixed", "text": "Unreadable mandatory rules block submission, approval, and publication so clinical safety checks are never silently bypassed."},
+        {"kind": "fixed", "text": "Worked duties on an archived rota continue counting toward rest and quotas while remaining unworked days become free to plan again."},
+        {"kind": "fixed", "text": "Rest over clock changes, cross-rota rest, concurrent team-lead rules, and supervisor replacements on published rotas evaluate accurately."},
+        {"kind": "security", "text": "Strengthened multi-tenant organisation isolation, stricter limits on uploads and sign-in recovery, and configurable clearing of absence notes when removing leaver details."}
+      ]
+    }
+  ]
+}

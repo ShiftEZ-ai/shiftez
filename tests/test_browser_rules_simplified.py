@@ -60,7 +60,7 @@ def test_in_force_topics_count_history_and_filters(browser, live_server, h):
         page.keyboard.press('Escape')
         expect(page.locator('.rule-item')).to_have_count(1)
         # The shared toolbar shows the active filter on its button, with a count.
-        expect(page.locator('.rule-toolbar').get_by_role('button', name='Filter: Staffing & cover (1 active)', exact=True)).to_be_visible()
+        expect(page.locator('.rule-toolbar').get_by_role('button', name='Filter: Staffing & cover, 1 active', exact=True)).to_be_visible()
         # Active filters live inside Filter (no chip row), each with its ×.
         expect(page.locator('.dt-chips')).to_have_count(0)
         page.get_by_role('dialog', name='Filter').get_by_role('button', name='Remove filter Topic: Staffing & cover').click()
@@ -336,6 +336,48 @@ def test_overtime_offer_reads_one_row_per_person_with_their_cap(browser, live_se
         row_b = box.locator('tbody tr').filter(has_text=who[b])
         expect(row_b).to_contain_text('Mon: any duty')
         expect(row_b.get_by_role('cell', name='No cap', exact=True)).to_be_visible()  # the cap lists only Dr A
+    finally:
+        context.close()
+
+
+def test_overtime_offer_shows_dated_personal_cap_and_everyones_cap_on_other_days(browser, live_server, h):
+    a, b, c = h.seed['people'][:3]
+    who = names(h)
+    cap = activate(h, propose(
+        h,
+        {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
+         'starts_on': '2026-10-01', 'ends_on': '2026-11-01'},
+        name='October overtime cap',
+        per_person=[
+            {'person_id': a, 'amount': 6, 'starts_on': '2026-10-01', 'ends_on': '2026-10-08'},
+            {'person_id': b, 'amount': 3},
+        ],
+    ))
+    activate(h, propose(
+        h,
+        {'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]},
+        severity='advisory',
+        name='October overtime offers',
+        listed_only=True,
+        per_person=[
+            {'person_id': a, 'weekdays': [1]},
+            {'person_id': b, 'weekdays': [2]},
+            {'person_id': c, 'weekdays': [3]},
+        ],
+    ))
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
+    try:
+        box = open_rule(page, 'October overtime offers').locator('.rule-lines')
+        row_a = box.locator('tbody tr').filter(has_text=who[a])
+        expect(row_a.get_by_role(
+            'cell',
+            name='6 duties over the whole period (1–7 Oct 2026) · 4 duties over the whole period (other days)',
+            exact=True,
+        )).to_be_visible()
+        row_b = box.locator('tbody tr').filter(has_text=who[b])
+        expect(row_b.get_by_role('cell', name='3 duties over the whole period', exact=True)).to_be_visible()
+        row_c = box.locator('tbody tr').filter(has_text=who[c])
+        expect(row_c.get_by_role('cell', name='4 duties over the whole period', exact=True)).to_be_visible()
     finally:
         context.close()
 

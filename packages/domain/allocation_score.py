@@ -16,7 +16,7 @@ from .generation import (allocation_policy_matches, allocation_overtime_allowed,
 from .generation_scope import protects_existing
 from .time import aware, local_midnight, zone_info
 from .validation import (_effective_type_definition_view, _pure_static_session_tree, attached_to, coverage_boundary_inputs, named_people,
-                         person_free, policy_applies, session_matches, supervision_commitments, type_department)
+                         person_free, policy_applies, role_on_duty, session_matches, supervision_commitments, type_department)
 
 from .score_normalization import SCORE_SCALE as SCALE
 
@@ -67,6 +67,43 @@ def _sequence_start_date(rule):
     if not value:
         return None
     return value if isinstance(value, date) else date.fromisoformat(str(value))
+
+
+def prior_lead_turns(data, goals):
+    """Duty id -> [(goal, person -> lead turns before that duty)], one entry per goal whose sequence has started.
+
+    Every goal keeps its own total: its ledger history, then this rota's earlier credited turns. Duties around the
+    rota are already in that history, so only the rota's own duties add to it."""
+    from .fairness import goal_applies
+    if not goals:
+        return {}
+    focus = set(data.get('focus_ids') or [s['id'] for s in data['shifts']])
+    zone = zone_info(data['organisation']['timezone'])
+    shifts = sorted((s for s in data['shifts'] if s['id'] in focus and not inactive(s)),
+                    key=lambda s: (aware(s['start']), s['id']))
+    credited = leadership.lead_turn_pairs(data, shifts)
+    totals = [{pid: int(row.get('value', 0)) for pid, row in history.items()} for _, history in goals]
+    result = {}
+    for day, day_shifts in groupby(shifts, key=lambda s: aware(s['start']).astimezone(zone).date()):
+        started = [(policy, counts, set()) for (policy, _), counts in zip(goals, totals)
+                   if (first := _sequence_start_date(policy['definition']['rule'])) is None or day >= first]
+        for _, simultaneous in groupby(day_shifts, key=lambda s: aware(s['start'])):
+            earned = []
+            for shift in simultaneous:
+                result[shift['id']] = [(policy, dict(counts)) for policy, counts, _ in started]
+                for p in shift['participants']:
+                    if (shift['id'], p['person_id']) in credited:
+                        earned.extend((policy, counts, led, p['person_id']) for policy, counts, led in started
+                                      if goal_applies(data, policy, p['person_id'], shift, aware(p['start']), aware(p['end'])))
+            for policy, counts, led, pid in earned:
+                if policy['definition']['rule'].get('alternation_unit', 'session') == 'day':
+                    led.add(pid)
+                else:
+                    counts[pid] = counts.get(pid, 0) + 1
+        for _, counts, led in started:
+            for pid in led:
+                counts[pid] = counts.get(pid, 0) + 1
+    return result
 
 
 def least_used_lead_items(data, goals, *, choices=None, participants=None, leads=None, math=None, strengths=None,
@@ -307,7 +344,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         for source in (actual, participants):
             for (sid, pid), person in source.items():
                 check()
-                if person.get('participation') == 'supervisor':
+                if role_on_duty(data, shifts[sid], person) == 'supervisor':
                     supervisor_role_by_session[sid].add(pid)
                 if not all_supervisors:
                     if person.get('supervisor_person_id'):

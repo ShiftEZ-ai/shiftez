@@ -1,5 +1,7 @@
 """Staff wishes and work-pattern rules in the browser: staff add wishes within their points, planners see them in the
 planner, and the rule form offers the new pattern rules."""
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain.time import now as clock_now
 import re
 from datetime import date, timedelta
@@ -73,6 +75,30 @@ def test_staff_add_wishes_within_their_points(browser, live_server, h):
         context.close()
 
 
+def test_a_whole_weekend_asks_for_its_two_days_where_the_weekend_is_one_day(browser, live_server, h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).weekend_days = [6]
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        page.get_by_role('region', name='Wishes').get_by_role('button', name='Add a wish', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a wish')
+        expect(dialog.get_by_label('Weekend', exact=True)).to_be_hidden()
+        dialog.get_by_label('I would like', exact=True).select_option('whole_weekends')
+        expect(dialog.get_by_label('Weekend', exact=True)).to_be_visible()
+        dialog.get_by_role('button', name='Add wish', exact=True).click()
+        expect(dialog).to_be_visible()
+        assert not h.get('staff', '/api/wishes')['wishes']
+        dialog.get_by_label('Weekend', exact=True).select_option(label='Saturday and Sunday')
+        dialog.get_by_role('button', name='Add wish', exact=True).click()
+        expect(dialog).to_be_hidden()
+        saved, = h.get('staff', '/api/wishes')['wishes']
+        assert (saved['kind'], saved['weekend_start'], saved['weekend_days']) == ('whole_weekends', 5, 2)
+    finally:
+        context.close()
+
+
 def test_large_points_budget_is_a_number_field_not_one_option_per_point(browser, live_server, h):
     from .test_staff_wishes import department_settings
     first = next_month() + timedelta(days=9)
@@ -107,7 +133,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         # Every kind, the pattern kinds too; weekly repeat only for the dated kinds.
         expect(page.get_by_role('checkbox', name='Whole weekends', exact=True)).not_to_be_checked()
         expect(page.get_by_label('Default points for whole weekends', exact=True)).to_have_value('4')
@@ -129,7 +155,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
         assert {key: types['whole_weekends'][key] for key in pattern_settings} == pattern_settings
         assert types['prefer_on']['approval'] == 'none'  # values the form does not show are kept
         page.reload()
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         expect(page.get_by_role('checkbox', name='Day off', exact=True)).not_to_be_checked()
         expect(page.get_by_label('Default points for day on duty', exact=True)).to_have_value('3')
     finally:
@@ -153,7 +179,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         page.get_by_label('Default points for day on duty', exact=True).fill('2')
         page.locator('.config-pane').get_by_role('button', name='Save defaults', exact=True).click()
         page.get_by_role('dialog').get_by_label('Reason', exact=True).fill('Two points by default')
@@ -385,6 +411,37 @@ def test_a_late_answer_for_the_old_month_does_not_replace_the_new_month(browser,
         context.close()
 
 
+def test_a_wish_form_left_unsaved_does_not_change_the_calendars_points(browser, live_server, h):
+    """The form reads the points of the days chosen in it. Those are the form's own: they never replace the ones in the
+    calendar's kept reply, which this month shows again when the reader comes back to it."""
+    today = clock_now().date()
+    h.command('staff', 'wish.create', {'person_id': h.get('staff', '/api/me')['person_id'], 'kind': 'prefer_off', 'points': 3,
+                                       'first_day': today.isoformat(), 'last_day': today.isoformat()})
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        panel = page.get_by_role('region', name='Wishes')
+        this_month = month_of(page)
+        expect(panel.get_by_text('3 of 10 points used', exact=False)).to_be_visible()
+        panel.get_by_role('button', name='Add a wish', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a wish')
+        later = next_month().replace(day=20).isoformat()
+        for label in ('To (included)', 'From'):
+            with page.expect_response(lambda r: '/api/wishes?' in r.url):
+                dialog.get_by_label(label, exact=True).fill(later)
+        expect(dialog.get_by_text('0 of 10 points used', exact=False)).to_be_visible()  # next month's own points
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        page.get_by_role('button', name='Discard', exact=False).click()
+        panel.get_by_role('button', name='Next month').click()
+        expect(page.locator('.wish-month')).not_to_have_text(this_month)
+        panel.get_by_role('button', name='Previous month').click()
+        expect(page.locator('.wish-month')).to_have_text(this_month)
+        expect(panel.get_by_text('3 of 10 points used', exact=False)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_wish_calendar_opens_on_the_department_month_not_the_utc_month(browser, live_server, h):
     """Regression: just after midnight in the department it is still the previous month in UTC; the
     calendar must open on the department's month, and mark the department's today."""
@@ -430,8 +487,8 @@ def test_wish_calendar_shows_one_points_meter_and_shades_the_department_weekend(
 
 
 @pytest.mark.parametrize('pattern', [False, True], ids=['standing', 'pattern'])
-def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(browser, live_server, h, pattern):
-    """The one-off editor has no weekly repeat: saving a standing preference with it would turn it into one day (maintenance)."""
+def test_changing_a_repeating_or_pattern_wish_keeps_what_makes_it_one(browser, live_server, h, pattern):
+    """Its editor opens with the weekdays or the limit, and saving another field keeps them; it never becomes one day."""
     person, first = h.seed['people'][0], next_month()
     starts = (first + timedelta(days=(3 - first.weekday()) % 7)).isoformat()  # Thursday anchor, Monday repeats
     fields = {'kind': 'max_days_in_row', 'limit': 2, 'first_day': first.isoformat(), 'last_day': ((first + timedelta(days=32)).replace(day=1) - timedelta(days=1)).isoformat()} if pattern else {
@@ -447,14 +504,14 @@ def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(br
         expect(rows.filter(has_text='Every Monday')).to_have_count(1)
         if not pattern:
             expect(rows.filter(has_text='Every Monday').locator('[data-col="when"]')).to_contain_text('Every Monday')
-        expect(rows.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(0)
+        expect(rows.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(1)
         page.get_by_role('button', name='Wish calendar', exact=True).click()
         panel = page.get_by_role('region', name='Wishes')
         panel.get_by_role('button', name='Next month').click()
         expect(page.locator('.wish-month')).to_have_text(first.strftime('%B %Y'))
         listed = panel.locator('tbody tr')
         expect(listed.filter(has_text='One day').get_by_role('button', name='Change')).to_have_count(1)
-        expect(listed.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(0)
+        expect(listed.filter(has_text='Every Monday').get_by_role('button', name='Change')).to_have_count(1)
         if pattern:
             expect(listed.filter(has_text='Every Monday')).to_contain_text('Most days in a row (2)')
             panel.get_by_role('button', name=re.compile('Day on duty')).click()
@@ -472,7 +529,16 @@ def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(br
             # Definitions are not dated wishes: neither the Thursday anchor nor Mondays get invented chips.
             expect(panel.locator('.wish-day.has-wish')).to_have_count(1)
             expect(panel.locator('.wish-chip')).to_have_text('On 1')
-        # Withdraw stays: that is how a standing preference ends until its own editor ships.
+        listed.filter(has_text='Every Monday').get_by_role('button', name='Change').click()
+        dialog = page.get_by_role('dialog', name='Change wish')
+        if pattern:
+            expect(dialog.get_by_label('At most (days)', exact=True)).to_have_value('2')
+        else:
+            expect(dialog.get_by_label('Monday', exact=True)).to_be_checked()
+            expect(dialog.get_by_label('Thursday', exact=True)).not_to_be_checked()
+        dialog.get_by_label('Points', exact=True).select_option('2')
+        dialog.get_by_role('button', name='Save wish', exact=True).click()
+        expect(dialog).to_have_count(0)
         listed.filter(has_text='Every Monday').get_by_role('button', name=re.compile('More actions|Actions')).click()
         expect(page.get_by_role('menuitem', name='Withdraw wish')).to_be_visible()
         page.keyboard.press('Escape')
@@ -482,7 +548,46 @@ def test_standing_preference_is_withdrawn_not_changed_with_the_one_off_editor(br
         context.close()
     saved = h.get('staff', f"/api/wishes?start={first.isoformat()}&end={(first + timedelta(days=40)).isoformat()}&person_id={person}")
     kept = next(w for w in saved['wishes'] if w['id'] == standing['id'])
-    assert {key: kept[key] for key in standing} == standing
+    changed = {'points', 'revision', 'updated_at'}
+    assert kept['points'] == 2
+    assert {key: kept[key] for key in standing.keys() - changed} == {key: standing[key] for key in standing.keys() - changed}
+
+
+def test_staff_ask_every_week_and_a_coordinator_changes_it_for_one_rota(browser, live_server, h):
+    first = next_month()
+    rota = h.workspace('Synthetic next rota', first.isoformat(), (first + timedelta(days=28)).isoformat())
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        page.get_by_role('region', name='Wishes').get_by_role('button', name='Add a wish', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a wish')
+        dialog.get_by_label('How often', exact=True).select_option(label='Every week')
+        for day in ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'):
+            dialog.get_by_label(day, exact=True).set_checked(day in ('Monday', 'Thursday'))
+        dialog.get_by_label(re.compile('^At most, each')).fill('3')
+        dialog.get_by_label('Note (optional, seen by planners)', exact=True).fill('Evening course')
+        dialog.get_by_role('button', name='Add wish', exact=True).click()
+        expect(dialog).to_have_count(0)
+    finally:
+        context.close()
+    [wish] = h.get('staff', '/api/wishes')['wishes']
+    assert wish['repeat']['weekdays'] == [0, 3] and wish['repeat']['number'] == 3 and wish['repeat']['ends_on'] is None
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        page.locator('tbody tr').filter(has_text='Evening course').get_by_role('button', name=re.compile('More actions|Actions')).click()
+        page.get_by_role('menuitem', name='Change for one rota').click()
+        dialog = page.get_by_role('dialog', name='Change for one rota')
+        dialog.get_by_label('In this rota', exact=True).select_option(label='Leave it out')
+        dialog.get_by_role('button', name='Save for this rota').click()
+        expect(dialog).to_have_count(0)
+        [changed] = h.get('coordinator', '/api/wishes')['overrides']
+        assert changed['workspace_id'] == rota['id'] and changed['skip']
+    finally:
+        context.close()
 
 
 def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, live_server, h):
@@ -494,9 +599,10 @@ def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, l
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        expect(pane.get_by_label('Wish points per person', exact=True)).to_have_value('2000000')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         pane.get_by_label('Fairness weight', exact=True).fill('30')  # an unrelated default
         pane.get_by_role('button', name='Save defaults', exact=True).click()
         dialog = page.get_by_role('dialog')
@@ -506,9 +612,9 @@ def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, l
         page.reload()
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        expect(pane.get_by_label('Wish points per person', exact=True)).to_have_value('2000000')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
         expect(pane.get_by_label('Fairness weight', exact=True)).to_have_value('30')
     finally:
         context.close()

@@ -35,11 +35,15 @@ def _groups_use_roles(versions):
     return any('roles' in s.Conditions.model_validate(row['definition']['membership']).fields() for row in versions)
 
 
-def _live_group_resolver(db, workspace, data, versions):
+def _live_group_data(db, workspace, data, versions):
     if _groups_use_roles(versions):
         from apps.api.snapshots import generation_role_bindings
         data = {**data, 'generation_role_bindings': generation_role_bindings(db, workspace)}
-    return GroupResolver(data, versions)
+    return data
+
+
+def _live_group_resolver(db, workspace, data, versions, *, prepared=None):
+    return GroupResolver(prepared if prepared is not None else _live_group_data(db, workspace, data, versions), versions)
 
 
 def default_rota_id(db, workspace):
@@ -260,12 +264,12 @@ def workspace_command(db, actor, command, settings):
 def designate(db, actor, workspace, reason):
     require(coordinator(db, actor), 'ROTA_COORDINATOR_ONLY', 'Only a configured Rota Coordinator can designate the rota', 403)
     access = m.WorkspaceAccessVersion
-    competing = list(db.scalars(select(m.Workspace).join(access, access.id == m.Workspace.access_version_id).where(
+    competing = list(db.scalars(select(m.Workspace.status).join(access, access.id == m.Workspace.access_version_id).where(
         m.Workspace.department_id == actor.department_id, m.Workspace.id != workspace.id,
         m.Workspace.archived_at.is_(None), access.purpose == 'integrated',
         m.Workspace.starts_on < workspace.ends_on, m.Workspace.ends_on > workspace.starts_on,
         m.Workspace.status.in_(('draft', 'submitted', 'approved')))))
-    require(not any(row.status != 'draft' for row in competing), 'ROTA_IN_REVIEW', 'Finish the current review before replacing the rota', 409)
+    require(not any(status != 'draft' for status in competing), 'ROTA_IN_REVIEW', 'Finish the current review before replacing the rota', 409)
     require(not competing, 'ROTA_ALREADY_DESIGNATED', 'This period already has a rota; retain this draft as an alternative', 409)
     append_access(db, actor, workspace, 'shared', 'integrated', reason)
 

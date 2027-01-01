@@ -14,8 +14,10 @@ from .test_agent_oauth import enable, tokens_for
 
 
 @pytest.fixture(autouse=True)
-def database_wall_clock(monkeypatch):
+def database_wall_clock(request, monkeypatch):
     from packages.domain import time as domain_time
+    if 'audit_store' in request.fixturenames:
+        request.getfixturevalue('audit_store')  # before the clock moves: a first use builds the shared template
     # Match PostgreSQL/SQLite's independent security-retention clock.
     monkeypatch.setattr(domain_time, '_offset', timedelta(0))
 

@@ -13,6 +13,7 @@ from apps.api.settings import quota_policy_limit
 from apps.api.snapshots import currency_hint, currency_match, feasibility_fingerprints
 from apps.worker.main import process_one
 from packages.domain import feasibility
+from . import once_a_minute
 from .test_contextual_feasibility import use_checked_activation
 from .test_rule_catalogue_api import line, propose
 
@@ -27,9 +28,9 @@ def approval_receipt(backend):
     return checked_approval(backend)
 
 
-def checked_approval(h, **fields):
+def checked_approval(h, level=None, **fields):
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    policy = propose(h, 'duties_per_week', [line(numbers={'max': {'value': 5}}, **fields)])['record']
+    policy = propose(h, 'duties_per_week', [line(numbers={'max': {'value': 5, **({'level': level} if level else {})}}, **fields)])['record']
     use_checked_activation(h)
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
         'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
@@ -163,7 +164,8 @@ def assert_stale_compiler_receipt(approval_receipt, version):
 
 
 @pytest.mark.parametrize("previous", ["cp-sat-56", "cp-sat-57", "cp-sat-58", "cp-sat-59",
-                                      "cp-sat-60", "cp-sat-61", "cp-sat-62", "cp-sat-63", "cp-sat-64"])
+                                      "cp-sat-60", "cp-sat-61", "cp-sat-62", "cp-sat-63", "cp-sat-64",
+                                      "cp-sat-69"])
 def test_superseded_overtime_compiler_receipts_are_rejected_on_unchanged_inputs(approval_receipt, previous):
     assert_stale_compiler_receipt(approval_receipt, previous)
 
@@ -276,7 +278,8 @@ def test_safety_cannot_acknowledge_missing_or_incomplete_receipt(backend, with_r
 # A receipt built by an earlier score, fairness or validator engine must not approve a rule even when
 # its data inputs are unchanged. Each stale case has a current control on the same synthetic inputs.
 EARLIER_ENGINES = [('score', 'score-v13'), ('score', 'score-v14'), ('fairness', 'fairness-v12'),
-                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72')]
+                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72'),
+                   ('validator', 'manual-core-73'), ('validator', 'manual-core-74')]
 
 
 def engine_module(component):
@@ -556,17 +559,16 @@ def job_blob_loads(engine):
     A bare or cast column (optionally table-aliased) followed by AS, a comma or FROM is a full load; a bounded JSON path
     projection wraps the column in a function or follows it with a path operator, and a predicate follows it
     with a comparison, so neither matches."""
-    from sqlalchemy import event
     loads = []
     pattern = JOB_BLOB_LOAD
     def record(_conn, _cursor, statement, *_args):
         if pattern.search(statement):
             loads.append(statement)
-    event.listen(engine, 'before_cursor_execute', record)
+    once_a_minute.listen(engine, record)
     try:
         yield loads
     finally:
-        event.remove(engine, 'before_cursor_execute', record)
+        once_a_minute.remove(engine, record)
 
 
 def stored_job_blobs(engine, job_ids):

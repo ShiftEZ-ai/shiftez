@@ -1,6 +1,7 @@
 """Rules applied to one session: the validator's own scope test plus the stored rota check."""
 
 from apps.api import models as m
+from apps.api import snapshots
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_LABELS
 from tests.governance_support import second_department
@@ -24,6 +25,53 @@ def test_shift_rules_lists_applicable_rules_with_check_status(h):
     # Two sessions two hours apart break a 12-hour rest rule; the check names it on at least one side.
     assert "broken" in statuses
     assert all(s in {"broken", "passes"} for s in statuses)
+
+
+def test_shift_rules_scoped_check_skips_whole_rota_fingerprint(h, monkeypatch):
+    person = h.seed["people"][0]
+    w = h.workspace("Rules applied after assignment edit")
+    typ = h.configure("assignment_types", {"name": "Optional rules session", "starts_on": "2020-01-01",
+                                            "definition": {"requirements": []}})["record"]["id"]
+    w = h.refresh_draft_baseline(w)
+    w = h.shift(w, people=[person], typ=typ)["workspace"]
+    shift = h.detail(w)["shifts"][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(worker_id="shift-rules-test-worker", started_at=m.now(), last_seen_at=m.now()))
+    payload = {key: shift[key] for key in ("assignment_type_id", "location_id", "service_ids", "start", "end", "attributes")}
+    payload.update(workspace_id=w["id"], shift_id=shift["id"], participants=[])
+    changed = h.command("coordinator", "shift.update", payload, revision=w["revision"])
+    assert changed["validation"].get("scope") == "command_changes", repr(changed)
+
+    expected = h.get("coordinator", f"/api/workspaces/{w['id']}/shifts/{shift['id']}/rules")
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("scoped check rebuilt a whole-rota fingerprint")
+
+    monkeypatch.setattr(snapshots, "cheap_fingerprints", forbidden)
+    monkeypatch.setattr(snapshots, "fingerprints", forbidden)
+    actual = h.get("coordinator", f"/api/workspaces/{w['id']}/shifts/{shift['id']}/rules")
+
+    assert actual == expected
+    assert not calls
+
+
+def test_shift_rules_stale_full_check_stays_unchecked_after_input_change(h):
+    rule = h.policy({"kind": "min_rest", "hours": 12})
+    person = h.seed["people"][0]
+    w = h.workspace("Rules applied with stale full check")
+    w = h.shift(w, people=[person])["workspace"]
+    w = h.lifecycle(h.detail(w)["workspace"], "validate")["workspace"]
+    assert not (w.get("validation") or {}).get("scope")
+
+    h.policy({"kind": "min_rest", "hours": 13})
+    shift = h.detail(w)["shifts"][0]
+    value = h.get("coordinator", f"/api/workspaces/{w['id']}/shifts/{shift['id']}/rules")
+
+    assert value["checked"] is True and value["fresh"] is False
+    assert rule["id"] in [row["id"] for row in value["people"][0]["rules"]]
+    assert next(row for row in value["people"][0]["rules"] if row["id"] == rule["id"])["status"] == "unchecked"
 
 
 def test_shift_rules_requires_planning_role_and_known_session(h):
@@ -97,6 +145,24 @@ def test_shift_history_lists_who_changed_the_session(h):
     assert 'Removed Unknown' in history[0]['changes']
     assert all(label not in change for entry in history for change in entry['changes'])
 
+
+def test_day_history_lists_every_session_of_the_day_and_a_moved_one_on_both(h):
+    people = h.seed["people"]
+    w = h.shift(h.workspace("Day history", "2026-10-04", "2026-10-11"), start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
+                people=[people[0]])["workspace"]
+    w = h.shift(w, start="2026-10-05T14:00:00+02:00", end="2026-10-05T18:00:00+02:00", people=[people[1]])["workspace"]
+    shift = min(h.detail(w)["shifts"], key=lambda x: x["start"])
+    w = h.command("coordinator", "shift.update", {"workspace_id": w["id"], "shift_id": shift["id"], "assignment_type_id": shift["assignment_type_id"],
+        "location_id": shift["location_id"], "service_ids": shift["service_ids"], "start": "2026-10-06T08:00:00+02:00", "end": "2026-10-06T12:00:00+02:00",
+        "attributes": shift["attributes"], "participants": []}, revision=w["revision"])["workspace"]
+    path = f"/api/workspaces/{w['id']}/days/"
+    monday, tuesday = (h.get("coordinator", path + day + "/history")["entries"] for day in ("2026-10-05", "2026-10-06"))
+    # The move shows on both days; the two creations only on the day they were made for.
+    assert [e["changes"][-1] for e in monday] == ["Time changed", "Session created", "Session created"]
+    assert [e["changes"][-1] for e in tuesday] == ["Time changed"] and tuesday[0]["session"]["id"] == shift["id"]
+    assert h.get("coordinator", path + "2026-10-07/history")["entries"] == []
+    h.get("staff", path + "2026-10-05/history", status=403)
+    h.get("coordinator", path + "not-a-day/history", status=422)
 
 
 def test_department_display_defaults_are_admin_only_and_visible_to_everyone(h):

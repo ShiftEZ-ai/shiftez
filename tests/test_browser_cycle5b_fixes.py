@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, pick_view, route_fetch  # noqa: F401
+from .test_browser import browser, live_server, navigate, pick_view, route_fetch, cover_cells  # noqa: F401
 from .test_browser_fairness_dashboard import published_month, section
 from .test_browser_published_changes import local_today
 from .test_browser_rule_catalogue_v2 import themed
@@ -28,13 +28,33 @@ def test_fairness_shows_the_rota_of_the_month_chosen_in_its_toolbar(browser, liv
         nav = page.locator('.fx-toolbar .wk-nav')
         today = local_today()
         expect(nav.locator('strong')).to_have_text(today.strftime('%B %Y'))  # this month: no rota in focus
-        for _ in range((today.year - 2026) * 12 + today.month - 10):  # back to October 2026, one month a press
-            shown = nav.locator('strong').inner_text()
-            nav.get_by_role('button', name='Previous month').click()
-            expect(nav.locator('strong')).not_to_have_text(shown)
-        expect(nav.locator('strong')).to_have_text('October 2026')
+
+        def to_october():
+            for _ in range((today.year - 2026) * 12 + today.month - 10):  # back to October 2026, one month a press
+                shown = nav.locator('strong').inner_text()
+                nav.get_by_role('button', name='Previous month').click()
+                expect(nav.locator('strong')).not_to_have_text(shown)
+            expect(nav.locator('strong')).to_have_text('October 2026')
+        to_october()
         goals = section(page, 'goals')
-        expect(goals.locator('.fx-head small')).to_contain_text(re.compile(r'^On October week [12]'))
+        # The rota behind the figures is always named: by the page's version picker or, when that shows another, on the card.
+        expect(goals.locator('.fx-goal').first).to_be_visible()
+        picker = page.get_by_label('Version', exact=True)
+        expect(picker.locator('option:checked')).to_have_text(re.compile(r'^October week [12] · '))
+        expect(goals.locator('.fx-rota-name')).to_have_count(0)
+
+        def another(route):
+            reply = route_fetch(route)
+            data = reply.json()
+            if data['workspace']:
+                data['workspace']['name'] = 'Another October rota'
+            route.fulfill(response=reply, json=data)
+        page.route('**/api/fairness/goals?**', another)
+        page.reload()
+        expect(nav.locator('strong')).to_have_text(today.strftime('%B %Y'))
+        to_october()
+        expect(goals.locator('.fx-rota-name')).to_have_text('Another October rota')
+        page.unroute('**/api/fairness/goals?**')
         october = [w['id'] for w in h.get('coordinator', '/api/workspaces')['workspaces'] if w['name'].startswith('October week')]
         assert any(any('workspace_id=' + rid in u for rid in october) for u in asked), asked
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
@@ -53,11 +73,12 @@ def test_fairness_opens_on_the_rota_in_focus(browser, live_server, h):
         expect(page.get_by_role('button', name='Switch draft · December plan')).to_be_visible()
         navigate(page, 'insights/fairness')
         expect(page.locator('.fx-toolbar .wk-nav strong')).to_have_text('December 2026')
-        expect(section(page, 'goals').locator('.fx-head small')).to_contain_text('On December plan')
+        expect(section(page, 'goals').locator('.fx-rota-name')).to_have_text('December plan · draft')
     finally:
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_skill_shortfall_is_an_open_place_in_the_grid_counts(browser, live_server, h):
     """R-2 (BE-FIX-B coverage contract): two people on a session that needs two, one of them lacking the required
     skill: the check says 1 of 2 places filled (places_*). The Coverage view counts that, not the basic headcount 2/2."""
@@ -75,8 +96,8 @@ def test_a_skill_shortfall_is_an_open_place_in_the_grid_counts(browser, live_ser
         page.route(re.compile(r'.*/api/workspaces/' + w['id'] + r'(\?.*)?$'), places)
         navigate(page, f"schedule/week/{w['starts_on']}?edit={w['id']}")
         pick_view(page, 'Coverage')
-        cell = page.locator('.cov-cell').filter(has_text='1/2')
+        cell = cover_cells(page).filter(has_text='1/2')
         expect(cell).to_have_count(1)
-        expect(page.locator('.cov-cell.full')).to_have_count(0)
+        expect(cover_cells(page, 'full')).to_have_count(0)
     finally:
         context.close()

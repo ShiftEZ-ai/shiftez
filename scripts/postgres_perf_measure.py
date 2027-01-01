@@ -358,7 +358,7 @@ def _optional_query(cursor: Any, sql: str) -> tuple[dict[str, Any] | None, dict[
     cursor.execute("SAVEPOINT perf_optional")
     try:
         cursor.execute(sql)
-        return _one(cursor), None
+        row = _one(cursor)
     except Exception as error:  # permission and version differences are optional evidence
         try:
             cursor.execute("ROLLBACK TO SAVEPOINT perf_optional")
@@ -366,11 +366,9 @@ def _optional_query(cursor: Any, sql: str) -> tuple[dict[str, Any] | None, dict[
         except Exception as rollback_error:
             raise CollectionFailure("read-only optional query could not be rolled back safely") from rollback_error
         return None, _safe_error(error)
-    finally:
-        try:
-            cursor.execute("RELEASE SAVEPOINT perf_optional")
-        except Exception:
-            pass
+    # Released once on each path: PostgreSQL aborts the whole transaction on a second release.
+    cursor.execute("RELEASE SAVEPOINT perf_optional")
+    return row, None
 
 
 def collect_database(database_url: str, max_rows: int, timeout_ms: int,

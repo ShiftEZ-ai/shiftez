@@ -6,9 +6,10 @@ import pytest
 
 from packages.contracts.schemas import FindingCause, FindingFixHint, PolicyDefinition, SeriesDefinition, TypeDefinition
 from packages.domain.validation import evaluate, finding_observations
-from packages.domain import validation
+from packages.domain import quotas, validation
 from packages.domain.time import aware
-from packages.domain.finding_causes import approved_leave_duty_ids
+from packages.domain.finding_causes import FindingCauses, approved_leave_duty_ids, session_prefill_scope
+from packages.domain.quota_capacity import DutyCapacity
 
 
 def uid(name):
@@ -31,12 +32,12 @@ def cause_data(cause_snapshot):
     return copy.deepcopy(cause_snapshot)
 
 
-def policy(data, rule, scope=None, name='quota'):
+def policy(data, rule, scope=None, name='quota', severity='mandatory'):
     row = {'id': uid(name), 'name': 'Constructed ' + name, 'department_id': data['workspace']['department_id'],
            'revision': 1, 'status': 'active', 'active': True, 'kind': rule['kind'],
            'starts_on': '2020-01-01', 'ends_on': None,
            'definition': PolicyDefinition.model_validate({'rule': rule, 'scope': scope or {},
-                                                        'severity': 'mandatory'}).model_dump(mode='json')}
+                                                        'severity': severity}).model_dump(mode='json')}
     data['policies'].append(row)
     return row
 
@@ -68,6 +69,35 @@ def away(data, pid, first, last):
         'department_id': data['workspace']['department_id'], 'cohort_id': uid('cohort'),
         'rotation_type_id': uid('rotation-type'), 'service_id': data['shifts'][0]['service_ids'][0],
         'starts_on': first, 'ends_on': last, 'department_available': False})
+
+
+def _internal_keys(value):
+    if isinstance(value, dict):
+        return {key for key, item in value.items() if isinstance(key, str) and key.startswith('_')} | {
+            key for item in value.values() for key in _internal_keys(item)}
+    if isinstance(value, (list, tuple, set)):
+        return {key for item in value for key in _internal_keys(item)}
+    return set()
+
+
+def test_fix_hint_prefills_strip_internal_scope_markers_without_changing_matching_scope():
+    scope = {'_current_safety_scope': True, 'conditions': {'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'any', 'values': ['service-1'], '_current_safety_scope': True},
+    ]}}
+    policy = {'id': uid('mandatory'), 'definition': {'scope': scope, 'rule': {}}}
+    projected = session_prefill_scope(scope)
+    assert projected['_current_safety_scope'] is True
+    assert projected['conditions']['conditions'][0]['_current_safety_scope'] is True
+
+    defaults = FindingCauses.series_defaults(policy)
+    assert not _internal_keys(defaults)
+
+    advice = FindingCauses.series_defaults({
+        **policy, 'id': uid('advice'), 'definition': {'scope': {
+            'conditions': {'match': 'all', 'conditions': [
+                {'field': 'service_ids', 'op': 'any', 'values': ['service-1']},
+            ]}}, 'rule': {}}})
+    assert defaults['scope'] == advice['scope']
 
 
 def test_approved_leave_duty_classification_only_marks_overlapping_active_duties():
@@ -215,6 +245,32 @@ def test_upper_quota_offers_assignment_review_instead_of_adding_sessions(cause_d
     assert [hint['action'] for hint in result['fix_hints']] == ['review_assignments']
 
 
+def test_four_week_minimum_reports_all_opposing_weekly_maximum_periods(cause_data):
+    data, pid = cause_data
+    data['workspace']['starts_on'] = '2026-10-01'
+    data['workspace']['ends_on'] = '2026-11-01'
+    original = data['shifts'][0]
+    for index in range(1, 9):
+        shift = copy.deepcopy(original)
+        shift['id'] = uid(f'opposing-week-{index}')
+        day = 5 + ((index - 1) // 2) * 7 + (index - 1) % 2
+        shift['start'] = f'2026-10-{day:02d}T08:00:00+02:00'
+        shift['end'] = f'2026-10-{day:02d}T12:00:00+02:00'
+        shift['participants'] = []
+        data['shifts'].append(shift)
+        data['focus_ids'].append(shift['id'])
+    minimum = policy(data, {'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+                            'metric': 'duties', 'comparison': 'minimum', 'amount': 9}, {'person_id': pid})
+    maximum = policy(data, {'kind': 'max_duties', 'maximum': 2, 'window': 'week'},
+                     {'person_id': pid}, name='weekly maximum')
+    result = finding(data)
+    assert result['rule_id'] == minimum['id']
+    opposing = result['cause'].get('opposing_maximum') or result['cause'].get('maximum') or result['cause']
+    assert opposing.get('periods') == 4
+    assert opposing.get('amount') == 2
+    assert maximum['id'] in str(result)
+
+
 def test_count_each_clinic_keeps_missing_sessions_separate_from_an_existing_clinic(cause_data):
     data, pid = cause_data
     clinics = list(data['services'])[:2]
@@ -240,6 +296,43 @@ def test_quota_opportunity_uses_canonical_metric_credit(cause_data, metric, expe
     assert result['cause']['code'] == 'unfilled'
     assert result['cause']['possible'] == expected and result['detail']['actual'] == 0
     assert [h['action'] for h in result['fix_hints']] == ['run_auto_schedule']
+
+
+@pytest.mark.parametrize('metric', ['duties', 'scheduled_hours', 'lead_turns'])
+@pytest.mark.parametrize('overtime', ['include', 'only'])
+@pytest.mark.parametrize('supervised', [False, True])
+def test_people_share_what_a_duty_earns_and_keep_their_own_answers(cause_data, monkeypatch, metric, overtime, supervised):
+    data, pid = cause_data
+    capability, rank = next(iter(data['capabilities'])), data['memberships'][0]['category_id']
+    data['memberships'][-1]['category_id'] = next(key for key in data['categories'] if key != rank)
+    if supervised:
+        type_definition(data, supervision={'capability_id': capability, 'trainee_category_ids': [rank], 'trainees_per_supervisor': 2})
+    named = quota(data, pid, metric=metric, overtime=overtime)
+    rule = named['definition']['rule']
+    rows = [named, policy(data, rule, {'category_ids': [rank]}, 'ranked'),
+            *(policy(data, {**rule, 'participation': [role]}, {}, role) for role in ('staff', 'trainee', 'supervisor'))]
+    # Only one rank may have overtime, so its answers differ between people too.
+    policy(data, {'kind': 'allocation_overtime'}, {'category_ids': [rank]}, 'overtime', severity='advisory')
+    shift, window = data['shifts'][0], (aware('2026-10-04T00:00:00+02:00'), aware('2026-10-11T00:00:00+02:00'))
+    capacity, earned = DutyCapacity(data), []
+    credit = quotas._quota_credit
+    monkeypatch.setattr(quotas, '_quota_credit', lambda *args: earned.append(1) or credit(*args))
+    shared = {(row['id'], person): capacity.opportunity(row, person, shift, *window) for row in rows for person in data['people']}
+    calculations = len(earned)
+    fresh = {(row['id'], person): quotas.quota_opportunity(capacity.data, row, person, shift, *window, subject=person,
+                                                           can_lead=capacity.can_lead)
+             for row in rows for person in data['people']}
+    assert shared == fresh
+    # One calculation for each rule and part in the duty, however many people there are.
+    roles = {validation.participation_for(data, person, shift, aware(shift['start']), aware(shift['end']))
+             for person in data['people']}
+    assert (len(roles) > 1) is supervised and calculations <= len(rows) * len(roles) < len(shared)
+    if metric != 'lead_turns':  # The answers do differ, so a mixed-up part or permission would show.
+        if overtime == 'only':
+            counted = {person for row in rows for person in data['people'] if fresh[row['id'], person]}
+            assert counted and counted < set(data['people'])
+        else:
+            assert all(any(fresh[uid(role), person] for person in data['people']) for role in roles)
 
 
 def test_overlapping_hour_opportunities_are_not_counted_twice(cause_data):

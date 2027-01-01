@@ -14,6 +14,7 @@ from apps.api.auth import require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.schema import require_current_schema
+from .access import may_change_shared_settings, shared_settings_role
 from .common import expected, history
 MAX_FILE_BYTES = s.BRANDING_IMAGE_LIMITS['file_bytes']
 MAX_IMAGE_PIXELS = s.BRANDING_IMAGE_LIMITS['image_pixels']
@@ -22,13 +23,13 @@ SINGLETON = 'application'
 IMAGE_FORMATS = s.BRANDING_IMAGE_FORMATS
 
 
-def can_edit(actor):
-    return actor.permits(*s.PERMISSIONS['branding.configure'])
+def can_edit(db, actor):
+    return actor.permits(*s.PERMISSIONS['branding.configure']) and may_change_shared_settings(db, actor)
 
 
-def require_editor(actor):
-    require(can_edit(actor), 'APPLICATION_ADMIN_REQUIRED',
-            f"Ask an {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} to change the name and logo", 403)
+def require_editor(db, actor):
+    require(can_edit(db, actor), 'FORBIDDEN',
+            f"Ask {s.ROLE_WITH_ARTICLE[shared_settings_role(db)]} to change the name and logo", 403)
 
 
 def settings(db):
@@ -58,16 +59,15 @@ def public(db):
 
 
 def status(db, actor):
-    permitted = can_edit(actor)
-    if not permitted:
-        require_role(actor, 'admin')
+    permitted = can_edit(db, actor)
+    require_role(actor, 'admin', *s.PERMISSIONS['branding.configure'])
     row = db.get(m.ApplicationBranding, SINGLETON)
-    return {'branding': public(db), 'settings': settings(db), 'can_edit': permitted,
+    return {'branding': public(db), 'settings': settings(db), 'can_edit': permitted, 'editor_role': shared_settings_role(db),
             'can_undo': permitted and bool(row and row.previous is not None)}
 
 
 def change(db, actor, command):
-    require_editor(actor)
+    require_editor(db, actor)
     require(command.target_id is None, 'BRANDING_TARGET', 'Branding is application-wide')
     # History is install-wide but stamped with each writer's department, so no history key spans departments.
     # The locked singleton revision is the guard: a waiting writer re-reads it and fails the expected revision.
@@ -113,7 +113,7 @@ def versions(db, actor, limit, offset, before=None):
     """Versions newest first in one stable order (saved time, then revision, then id), paged on the server.
     `before` continues after a listed version's id (next_cursor), so a change saved meanwhile neither repeats
     nor skips a version, however many there are."""
-    require_editor(actor)
+    require_editor(db, actor)
     h = m.DefinitionHistory
     key = tuple_(h.created_at, h.object_revision, h.id)
     query = select(h).where(h.kind == 'application_branding', h.object_id == SINGLETON)
@@ -158,7 +158,7 @@ def prepare_image(content, media_type):
 
 def store_image(db, actor, content, correlation_id):
     require_current_schema(db)
-    require_editor(actor)
+    require_editor(db, actor)
     sha = hashlib.sha256(content).hexdigest()
     row = db.scalar(select(m.BrandingImage).where(m.BrandingImage.sha256 == sha))
     if row is None:

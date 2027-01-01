@@ -323,6 +323,32 @@ def test_current_publications_included_without_rewriting_frozen_snapshot(h):
     assert h.get('coordinator','/api/publications/'+pub['publication_id'])['snapshot']==old
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_published_rota_is_read_once_unless_an_unsent_change_waits_in_its_copy(h):
+    """The working copy stays after a discard and repeats the published rota (#4573)."""
+    cal = calendar(h); attach(h, cal)
+    pub = fast_publish(h, fast_shift(h, fast_workspace(h))['workspace'])['publication_id']
+    cmd = {'kind': 'catalogue.update', 'target_id': cal['id'], 'expected_revision': cal['revision'],
+           'payload': {'catalogue': 'operating_calendars', 'value': {'name': cal['name'], 'starts_on': cal['starts_on'],
+               'definition': {'timezone': 'Etc/GMT-2', 'week': []}}, 'reason': 'Propose closed opening'}}
+    def read():
+        found = preview(h, cmd)
+        assert found['workspace_count'] == len(found['impacts'])
+        return found['source_fingerprint'], sorted(row['status'] for row in found['impacts'])
+    shift = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts'][0]
+    h.command('coordinator', 'publication.changes.prepare', {'reason': 'Look at a replacement'}, pub)
+    before, rotas = read()
+    assert rotas == ['published']
+    revision = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['workspace']['revision']
+    changed = h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': shift['id'],
+        'assignment_id': shift['participants'][0]['id'], 'person_id': h.seed['people'][2], 'reason': 'Arrange cover'}, pub, revision)
+    during, rotas = read()
+    assert rotas == ['draft', 'published'] and during != before  # a preview read before the change is stale
+    h.command('coordinator', 'publication.change.undo', {'change_id': changed['change']['id'], 'reason': 'Keep it as issued'},
+              pub, changed['workspace']['revision'])
+    assert read()[1] == ['published']
+
+
 def test_archived_published_rota_is_outside_preview_until_restore(h):
     cal=calendar(h);attach(h,cal)
     w=fast_shift(h,fast_workspace(h))['workspace'];fast_publish(h,w)
@@ -714,4 +740,46 @@ def test_prepare_preview_trial_restores_session_info_and_revisions(h, kind):
         strip_events = lambda info: {k: v for k, v in info.items() if not (isinstance(k, str) and k.endswith('_events'))}
         assert strip_events(db.info) == strip_events(before_info)
         assert (org.input_revision, org.availability_revision) == original_revisions
+
+
+def test_catalogue_preview_replays_capacity_slot_closures_with_large_shift_batch(h, monkeypatch):
+    resource = pool(h, capacity=2)
+    duty_type = typ(h, resource, resources=[{'resource_pool_id': resource['id'], 'units': 2}])
+    saved = fast_shift(h, fast_workspace(h), typ=duty_type['id'])
+    workspace_id, first_shift_id = saved['workspace']['id'], saved['shift_id']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, workspace_id)
+        template = db.get(m.Shift, first_shift_id)
+        department = db.get(m.Department, workspace.department_id)
+        organisation = db.get(m.Organisation, department.organisation_id)
+        for _ in range(1000):
+            db.add(m.Shift(
+                workspace_id=workspace.id, assignment_type_id=template.assignment_type_id,
+                type_revision=template.type_revision, type_snapshot=template.type_snapshot,
+                location_id=template.location_id, start=template.start, end=template.end,
+                cancelled=True, cancellation_reason='Synthetic cancelled shift for preview batching',
+                attributes={}, template_skipped=[]))
+        db.add(m.CapacitySlotAbsenceClosure(
+            organisation_id=organisation.id, department_id=department.id, workspace_id=workspace.id,
+            shift_id=template.id, service_id=h.seed['services'][0], person_id=h.seed['people'][0],
+            capacity_slot_key='synthetic-slot-1', closure_scope='person_capacity',
+            reason='Synthetic capacity closure for preview regression', effective_start=template.start,
+            effective_end=template.end, status='active'))
+
+    built = {}
+    from apps.api.services import catalogue_preview
+    evaluate = catalogue_preview.evaluate_preview
+
+    def inspect_build(prepared):
+        shifts = prepared['workspaces'][0]['after']['shifts']
+        projected = next(row for row in shifts if row['id'] == first_shift_id)
+        built['closure'] = projected['capacity_slot_closures'][0]
+        assert built['closure']['shift_id'] == first_shift_id
+        return evaluate(prepared)
+
+    monkeypatch.setattr(catalogue_preview, 'evaluate_preview', inspect_build)
+    result = preview(h, change(resource, capacity=1))
+    assert result['committed'] is False
+    assert built['closure']['capacity_slot_key'] == 'synthetic-slot-1'
 

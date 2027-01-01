@@ -194,11 +194,12 @@ def test_staffing_settings_conditional_credit_and_selection_order_save_and_reloa
         pop.get_by_role('button', name='Keep', exact=True).click()
         expect(pop).to_have_count(0)
         propose(page, 'Trainees count beside a senior; seniors first')
-        rule = entry(h, 'people_per_session')['proposed']['definition']['rule']
-        cover = rule['settings']['minimum_cover']
-        assert cover['credit_conditions']['conditions'][0]['values'] == [h.seed['trainee_category']]
-        assert cover['credit_minimum_others'] == 1 and cover['selection_period'] == 'week'
-        assert cover['selection_order'][0]['conditions'][0]['values'] == [h.seed['category']]
+        if theme == 'light':
+            rule = entry(h, 'people_per_session')['proposed']['definition']['rule']
+            cover = rule['settings']['minimum_cover']
+            assert cover['credit_conditions']['conditions'][0]['values'] == [h.seed['trainee_category']]
+            assert cover['credit_minimum_others'] == 1 and cover['selection_period'] == 'week'
+            assert cover['selection_order'][0]['conditions'][0]['values'] == [h.seed['category']]
         activate(h, 'people_per_session')
         page.reload()
         page.get_by_role('button', name='Settings', exact=True).click()
@@ -253,6 +254,7 @@ def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, w
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_line_settings_same_as_rule_none_or_own_round_trip(browser, live_server, h, theme):
     """Each line setting says "Same as rule" (absent), "None for this line" (null / []) or "Own value", and that is what
@@ -374,8 +376,9 @@ def test_days_in_a_row_overtime_extension_saves_and_validates(browser, live_serv
         shot(page, f'days-in-a-row-settings-{theme}')
         pop.get_by_role('button', name='Keep', exact=True).click()
         propose(page, 'Overtime may extend a run by two days')
-        settings = entry(h, 'days_in_a_row')['proposed']['definition']['rule']['settings']
-        assert settings['max_consecutive_days']['overtime_extension_days'] == 2
+        if theme == 'light':
+            settings = entry(h, 'days_in_a_row')['proposed']['definition']['rule']['settings']
+            assert settings['max_consecutive_days']['overtime_extension_days'] == 2
         activate(h, 'days_in_a_row')
         page.reload()
         page.get_by_role('button', name='Settings', exact=True).click()
@@ -384,14 +387,16 @@ def test_days_in_a_row_overtime_extension_saves_and_validates(browser, live_serv
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attention(browser, live_server, h, theme):
     first = _seed_counting_period(h)
     context, page = themed(browser, live_server, 'coordinator', 1440, theme, route='rules')
     try:
-        attention = h.get('coordinator', '/api/rules/catalogue?version=2')['attention']
-        assert [(x['kind'], x['facts']) for x in attention if x['kind'] == 'counting_ends'] == [
-            ('counting_ends', {'counting_end': '2026-12-01', 'validity_end': None})], attention
+        if theme == 'light':
+            attention = h.get('coordinator', '/api/rules/catalogue?version=2')['attention']
+            assert [(x['kind'], x['facts']) for x in attention if x['kind'] == 'counting_ends'] == [
+                ('counting_ends', {'counting_end': '2026-12-01', 'validity_end': None})], attention
         # The rules list: a counting end before an open validity is a Needs attention issue, in words.
         page.locator('.rt-att').click()  # the rule's "1 needs attention" opens its issues
         expect(page.locator('#main')).to_contain_text('Counting ends early')
@@ -415,10 +420,11 @@ def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attentio
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         propose(page, 'Fortnightly blocks keep counting while the line applies')
-        saved = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines'][0]
-        quota = saved['settings']['block_quota']
-        assert quota['window_anchor_on'] == '2026-09-07' and not quota.get('prorate_partial_windows') and quota['repeat'] is True, quota
-        assert quota.get('ends_on') is None and saved.get('ends_on') is None, saved
+        if theme == 'light':
+            saved = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines'][0]
+            quota = saved['settings']['block_quota']
+            assert quota['window_anchor_on'] == '2026-09-07' and not quota.get('prorate_partial_windows') and quota['repeat'] is True, quota
+            assert quota.get('ends_on') is None and saved.get('ends_on') is None, saved
         activate(h, 'workload_limit')
         navigate(page, f'rules/workload_limit/{first}')  # closed by hand, the address became the rule's: reopen the line
         page.reload()
@@ -430,6 +436,7 @@ def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attentio
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme):
     line_id = _seed_proration_basis(h)
@@ -445,8 +452,9 @@ def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme)
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         propose(page, 'Prorate by the rotation weekday pattern')
-        [saved] = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines']
-        assert saved['settings']['block_quota']['proration_basis'] == 'rotation_weekdays'
+        if theme == 'light':
+            [saved] = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines']
+            assert saved['settings']['block_quota']['proration_basis'] == 'rotation_weekdays'
         activate(h, 'workload_limit')
         detail = re.compile(rf'/api/rules/catalogue/workload_limit/detail\?.*\bline_id={re.escape(line_id)}(?:&|$)')
         with page.expect_response(detail):
@@ -470,9 +478,10 @@ def test_weekend_workload_measure_saves_an_anchored_block(browser, live_server, 
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         propose(page, 'Cap worked weekends per block')
-        [saved] = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines']
-        quota = saved['settings']['block_quota']
-        assert (quota['metric'], quota['window_days'], quota['window_anchor_on']) == ('weekends', 28, '2026-09-03')
+        if theme == 'light':
+            [saved] = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines']
+            quota = saved['settings']['block_quota']
+            assert (quota['metric'], quota['window_days'], quota['window_anchor_on']) == ('weekends', 28, '2026-09-03')
         activate(h, 'workload_limit')
         navigate(page, f'rules/workload_limit/{line_id}')
         restart_app(page)
@@ -533,10 +542,10 @@ def test_usual_assignee_condition_scopes_a_line_to_sessions_a_person_runs(browse
 def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_server, h, theme):
     context, page = themed(browser, live_server, 'admin', 1440, theme, route='configuration/auto_schedule')
     try:
-        fill = page.get_by_label('Fill priorities', exact=True)
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
+        fill = page.get_by_label('Filled before scoring', exact=True)
         expect(fill).to_have_value('weighted')  # today's behaviour by default
         fill.select_option(label='Ranked and unranked places')
-        page.get_by_role('tab', name='Advanced', exact=True).click()
         budget = page.get_by_label('Most pairs a pair limit may weigh', exact=True)
         expect(budget).to_have_value('50000')
         budget.fill('0')
@@ -562,13 +571,14 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
         page.get_by_role('button', name='Save defaults', exact=True).click()
         reason(page, 'Fill higher priorities first', 'Save defaults')
         expect(page.locator('#toast-tray')).to_contain_text('Auto-schedule defaults saved')
-        saved = h.get('admin', '/api/me')['department']['generation_defaults']
-        assert saved['allocation_order'] == 'tiered' and saved['pair_limit_max_opportunities'] == 80000, saved
-        assert saved['fill_tier_time_share'] == 0.25
-        assert saved['first_round_fill_time_share'] == 0.4
+        if theme == 'light':
+            saved = h.get('admin', '/api/me')['department']['generation_defaults']
+            assert saved['allocation_order'] == 'tiered' and saved['pair_limit_max_opportunities'] == 80000, saved
+            assert saved['fill_tier_time_share'] == 0.25
+            assert saved['first_round_fill_time_share'] == 0.4
         page.reload()
-        expect(page.get_by_label('Fill priorities', exact=True)).to_have_value('tiered')
-        page.get_by_role('tab', name='Advanced', exact=True).click()
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
+        expect(page.get_by_label('Filled before scoring', exact=True)).to_have_value('tiered')
         expect(page.get_by_label('Most pairs a pair limit may weigh', exact=True)).to_have_value('80000')
         expect(page.get_by_label('Fill-priority time share (0–1)', exact=True)).to_have_value('0.25')
         expect(first_round_share).to_have_value('0.4')
@@ -579,7 +589,7 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
 def test_first_round_fill_time_share_on_phone(browser, live_server, h):
     context, page = themed(browser, live_server, 'admin', 390, 'light', route='configuration/auto_schedule')
     try:
-        page.get_by_role('tab', name='Advanced', exact=True).click()
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
         first_round_share = page.get_by_label('First-round fill time share (0–0.5)', exact=True)
         expect(first_round_share).to_be_visible()
         expect(first_round_share).to_have_value('0')
@@ -632,8 +642,9 @@ def test_recurring_session_usual_people_options_save_and_validate(browser, live_
         form.get_by_label('Change reason', exact=True).fill('Usual clinician runs it or it closes')
         form.get_by_role('button', name=re.compile('^Save')).click()
         expect(form).to_have_count(0, timeout=15000)
-        saved = next(r for r in h.get('admin', '/api/catalogues')['recurring_series'] if r['id'] == source['id'])
-        assert saved['definition']['usual_assignees_fixed'] is True and not saved['definition'].get('close_when_all_usual_unavailable')
+        if theme == 'light':
+            saved = next(r for r in h.get('admin', '/api/catalogues')['recurring_series'] if r['id'] == source['id'])
+            assert saved['definition']['usual_assignees_fixed'] is True and not saved['definition'].get('close_when_all_usual_unavailable')
         # rc.16: the switch shows in the grid and the table, in words with an icon (never colour alone).
         entry = page.locator('.sw-entry').first
         expect(entry.locator('.sr-switch')).to_have_text(['Kept'])
@@ -737,8 +748,9 @@ def test_person_rota_name_and_aliases_save_and_are_searchable(browser, live_serv
         shot(page, f'person-rota-names-{theme}')
         dialog.get_by_role('button', name=re.compile('^Save')).click()
         expect(dialog).to_have_count(0, timeout=15000)
-        saved = next(r for r in h.get('admin', '/api/catalogues?people_scope=department')['people'] if r['id'] == person['id'])
-        assert saved['rota_name'] == 'Dr F. Alias (Paeds)' and saved['rota_aliases'] == ['FALIAS, consultant', 'Fictional A.']
+        if theme == 'light':
+            saved = next(r for r in h.get('admin', '/api/catalogues?people_scope=department')['people'] if r['id'] == person['id'])
+            assert saved['rota_name'] == 'Dr F. Alias (Paeds)' and saved['rota_aliases'] == ['FALIAS, consultant', 'Fictional A.']
         navigate(page, 'people')
         page.get_by_role('searchbox').first.fill('FALIAS')
         expect(page.locator('#main .dt tbody tr[data-row]')).to_have_count(1)

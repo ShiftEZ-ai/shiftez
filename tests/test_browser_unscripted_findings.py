@@ -84,6 +84,7 @@ def test_setup_count_matches_across_home_sidebar_and_configuration(browser, live
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rule_line_picker_wraps_chips_and_omits_repeated_person_suffix(browser, live_server, h):
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 8, 'level': 'mandatory'}}, note='Base')])

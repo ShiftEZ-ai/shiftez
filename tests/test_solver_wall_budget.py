@@ -456,7 +456,7 @@ def test_strict_fallback_uses_the_unspent_live_allowance(
 
     monkeypatch.setattr(SolverControl, '_solve_once', solve_once)
     result = cp_sat.generate(data, 60, search_control=lambda: update)
-    assert attempts == [(True, True, True, 30), (True, False, False, confirmation_limit),
+    assert attempts == [(True, True, True, 30), (False, False, False, confirmation_limit),
                         (False, True, True, fallback_limit)]
     assert result['time_limit_seconds'] == (120 if extension_phase else 60)
     assert result['generation_outcome']['strict_status'] is None and 'conflict' not in result
@@ -511,7 +511,7 @@ def test_fallback_admission_uses_extension_during_setup(h, clock, monkeypatch):
     monkeypatch.setattr(cp_model.CpSolver, 'stop_search', stop)
     result = cp_sat.generate(data, 60, progress=progress, search_control=lambda: update)
 
-    assert calls == [(True, True), (True, False), (False, True)]
+    assert calls == [(True, True), (False, False), (False, True)]
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
     assert result['additions'] and 'conflict' not in result
     assert result['search_elapsed_seconds'] == 65 and result['time_limit_seconds'] == 120

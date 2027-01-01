@@ -7,9 +7,9 @@ import pytest
 
 from packages.domain.input_manifest import FORMAT
 from packages.domain.reports import assignments_csv
-from packages.domain.schedule_export import SHEETS, presence_rows, schedule_csv, schedule_xlsx
+from packages.domain.schedule_export import presence_rows, schedule_csv, schedule_xlsx
 from packages.domain.validation import ENGINE_VERSION, check_contracts
-from .test_schedule_export import workbook_rows
+from .test_schedule_export import as_in_workbook, workbook_rows
 
 USUAL, MINE, PEER = (str(UUID(int=i)) for i in range(1, 4))
 PEOPLE = {USUAL: 'Absent clinician', MINE: 'Assigned clinician', PEER: 'Other clinician'}
@@ -135,9 +135,9 @@ def test_validated_clinic_coverage_labels_preserve_absence_and_gap_kinds():
     assert by_case['headcount'] == 'Mandatory headcount gap'
     assert by_case['scoped'] == 'Mandatory headcount gap'
     assert by_case['qualification'] == 'Mandatory qualification gap'
-    assert by_case['combined'] == 'Mandatory headcount gap | Mandatory qualification gap | Advisory target gap'
-    assert by_case['advisory'] == 'Advisory target gap'
-    assert by_case['extra'] == 'Advisory target gap'
+    assert by_case['combined'] == 'Mandatory headcount gap | Mandatory qualification gap | Advisory gap'
+    assert by_case['advisory'] == 'Advisory gap'
+    assert by_case['extra'] == 'Advisory gap'
     assert by_case['empty'] == 'Unknown'
     assert by_case['partial'] == 'Unknown'
     assert by_case['closure'] == ''
@@ -149,9 +149,9 @@ def test_team_schedule_keeps_unknown_coverage_separate_from_assignment_status():
     rows = presence_rows(clinic_rows()['shifts'], PEOPLE, {}, {}, 'UTC')
     reader = csv.DictReader(StringIO(schedule_csv(rows, 'day').decode('utf-8-sig')))
     assert reader.fieldnames == [
-        'Date', 'Session ID', 'Duty', 'Location', 'Services', 'Status', 'Session start', 'Session end',
+        'Date', 'Duty', 'Location', 'Services', 'Status', 'Session start', 'Session end',
         'Person', 'Role', 'Reserved start', 'Reserved end', 'Presence start', 'Presence end', 'Presence interval',
-        'Supervisor', 'Supervisor count', 'Trainee count', 'Pairing credit', 'Session units', 'Coverage',
+        'Supervisor', 'Supervisor count', 'Trainee count', 'Pairing credit', 'Session units', 'Coverage', 'Session ID',
     ]
     for row in reader:
         if row['Status'] == 'Scheduled':
@@ -166,7 +166,7 @@ def test_reversed_presence_intervals_sort_numerically_in_every_grouping():
     assert [row.cells[14] for row in rows] == [1, 2]
     rows.reverse()  # Stable sorting on a trailing coverage label would otherwise look correct.
     workbook = workbook_rows(schedule_xlsx(rows))
-    for grouping, sheet in SHEETS.items():
+    for grouping in ('day', 'person', 'service'):
         exported = csv_rows(schedule_csv(rows, grouping))
         assert [r['Presence interval'] for r in exported] == ['1', '2']
-        assert workbook[sheet] == exported
+    assert workbook['Schedule'] == as_in_workbook(csv_rows(schedule_csv(rows, 'day')))

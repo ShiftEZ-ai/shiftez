@@ -7,6 +7,7 @@ OVERFLOW_REPORT=<file>: write every finding there and do not fail (to survey a c
 OVERFLOW_SHOTS=<folder>: a screenshot of each state at each width (to look at a fix)."""
 from .browser_seed import seeded
 from .conftest import sqlite_harness
+import json
 import os
 import re
 from pathlib import Path
@@ -20,22 +21,29 @@ from apps.api.db import transaction
 from .conftest import grant_branding_editor
 from .governance_support import identity
 from .legend_guard import KEY_FITTED
-from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, fonts_ready  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, sign_in, navigate, new_context, open_app, fonts_ready, route_fetch  # noqa: F401
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
 GUARD = Path(__file__).with_name('overflow_guard.js').read_text(encoding='utf-8')
-# Then a key whose width changed gets its refit: it follows a size report, which needs a drawn frame, while the tests'
-# clock runs requestAnimationFrame as a 16 ms timer (two can pass before one is drawn). A key never refitted is measured.
+# What fits itself to its room does so in the frame after a size report, all through the client's one observer (loading.ts
+# observeSize). A report needs a drawn frame, while the tests' clock runs requestAnimationFrame as a 16 ms timer (two can
+# pass before one is drawn): so the guard asks for a report of its own, which comes after the client's, then gives a frame;
+# twice, as one fit can resize another part. A live refresh can still put in a new bar or key after that: these carry a
+# mark once fitted (data-fitted, the key's width), waited for right before measuring. What never gets it is measured too.
 GUARD_SETTLED = (
     "async (args) => {\n"
     "  const frame = () => new Promise(r => requestAnimationFrame(r));\n"
-    "  await frame(); await frame();\n"
+    "  const reported = () => new Promise(r => { const own = new ResizeObserver(() => { own.disconnect(); r(); });\n"
+    "    own.observe(document.documentElement); });\n"
+    "  for (let n = 0; n < 2; n++) { await reported(); await frame(); }\n"
+    # The schedule's side panel slides in, and again when a width changes its place: measured where it comes to stand.
+    "  await Promise.allSettled([...document.querySelectorAll('.rk-panel')].flatMap(p => p.getAnimations()).map(a => a.finished));\n"
     "  const fitted = " + KEY_FITTED + ";\n"
-    "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k));\n"
-    "  for (let n = 0; n < 300 && refitDue(); n++) await frame();\n"
+    "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k)) ||\n"
+    "    [...document.querySelectorAll('.planner-bar,.page-actions')].some(b => b.clientWidth && !b.dataset.fitted);\n"
     "  const run = (\n" + GUARD + "\n  );\n"
-    "  const found = run(args);\n"
+    "  const found = await run({...args, due: refitDue});\n"
     "  if (args.focus) document.querySelector('.sidebar')?.dispatchEvent(new MouseEvent('mouseleave'));\n"
     "  return found;\n"
     "}"
@@ -139,6 +147,10 @@ class Guard:
         page.keyboard.press('Shift')  # keyboard modality: a focused control draws its :focus-visible ring
         for width in CHECK_WIDTHS:
             page.set_viewport_size({'width': width, 'height': 900})
+            if page.locator('#main.page').count():
+                page.evaluate('() => new Promise(r => requestAnimationFrame(r))')
+                expect(page.locator('#main.page[data-loaded-view]')).to_have_count(1, timeout=20000)
+                wait_for_checks(page)
             for scheme in ('dark', 'light'):
                 page.emulate_media(color_scheme=scheme)
                 focus = scheme == 'light'  # ring geometry does not change with the theme
@@ -259,6 +271,8 @@ CHECKING = (
 def wait_for_checks(page):
     """Wait until any active rota read or background check finishes and findings are drawn."""
     expect(page.locator(CHECKING)).to_have_count(0, timeout=20000)
+    # Insights draws its answers after the page counts as loaded: at the first width there were only placeholders to measure.
+    expect(page.locator('#main .fx-section[aria-busy=true]')).to_have_count(0, timeout=20000)
 
 
 def crawl(page, guard, address):
@@ -268,7 +282,7 @@ def crawl(page, guard, address):
     guard.check(address)
     open_first_row(page, guard, address)
     tabs = page.locator('#main [role=tablist]').first.get_by_role('tab')
-    sections = page.locator('#main nav.config-nav button')  # Configuration sections, Programmes' lists
+    sections = page.locator('#main nav.config-nav button')  # Configuration areas and sections, Programmes' lists
     for items in (tabs, sections):
         for k in range(1 if items is tabs else 0, items.count()):
             if k >= items.count():  # a tab drew a page with fewer of them
@@ -429,6 +443,110 @@ def test_a_docked_schedule_panel_never_pushes_the_page_sideways(browser, live_se
         context.close()
 
 
+def test_an_answers_help_button_stands_beside_its_words(browser, adversarial_server):
+    """Insights leads with the answer and its "?": at phone widths and beside a panel the words wrap, the button keeps its
+    size on their line, and nothing lies over anything, whatever the answer is."""
+    def people(rows, *states, share=False):
+        return [{**rows[0], 'person_id': f'{rows[0]["person_id"][:-4]}{n:04}', 'status': state, 'expected': 4 + n * share} for n, state in enumerate(states)]
+    answers = {'Everyone is within the goal': (['within'] * 3, False), '1 person is within the goal': (['within'], False),
+               '45 of 45 outside the goal: 23 over, 22 under': (['above'] * 23 + ['below'] * 22, False),
+               '44 of 45 under the minimum': (['within'] + ['below'] * 44, True)}  # with a badge: how it is shared
+    now, used = {}, set()
+
+    def answered(route):
+        response = route_fetch(route)
+        body = response.json()
+        goal = next((g for g in body.get('goals') or [] if g.get('people') and not g.get('pairs')), None)
+        if goal is None:  # no rota to answer for yet: the page asks again for the one it finds
+            return route.fulfill(response=response, body=json.dumps(body))
+        states, share = answers[now['text']]
+        goal.update(people=people(goal['people'], *states, share=share), **({'aim': 'equal_share', 'share_by': 'available_days'} if share else {}))
+        body['goals'] = [goal]
+        used.add(now['text'])
+        route.fulfill(response=response, body=json.dumps(body))
+    origin, w, _ = adversarial_server
+    context, page = sign_in(browser, origin, 'coordinator', route='inbox')
+    try:
+        page.route('**/api/fairness/goals?**', answered)
+        for text in answers:
+            now['text'] = text
+            page.set_viewport_size({'width': 1440, 'height': 900})
+            page.evaluate("location.hash = 'inbox'")
+            expect_loaded(page, 'inbox')
+            page.reload()
+            expect_loaded(page, 'inbox')
+            # Nothing is published here: Insights is about the draft last open on the Schedule.
+            navigate(page, f'schedule/week?draft={w["id"]}')
+            wait_for_checks(page)
+            navigate(page, 'insights')
+            wait_for_checks(page)
+            row = page.locator('#main .fx-verdict-words')
+            expect(row).to_be_visible()
+            assert text in used, 'the page shows an answer of its own'
+            expect(row.locator('strong')).to_have_text(text)
+            expect(row.locator('.badge')).to_have_count(int(answers[text][1]))
+            for width in (320, 360, 390, 1024):
+                page.set_viewport_size({'width': width, 'height': 900})
+                found = [f for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': False}) if 'fx-' in f['where'] + f['detail']]
+                assert not found, (text, width, found)
+                words, button = row.locator('strong').bounding_box(), row.get_by_role('button', name='About this goal').bounding_box()
+                assert min(button['width'], button['height']) >= (44 if width < 721 else 24), (text, width, button)
+                assert button['x'] >= words['x'] + words['width'] and button['y'] < words['y'] + words['height'] and words['y'] < button['y'] + button['height'], (text, width, words, button)
+    finally:
+        context.close()
+
+
+# One word longer than its place: a name with nowhere to break is what pushes a column, a panel's head or a chip apart.
+ONE_WORD = WORD + 'departmentoutpatients'
+
+
+def test_a_name_of_one_long_word_stays_in_its_place(browser, live_server, h):
+    """The Day's row heads, the session panel's title and the Replace panel, with a clinic and a duty of one long word."""
+    from .test_browser_qa_planner import settled
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Service).where(m.Service.id == h.seed['services'][0]).values(name=ONE_WORD))
+        db.execute(update(m.AssignmentType).where(m.AssignmentType.id == h.seed['type']).values(name=ONE_WORD))
+        db.execute(update(m.Person).where(m.Person.id == h.seed['people'][1]).values(display_name=ONE_WORD))
+    w = h.shift(h.workspace('One long word'), people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    guard, view = Guard(page, 'coordinator'), page.locator('#schedule-view')
+
+    def look(state):
+        page.mouse.move(160, 1)
+        for width in (1440, 1024):
+            page.set_viewport_size({'width': width, 'height': 900})
+            for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': True}):
+                guard.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(str(width))
+            if os.getenv('OVERFLOW_SHOTS'):
+                page.screenshot(path=os.path.join(os.environ['OVERFLOW_SHOTS'], f'one-word-{state}-{width}.png'))
+        page.set_viewport_size({'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/day/2026-10-04?edit={w['id']}"); settled(page)
+        look('day')
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        view.locator('.wk-cell[data-session]').first.click(position={'x': 4, 'y': 4})
+        panel = page.locator('.rk-panel')
+        title = panel.get_by_role('heading', level=2)
+        expect(title).to_contain_text(ONE_WORD)
+        assert title.evaluate('x => x.scrollWidth <= x.clientWidth + 1 && x.scrollHeight <= x.clientHeight + 1'), 'the title is cut'
+        expect(panel.get_by_role('button', name='Close panel (Esc)', exact=True)).to_be_visible()
+        look('session')
+        panel.get_by_role('button', name='Open session', exact=True).click()
+        expect(page.locator('.wk-panel')).to_contain_text(ONE_WORD)
+        look('session opened')
+        page.keyboard.press('Escape')
+        view.locator(draft_chip(h.seed['people'][0])).first.focus()
+        page.keyboard.press('Shift+F10')
+        page.get_by_role('menuitem', name=re.compile('^Replace')).click()
+        expect(page.locator('.wk-panel')).to_contain_text(ONE_WORD)
+        look('replace')
+    finally:
+        context.close()
+    assert not guard.lines(), '\n'.join(guard.lines())
+
+
 # X3 (live verify 235391b): a Fix list row's words were squeezed to 49 px, one word per line ("sessio n"), beside its two
 # actions in the 440 px dock. The row wraps its actions under the words instead: the words keep at least 12 ch and no
 # word is broken, in the dock (desktop) and on the phone's Fix list page (390).
@@ -518,5 +636,44 @@ def test_a_menu_item_shows_its_whole_label_and_hint_without_breaking_a_word(brow
                                               'It has no number to make stricter here; the department rule changes with approval.',
                                               '3 changes'])
         assert problems == [], problems
+    finally:
+        context.close()
+
+
+def test_rules_topbar_wraps_cleanly_beside_docked_panel_and_opens_blueprints(browser, live_server, h):
+    """Regression for #5722 + #5720: at 1024 px with a docked rule panel narrowing .workspace-shell to 360 px, the Rules
+    topbar wraps its page actions onto row 2 without overflowing header.topbar, keeps the heading whole and zero inline
+    [style] attributes, restores single-row layout on close, and keeps Blueprints clickable."""
+    h.policy({'kind': 'maximum_participants', 'maximum': 3}, scope={'service_ids': [h.seed['services'][0]]})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1024, 'height': 900})
+    try:
+        navigate(page, 'rules')
+        wait_for_checks(page)
+        topbar = page.locator('header.topbar')
+        expect(topbar).not_to_have_class(re.compile(r'\bactions-wrapped\b'))
+
+        # Opening a rule docks its side panel, shrinking the work column to 360 px.
+        page.locator('#main .rule-item .rl-text').first.click()
+        expect(page.locator('.dock-panel')).to_be_visible()
+        expect(topbar).to_have_class(re.compile(r'\bactions-wrapped\b'))
+        assert page.locator('header.topbar [style]').count() == 0
+        page.mouse.move(160, 1)
+        page.keyboard.press('Shift')
+        for scheme in ('dark', 'light'):
+            page.emulate_media(color_scheme=scheme)
+            found = page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': scheme == 'light'})
+            assert not found, (scheme, found)
+
+        # Blueprints remains fully clickable from the wrapped Rules topbar and opens Policy blueprints cleanly.
+        page.locator('header.topbar .page-actions').get_by_role('button', name='Blueprints', exact=True).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_role('heading', name='Policy blueprints', exact=True)).to_be_visible()
+        assert panel.locator('[style]').count() == 0
+
+        # Closing the docked panel restores single-row layout.
+        page.keyboard.press('Escape')
+        expect(page.locator('.dock-panel')).to_have_count(0)
+        expect(topbar).not_to_have_class(re.compile(r'\bactions-wrapped\b'))
     finally:
         context.close()

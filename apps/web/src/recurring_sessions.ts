@@ -1,15 +1,19 @@
-import {probeValidity,el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
+import {catalogueForm} from './openers.js';
+import {formButton,shownName,probeValidity,el,icon,multiPick,field,plural,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
 import {command,request} from './api.js';
 import {clashDialog,clashText,timingProblems,unsaved} from './double_booking.js';
 import {WEEKDAY_SHORT_LABELS as DAY,type SeriesOverlapBatchPreview} from './generated.js';
 import {dataTable,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing} from './table_menu.js';
-import {catalogueForm,peopleChoices,staffNeeded,activeOn,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {peopleChoices,staffNeeded} from './form_facts.js';
 import {nameText,personName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import type {BulkAction} from './bulk.js';
 import type {Row} from './types.js';
-import {menu} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu} from './dom.js';
+import {seriesGroups} from './series_groups.js';
+export {seriesGroups} from './series_groups.js';  // the shared menu (UX › controls S2b)
 
 /**
  * Configuration › Recurring sessions. One row per series type: the recurring series that share a clinic, duty type,
@@ -26,31 +30,7 @@ export type SeriesGroup={id:string;series:Row[];clinic:string;clinicType:string;
 
 /** "1 Sep 2026 – 31 Aug 2027", "From 1 Sep 2026". */
 export const periodText=(starts:string,ends:string|null)=>ends?`${formatDate(starts)} – ${formatDate(lastIncludedDate(ends))}`:`From ${formatDate(starts)}`;
-const timesOf=(s:Row)=>[...new Set(((s.definition?.days||[]) as Row[]).map(d=>`${d.start_time}–${d.end_time}`))].join(', ');
 
-/** The series grouped into series types, sorted by clinic, then start time and duty type. */
-export function seriesGroups(ctx:Context,today:string):SeriesGroup[]{
-  const c=ctx.catalogues,find=(kind:string)=>(id:string)=>(c[kind]||[]).find(r=>r.id===id);
-  const service=find('services'),location=find('locations'),locType=find('location_types'),type=find('assignment_types');
-  const groups=new Map<string,SeriesGroup>();
-  for(const s of c.recurring_series||[]){
-    const d=s.definition||{},svc=service(d.service_ids?.[0]||''),loc=location(s.location_id);
-    const clinic=svc?labelOf(svc):loc?labelOf(loc):'No clinic',times=timesOf(s),t=type(s.assignment_type_id);
-    const key=[svc?.id||loc?.id||'',s.assignment_type_id,times,s.starts_on,s.ends_on||'',s.active!==false].join('|');
-    let g=groups.get(key);
-    if(!g){const state=s.active===false?'Inactive':activeOn(s,today)?'Active':s.starts_on>today?'Upcoming':'Ended';
-      g={id:key,series:[],clinic,clinicType:loc?labelOf(locType(loc.location_type_id)||{name:'Other places'}):'Other places',type:t,typeName:t?labelOf(t):'No duty type',
-        times,start:times.slice(0,5),starts_on:s.starts_on,ends_on:s.ends_on||null,active:s.active!==false,state,days:new Map(),people:[],description:''};groups.set(key,g);}
-    g.series.push(s);
-    for(const day of (d.days||[]) as Row[]){const list=g.days.get(day.weekday)||[];list.push(s);g.days.set(day.weekday,list);}
-    for(const p of (d.default_person_ids||[]) as string[])if(!g.people.includes(p))g.people.push(p);
-  }
-  // A description repeated across rows ("Reference fixed clinic; …") says nothing about this row: only its own shows.
-  const said=new Map<string,number>();
-  for(const g of groups.values()){const ds=new Set(g.series.map(s=>String(s.description||'').trim()));g.description=ds.size===1?[...ds][0]:'';said.set(g.description,(said.get(g.description)||0)+1);}
-  for(const g of groups.values())if((said.get(g.description)||0)>1)g.description='';
-  return [...groups.values()].sort((a,b)=>a.clinic.localeCompare(b.clinic)||a.start.localeCompare(b.start)||a.typeName.localeCompare(b.typeName)||a.starts_on.localeCompare(b.starts_on));
-}
 
 /** Sessions a week: one per series and weekday. */
 const weekly=(g:SeriesGroup)=>[...g.days.values()].reduce((n,list)=>n+list.length,0);
@@ -201,9 +181,11 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     const head=el('tr',{},el('th',{scope:'col',class:'sw-slot-col'},'Time slot'),...dayOrder.map(w=>el('th',{scope:'col',class:WEEKEND_DAYS.includes(w)?'weekend':'',abbr:WEEKDAYS[w]},DAY[w])));
     const entry=(g:SeriesGroup,s:Row,list:{g:SeriesGroup;s:Row}[])=>{
       const ids=(s.definition?.default_person_ids||[]) as string[],tag=g.state==='Active'?'':g.state==='Upcoming'?`From ${formatDate(g.starts_on)}`:g.state==='Ended'?`Ended ${formatDate(lastIncludedDate(g.ends_on!))}`:'Off';
+      const chips=ids.length?ids.map(chip):[el('span',{class:'sw-assign'},'Assign in the draft')],switches=switchesOf([s]);
       const b=el('button',{type:'button',class:'sw-entry'+(g.state==='Active'?'':' sw-'+g.state.toLowerCase().replace(' ','-'))+(ids.length?'':' sw-open'),
-        'aria-label':`${g.clinic}, ${g.typeName} ${g.times}: ${ids.length?ids.map(id=>fullNameOf(person(id))).join(', '):'assign in the draft'}${switchesOf([s]).map(x=>', '+x.long.toLowerCase()).join('')}${tag?', '+tag:''}${list.length>1?`, one of ${list.length} sessions`:''}. Edit`},
-        ...(ids.length?ids.map(chip):[el('span',{class:'sw-assign'},'Assign in the draft')]),...switchChips([s],true),tag?el('span',{class:'sw-tag'},tag):null);
+        'aria-label':shownName([...chips.map(c=>c.textContent),...switches.map(x=>x.short),tag],
+        [`${g.clinic}, ${g.typeName} ${g.times}`,...ids.map(id=>fullNameOf(person(id))),...switches.map(x=>x.long.toLowerCase()),...(list.length>1?[`one of ${list.length} sessions`]:[])].join(', ')+'. Edit')},
+        ...[...chips,...switchChips([s],true),...(tag?[el('span',{class:'sw-tag'},tag)]:[])].flatMap(n=>[n,' ']));
       b.addEventListener('click',()=>editSeries(s));return b;};
     // Several clinics in one grid (grouped by duty type or person): each slot names its clinic first.
     const clinics=new Set(rows.map(g=>g.clinic)).size>1;
@@ -215,7 +197,7 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
         if(list.length)return el('td',{class:WEEKEND_DAYS.includes(w)?'weekend':''},el('div',{class:'sw-cell'},...list.map(x=>entry(x.g,x.s,list))));
         // An empty slot: a gap in the weekly pattern, one click from a new recurring session for that day and time.
         const [start,end]=(g.times.split(', ')[0]||'').split('–'),model=g.series[0];
-        return el('td',{class:'sw-gap'+(WEEKEND_DAYS.includes(w)?' weekend':'')},deps.editable?button('',()=>catalogueForm(ctx,'recurring_series',undefined,{assignment_type_id:model.assignment_type_id,location_id:model.location_id,
+        return el('td',{class:'sw-gap'+(WEEKEND_DAYS.includes(w)?' weekend':'')},deps.editable?formButton('',()=>catalogueForm(ctx,'recurring_series',undefined,{assignment_type_id:model.assignment_type_id,location_id:model.location_id,
           definition:{service_ids:model.definition?.service_ids||[],days:[{weekday:w,start_time:start,end_time:end}],default_person_ids:[]}}),'',{class:'sw-add','aria-label':`Add ${g.clinic}, ${g.typeName} ${g.times} on ${WEEKDAYS[w]}`,'data-tip':`Add on ${WEEKDAYS[w]}`}):null);
       })));
     body.forEach(tr=>tr.querySelectorAll('.sw-add').forEach(b=>b.append(icon('plus'))));

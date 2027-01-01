@@ -11,7 +11,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate  # noqa: F401
 from .governance_support import developer
 from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 from .test_browser_qa049_proposal_decline import proposal
@@ -21,7 +21,7 @@ pytestmark = pytest.mark.browser
 
 def open_new_duty_type(page):
     navigate(page, 'configuration')
-    page.get_by_role('button', name='Duty types', exact=True).click()
+    config_section(page, 'Duty types').click()
     page.get_by_role('button', name='New duty type', exact=True).click()
     return page.get_by_role('dialog')
 

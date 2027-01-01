@@ -367,8 +367,7 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         return False if db in fenced else verdict
 
     monkeypatch.setattr(organisation_closure, '_retained_guard', lambda: retained)
-    for denied in (None, False, 1):
-        verdict = denied
+    for verdict in (None, False, 1):
         assert not organisation_closure._expire_retained(engine, org, now=later)
     verdict = True
     with monkeypatch.context() as mixed:

@@ -183,11 +183,15 @@ def test_the_people_panel_sets_the_duties_shown_only_against_a_quota_of_the_same
       const says=(...rows)=>{data.workspace.validation.quota_report={rows};
         const n=bench.peopleBench(host,0).querySelector('[data-bench-person="p002"]').querySelector('.wg-load'),bar=n.querySelector('.pg-bar');
         const grid=draw().querySelector('.pg-row[data-row-person="p002"]').querySelector('.pg-hours').classList.contains('over');
-        return {text:n.textContent.trim(),tip:n.dataset.tip,over:[n.classList.contains('over'),bar.classList.contains('over'),grid],fill:Number(Number(bar.querySelector('span').style.getPropertyValue('--fill')).toFixed(3))};};
+        return {text:n.textContent.trim(),tip:n.dataset.tip,over:[n.classList.contains('over'),bar?bar.classList.contains('over'):null,grid],fill:bar?Number(Number(bar.querySelector('span').style.getPropertyValue('--fill')).toFixed(3)):null};};
+      // Broken on the first day alone: no number of the check is of both days.
+      const part={ends_on:days[1],actual:2,amount:1,...broken};
       console.log(JSON.stringify({hours:says(quota({})),duties:says(count({})),both:says(count({}),quota({})),
         changed:says(quota({actual:12,...broken})),changedDuties:says(count({actual:4,...broken})),eased:says(quota({amount:6,actual:4})),
         some:says(quota({...only,amount:6,actual:4})),someDuties:says(count({...only,amount:1,actual:1})),someBroken:says(quota({...only,amount:3,actual:4,...broken})),
-        equal:says(quota({overtime:'only',amount:6,actual:8,...broken})),mixed:says(count({}),quota({...only,amount:3,actual:4,...broken}))}));process.exit(0);"""
+        equal:says(quota({overtime:'only',amount:6,actual:8,...broken})),mixed:says(count({}),quota({...only,amount:3,actual:4,...broken})),mixedDuties:says(count({...only,amount:1,actual:2,...broken}),quota({})),
+        mixedSame:says(count({}),quota({amount:6,...broken})),twice:says(count({amount:1,...broken}),quota({amount:6,...broken})),
+        partHours:says(count({}),quota(part)),partDuties:says(count(part),quota({})),partBeside:says(count(part),quota({amount:6,...broken}))}));process.exit(0);"""
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-2000:]
     got = json.loads(run.stdout)
@@ -206,7 +210,15 @@ def test_the_people_panel_sets_the_duties_shown_only_against_a_quota_of_the_same
     assert got['someBroken'] == {'text': '4 / 3 h checked, over their limit, shown here: 8 h', 'tip': '2 duties · 8 h on these days · checked: 4 / 3 h · over their limit', 'over': warned, 'fill': 1}, got['someBroken']
     # An equal number is no proof that it is of these duties.
     assert got['equal']['text'] == '8 / 6 h checked, over their limit, shown here: 8 h' and got['equal']['over'] == warned, got['equal']
-    assert got['mixed']['tip'] == '2 / 3 duties · 8 h on these days · checked: 4 / 3 h · over their limit' and got['mixed']['over'] == warned, got['mixed']
+# One kept and one broken: the number, its words and its bar are the broken one's, whichever it is; the kept one is in the tip.
+    assert got['mixed'] == {'text': '4 / 3 h checked, over their limit, shown here: 8 h', 'tip': '2 / 3 duties · 8 h on these days · checked: 4 / 3 h · over their limit', 'over': warned, 'fill': 1}, got['mixed']
+    assert got['mixedDuties'] == {'text': '2 / 1 checked, over their limit, shown here: 2', 'tip': '2 duties · 8 / 10 h on these days · checked: 2 / 1 duties · over their limit', 'over': warned, 'fill': 1}, got['mixedDuties']
+    assert got['mixedSame'] == {'text': '8 / 6 h over their limit', 'tip': '2 / 3 duties · 8 / 6 h on these days · over their limit', 'over': warned, 'fill': 1}, got['mixedSame']
+    assert got['twice'] == {'text': '2 / 1 over their limit', 'tip': '2 / 1 duties · 8 / 6 h on these days · over their limit', 'over': warned, 'fill': 1}, got['twice']
+    # Broken with no number of its own: the warning says of what, and never stands on the number that is kept.
+    assert got['partHours'] == {'text': '2 · 8 h, hours over their limit', 'tip': '2 / 3 duties · 8 h on these days · hours over their limit', 'over': [True, None, True], 'fill': None}, got['partHours']
+    assert got['partDuties'] == {'text': '2 · 8 h, duties over their limit', 'tip': '2 duties · 8 / 10 h on these days · duties over their limit', 'over': [True, None, True], 'fill': None}, got['partDuties']
+    assert got['partBeside'] == {'text': '8 / 6 h over their limit, duties over their limit', 'tip': '2 duties · 8 / 6 h on these days · over their limit · duties over their limit', 'over': warned, 'fill': 1}, got['partBeside']
 
 
 def test_a_run_going_live_never_lists_the_old_duties_as_the_parts_of_a_new_number(client_modules):

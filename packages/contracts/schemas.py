@@ -46,6 +46,7 @@ BILLING_ROLE: RoleName = "billing"
 BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/about"),
     ("GET", "/api/billing"),
+    ("GET", "/api/billing/usage"),
     ("GET", "/api/billing/account"),
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
@@ -5357,6 +5358,10 @@ class PlanLimitValues(Schema):
     """The most of each that a plan allows; null is no limit."""
     people: PlanCount | None = None
     departments: PlanCount | None = None
+    # Period quotas are stored with the subscription terms, so changing a plan never rewrites an agreement.
+    solver_jobs: PlanCount | None = None
+    ai_jobs: PlanCount | None = None
+    api_jobs: PlanCount | None = None
 
 
 class PlanTerms(Schema):
@@ -5427,6 +5432,25 @@ class BillingOverview(Schema):
     trial_available: bool
     today: date
     plans: list[BillingPlan]
+
+
+class UsageMetric(Schema):
+    measured: int
+    missing: int
+    estimated: int
+    total: float | None
+    estimated_total: float | None
+
+
+class OrganisationUsage(Schema):
+    jobs: int
+    by_kind_status: dict[str, dict[str, int]]
+    retries: int
+    queue_seconds: UsageMetric
+    preparation_seconds: UsageMetric
+    search_seconds: UsageMetric
+    period: dict[str, str]
+    pagination: dict[str, int | bool]
 
 
 INVOICE_LIMITS = {'address': 500, 'tax_number': 40, 'tax_name': 20, 'number_prefix': 12, 'due_days': 365,

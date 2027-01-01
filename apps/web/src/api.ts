@@ -777,21 +777,30 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
  *  that is one question, with one answer for both. */
 type Receipt<T>={status:string;result:T}|null|undefined;
 const receiptReads=new Map<string,Promise<Receipt<unknown>>>();
-const receiptId=(key:string,save?:UnconfirmedKey)=>sessionGeneration+':'+(save?.mark??0)+':'+key;
 const committedReceipt=<T>(key:string,quiet=false)=>{
-  const save=unconfirmedKeys.get(key);
-  if(save)save.probed=sessionGeneration;
-  const id=receiptId(key,save);
+  const save=unconfirmedKeys.get(key),generation=sessionGeneration;
+  if(save)save.probed=generation;
+  const id=generation+':'+(save?.mark??0)+':'+key;
   let read=receiptReads.get(id);
   if(!read){
-    read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store',quiet})
-      .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;})
-      .finally(()=>receiptReads.delete(id));
+    const asked=Date.now();
+    read=(async()=>{
+      let receipt:Receipt<unknown>;
+      try{
+        const r=await request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store',quiet});
+        if(r?.status==='committed')receipt=r;
+      }catch(e){
+        if(sessionChanged(e))throw e;
+        if(e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND')receipt=null;
+      }finally{receiptReads.delete(id);}
+      requireSession(generation);
+      // A form sharing this GET must not confirm a newer sending under the same key either.
+      if(unconfirmedKeys.get(key)!==save)return;
+      if(save)answerReceipt(key,save,asked,receipt);
+      return receipt;
+    })();
     receiptReads.set(id,read);
   }
-  // A form may get the answer before the page reaches this question in its batch.
-  const queued=save&&settling?.generation===sessionGeneration&&settling.questions.get(save);
-  if(queued)queued.read=read;
   return read as Promise<Receipt<T>>;
 };
 /** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
@@ -919,39 +928,42 @@ function endDoubt(key:string){
 /** Whether a save in doubt can be asked about by its own receipt (settleUnconfirmed). */
 export const unconfirmedReceipts=(onlyNew=false)=>onlyNew
   ?[...unconfirmedKeys.values()].some(save=>save.probed!==sessionGeneration):unconfirmedKeys.size>0;
-type ReceiptQuestions=Map<UnconfirmedKey,{key:string;read?:Promise<Receipt<unknown>>}>;
-let settling:{generation:number;questions:ReceiptQuestions;done:Promise<{saved:number;unsaved:number}>}|null=null;
+type ReceiptCounts={saved:number;unsaved:number};
+let settling:{generation:number;questions:Map<UnconfirmedKey,string>;found:ReceiptCounts;done:Promise<ReceiptCounts>}|null=null;
+/** A form can finish a queued question before the page reaches it. Consume each answer once, even a failure:
+ *  a later recovery must be able to ask again while other questions are still open. */
+function answerReceipt(key:string,save:UnconfirmedKey,asked:number,receipt:Receipt<unknown>){
+  if(settling?.generation!==sessionGeneration||!settling.questions.delete(save))return;
+  const {found}=settling;
+  if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
+  // A missing receipt speaks only for the instant we asked. The same command still keeps its operation key.
+  else if(receipt===null&&asked-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
+}
 /** Asks the server for the receipt of every save still in doubt, by its key, and sends nothing. One that names no rota (a
  *  rule proposal) holds every rota, and no reading of a rota can answer for it. A receipt settles it as saved. No receipt
  *  settles it as not saved once the server can no longer be at work on its last sending; until then, and while the
  *  receipt cannot be read, it stays in doubt. */
 export function settleUnconfirmed(onlyNew=false){
   const generation=sessionGeneration,batch=settling?.generation===generation?settling:null;
-  // The live iterator visits additions while a GET is pending. Each mark has its own save object:
-  // repeated triggers join it once, even when its GET failed, and a later sending gets its own turn.
-  const questions:ReceiptQuestions=batch?.questions??new Map();
-  for(const [key,save] of unconfirmedKeys)if(!questions.has(save)&&(!onlyNew||save.probed!==generation))
-    questions.set(save,{key,read:receiptReads.get(receiptId(key,save))});
+  // The live iterator visits additions while a GET is pending. Each mark has its own save object.
+  const questions=batch?.questions??new Map<UnconfirmedKey,string>();
+  for(const [key,save] of unconfirmedKeys)if(!onlyNew||save.probed!==generation)questions.set(save,key);
   if(batch)return batch.done;
   const found={saved:0,unsaved:0};
   if(!questions.size)return Promise.resolve(found);
   const done=openQuestion(async()=>{
     try{
-      for(const [save,{key,read}] of questions){
+      for(const [save,key] of questions){
         if(generation!==sessionGeneration)break;
         if(unconfirmedKeys.get(key)!==save)continue;
         // A failed receipt alone is no site-wide maintenance notice.
-        const receipt=await (read??committedReceipt<unknown>(key,true)).catch(()=>undefined);
-        if(generation!==sessionGeneration)break;
-        if(unconfirmedKeys.get(key)!==save||receipt===undefined)continue;
-        if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
-        // The key itself is kept: the same command pressed again is still the same operation.
-        else if(Date.now()-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
+        try{await committedReceipt<unknown>(key,true);}
+        catch(e){if(sessionChanged(e))break;throw e;}
       }
       return found;
     }finally{if(settling?.questions===questions)settling=null;}
   });
-  settling={generation,questions,done};
+  settling={generation,questions,found,done};
   return done;
 }
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);

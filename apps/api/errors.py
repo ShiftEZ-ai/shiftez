@@ -20,6 +20,9 @@ _SQLITE_UNIQUE_NAMES = {
 
 
 class Problem(Exception):
+    # Set only by a handler that validated the subject. Never included in the public problem details.
+    audit_target_label: str | None = None
+
     def __init__(self, status: int, code: str, message: str, details=None):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message

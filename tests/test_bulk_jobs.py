@@ -191,6 +191,16 @@ def test_terminal_progress_can_report_cancellation_without_full_completion():
     assert projected['percent'] == 50.0
     assert projected['cancel_requested'] is True
 
+
+def test_partial_job_reports_failure_and_keeps_the_successful_count():
+    events = []
+    current = job(total_items=2, processed_items=2, changed_items=1, unchanged_items=0, failed_items=1, revision=1)
+    bulk_jobs._finish(SimpleNamespace(info={}, add=events.append), current, actor(), 'partial')
+    event, = events
+    assert (event.action, event.outcome) == ('bulk.job.partial', 'failure')
+    assert event.detail['changed_items'] == event.detail['failed_items'] == 1
+
+
 def _async_people(h, count=51):
     """Create enough synthetic rows to cross the configured minimum chunk size."""
     from tests.governance_support import add_department_people
@@ -266,7 +276,7 @@ def test_real_async_http_worker_progress_persistence_and_audit(h):
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.Membership).where(m.Membership.person_id.in_(person_ids))) == 51
         events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == job_id)))
-        assert any(event.action == 'bulk.job.completed' for event in events)
+        assert [event.outcome for event in events if event.action == 'bulk.job.completed'] == ['success']
 
 
 def test_real_http_cancellation_stops_remaining_chunks(h):
@@ -283,6 +293,8 @@ def test_real_http_cancellation_stops_remaining_chunks(h):
     detail = _job_detail(h, job_id)
     assert detail['status'] == 'cancelled' and detail['processed_items'] == 50
     with transaction(h.app.state.engine) as db:
+        assert db.scalars(select(m.AuditEvent.outcome).where(
+            m.AuditEvent.target_id == job_id, m.AuditEvent.action == 'bulk.job.cancelled')).one() == 'success'
         assert db.scalar(select(func.count()).select_from(m.Membership).where(m.Membership.person_id.in_(person_ids))) == 50
 
 
@@ -321,6 +333,8 @@ def test_real_worker_savepoint_rolls_back_partial_failing_chunk(h):
     assert detail['changed_items'] == 0
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.Membership).where(m.Membership.person_id.in_(person_ids))) == 0
+        assert db.scalars(select(m.AuditEvent.outcome).where(
+            m.AuditEvent.target_id == job_id, m.AuditEvent.action == 'bulk.job.failed')).one() == 'failure'
 
 
 def test_real_http_job_tenant_scope_and_paused_org_skip(h):

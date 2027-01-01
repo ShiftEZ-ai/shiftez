@@ -18,13 +18,16 @@ from .test_exact_workload_proration import duty
 from .test_finding_causes import cause_data, cause_snapshot, policy, uid
 from .test_leave_types import request_leave, selected
 
+DATE_SET_ID = uid('dates')
+LEAVE_TYPE_ID = uid('leave')
+
 
 def entries():
     return [{'id': uid(name), 'name': name, 'first_day': f'2026-10-{first}', 'last_day': f'2026-10-{last}'}
             for name, first, last in [('Earlier', '03', '05'), ('Later', '17', '19')]]
 
 
-def rule(dates=uid('dates'), leave=uid('leave')):
+def rule(dates=DATE_SET_ID, leave=LEAVE_TYPE_ID):
     return {'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
             'comparison': 'range', 'amount': 3, 'maximum_amount': 3,
             'paired_windows': {'date_set_id': dates, 'leave_type_id': leave}}
@@ -33,7 +36,7 @@ def rule(dates=uid('dates'), leave=uid('leave')):
 def approved(data, pid, first='03', stop='06'):
     return {'id': uid('approval-' + first), 'person_id': pid, 'department_id': data['workspace']['department_id'],
             'start': f'2026-10-{first}T00:00:00+02:00', 'end': f'2026-10-{stop}T00:00:00+02:00',
-            'request_id': uid('request-' + first), 'leave_type_id': uid('leave'), 'kind': 'approved_leave',
+            'request_id': uid('request-' + first), 'leave_type_id': LEAVE_TYPE_ID, 'kind': 'approved_leave',
             'verified_leave_request': True, 'status': 'approved', 'counts_as_unavailable': True, 'retracted': False}
 
 
@@ -41,7 +44,7 @@ def approved(data, pid, first='03', stop='06'):
 def paired(cause_data):
     data, pid = cause_data
     data['workspace'].update(starts_on='2026-10-01', ends_on='2026-11-01')
-    data['date_sets'] = {uid('dates'): {'id': uid('dates'), 'name': 'Shared days', 'active': True,
+    data['date_sets'] = {DATE_SET_ID: {'id': DATE_SET_ID, 'name': 'Shared days', 'active': True,
         'department_id': data['workspace']['department_id'], 'entries': entries()}}
     policy(data, rule(), {'person_id': pid})
     data['availability'] = [approved(data, pid)]
@@ -59,9 +62,9 @@ def unresolved(data):
 
 @pytest.mark.parametrize('changes', [{'maximum_amount': 4}, {'amount': 0, 'maximum_amount': 0}, {'metric': 'scheduled_hours'},
                                      {'window_alignment': 'calendar_week'}, {'window_days': 5}, {'proration_bounds': 'both'},
-                                     {'window_alignment': 'date_set_occurrence', 'date_set_id': uid('dates')},
-                                     {'relief_date_set_id': uid('dates')},
-                                     {'target_amount': 3}, {'paired_windows': {'date_set_id': uid('dates')}}])
+                                     {'window_alignment': 'date_set_occurrence', 'date_set_id': DATE_SET_ID},
+                                     {'relief_date_set_id': DATE_SET_ID},
+                                     {'target_amount': 3}, {'paired_windows': {'date_set_id': DATE_SET_ID}}])
 def test_only_positive_exact_whole_block_duties(changes):
     with pytest.raises(ValidationError):
         PolicyDefinition.model_validate({'rule': {**rule(), **changes}})
@@ -102,9 +105,9 @@ def test_both_bounds_move_with_work_and_reject_cancelled_or_ambiguous_pairs(pair
     rows = result['quota_report']['rows']
     assert {(r['comparison'], r['starts_on'], r['ends_on'], r['actual'], r['status']) for r in rows} == {
         (side, '2026-10-17', '2026-10-20', 3, 'met') for side in ('minimum', 'maximum')}
-    for private in ('request_id', 'leave_type_id', 'verified_leave_request', uid('request-03'), uid('leave')):
+    for private in ('request_id', 'leave_type_id', 'verified_leave_request', uid('request-03'), LEAVE_TYPE_ID):
         assert private not in json.dumps(result['quota_report'])
-    dates = data['date_sets'][uid('dates')]
+    dates = data['date_sets'][DATE_SET_ID]
     dates['entries'][1].update(first_day='2026-10-18', last_day='2026-10-20')
     assert {r['actual'] for r in evaluate(data)['quota_report']['rows']} == {2}
     dates['entries'][0].update(first_day='2026-10-04', last_day='2026-10-06')
@@ -210,8 +213,8 @@ def test_policy_creation_requires_authority_and_local_references(h):
             assert result['error']['code'] == 'NOT_FOUND'
 
 
-@pytest.mark.parametrize('change', ['move', 'withdraw'])
-def test_saved_draft_rechecks_paired_dates_after_catalogue_change(h, change):
+@pytest.fixture
+def staffed_pair(h):
     dates = h.configure('date_sets', {'name': 'Paired dates', 'entries': entries()})['record']
     leave = selected(h)
     pid = h.seed['people'][0]
@@ -223,6 +226,33 @@ def test_saved_draft_rechecks_paired_dates_after_catalogue_change(h, change):
     for day in (17, 18, 19):
         workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                             people=[pid])['workspace']
+    return workspace, dates, leave, pending
+
+
+def test_published_pair_keeps_both_bounds_without_request_details(h, staffed_pair):
+    from .test_publication_rules import kept
+    workspace, dates, leave, pending = staffed_pair
+    publication_id = h.publish(workspace)['publication_id']
+    stored = kept(h)[publication_id][2]
+    quota = next(p['definition']['rule'] for p in stored['policies'] if p['definition']['rule']['kind'] == 'block_quota')
+    assert quota.get('paired_windows') == {'date_set_id': dates['id'], 'leave_type_id': leave['id']}
+    assert 'incomplete' not in stored
+    encoded = json.dumps(stored)
+    for private in (pending['id'], 'request_id', 'verified_leave_request', 'private_reason', 'Synthetic private request note',
+                    'Synthetic approval', dates['name'], leave['name']):
+        assert private not in encoded
+
+    issued = h.snapshot(workspace)
+    assert not issued.get('_rules_note')
+    report = evaluate(issued)['quota_report']
+    assert report['complete']
+    assert {(r['comparison'], r['starts_on'], r['ends_on'], r['amount'], r['actual'], r['status']) for r in report['rows']} == {
+        (side, '2026-10-17', '2026-10-20', 3, 3, 'met') for side in ('minimum', 'maximum')}
+
+
+@pytest.mark.parametrize('change', ['move', 'withdraw'])
+def test_saved_draft_rechecks_paired_dates_after_catalogue_change(h, staffed_pair, change):
+    workspace, dates, _, _ = staffed_pair
     before = h.snapshot(workspace)
     report = evaluate(before)['quota_report']
     assert report['complete'] and [row['actual'] for row in report['rows']] == [3, 3]

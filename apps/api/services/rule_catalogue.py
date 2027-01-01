@@ -3142,7 +3142,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     previous_ids = previous.keys()
     given = _kept_safety_numbers(entry, body, body.get("lines") or [], previous)
     lines, ended = _dated_lines(current, catalogue_id, body.get("settings"), given, entry.get("catalogue_version", 1), today, today)
-    dated = {line["id"]: [line["starts_on"], line["ends_on"]] for line, was in zip(lines, given) if isinstance(line, dict) and isinstance(was, dict)
+    dated = {line["id"]: [line["starts_on"], line["ends_on"]] for line, was in zip(lines, given, strict=True) if isinstance(line, dict) and isinstance(was, dict)
              and (line.get("starts_on"), line.get("ends_on")) != (was.get("starts_on"), was.get("ends_on"))}
     try:
         value = s.PolicyDefinition.model_validate({'balance_between_people': body.get('balance_between_people', True),

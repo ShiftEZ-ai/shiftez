@@ -1,12 +1,12 @@
 """Organisation recovery using the real schema, envelope and audit writer."""
 from copy import deepcopy
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import JSON, Boolean, Column, Integer, LargeBinary, MetaData, String, Table, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
@@ -317,12 +317,18 @@ def test_refuse_unsafe_declared_file_paths():
         recovery._files(source, [(source + "/name", b"one"), (source + "/name", b"two")])
 
 
-def _sealed(settings, source, *, with_file=False, **unsafe):
+def _template(table):
+    defaults = {str: "", int: 0, bool: False, float: 0.0, object: {}, bytes: "",
+                date: "2025-01-01", datetime: "2025-01-01T00:00:00+00:00"}
+    return {c.name: None if c.nullable else defaults[c.type.python_type] for c in table.c}
+
+
+def _sealed(settings, source, *, with_file=False, mutate=None, **unsafe):
     """Authenticated synthetic input, independent of the exporter’s filters."""
     parts = {}
     fixtures = {"organisations": {"id": source}, **unsafe}
     for name, table in recovery._inventory().items():
-        template = dict.fromkeys(table.c.keys())
+        template = _template(table) if name in fixtures else {}
         if name == "people":
             template.pop("legal_hold", None)
         rows = [{**template, **fixtures[name]}] if name in fixtures else []
@@ -333,6 +339,9 @@ def _sealed(settings, source, *, with_file=False, **unsafe):
     metadata = {"format": recovery.EXPORT_FORMAT, "organisation_id": source, "artifact_id": m.uid(),
                 "created_at": instant.isoformat(), "expires_at": (instant + timedelta(hours=1)).isoformat(),
                 "content_sha256": recovery._digest(content)}
+    if mutate:
+        mutate(content, metadata)
+        metadata["content_sha256"] = recovery._digest(content)
     context = "organisation-export:" + recovery._canonical(metadata)
     envelope = recovery.encrypt_secret(recovery._canonical(content), context, settings)
     return {**metadata, "envelope": envelope}
@@ -401,6 +410,8 @@ def _extend_people(monkeypatch, *columns):
 @pytest.mark.parametrize("field", [
     "secret_hash", "secret_digest", "secret_encrypted", "recovery_hashes", "secret_ciphertext",
     "encrypted_verifier", "refresh_token", "token_hash", "password_hash",
+    "api_key", "private_key", "passphrase", "webhook_url", "credential", "clientSecret", "API-Key",
+    "oneTimeLink", "tokenHint", "admin_invite_link", "legalHoldReason", "secretEncrypted",
 ])
 def test_unhandled_credential_fails_before_capture(monkeypatch, field):
     _extend_people(monkeypatch, Column(field, JSON if field == "recovery_hashes" else String))
@@ -539,6 +550,99 @@ def test_pre_hold_people_cannot_restore_into_hold_schema(monkeypatch, settings):
             recovery.restore_organisation(None, actor, settings, artifact, target_organisation_id=target)
 
 
+def _legacy_connection():
+    driver = SimpleNamespace(in_transaction=False)
+
+    def begin(statement):
+        assert statement == "BEGIN" and not driver.in_transaction
+        driver.in_transaction = True
+
+    return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"),
+                           connection=SimpleNamespace(driver_connection=driver), exec_driver_sql=begin)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda c, m: c.update(legal_hold=False),
+    lambda c, m: c["tables"]["people"].update(legal_hold=True),
+    lambda c, m: c["tables"]["audit_events"].update(token_hash="private"),
+    lambda c, m: c["tables"]["people"].update(count=False),
+    lambda c, m: c["tables"]["people"].update(rows={}, sha256=recovery._digest({})),
+    lambda c, m: next(iter(c["files"].values())).update(token_hash="private"),
+    lambda c, m: m.update(artifact_id={"token_hash": "private"}),
+    lambda c, m: m.update(created_at={"legal_hold": True}),
+])
+def test_signed_extra_metadata_or_wrong_shape_refused(settings, mutate):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    artifact = _sealed(settings, actor.organisation_id, with_file=True, mutate=mutate)
+    for operation in (recovery.open_export_artifact, recovery.restore_organisation):
+        with pytest.raises(recovery.OrganisationExportError):
+            operation(None, actor, settings, artifact)
+
+
+@pytest.mark.parametrize("operation", [
+    recovery.create_export_artifact, recovery.open_export_artifact, recovery.restore_organisation,
+])
+@pytest.mark.parametrize(("table", "fields"), [
+    ("people", {"work_extension": {"legal_hold": False}}), ("people", {"work_extension": ["text"]}),
+    ("people", {"work_extension": 123}), ("people", {"directory_order": True}), ("people", {"active": 1}),
+    ("people", {"work_extension": None}), ("people", {"inactive_from": {"access_token": "private"}}),
+    ("audit_events", {"detail": {"changes": [{"field": "legalHoldReason", "before": "private", "after": None}]}}),
+    ("audit_events", {"before_summary": {"changes": [{"field": "api_key", "after": "private"}]}}),
+    ("audit_events", {"after_summary": {"provenance": {"input_manifest_tokens": ["private"]}}}),
+    ("audit_events", {"detail": {"input_manifest": {"format": 3, "components": {}, "token": "0" * 64}}}),
+    *(("audit_events", {"detail": {"previous": [{"child": {key: "private"}}]}})
+      for key in ("access_token", "clientSecret", "one_time_link", "oneTimeLink", "legalHoldReason",
+                  "recovery_hashes", "admin_invite_link", "token_hint", "secretEncrypted", "secret_encrypted", "webhook-url",
+                  "privateKey", "token_hash", "input_tokens", "token", "csrfHash", "secret_ciphertext",
+                  "client_secret_changed", "APIKey", "adminInviteLink", "recoveryHashes", "tokenHint")),
+])
+def test_sensitive_or_mistyped_values_refused_at_both_boundaries(monkeypatch, settings, table, fields, operation):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    scope = {"organisation_id": actor.organisation_id}
+    record = {"id": m.uid(), **scope, **fields}
+    if table == "audit_events":
+        record["department_id"] = actor.department_id
+    artifact = _sealed(settings, actor.organisation_id, departments={"id": actor.department_id, **scope},
+                       **{table: record})
+    db, args = None, (artifact,)
+    if operation is recovery.create_export_artifact:
+        content = recovery._open(actor, settings, artifact)
+        monkeypatch.setattr(recovery, "_snapshot", lambda *_: content)
+        connection = _legacy_connection()
+        db = SimpleNamespace(connection=lambda: connection, info={}, in_nested_transaction=lambda: False)
+        args = ()
+    with pytest.raises(recovery.OrganisationExportError, match=f"^Non-portable data in {table}$"):
+        operation(db, actor, settings, *args)
+
+
+def test_recovery_preserves_typed_audit_flags_counts_and_scheduling_evidence(settings):
+    from packages.domain.input_manifest import FORMAT, digest
+
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    scope = {"organisation_id": actor.organisation_id}
+    components = {"content": digest("synthetic")}
+    detail = {"client_secret_changed": True, "input_tokens": 5, "output_tokens": None,
+              "credential_id": m.uid(), "pass_mark": 1,
+              "changes": [{"field": "client_secret_changed", "before": False, "after": True}],
+              "provenance": {"input_manifest_tokens": [digest("a"), digest("b")]},
+              "previous": {"client_secret_changed": False}, "overlap_conflicts": [],
+              "overlap_conflict_token": digest("overlap"),
+              "operand": {"kind": "relative", "token": "today"},
+              "input_manifest": {"components": components, "format": FORMAT,
+                                 "token": digest({"format": FORMAT, **components}), "review_token": digest("review")}}
+    artifact = _sealed(settings, actor.organisation_id, departments={"id": actor.department_id, **scope},
+                       audit_events={**scope, "department_id": actor.department_id, "detail": detail})
+    _, _, rows, _ = recovery._verified_artifact(actor, settings, artifact)
+    assert rows["audit_events"][0]["detail"] == detail
+
+
+def test_export_entry_distinguishes_secret_values_from_audit_evidence():
+    detail = {"oneTimeLink": "private", "secret_encrypted": "private", "recovery_hashes": ["private"],
+              "admin_invite_link": "private", "client_secret_changed": False, "input_tokens": 0}
+    assert {k: v for k, v in detail.items() if not recovery.sensitive_export_entry(None, detail, k)} == {
+        "client_secret_changed": False, "input_tokens": 0}
+
+
 def test_authenticated_redaction_cannot_downgrade_to_legacy_people(monkeypatch, settings):
     actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
     source = actor.organisation_id
@@ -546,15 +650,18 @@ def test_authenticated_redaction_cannot_downgrade_to_legacy_people(monkeypatch, 
     records = {"organisations": {"id": source}, "people": {"id": m.uid(), "organisation_id": source}}
 
     def execute(statement):
+        assert connection.connection.driver_connection.in_transaction
         table, = statement.get_final_froms()
         if table.name in records:
-            return [[records[table.name].get(c.name) for c in statement.selected_columns]]
+            values = {**_template(table), **records[table.name]}
+            return [[values[c.name] for c in statement.selected_columns]]
         return []
 
     def get_columns(name):
+        assert connection.connection.driver_connection.in_transaction
         return [{"name": c.name} for c in m.Base.metadata.tables[name].c]
 
-    connection = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    connection = _legacy_connection()
     events = []
     db = SimpleNamespace(connection=lambda: connection, info={}, in_nested_transaction=lambda: False,
                          execute=execute, add=events.append, flush=lambda: None)
@@ -586,16 +693,21 @@ def test_ambiguous_people_schema_cannot_establish_legacy_restore(monkeypatch, se
     columns = [{"name": col.name} for col in m.Person.__table__.c]
 
     def get_columns(name):
-        assert name == "people"
+        assert name == "people" and connection.read_people and connection.connection.driver_connection.in_transaction
         if failure == "unavailable":
             raise SQLAlchemyError("unavailable")
         return {"empty": [], "partial": columns[:-1], "duplicate": columns + columns[:1],
                 "expanded": [*columns, {"name": "legal_hold"}]}[failure]
 
+    def read(statement):
+        assert connection.connection.driver_connection.in_transaction
+        assert "people" in str(statement)
+        connection.read_people = True
+
     monkeypatch.setattr(recovery, "inspect", lambda _: SimpleNamespace(get_columns=get_columns))
-    connection = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
-    db = SimpleNamespace(connection=lambda: connection, info={}, in_nested_transaction=lambda: False, execute=lambda _: ())
+    db = SimpleNamespace(connection=lambda: connection, info={}, in_nested_transaction=lambda: False, execute=read)
     for target in (actor.organisation_id, m.uid()):
+        connection = _legacy_connection()
         db.info.clear()
         with pytest.raises(recovery.OrganisationExportError, match="people schema"):
             recovery.restore_organisation(db, actor, settings, artifact, target_organisation_id=target)
@@ -644,7 +756,8 @@ def test_recovery_keeps_evidence_without_purge_or_dunning_work(h, settings, reco
                     attempts=2, state="queued", last_error=None,
                     payload={"channel": "email", "audience_cursor": [actor.department_id, actor.identity_id, True]})
         db.execute(outbox.insert().values(**item))
-        sent = {**item, "id": m.uid(), "dedupe_key": m.uid(), "state": "sent", "payload": {"channel": "email"}}
+        sent = {**item, "id": m.uid(), "dedupe_key": m.uid(), "state": "sent",
+                "payload": {"channel": "email", "handoff": "notification_outbox"}}
         db.execute(outbox.insert().values(**sent))
         # The subscription item has handed off to a department. Its email child
         # has a separate retry lifecycle and a durable delivery address.
@@ -691,6 +804,39 @@ def test_recovery_keeps_evidence_without_purge_or_dunning_work(h, settings, reco
         assert set(db.scalars(select(m.AuditEvent.action).filter_by(department_id=actor.department_id))) == {
             "department.settings", "organisation.pause", "organisation.restore"}
     assert _neighbour(engine, neighbour) == before
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_sqlite_hold_migration_after_reflection_cannot_commit_stale_recovery(h, settings, monkeypatch, capture):
+    engine, actor = h.app.state.engine, _actor(h, organisation=m.uid(), department=m.uid())
+    artifact, _ = _source(engine, actor, settings)
+    with Session(engine) as db:
+        result = recovery.restore_organisation(db, actor, settings, artifact)
+        assert result["readback_content_sha256"] == artifact["content_sha256"]
+        db.rollback()
+    verify = recovery._verify_people_schema
+
+    def migrate_after_read(db, table):
+        verify(db, table)
+        # A second WAL connection can commit DDL while the reader retains its old snapshot.
+        with engine.begin() as writer:
+            writer.execute(text("ALTER TABLE people ADD COLUMN legal_hold BOOLEAN NOT NULL DEFAULT FALSE"))
+
+    monkeypatch.setattr(recovery, "_verify_people_schema", migrate_after_read)
+    with Session(engine) as db:
+        with pytest.raises(OperationalError, match="database is locked") as stale:
+            if capture:
+                recovery.create_export_artifact(db, _actor(h), settings)
+            else:
+                recovery.restore_organisation(db, actor, settings, artifact)
+        assert stale.value.orig.sqlite_errorname == "SQLITE_BUSY_SNAPSHOT"
+        db.rollback()
+    with Session(engine) as db:
+        assert db.scalar(text("SELECT legal_hold FROM people LIMIT 1")) == 0
+        assert db.get(m.Organisation, actor.organisation_id) is None
+        assert db.scalar(select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id)) is None
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action.in_(
+            ["organisation.export", "organisation.restore"]))) is None
 
 
 def test_hold_added_after_authentic_export_blocks_both_destinations(h, settings, monkeypatch):

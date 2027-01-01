@@ -7720,6 +7720,7 @@ class WorkspaceBaselineDependenciesPage(Schema):
     has_more: bool
     manifest: WorkspaceBaselineManifest | None = None
     manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    page_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineRuleChange(Schema):

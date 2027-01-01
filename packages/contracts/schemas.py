@@ -14400,6 +14400,7 @@ def department_view_filters(planner, filters=None, conditions=None):
 
 
 class TableViewInput(Schema):
+    undo_of: ID | None = Field(default=None, exclude=True, description='Receipt for a removed department paste layout.')
     table_key: ViewTableKey
     name: Name
     definition: TableViewDefinition

@@ -171,9 +171,8 @@ def test_tag_impact_does_not_match_personal_mapping_values(h):
     assert preview.json()['saved_views'] == []
 
 
-def department(me, *, table=TABLE, columns=None):
+def department(me, *, table=TABLE, columns=None, layout='b' * 64):
     from apps.api.snapshots import snapshot_hash
-    layout = 'b' * 64
     name = snapshot_hash([me['organisation']['id'], me['department']['id'], table, layout, sorted(me['roles'])])
     return {'table_key': table, 'name': name, 'scope': 'department',
             'definition': {'paste': {'layout': layout, 'columns': columns or [MATCH, VALUE, None]}}}
@@ -341,3 +340,66 @@ def assert_replacement_audit(h, removed_id, result):
         event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == new_id,
                            m.AuditEvent.department_id == h.seed['department_id'])).one()
         assert event.detail['changes'] == [{'field': 'paste_layout_id', 'before': removed_id, 'after': new_id}]
+
+
+def test_full_department_without_accessible_layouts_needs_admin_confirmation(h):
+    from datetime import UTC, datetime, timedelta
+    from apps.api.services.table_views import DEPARTMENT_LIMIT
+
+    creator = h.get('coordinator', '/api/me')
+    oldest_id = str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        for i in range(DEPARTMENT_LIMIT):
+            payload = department(creator, layout=f'{i:064x}')
+            db.add(m.TableView(id=oldest_id if not i else str(uuid4()), department_id=h.seed['department_id'],
+                               owner_id=creator['identity_id'], created_at=datetime(2020, 1, 1, tzinfo=UTC)
+                               + timedelta(minutes=i), **payload))
+    grant(h, 'approver', 'coordinator')
+    peer = department(h.get('approver', '/api/me'))
+    assert not h.get('approver', PATH)['views']
+    assert h.command('approver', 'table_view.create', peer, status=409)['error']['code'] == 'SAVED_VIEW_LIMIT'
+    assert not h.get('admin', PATH)['views']
+    payload = department(h.get('admin', '/api/me'))
+    offer = h.command('admin', 'table_view.create', payload, status=409)['error']
+    assert offer['code'] == 'PASTE_DEPARTMENT_LIMIT'
+    assert set(offer['details']) == {'expected_fingerprint'}
+    h.command('approver', 'table_view.create', peer, status=409, **offer['details'])
+    assert len(h.get('coordinator', PATH)['views']) == DEPARTMENT_LIMIT
+    h.command('coordinator', 'table_view.update', department(creator, layout='0' * 64), oldest_id, 1)
+    fresh = h.command('admin', 'table_view.create', payload, status=409, **offer['details'])['error']
+    assert fresh['code'] == 'PASTE_DEPARTMENT_LIMIT' and fresh['details'] != offer['details']
+    assert len(h.get('coordinator', PATH)['views']) == DEPARTMENT_LIMIT
+    result = h.command('admin', 'table_view.create', payload, **fresh['details'])
+    assert result['previous_view'] is None
+    assert h.get('admin', PATH)['views'] == [result['view']]
+    remaining = h.get('coordinator', PATH)['views']
+    assert len(remaining) == DEPARTMENT_LIMIT - 1 and all(v['id'] != oldest_id for v in remaining)
+    assert_replacement_audit(h, oldest_id, result)
+
+
+def test_undo_department_removal_preserves_writer_from_private_receipt(h, monkeypatch):
+    from apps.api.services import table_views
+
+    monkeypatch.setattr(table_views, 'DEPARTMENT_LIMIT', 1)
+    grant(h, 'coordinator', 'approver')
+    grant(h, 'approver', 'coordinator')
+    me = h.get('coordinator', '/api/me')
+    original = h.command('coordinator', 'table_view.create', department(me))['view']
+    key = str(uuid4())
+    deletion = h.command('approver', 'table_view.delete', {}, original['id'], 1, key=key)
+    assert h.committed('approver', key) == deletion
+    restore = deletion['previous_view']
+    assert 'owner_id' not in restore and '_paste_owner' not in deletion
+    h.command('approver', 'table_view.create', {**restore, 'owner_id': me['identity_id']}, status=422)
+    changed = department(me, columns=[MATCH, None, VALUE])
+    h.command('approver', 'table_view.create', {**restore, **changed}, status=409)
+    other = h.command('coordinator', 'table_view.create', department(me, layout='f' * 64))['view']
+    assert h.command('approver', 'table_view.create', restore, status=409)['error']['code'] == 'SAVED_VIEW_LIMIT'
+    h.command('coordinator', 'table_view.delete', {}, other['id'], 1)
+    restored = h.command('approver', 'table_view.create', restore)['view']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.TableView, restored['id']).owner_id == me['identity_id']
+    h.command('coordinator', 'table_view.delete', {}, restored['id'], 1)
+    h.command('approver', 'table_view.create', restore, status=409)
+    h.command('coordinator', 'table_view.create', restore, status=404)
+    assert not h.get('coordinator', PATH)['views']

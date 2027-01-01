@@ -115,7 +115,7 @@ def test_department_columns_reopen_for_peer_only_after_explicit_share(browser, l
                 destination.select_option('ends_on')
                 dialog.get_by_role('button', name='Share columns with department', exact=True).click()
                 expect(remove).to_have_count(0)
-                dialog.get_by_role('button', name='Share with department?').click()
+                dialog.get_by_role('button', name='Share with colleagues with the same roles and fields?').click()
                 expect(remove).to_be_visible()
                 expect(dialog.get_by_role('button', name='Forget columns')).to_have_count(0)
             else:
@@ -138,3 +138,33 @@ def test_department_columns_reopen_for_peer_only_after_explicit_share(browser, l
             expect(main.locator('td.is-staged')).to_have_count(0)
         finally:
             context.close()
+
+
+def test_admin_reclaims_inaccessible_department_slot_only_after_warning(browser, live_server, h, monkeypatch):
+    from apps.api.services import table_views
+    from .test_paste_mapping import department, grant
+
+    _walk_in_staff_numbers(h)
+    monkeypatch.setattr(table_views, 'DEPARTMENT_LIMIT', 1)
+    grant(h, CRED, 'admin')
+    key = 'paste-change-eligibilities'
+    path = '/api/table-views?table=' + key
+    old = department(h.get('coordinator', '/api/me'), table=key)
+    view = h.command('coordinator', 'table_view.create', old)['view']
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
+    try:
+        main, _ = open_sheet(page)
+        main.get_by_role('button', name='Paste from Excel').click()
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        dialog.get_by_label('Pasted', exact=True).fill('Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026')
+        dialog.get_by_role('button', name='Share columns with department', exact=True).click()
+        dialog.get_by_role('button', name='Share with colleagues with the same roles and fields?').click()
+        expect(dialog).to_contain_text('This cannot be undone.')
+        dialog.get_by_role('button', name='Replace oldest department layout').click()
+        assert h.get('coordinator', path)['views'] == [view]
+        dialog.get_by_role('button', name='Confirm replacement?').click()
+        expect(dialog.get_by_role('button', name='Remove department columns')).to_be_visible()
+        assert not h.get('coordinator', path)['views']
+        expect(main.locator('td.is-staged')).to_have_count(0)
+    finally:
+        context.close()

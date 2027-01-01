@@ -8987,6 +8987,7 @@ export type TableViewDefinition = {
 };
 
 export type TableViewInput = {
+  "undo_of"?: string | null;
   "table_key": string;
   "name": string;
   "definition": TableViewDefinition;

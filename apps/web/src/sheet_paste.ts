@@ -283,16 +283,17 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
               if(!offer)throw e;
               if(reading||!memory.contains(trigger))return;
               if(offer.available){showMemory(scope);announce('Space is available. Save the columns again.');return;}
-              const token=offer.token;
-              const replace:HTMLButtonElement=armed(button(shared?'Replace my oldest shared layout':'Replace oldest layout',()=>remember(replace,token),'ghost small'),'Confirm replacement?');
-              memory.replaceChildren(shared?'Department layouts full. Replacing yours affects colleagues. ':
+              const replaceLabel=offer.recover?'Replace oldest department layout':shared?'Replace my oldest shared layout':'Replace oldest layout';
+              const replace:HTMLButtonElement=armed(button(replaceLabel,()=>remember(replace,offer.token),'ghost small'),'Confirm replacement?');
+              memory.replaceChildren(offer.recover?'This removes another editor’s oldest department layout, even if hidden from you. This cannot be undone. ':
+                shared?'Department layouts full. Replacing yours affects colleagues. ':
                 'Layout limit reached for this list and mode. Your oldest layout may be from a previous role. ',replace);
               replace.focus();
             }
           };
           const save=button(label,()=>remember(save),'',{class:'link-button'});
           if(refocus===scope)focus=save;
-          add(shared?armed(save,previous?'Replace for department?':'Share with department?'):save);
+          add(shared?armed(save,previous?'Replace for department?':'Share with colleagues with the same roles and fields?'):save);
         }
       }
       controls('personal');controls('department');

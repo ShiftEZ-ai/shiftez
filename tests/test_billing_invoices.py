@@ -386,12 +386,16 @@ def test_finalized_invoice_keeps_explicit_billing_identity_snapshots(h):
     assert (after["billing_address"], after["vat_tax_id"]) == ("Synthetic billing address", "VAT-SYN-001")
 
 
+def credit_note(h):
+    return {"kind": "credit_note", "amount_minor": -1000, "issued_on": account(h)["today"],
+            "reference": "SYNTHETIC-CREDIT-1", "reason": REASON}
+
+
 def test_credit_note_adjustment_is_idempotent_and_reconciles(h):
     set_up(h, tax_rate_bp=0)
     choose(h, save_plan(h, person_price_minor=0))
     invoice_total = account(h)["invoices"][0]["total_minor"]
-    payload = {"kind": "credit_note", "amount_minor": -1000, "issued_on": account(h)["today"],
-               "reference": "SYNTHETIC-CREDIT-1", "reason": REASON}
+    payload = credit_note(h)
     response = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=payload)
     assert response.status_code == 200, response.text
     seen = response.json()

@@ -14,7 +14,7 @@ import uuid
 from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
 from packages.contracts import schemas
 from packages.contracts.schemas import (LEAD_FIELDS, RULE_MIGRATION_REASONS, RULE_MIGRATION_REPORT_PREFIX, SESSION_SCOPE_FIELDS,
-                                        PolicyDefinition, RuleMigrationReasonCode, has_quota_policy, line_field, line_rule)
+                                        PolicyDefinition, RuleMigrationReasonCode, line_field, line_rule)
 from .conditions import absolute_values, active_rules, effective_severity
 from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal, proposed_merges
 from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _earlier, _fact_line_people, _later, _settings, both_apply, department_catalogue_version,
@@ -243,15 +243,19 @@ def catalogue_row(entry_id, members, previous=None, department_id=None, row_id='
     return payload, {**payload, 'id': row_id, 'kind': 'catalogue', 'status': 'active', 'revision': 1, 'department_id': department_id}
 
 
-def held_reasons(policies, exceptions=(), adjusted=(), targets=(), *, rota_only=True):
+def held_reasons(policies, exceptions=(), adjusted=(), targets=(), *, rota_only=True,
+                 orphaned_workspaces=()):
     """Rules that stay as they are whatever their shape: {rule id: reason code}. `rota_only` False: a rota-only rule is
     held only for the other reasons (a family consolidation takes it over; the department migration never does)."""
     out = {}
     overridden = {t for p in policies if p['status'] == 'active' for t in p['definition'].get('overrides') or []}
     waiting = proposed_merges(policies)
+    orphaned_workspaces = set(orphaned_workspaces)
     for p in policies:
         d = p['definition']
-        code = ('rota_only' if rota_only and d.get('workspace_id') else 'replaces_rule' if d.get('overrides')
+        workspace_id = d.get('workspace_id')
+        code = ('rota_only' if rota_only and workspace_id and workspace_id not in orphaned_workspaces
+                else 'replaces_rule' if d.get('overrides')
                 else 'replaced_rule' if p['id'] in overridden
                 else 'person_exceptions' if p['id'] in set(exceptions)
                 else 'rota_adjustment' if p['id'] in set(adjusted)
@@ -513,9 +517,12 @@ def _fact_kind(entry_id, version, rule, line, people):
         return None
     if line.get('calendar_entry_id'):
         return 'protected_time'
+    if entry_id == 'overtime_offers':
+        # Overtime offers are retained as catalogue-backed facts because the
+        # v2 authorable registry has no standalone overtime entry.  A dynamic
+        # selector is valid and must remain dynamic, with a null person id.
+        return 'overtime_offer'
     if people:
-        if entry_id == 'overtime_offers':
-            return 'overtime_offer'
         if CATALOGUE_MAPPING.get(entry_id, entry_id) == 'workload_limit':
             return 'workload'
         if entry_id == 'fair_share' and line.get('settings', {}).get('balance_goal', {}).get('aim') == 'target':
@@ -889,17 +896,27 @@ def native_default(policy, default_actor_id):
             and rule['id'] in {'fair_share', 'workload_limit'})
 
 
+def converted_v2(policy):
+    """A v2 destination created by an approved department conversion is trusted evidence."""
+    return policy.get('source') == 'Rule catalogue v2 department conversion'
+
+
+NATIVE_V2_MERGE_GUARDS = frozenset({'people_per_session', 'fair_share', 'workload_limit'})
+
+
 def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=(), default_actor_id=None,
-            today=None, publication_start=None):
+            today=None, publication_start=None, orphaned_workspaces=()):
     """One deterministic department proposal. A blocker prevents every part of its activation."""
     held = dict(held or {})
     result = {'version': 2, 'department_id': department_id, 'targets': [], 'scheduling_facts': [],
-              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': []}
+              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': [],
+              'skipped': []}
     cutoff = min(str(today), str(publication_start)) if today and publication_start else str(today) if today else None
     if cutoff:
         result['retirement_cutoff'] = cutoff
     tag_ids = set(tag_ids)
     active = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
+    orphaned_workspaces = set(orphaned_workspaces)
     if any(p['status'] == 'proposed' for p in policies):
         result['blocked'].append({'rule_id': '', 'name': '', 'kind': 'proposal',
                                   **_reason('pending_proposals'),
@@ -908,10 +925,46 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
     # Undo retains destination history. A later reviewed generation must create fresh
     # records, while repeated previews of unchanged sources remain deterministic.
     generation = _digest([result['source_manifest'], cutoff]) if cutoff else _digest(result['source_manifest'])
-    for order, p in enumerate(active):
-        if p['kind'] == 'catalogue' and p['definition']['rule'].get('id') == 'team_leads' and p['definition']['rule'].get('catalogue_version', 1) == 2:
-            # Leadership can be authored before whole-department conversion; its receipts remain independent.
+    # Identify v2 target entries that active legacy/v1 rules will convert into,
+    # so any existing active v2 policy for the same entry merges cleanly instead
+    # of colliding on the active (department_id, catalogue_id) unique constraint.
+    legacy_target_ids = set()
+    for p in active:
+        if p['definition'].get('workspace_id') in orphaned_workspaces:
             continue
+        if p['kind'] == 'catalogue' and p['definition']['rule'].get('catalogue_version', 1) == 2:
+            continue
+        if p['kind'] != 'catalogue' and department_catalogue_version(
+                [p], default_actor_id=default_actor_id, lineage=policies) == 2:
+            continue
+        try:
+            source_entry = p['definition']['rule'].get('id') if p['kind'] == 'catalogue' else entry_of(p)
+        except (Kept, ValueError, KeyError):
+            source_entry = None
+        if source_entry:
+            legacy_target_ids.add(CATALOGUE_MAPPING.get(source_entry, source_entry))
+    for order, p in enumerate(active):
+        workspace_id = p['definition'].get('workspace_id')
+        if workspace_id in orphaned_workspaces:
+            result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                      'classification': 'skipped_orphaned_workspace',
+                                      **_reason('rota_only')})
+            continue
+        if p['kind'] == 'catalogue' and p['definition']['rule'].get('catalogue_version', 1) == 2:
+            v2_entry_id = p['definition']['rule'].get('id')
+            if converted_v2(p):
+                result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                          'classification': 'skipped_already_v2',
+                                          **_reason('already_converted')})
+                continue
+            if not native_default(p, default_actor_id) and v2_entry_id not in legacy_target_ids \
+                    and v2_entry_id not in NATIVE_V2_MERGE_GUARDS:
+                # Existing v2 rows outside the guarded native targets are already
+                # usable and must remain idempotently untouched.
+                result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                          'classification': 'skipped_already_v2',
+                                          **_reason('already_converted')})
+                continue
         if p['kind'] != 'catalogue' and department_catalogue_version(
                 [p], default_actor_id=default_actor_id, lineage=policies) == 2:
             # Standalone maintenance defaults remain unchanged through conversion and Undo.
@@ -922,8 +975,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 raise Kept(held[p['id']])
             d, original = p['definition'], p['definition']['rule']
             # Conversion filters settings through the editor, which cannot represent explicit policies.
-            if has_quota_policy(original):
-                raise Kept('different_checks')
             version = original.get('catalogue_version', 1)
             if d.get('workspace_id') or d.get('overrides'):
                 raise Kept('selector_review')
@@ -934,10 +985,12 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             binding = {'source_policy_id': p['id'], 'source_revision': p.get('revision', 1), 'source_order': order,
                        'source': source, 'source_kind': original['kind'], 'destinations': []}
             if original['kind'] == 'catalogue':
-                # Native defaults must join later legacy imports without colliding on their destination rule.
-                if version != 1 and not native_default(p, default_actor_id):
-                    raise Kept('already_converted')
                 entry_id = original['id']
+                if version != 1 and not native_default(p, default_actor_id):
+                    # Authored v2 scoring rows cannot be treated as converted input. A
+                    # non-scoring v2 row may still merge with its legacy counterpart.
+                    if entry_id not in legacy_target_ids or entry_id in NATIVE_V2_MERGE_GUARDS:
+                        raise Kept('already_converted')
                 binding['rule_shape'] = {k: deepcopy(v) for k, v in original.items() if k not in ('lines', 'settings')}
                 material = [(n, _source_line(original, line)) for n, line in enumerate(original.get('lines') or [])]
             else:
@@ -1039,7 +1092,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 people = named_people(line) if tier(line) == 3 else []
                 if any(person in tag_ids for person in people):
                     people = []
-                offer = entry_id == 'overtime_offers'
                 kind = _fact_kind(entry_id, version, old_rule, line, people)
                 own_target = kind == 'target'
                 inherited = []
@@ -1067,8 +1119,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                             'id': _derived('v2-policy', generation, department_id, target_id),
                             'line_id': line['id'], 'source_line_id': source_line_id, 'source_line_index': n})
                         continue
-                if offer and not people:
-                    raise Kept('overtime_people_needed')
                 if kind:
                     if line.get('source_default'):
                         inherited = inherited or [(index, item) for index, item in material if index >= 0 and
@@ -1159,7 +1209,9 @@ def after_snapshot(data, proposal):
     if proposal['blocked']:
         raise ValueError('Department conversion is blocked: ' + '; '.join(row['reason'] for row in proposal['blocked']))
     moved = {binding['source_policy_id'] for binding in proposal['bindings']}
-    out = deepcopy({**data, 'policies': [p for p in data.get('policies') or [] if p['id'] not in moved]})
+    orphaned = {row['rule_id'] for row in proposal.get('skipped', [])
+                if row.get('classification') == 'skipped_orphaned_workspace'}
+    out = deepcopy({**data, 'policies': [p for p in data.get('policies') or [] if p['id'] not in moved | orphaned]})
     out['policies'].extend(deepcopy(t['row']) for t in proposal['targets'])
     out['scheduling_facts'] = [*(out.get('scheduling_facts') or []), *deepcopy(proposal['scheduling_facts'])]
     out['source_bindings'] = [*(out.get('source_bindings') or []), *deepcopy(proposal['bindings'])]

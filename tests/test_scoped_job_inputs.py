@@ -456,8 +456,9 @@ def test_manifest_column_contract_requires_classifying_new_inputs():
                    'work_email', 'work_extension', 'work_phone'},
         # withdrawn rows are excluded by the live-read filter (db.py), so the flag itself is never a job input
         'memberships': {'created_at', 'revision', 'withdrawn'},
+        # source_ref is typed text about a person's leave; it stays on its own row and never enters a saved job input
         'availability': {'created_at', 'department_id', 'leave_type', 'leave_type_id', 'manual_type_override',
-                         'private_reason', 'recorded_by', 'request_id', 'revision'},
+                         'private_reason', 'recorded_by', 'request_id', 'revision', 'source_ref'},
         # auto_closed, closure_policy_id, and closure_source_absences are closure provenance metadata;
         # closure state is carried by cancelled/closed in SHIFT_FIELDS and workload exclusion resolves from active policies
         'shifts': {'auto_closed', 'cancellation_reason', 'closure_policy_id', 'closure_source_absences',

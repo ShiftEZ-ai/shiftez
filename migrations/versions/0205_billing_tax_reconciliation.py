@@ -8,8 +8,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0191_billing_tax_reconciliation'
-down_revision = '0190_org_policy_blueprints'
+revision = '0205_billing_tax_reconciliation'
+down_revision = '0197_accounting_calendars'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 DESTRUCTIVE_REVIEWED = ('Adds nullable invoice snapshots and a new tenant-scoped append-only adjustment ledger; '

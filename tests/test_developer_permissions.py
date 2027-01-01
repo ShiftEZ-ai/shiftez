@@ -87,7 +87,7 @@ def test_explicit_role_grants_require_system_role_permission(h, actor, role):
 @pytest.mark.parametrize("actor", ["admin", "operator"])
 @pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 def test_explicit_role_revocations_require_system_role_permission(h, actor, role):
-    identity(h, "replacement", ["operator"])
+    identity(h, "replacement", [role])
     with transaction(h.app.state.engine) as db:
         binding = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed["identities"][role],
                                                        m.RoleBinding.role == role))

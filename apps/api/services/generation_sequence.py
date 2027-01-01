@@ -76,8 +76,9 @@ def check_previous(db, workspace, binding):
 
 
 def step_request(step):
+    options = step.get('generation_options')
     return s.JobInput(workspace_id=step['workspace_id'], kind='generation',
-                      generation_options=step.get('generation_options'))
+                      **({'generation_options': options} if options is not None else {}))
 
 
 def enqueue(db, actor, sequence, index, settings, previous=None, resolved_options=None):
@@ -85,7 +86,7 @@ def enqueue(db, actor, sequence, index, settings, previous=None, resolved_option
     value = step_request(step)
     command = s.Command(kind='job.create', target_id=step['workspace_id'],
                         expected_revision=step['expected_revision'],
-                        payload=value.model_dump(mode='json', exclude_unset=True, exclude_none=True))
+                        payload=value.model_dump(mode='json', exclude_unset=True))
     job_id = jobs.create_job(db, actor, command, settings)['job']['id']
     job = scoped(db, m.Job, job_id, actor)
     if resolved_options is not None:
@@ -107,7 +108,7 @@ def start(db, actor, command, settings):
     contexts = context_draft_hints(db, workspaces[1:])
     for earlier, later in zip(workspaces, workspaces[1:]):
         reconciliation.require_context_link(earlier, later, contexts.get(later.id, {}))
-    payload = value.model_dump(mode='json', exclude={'reason'}, exclude_unset=True, exclude_none=True)
+    payload = value.model_dump(mode='json', exclude={'reason'}, exclude_unset=True)
     if db.info.get('private_workspace_ids'):
         payload['private'] = True
     sequence = m.Job(department_id=actor.department_id, workspace_id=workspaces[0].id,

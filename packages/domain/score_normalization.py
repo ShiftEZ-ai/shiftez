@@ -129,12 +129,17 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
             continue
         if potential is not None and pid not in potential:
             continue
+        # Keep composite grants in the candidate audience. The canonical
+        # dated predicate below decides exact scope and duty mode.
         services = {row['service_id'] for row in person_rows(data, 'eligibilities', pid)}
-        if not any(scope <= services for scope in service_scopes):
-            continue  # Dated qualification cannot succeed without a record for every session clinic.
+        composite_scopes = {frozenset(row.get('scope_service_ids') or ())
+                           for row in person_rows(data, 'eligibilities', pid)}
+        has_composite = bool(composite_scopes & service_scopes)
+        if not has_composite and not any(scope <= services for scope in service_scopes):
+            continue  # Dated qualification cannot succeed without a matching grant.
         for s, sc in shift_services:
             check()
-            if not (sc <= services):
+            if not (sc <= services or sc in composite_scopes):
                 continue
             if candidate_eligible(data, pid, s):
                 audience.append(pid)

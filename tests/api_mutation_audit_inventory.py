@@ -45,17 +45,21 @@ _COMMON_WRITER = (
            "/api/platform/organisations/{organisation_id}/pause",
            "/api/platform/organisations/{organisation_id}/reactivate",
            "/api/platform/organisations/{organisation_id}/payments",
+           "/api/platform/organisations/{organisation_id}/billing/adjustments",
            "/api/platform/organisations/{organisation_id}/invitation",
            "/api/platform/organisations/{organisation_id}/support",
            "/api/platform/organisations/{organisation_id}/support/{grant_id}/end",
            "/api/platform/organisations/{organisation_id}/support/{grant_id}/open",
            "/api/support-access/leave", "/api/support-access/{grant_id}/{decision}",
+           "/api/bulk/jobs/{job_id}/cancel", "/api/capacity-slot-absence-closures",
            "/api/agent-consents/{consent_id}", "/oauth/token",
            "/api/bulk/staged/{staged_id}/reopen"),
     *_keys("PUT", "/api/admin/auth-config", "/api/organisation/feature-flags/{flag_key}",
            "/api/feature-rollouts/{flag_key}", "/api/organisation/policy-blueprints/{blueprint_id}",
            "/api/releases/{version}", "/api/system/monitor-integration"),
-    *_keys("DELETE", "/api/admin/auth-config", "/api/feature-rollouts/{flag_key}"),
+    *_keys("PATCH", "/api/capacity-slot-absence-closures/{closure_id}"),
+    *_keys("DELETE", "/api/admin/auth-config", "/api/feature-rollouts/{flag_key}",
+           "/api/capacity-slot-absence-closures/{closure_id}"),
     *_keys("POST", "/api/admin/auth-config/undo", "/auth/oidc/department"),
     *_keys("GET", "/auth/start", "/auth/callback", "/api/email/microsoft",
            "/api/email/microsoft/callback", "/api/feedback/{report_id}/screenshot",
@@ -79,6 +83,7 @@ _COMMAND_RECEIPT = (
 # protocol state but do not change business data.
 _NON_BUSINESS = (
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
+           "/api/ui-preference",
            "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
            "/api/eligibilities/{credential_id}/published-impact", "/api/planner/staffing-suggestions",
            "/api/planner/fill-options", "/api/planner/issues/replace-preview", "/api/planner/why",
@@ -118,6 +123,11 @@ def _reason(key: RouteKey) -> str:
                 "leases; it does not mutate tenant business data.")
     if path == "/mcp":
         return _NON_BUSINESS_REASON["transport"]
+    if path == "/api/ui-preference":
+        return (
+            "The preference stores the browser's selected shell for this identity; "
+            "it does not change tenant business data or operational records."
+        )
     return _NON_BUSINESS_REASON["preview"]
 
 

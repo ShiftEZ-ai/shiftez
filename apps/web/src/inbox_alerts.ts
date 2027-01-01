@@ -35,26 +35,28 @@ export function failInboxRise(state:InboxAlertState,seq:number,unread:number,bef
   if(state.seen===unread)state.seen=state.toasted??before;
 }
 /** Select newly arrived unread notifications (oldest first) from a rise's server reply without mutating the caller's list,
- *  re-toasting pre-baseline unread rows, or duplicating items already announced by an overlapping read. */
+ *  re-toasting pre-baseline unread rows, or duplicating items already announced by an overlapping read.
+ *  A short prefix that cannot cover the rise returns null without settling it, so the full page can decide. */
 export function takeInboxArrivals<T extends InboxAlertItem>(
-  state:InboxAlertState,seq:number,pulseUnread:number,reply:{notifications:readonly T[];unread_total?:number},
-):T[]{
+  state:InboxAlertState,seq:number,pulseUnread:number,reply:{notifications:readonly T[];unread_total?:number;has_more?:boolean},
+  prefix=false,
+):T[]|null{
   if(seq<=state.settledSeq)return [];
   const replyUnread=typeof reply.unread_total==='number'?reply.unread_total:pulseUnread;
   const baseline=state.toasted??pulseUnread;
   const count=Math.max(0,replyUnread-baseline);
-  state.settledSeq=seq;
-  state.toasted=Math.max(baseline,replyUnread);
-  if(state.seen!==null&&state.toasted>state.seen)state.seen=state.toasted;
-  if(!count)return [];
   const fresh:T[]=[];
-  for(const item of reply.notifications){
+  if(count)for(const item of reply.notifications){
     if(item.read_at||item.acknowledged_at)continue;
     const id=item.id!=null?String(item.id):'';
     if(id&&state.announced.has(id))continue;
     fresh.push(item);
     if(fresh.length>=count)break;
   }
+  if(prefix&&fresh.length<count&&reply.has_more!==false)return null;
+  state.settledSeq=seq;
+  state.toasted=Math.max(baseline,replyUnread);
+  if(state.seen!==null&&state.toasted>state.seen)state.seen=state.toasted;
   for(const item of fresh){
     if(item.id==null)continue;
     state.announced.add(String(item.id));

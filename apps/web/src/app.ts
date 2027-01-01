@@ -14118,8 +14118,9 @@ const ackAll=()=>command('notification.ack_all',{reason:'Read'});  // one reques
 /** A required announcement is done only when acknowledged, not when opened. */
 const acknowledge=(n:Row)=>command('notification.acknowledge',{reason:'Acknowledged by recipient'},n.id,n.revision);
 // SW3-C-09: by the department's day, as the Inbox groups it (never "Yesterday" for two days ago, or "20 h ago" yesterday).
-function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/60000),z=zone(),day=toLocal(value,z).slice(0,10),today=departmentToday();
-  if(day===today)return m<1?'Just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;return day===addDays(today,-1)?'Yesterday':formatDate(value,z);}
+function ago(value:string,{today,yesterday,z,now,dayOf}=inboxDays()){const day=dayOf(value);
+  if(day!==today)return day===yesterday?'Yesterday':formatDate(value,z);
+  const m=Math.round((now-Date.parse(value))/60000);return m<1?'Just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;}
 /** Opening marks a notification read (sendReceipts): it stays unread until the reply names it read. A refusal because it
  *  changed meanwhile (a sibling reminder read elsewhere) is sent again at the revision the server names; any other
  *  failure says so with Retry. */
@@ -14172,7 +14173,7 @@ const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
 /** A duty reminder's stored text names no time; its current start comes only from the live Inbox link. */
 const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
   ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
-function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
+function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li',daysAtDraw?:ReturnType<typeof inboxDays>){
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
   // A message is whole where it must be acknowledged, and on a phone; elsewhere a cut one says so and opens in place.
   // A request's days and where it stands now (read with the list, under Requests' own visibility): they say more than the stored sentence.
@@ -14180,7 +14181,7 @@ function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
   const stands=rq?.sent&&!rq.decide?statusBadge(rq.stage,REQUEST_STAGES[rq.stage as RequestStage]||rq.stage):null;
   const words=el('span',{class:'note-msg'},days&&rq?.sent?days:[days,noteMessage(n)].filter(Boolean).join(' · ')),more=el('button',{type:'button',class:'link-button small note-more',hidden:true,'aria-expanded':'false','aria-label':'More: '+title},'More');
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
-    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`),stands),words),
+    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at,daysAtDraw)}`),stands),words),
     owed?button('I acknowledge',async()=>{after(await acknowledge(n));},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
       :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{after(await ackNote(n));},{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
@@ -14238,9 +14239,9 @@ let inboxPulseKey:{activity:number|null;unread:number}|null=null;
 let inboxPending:NotificationList|null=null;
 /** How many notifications the bell's menu lists; the inbox page reads the server's page (100) and the next on request. */
 const NOTE_MENU=8;
-// What the inbox's first page holds, independent of the order equal-time rows come back in: a background check
-// (which reads that page) redraws only on a real change, and keeps the pages read with Show more.
-const inboxSig=(list:Row[])=>JSON.stringify([...list].sort((a,b)=>String(a.id).localeCompare(String(b.id))));
+// A read on a later page may change only the totals. Ignore reordering of equal-time rows.
+const inboxSig=(page:NotificationList,first:Row[]=page.notifications)=>JSON.stringify([
+  page.total,page.unread_total,[...first].sort((a,b)=>String(a.id).localeCompare(String(b.id)))]);
 /** Whether the active Inbox filter asks for unread notices only (sent to the server before pagination). */
 const inboxUnreadOnly=(filters=tableFilters('inbox'))=>filters.read?.length===1&&filters.read[0]==='Unread';
 const inboxSearchQuery=()=>{const q=tableSearch('inbox').trim(),so=searchParam(tableSearchOptions('inbox'));
@@ -14251,6 +14252,9 @@ const inboxPath=(offset=0,unread=inboxUnreadOnly(),limit?:number)=>{const q=tabl
   const query=String(new URLSearchParams({...(unread?{unread:'true'}:{}),...(q?{search:q}:{}),...(so?{search_options:so}:{}),...(offset?{offset:String(offset)}:{}),...(limit?{limit:String(limit)}:{})}));
   return '/api/notifications'+(query?'?'+query:'');};
 const inboxRead=newest((path:string)=>get<NotificationList>(path));
+// Filters, group headings and message ages use the same instant, even when a draw crosses midnight.
+const inboxDays=()=>{const now=Date.now(),z=zone(),dayOf=(value:string)=>toLocal(value,z).slice(0,10);
+  const today=dayOf(new Date(now).toISOString());return {now,z,dayOf,today,yesterday:addDays(today,-1)};};
 async function inboxPage(target:HTMLElement){
   const initialFilters=tableFilters('inbox'),wantDefaultUnread=inboxDefaulted!==me!.identity_id;
   const startUnread=wantDefaultUnread?seenUnread!==0:inboxUnreadOnly(initialFilters);
@@ -14259,10 +14263,10 @@ async function inboxPage(target:HTMLElement){
   inboxPending=null;inboxPendingPath='';
   let unread=page.unread_total??0;
   const {read,...rest}=initialFilters;
-  const countCache=new Map<string,number>(),pendingCounts=new Set<string>();
+  // A page read replaces its pending count. A mark invalidates both cached and pending Unread counts.
+  const countCache=new Map<string,number|Promise<NotificationList>>();
   const rememberTotals=(unreadOnly:boolean,r:NotificationList,q=inboxSearchQuery())=>{
-    countCache.set(unreadOnly+':'+q,r.total??r.notifications.length);
-    if(!q)countCache.set('true:',r.unread_total??0);};
+    countCache.set(unreadOnly+':'+q,r.total??r.notifications.length);};
   rememberTotals(startUnread,page);
   // Opens on what is unread (once per account); with nothing unread, an Unread-only filter would hide everything.
   if(!unread){
@@ -14277,12 +14281,13 @@ async function inboxPage(target:HTMLElement){
   inboxPulseKey={activity:seenActivity,unread};
   // `totals`: the server's counts for the latest read (maintenance); `messages`: every page read so far.
   const messages:Row[]=[...page.notifications];let totals=page;
-  let first:Row[]=page.notifications;inboxSnapshot=inboxSig(first);
+  let firstSize=page.limit??page.notifications.length;inboxSnapshot=inboxSig(page);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
-  const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
-  const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
+  const todayLabel='Today';
+  let days:ReturnType<typeof inboxDays>;
+  const day=(n:Row)=>{const d=days.dayOf(n.created_at);return d===days.today?todayLabel:d===days.yesterday?'Yesterday':formatDate(d,days.z);};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
   const more=el('div',{class:'dt-pager inbox-more'});
   const sayMore=()=>renderMorePager(more,{show:!!totals.has_more,
@@ -14291,11 +14296,19 @@ async function inboxPage(target:HTMLElement){
   sayMore();
   let loadedPath=readPath,requestedPath=readPath,reading=0,latestRead=0,loadingMore=false;
   let inflight:Promise<unknown>|null=null;
-  const loadMore=async()=>{if(loadingMore)return;const path=inboxPath(messages.length),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();loadingMore=true;
-    try{const r=await get<NotificationList>(path);if(path!==inboxPath(messages.length)||!target.isConnected)return;
+  const loadMore=async()=>{if(loadingMore||reading||loadedPath!==inboxPath())return;
+    const offset=messages.length,path=inboxPath(offset),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();
+    const mine=latestRead,serial=renderSerial,session=sessionKey();loadingMore=true;
+    const current=()=>mine===latestRead&&serial===renderSerial&&session===sessionKey()&&target.isConnected&&path===inboxPath(offset);
+    try{const r=await get<NotificationList>(path);
+      if(!current()||messages.length!==offset)return;
+      // Offsets may have shifted. Restart at page one without joining a check from before the change.
+      if(r.total!==totals.total||r.unread_total!==totals.unread_total){forgetInflight(loadedPath);await renderPage();return;}
+      const fillingFirst=messages.length<firstSize;
       const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
-      rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
-    catch(e){if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
+      if(fillingFirst)inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
+      rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true,'keep-card-groups');}
+    catch(e){if(current()&&!sessionChanged(e)&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
     finally{loadingMore=false;}};
   // Changing Unread/All or search reads from the server and refills this list in place; an older answer is dropped.
   const reload=()=>{const path=inboxPath();
@@ -14304,30 +14317,35 @@ async function inboxPage(target:HTMLElement){
     const run=inboxRead(path).then(r=>{if(reading===mine)reading=0;
       if(!r||path!==inboxPath()||!target.isConnected)return;
       loadedPath=path;messages.splice(0,messages.length,...r.notifications);totals=r;
-      rememberTotals(unreadOnly,r,q);first=r.notifications;inboxSnapshot=inboxSig(first);sayMore();table.refresh(true);},
+      rememberTotals(unreadOnly,r,q);firstSize=r.limit??r.notifications.length;inboxSnapshot=inboxSig(r);sayMore();table.refresh(true);},
       e=>{if(reading===mine)reading=0;if(requestedPath===path)requestedPath=loadedPath;sayMore();
         if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('notifications')+' ');return false;})
       .finally(()=>{if(inflight===run)inflight=null;});
     inflight=run;return run;};
   const viewCount=(unreadOnly:boolean):number|undefined=>{const q=inboxSearchQuery();
     if(unreadOnly&&!q)return totals.unread_total;
-    const key=unreadOnly+':'+q;if(countCache.has(key))return countCache.get(key);
-    if(!pendingCounts.has(key)){pendingCounts.add(key);
-      void background<NotificationList>(inboxPath(0,unreadOnly,1)).then(r=>{pendingCounts.delete(key);
-        // Kept also while the page is still being built: dropped, it was asked for again at the next press.
-        countCache.set(key,r.total??r.notifications.length);
-        if(!q&&typeof r.unread_total==='number')countCache.set('true:',r.unread_total);table.refreshToolbar();},
-        ()=>{pendingCounts.delete(key);});}
+    const key=unreadOnly+':'+q,known=countCache.get(key);
+    if(typeof known==='number')return known;
+    if(!known){
+      const pending=background<NotificationList>(inboxPath(0,unreadOnly,1));countCache.set(key,pending);
+      void pending.then(r=>{if(countCache.get(key)!==pending)return;
+        rememberTotals(unreadOnly,r,q);table.refreshToolbar();},
+        ()=>{if(countCache.get(key)===pending)countCache.delete(key);});}
     return undefined;};
   const table=dataTable<Row>({id:'inbox',noun:['notification','notifications'],rows:messages,rowId:n=>n.id,searchLabel:'Search notifications',searchPlaceholder:'Title or message',
     searchIn:'notifications',onFilter:reload,onSearch:reload,loading:()=>reading>0,serverPaged:true,serverTotal:()=>totals.total??messages.length,  // every page read is drawn; Show more reads the next
     empty:['Your inbox is clear',''],
     // Cards grouped by day, newest first.
     defaults:{layout:'cards',group:'day',sort:['day','desc']},
+    // Paging appends records and marking replaces or removes one. Today's ages, rule names and Replace
+    // rights can change independently of those records. Never retain a group across a change of day or zone.
+    keepCardGroups:{by:'day',beginDraw:()=>{days=inboxDays();
+      return JSON.stringify([days.today,days.z,me?.identity_id,me?.roles,document.documentElement?.lang,globalThis.navigator?.language]);},
+      stable:(key,items)=>key!==todayLabel&&items.every(n=>n.kind!=='rule'&&!n.replace_action)},
     // The server's counts for both views (without capping either at one page of rows).
     views:()=>[{label:'All notifications',filters:{} as Record<string,string[]>,count:viewCount(false)},{label:'Unread',filters:{read:['Unread']},count:viewCount(true)}],
     columns:[
-      {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,saved=>marked(n,saved),'div')},
+      {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,saved=>marked(n,saved),'div',days)},
       {key:'day',label:'Day',hidden:true,ordered:true,facet:day,sort:n=>String(n.created_at),cell:()=>null},
       {key:'kind',label:'Kind',hidden:true,facet:n=>noteKindOf(n)[2],cell:()=>null},
       {key:'read',label:'Read',hidden:true,facet:n=>noteRead(n)?'Read':'Unread',options:['Unread','Read'],cell:()=>null},
@@ -14337,11 +14355,12 @@ async function inboxPage(target:HTMLElement){
   function marked(n:Row,saved:Row){
     const row=saved.notification as Row|undefined,at=messages.findIndex(x=>x.id===n.id),left=saved.unread_total;
     if(!row||at<0||reading||loadingMore||!left||Number(totals.unread_total)-left!==(noteRead(n)?0:1)){void refresh();return;}
-    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n),changed=(list:Row[])=>list.flatMap(x=>x.id!==n.id?[x]:gone?[]:[row]);
-    first=changed(first);inboxSnapshot=inboxSig(first);messages.splice(0,messages.length,...changed(messages));
+    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n);
+    if(gone)messages.splice(at,1);else messages[at]=row;
     totals={...totals,unread_total:left,total:totals.total===undefined?undefined:totals.total-(gone?1:0)};
+    inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
     for(const key of [...countCache.keys()])if(key.startsWith('true:'))countCache.delete(key);
-    rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh();
+    rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh(false,'keep-card-groups');
     if(!document.activeElement||document.activeElement===document.body){
       const items=target.querySelectorAll<HTMLElement>('.note-main');items[Math.min(at,items.length-1)]?.focus({preventScroll:true});}
   }
@@ -15876,14 +15895,16 @@ async function onPulse(given?:Row){
     else if(view==='inbox'&&!changes&&(!given||pulse.activity!==inboxPulseKey?.activity||pulse.unread!==inboxPulseKey?.unread)){
       if(editing||savingNow()||document.querySelector('dialog[open]'))hold(pulse);
       else{
-        inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
-        const serial=renderSerial,identity=me.identity_id;
+        const serial=renderSerial,identity=me.identity_id,before=inboxSnapshot;
         const latestPath=inboxPath();
         const latest=await background<NotificationList>(latestPath);
-        if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity)return;
+        if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity||session!==sessionKey())return;
         deferredPulse=null;see();
-        // Compare the same view: an older filter's reply can replace the list while Show more is loading.
-        if(latestPath===inboxPath()&&inboxSig(latest.notifications)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        // A filter change or a local read can overtake the check.
+        if(latestPath===inboxPath()&&before===inboxSnapshot){
+          inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
+          if(inboxSig(latest)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        }
       }
     }
     else if(seenActivity===null)see();  // boot could not read the baseline: start from here

@@ -38,6 +38,11 @@ Object.defineProperty(N.prototype, 'isConnected', { get() { let p = this; while 
 Object.defineProperty(N.prototype, 'parentNode', { get() { return this.parentElement; } });
 Object.defineProperty(N.prototype, 'childElementCount', { get() { return this.kids.length; } });
 Object.defineProperty(N.prototype, 'firstChild', { get() { return this.kids[0] || null; } });
+// A copy, so a caller may move what it reads. Words set as textContent are a text child here too, or a move would lose them.
+Object.defineProperty(N.prototype, 'childNodes', { configurable: true, get() {
+  if (this._t && this.tag !== '#text') { const t = document.createTextNode(this._t); t.parentElement = this; this._t = ''; this.kids.unshift(t); }
+  return [...this.kids];
+} });
 Object.defineProperty(N.prototype, 'clientWidth', { get() { return 640; } });
 Object.defineProperty(N.prototype, 'scrollWidth', { get() { return 320; } });
 N.prototype.style = null;
@@ -140,6 +145,23 @@ N.prototype.prepend = function(...ns) {
     node.parentElement = this;
     this.kids.unshift(node);
   }
+};
+// As in a page: every node goes in place, in order, and a node that stands nowhere is left as it is.
+N.prototype.before = function(...ns) {
+  const p = this.parentElement;
+  if (!p) return;
+  for (const n of ns) {
+    const node = n instanceof N ? n : document.createTextNode(String(n));
+    if (node === this) continue;
+    node.remove();
+    node.parentElement = p;
+    p.kids.splice(p.kids.indexOf(this), 0, node);
+  }
+};
+N.prototype.replaceWith = function(...ns) {
+  if (!this.parentElement) return;
+  this.before(...ns);
+  if (!ns.includes(this)) this.remove();
 };
 const _topbar = _wrap('div');
 _topbar.className = 'topbar';
@@ -967,3 +989,30 @@ def test_the_strip_shows_its_months_however_slow_the_replies_are(client_modules)
     replies come only after a card already shows that it waits."""
     seen = render_home(client_modules, roles=['approver'], rotas=[_rota('pub-sep', 'Sep pub', 'published', '2026-09-01', '2026-10-01')], slow_ms=450)
     assert {m['month']: m['stateText'] for m in seen['rota']['months']}['2026-09'] == 'Published'
+
+
+def test_the_shared_page_moves_children_into_a_replacement_as_a_browser_does():
+    """dom.ts swaps a wrapper by spreading its childNodes into a new one: same nodes, same order, same place, no words lost."""
+    script = HOME_DOM + r"""
+const make = (tag, ...kids) => { const n = document.createElement(tag); n.append(...kids); return n; };
+const box = make('input'), was = make('label'), first = make('i'), last = make('b'), row = make('div', first, was, last);
+was.textContent = 'Pick '; was.append(box, 'this');
+const read = was.childNodes, next = make('span', ...read);
+was.replaceWith(next);
+const out = {
+  order: row.childNodes.map(n => n.tag), words: next.textContent, same: next.childNodes.every((n, i) => n === read[i]),
+  box: next.childNodes[1] === box && box.parentElement === next, left: was.childNodes.length, gone: was.parentElement === null,
+};
+next.replaceWith('a', was, 'b');
+out.several = row.childNodes.map(n => n.tag === '#text' ? n.textContent : n.tag);
+next.replaceWith(last);  // it stands nowhere now: nothing moves
+out.detached = last.parentElement === row && next.parentElement === null;
+console.log(JSON.stringify(out));
+process.exit(0);
+"""
+    done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        'order': ['i', 'span', 'b'], 'words': 'Pick this', 'same': True, 'box': True, 'left': 0, 'gone': True,
+        'several': ['i', 'a', 'label', 'b', 'b'], 'detached': True,
+    }

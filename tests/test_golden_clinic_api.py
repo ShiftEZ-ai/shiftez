@@ -71,7 +71,7 @@ def request(h, record, name, method, path, *, sql_counts=None, **kwargs):
     return response.json()
 
 
-def save(h, record, name, body, *, from_fill=False):
+def save(h, record, name, body, *, pending=False):
     """One synchronous command. Each __ separates a child from its inclusive parent.
 
     Staged preparation includes rolled-back trials, detached checks and restoration.
@@ -124,14 +124,14 @@ def save(h, record, name, body, *, from_fill=False):
         for key, value in metrics.items():
             record(f'{name}_{path}_{key}', value)
     assert stages['writer']['calls'] == 1 and stages['writer']['sql'] > 0
-    if from_fill:
+    if pending:
         assert {'prepare_edit', 'writer__snapshot', 'writer__queue_validation'} <= stages.keys()
         # The writer repeats admission if it cannot use the prepared verdict.
         assert {'prepare_edit__evaluate_assignments', 'writer__edit_admission__evaluate_assignments'} & stages.keys()
         assert 'prepare' not in stages
     else:
         assert {'prepare__snapshot', 'prepare__rota_check__evaluate_complete', 'prepare__restore'} <= stages.keys()
-        assert 'prepare_edit' not in stages
+        assert 'prepare_edit' not in stages and 'writer__queue_validation' not in stages
         if body['kind'] == 'shift.update':
             assert 'prepare__edit_admission__evaluate_assignments' in stages
     return result
@@ -204,6 +204,21 @@ def check_planner_result(result, action, workspace, shift, data):
     assert {r['person_id'] for r in rows} == set(data['people'])
 
 
+def assert_pending_assignment(db, result):
+    saved = result['workspace']
+    workspace = db.get(m.Workspace, saved['id'])
+    assert workspace.revision == saved['revision']
+    assert planning.assignment_check_pending(workspace)
+    assert workspace.validation['scope'] == result['validation']['scope'] == 'command_changes'
+    assert result['validation']['stale_since']
+    assert workspace.validation['stale_since'] == result['validation']['stale_since']
+    job = db.scalars(select(m.Job).where(
+        m.Job.department_id == workspace.department_id, m.Job.workspace_id == workspace.id,
+        m.Job.kind == 'validation', m.Job.status == 'queued')).one()
+    assert job.input_snapshot['validation_basis'] == 'current'
+    assert job.input_snapshot['workspace']['revision'] == saved['revision']
+
+
 def assign_from_fill(h, record, workspace, shift, options):
     # Advertise a worker only for this save. Measure through commit and queueing, excluding worker execution.
     worker_up(h)
@@ -214,19 +229,14 @@ def assign_from_fill(h, record, workspace, shift, options):
     saved = save(h, record, 'assign_from_fill', {
         'kind': 'shift.update', 'expected_revision': options['workspace_revision'],
         'expected_fingerprint': stamp,
-        'payload': edit_payload(workspace, shift, participants=[{**slot, 'person_id': person}])}, from_fill=True)
+        'payload': edit_payload(workspace, shift, participants=[{**slot, 'person_id': person}])}, pending=True)
     assert saved['shift_id'] == shift['id'] and saved['workspace']['id'] == workspace['id']
     assert saved['workspace']['revision'] == workspace['revision'] + 1
-    assert saved['validation']['scope'] == 'command_changes' and saved['validation']['stale_since']
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Workspace, workspace['id']).revision == saved['workspace']['revision']
+        assert_pending_assignment(db, saved)
         row = db.scalars(select(m.Assignment).where(m.Assignment.shift_id == shift['id'])).one()
         assert row.person_id == person
         assert (aware(row.start), aware(row.end)) == (aware(slot['start']), aware(slot['end']))
-        job = db.scalars(select(m.Job).where(
-            m.Job.workspace_id == workspace['id'], m.Job.kind == 'validation', m.Job.status == 'queued')).one()
-        assert job.input_snapshot['validation_basis'] == 'current'
-        assert job.input_snapshot['workspace']['revision'] == saved['workspace']['revision']
 
 
 def test_replace_preview(rota, record_property):
@@ -270,12 +280,27 @@ def issued_rota(h, workspace, data):
         return pub.id
 
 
-@pytest.mark.parametrize('kind', ['shift.update', 'publication.change'])
+assignment_kinds = pytest.mark.parametrize('kind', ['shift.update', 'publication.change'])
+
+
+@assignment_kinds
 def test_assign(rota, record_property, kind):
     # Keep the original saves on their own copy with no worker heartbeat.
+    exercise_assignments(rota, record_property, kind, heartbeat=False)
+
+
+@assignment_kinds
+def test_assign_with_worker(rota, record_property, kind):
+    # Advertise availability only. No worker executes between the two saves.
+    exercise_assignments(rota, record_property, kind, heartbeat=True)
+
+
+def exercise_assignments(rota, record_property, kind, *, heartbeat):
     h, workspace, ids, sessions, data = rota
     published = kind == 'publication.change'
     target = issued_rota(h, workspace, data) if published else None
+    if heartbeat:
+        worker_up(h)
     revision = None if published else workspace['revision']
     for offset, phase in enumerate(('first', 'next')):
         shift = sessions['daily-response-am', day(offset)]
@@ -289,7 +314,7 @@ def test_assign(rota, record_property, kind):
             body['expected_fingerprint'] = data['fingerprint']
             body['payload'] = edit_payload(workspace, shift, participants=[
                 {'person_id': person, 'start': shift['start'], 'end': shift['end']}])
-        result = save(h, record_property, phase, body)
+        result = save(h, record_property, phase, body, pending=heartbeat and not published)
         saved = result['workspace']
         if revision is not None:
             assert saved['revision'] == revision + 1
@@ -303,5 +328,9 @@ def test_assign(rota, record_property, kind):
             assert result['validation']['scope'] == 'published_changes'
         else:
             assert saved['id'] == workspace['id'] and result['shift_id'] == shift['id']
-            assert not result['validation'].get('scope')
-            assert result['validation']['fingerprint'] == data['fingerprint']
+            if heartbeat:
+                with transaction(h.app.state.engine) as db:
+                    assert_pending_assignment(db, result)
+            else:
+                assert not result['validation'].get('scope')
+                assert result['validation']['fingerprint'] == data['fingerprint']

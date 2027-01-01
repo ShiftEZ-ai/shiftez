@@ -14,7 +14,7 @@ import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type Pro
 import type {ViewProperty} from './generated.js';
 import {checksShown,factsOf,ownAway,placesQuiet,placesWords,planningShown,markYou,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
 import {troubleWords,type SessionFacts} from './schedule_facts.js';
-import {deepEqual,diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
+import {deepEqual,diffScheduleData,displayedNameChangedShiftIds,registerSchedulePatcher} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
 import type {Row} from './types.js';
 
@@ -294,7 +294,16 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     }
     if(affectedDays.size>Math.max(7,Math.floor(b.days.length*0.4)))return false;
     const peopleMap=new Map((nb.ctx.catalogues.people||[]).map(p=>[String(p.id),p]));
-    if(!sameDisplayedNames(b.sessions,nb.sessions,peopleMap,false,diff.changedShiftIds))return false;
+    const renamedShifts=displayedNameChangedShiftIds(b.sessions,nb.sessions,peopleMap,false,diff.changedShiftIds);
+    if(renamedShifts.size){
+      for(const od of outDays){
+        if((no.around?.(od)||[]).some(s=>renamedShifts.has(String(s.id))))return false;
+      }
+      for(const d of b.days){
+        if((nextByDay.get(d)||[]).some(s=>renamedShifts.has(String(s.id))))affectedDays.add(d);
+      }
+      if(affectedDays.size>Math.max(7,Math.floor(b.days.length*0.4)))return false;
+    }
     const affectedWeeks:number[]=[];
     for(let i=0;i<weekHeads.length;i++){
       if(weekHeads[i].row.some(d=>d!==null&&affectedDays.has(d))){

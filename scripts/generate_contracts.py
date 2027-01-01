@@ -93,6 +93,7 @@ CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
 CLASSES += [s.SupportRequest, s.SupportGrantView, s.SupportGrantList, s.PlatformSupport]
 CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview,
+            s.UsageMetric, s.OrganisationUsage,
             s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,

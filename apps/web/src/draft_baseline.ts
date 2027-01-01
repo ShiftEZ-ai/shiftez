@@ -102,7 +102,7 @@ export const EVIDENCE_MODES:readonly {value:string;label:string;hint?:string}[]=
 const EVIDENCE_KINDS:Record<string,string>={organisation:'organisation',departments:'department settings',memberships:'rank held',
   eligibilities:'service eligibility',grants:'skill held',closures:'closure',policies:'rule',exceptions:'rule exception',
   policy_seed_lines:'default rule line',source_bindings:'rule source',catalogue_conversions:'rule conversion',
-  scheduling_facts:'scheduling fact',type_lead_ownership:'duty lead rule'};
+  accounting_calendars:'accounting calendar',scheduling_facts:'scheduling fact',type_lead_ownership:'duty lead rule'};
 /** The app's list for a kind of row: only duty types go by another name there. */
 export const evidenceList=(kind:string)=>kind==='types'?'assignment_types':kind;
 /** What a record with no name of its own is about, in reading order. */
@@ -138,13 +138,13 @@ export type EvidenceView={status:'loading'|'ready'|'failed'|'missing';rows:reado
 /** Reads the rows for one panel. The newest request alone draws; a failed page keeps the rows already read, and asking
  *  again reads that same page; a baseline replaced between two pages starts over rather than mixing two baselines.
  *  `outcome`: what a failed read means here ('ignore': the account or page it was for has gone). */
-export function evidenceReader(read:(filter:EvidenceFilter,offset:number)=>Promise<WorkspaceBaselineDependenciesPage>,
+export function evidenceReader(read:(filter:EvidenceFilter,offset:number,pageToken?:string)=>Promise<WorkspaceBaselineDependenciesPage>,
   outcome:(error:unknown)=>'ignore'|'missing'|'failed',draw:(view:EvidenceView)=>void){
   let turn=0,filter:EvidenceFilter={source:'',mode:''},rows:BaselineDependency[]=[],page:WorkspaceBaselineDependenciesPage|null=null;
   const more=async():Promise<void>=>{
     const mine=++turn;draw({status:'loading',rows,page});
     try{
-      const next=await read(filter,rows.length);
+      const next=await read(filter,rows.length,page?.page_token??undefined);
       if(mine!==turn)return;
       if(page&&next.manifest?.id!==page.manifest?.id){rows=[];page=null;return more();}
       rows=[...rows,...(next.items||[])];page=next;draw({status:'ready',rows,page});

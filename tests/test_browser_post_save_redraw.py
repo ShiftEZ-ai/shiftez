@@ -121,3 +121,112 @@ def test_repeated_saves_patch_in_place_without_dom_or_listener_growth(browser, l
     finally:
         cdp.detach()
         context.close()
+
+
+def test_consecutive_bench_assigns_across_everyone_and_name_collision_patch_in_place(browser, live_server, h):
+    """Three consecutive click-assign edits through .wg-bench—including clicking 'Everyone' between edits and
+    assigning a person whose surname disambiguates an untouched shift—must stay on the in-place DOM patch path."""
+    import re
+    from .test_browser_schedule import at, checked
+
+    a, b, _ = h.seed['people']
+    # Create a pair with matching first initial + surname so assigning the second triggers short-name disambiguation
+    # on an untouched shift in the same week.
+    def add_person(display_name: str) -> str:
+        pid = h.configure('people', {'display_name': display_name})['record']['id']
+        h.command('coordinator', 'membership.create', {'person_id': pid, 'starts_on': '2020-01-01', 'category_id': h.seed['category']})
+        h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+        return pid
+
+    sam = add_person('Sam Khan')
+    add_person('Sara Khan')
+    # Multi-place duty type so after edit 0 an open place remains and 'Everyone' is visible in .wg-bench.
+    two_place = h.configure(
+        'assignment_types',
+        {'name': 'Dual Clinic', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 2}]}},
+    )['record']['id']
+
+    d = h.workspace('Bench Patch Draft', '2026-10-12', '2026-10-19')
+    d = h.shift(d, *at(12), people=[sam])['workspace']
+    d = h.shift(d, *at(13), people=[a])['workspace']
+    d = h.shift(d, *at(14), people=[b])['workspace']
+    d = h.shift(d, *at(15), people=[], typ=two_place)['workspace']
+    d = h.shift(d, *at(16), people=[])['workspace']
+    d = h.shift(d, *at(17), people=[])['workspace']
+    d = checked(h, d)
+    by_day = {s['start'][:10]: s['id'] for s in h.detail(d)['shifts']}
+    dual_id, gap1_id, gap2_id = by_day['2026-10-15'], by_day['2026-10-16'], by_day['2026-10-17']
+
+    context, page = sign_in(
+        browser, live_server, 'coordinator',
+        viewport={'width': 1440, 'height': 960},
+        route=f"schedule/week/2026-10-12?edit={d['id']}&look=new",
+        todays_look=False,
+    )
+    try:
+        page.locator('#schedule-view [data-session]').first.wait_for(timeout=30000)
+        page.locator('.wg-bench').wait_for(timeout=30000)
+        expect(page.locator(f'#schedule-view .wk-grid .pchip.gap[data-shift="{dual_id}"]').first).to_be_visible(timeout=30000)
+
+        bench = page.locator('.wg-bench')
+        # Edit 0: click 2-place gap, assign anyone, then explicitly click 'Everyone' in .wg-bench.
+        # Edit 1: click next gap, search & assign 'Sara Khan' (triggers short-name disambiguation on Sam Khan!).
+        # Edit 2: click final gap, assign anyone.
+        targets = [(dual_id, None), (gap1_id, 'Sara Khan'), (gap2_id, None)]
+        for idx, (shift_id, pick_name) in enumerate(targets):
+            gap = page.locator(f'#schedule-view .wk-grid .pchip.gap[data-shift="{shift_id}"]').first
+            gap.click()
+            put = bench.locator('button.wg-put')
+            expect(put.first).to_be_visible(timeout=30000)
+            if pick_name:
+                search = bench.locator('.wg-find')
+                search.fill(pick_name)
+                row_put = bench.locator('[data-bench-person]').filter(has_text=pick_name).locator('button.wg-put').first
+                expect(row_put).to_be_visible(timeout=30000)
+                target_btn = row_put
+            else:
+                target_btn = put.first
+
+            page.evaluate(
+                """() => {
+                  const view = document.querySelector('#schedule-view');
+                  const nodes = [...document.querySelectorAll('#schedule-view [data-session]')];
+                  window.__benchPatch = {view, nodes, rev: view?.__drawRev || 0};
+                }"""
+            )
+            target_btn.click()
+            page.wait_for_function(
+                "() => (document.querySelector('#schedule-view')?.__drawRev || 0) > window.__benchPatch.rev",
+                timeout=30000,
+            )
+            res = page.evaluate(
+                """() => {
+                  const view = document.querySelector('#schedule-view');
+                  return {
+                    sameView: view === window.__benchPatch.view && view.isConnected,
+                    kept: window.__benchPatch.nodes.filter(n => n.isConnected).length,
+                    total: window.__benchPatch.nodes.length,
+                    revBefore: window.__benchPatch.rev,
+                    revAfter: view?.__drawRev || 0,
+                    gridText: view?.textContent || '',
+                  };
+                }"""
+            )
+            assert res['sameView'], f'edit {idx}: #schedule-view was replaced instead of patched in place: {res}'
+            assert res['kept'] >= res['total'] - 2 and res['kept'] > 0, (
+                f'edit {idx}: expected untouched [data-session] nodes preserved, got {res["kept"]}/{res["total"]}'
+            )
+            if pick_name == 'Sara Khan':
+                assert 'Sam Khan' in res['gridText'] and 'Sara Khan' in res['gridText'], (
+                    'Disambiguated short names must update in place on both Sam Khan and Sara Khan'
+                )
+
+            everyone = bench.get_by_role('button', name='Everyone')
+            if idx == 0:
+                expect(everyone).to_be_visible(timeout=15000)
+                everyone.click()
+                expect(bench.get_by_text(re.compile(r'^People$'))).to_be_visible(timeout=15000)
+            elif everyone.count() > 0 and everyone.first.is_visible():
+                everyone.first.click()
+    finally:
+        context.close()

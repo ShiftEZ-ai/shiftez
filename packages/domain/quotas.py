@@ -23,7 +23,8 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends, weekend_of
-from .conditions import (HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
+from .conditions import (COUNT_BUCKET, HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS,
+                         _bucket_descriptor, absolute_values, active_rules, asked_of_people, asks_only,
                          beside_facts, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, rule_holds, scope_tree, counting_key, counting_views, flat_scope_values,
                          duty_date_possible, personal_count_bucket, personal_scope_visible, numbers_beside, read_for, read_once,
@@ -2069,8 +2070,12 @@ def _replacement_guards(tree):
     stack = [tree]
     while stack:
         node = stack.pop()
+        if not node:
+            continue
         if 'conditions' in node:
             stack.extend(node['conditions'])
+        elif node.get('field') == COUNT_BUCKET:
+            stack.extend(_bucket_descriptor(value)[0] for value in absolute_values(node) or ())
         elif node.get('field') in _SPLIT_SCOPE_FIELDS:
             guards.append((node['field'], node.get('op'), tuple(absolute_values(node) or ())))
     return guards

@@ -236,32 +236,43 @@ def change_range(page, choice):
 
 def test_a_rule_preview_ends_when_its_row_is_drawn_again(browser, live_server, h):
     """A rule previewed from a panel row whose rows are then moved (a redraw of the same view keeps the panel) or drawn
-    again (the fold) gives the highlight back to the locked rule: neither row gets its mouseleave."""
+    again (the sentences arrive or the fold closes) gives the highlight back to the locked rule without a mouseleave."""
     w, _ = rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
         open_planner(page, w, open_first=False)
         pick_view(page, 'List')
-        planner_tool(page, 'Rules in this rota')
-        panel = page.get_by_role('dialog', name='Rules in this rota')
-        rule_row(panel, 'Review clinic hours').locator('.rk-row-head').click()
+        with holding(page) as held:
+            held.hold(SENTENCES)
+            planner_tool(page, 'Rules in this rota')
+            panel = page.get_by_role('dialog', name='Rules in this rota')
+            rule_row(panel, 'Review clinic hours').locator('.rk-row-head').click()
+            expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+            weekly = rule_row(panel, 'Weekly duty limit')
+            wait_held(page, held[SENTENCES])
+            page.locator('.planner-toolbar').hover()  # keep the pointer off the panel for the keyboard steps below
+
+            def preview_weekly():
+                weekly.dispatch_event('mouseenter')
+                expect(page.locator('.rk-spot:not(.locked)')).to_contain_text('Weekly duty limit')
+
+            # Month to Week inside List moves the panel with its rows. Keep the independent refill out of this move.
+            weekly.evaluate('n => { n.keptAcrossViews = true; }')
+            preview_weekly()
+            change_range(page, 'Week')
+            expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'List view')
+            assert weekly.evaluate('n => n.keptAcrossViews === true')  # moved, not drawn again
+            expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+
+            # The sentences alone replace that same row, even though the range stays put.
+            preview_weekly()
+            expect(panel).to_have_attribute('aria-busy', 'true')
+            held.release(SENTENCES)
+        expect(panel).not_to_have_attribute('aria-busy', 'true')
+        assert weekly.evaluate('n => n.keptAcrossViews === undefined')
         expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
-        weekly = rule_row(panel, 'Weekly duty limit')  # found (its fold opened) before the pointer leaves the panel
-        page.locator('.planner-toolbar').hover()  # the pointer leaves the panel and stays off it: every step below is keyboard only
-        # The pointer enters another rule's row: its preview shows over the locked rule.
-        weekly.evaluate('n => { n.keptAcrossViews = true; }')
-        weekly.dispatch_event('mouseenter')
-        expect(page.locator('.rk-spot:not(.locked)')).to_contain_text('Weekly duty limit')
-        # Month to Week inside List: the same view with the same draft, so the planner keeps the panel and moves it into
-        # the new page with its rows (the row is the same node); the moved row gets no mouseleave.
-        change_range(page, 'Week')
-        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'List view')
-        assert weekly.evaluate('n => n.keptAcrossViews === true')  # moved, not drawn again
-        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
-        # The pointer enters it again; then the panel's rows are drawn again (its fold, from the keyboard) before any
-        # mouseleave reaches that row.
-        weekly.dispatch_event('mouseenter')
-        expect(page.locator('.rk-spot:not(.locked)')).to_contain_text('Weekly duty limit')
+        # Close the fold from the keyboard before any mouseleave reaches the replacement row.
+        preview_weekly()
         fold = panel.locator('.rk-fold')
         fold.focus()
         page.keyboard.press('Enter')

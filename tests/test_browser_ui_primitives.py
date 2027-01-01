@@ -1,12 +1,14 @@
 """Shared UI primitives in a real browser: the selection bar, tri-state checkboxes, docked resizable side panels and
 their header, pill lists, the column header menu and Group › Then by, and the icon-only footer status.
-Primitives are driven on a fixture inside the signed-in app (the same compiled modules the screens import); the
-column menu and footer are exercised on real screens."""
+Primitives are driven on a fixture in a page of their own (component_page.py: the same built modules and styles the
+screens use); the column menu and footer are exercised on real screens."""
 import re
+import httpx
 import pytest
 from playwright.sync_api import expect
 from apps.api.version import __version__
 from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, press_escape, fonts_ready, unfold  # noqa: F401
+from .component_page import CSP, component_origin, component_page  # noqa: F401
 from .test_browser_operator_footer import wait_for_held_route
 
 pytestmark = pytest.mark.browser
@@ -24,6 +26,10 @@ def signed_in(browser, live_server, width, scheme, role='coordinator'):
 def fixture(page, html):
     page.evaluate("""html => {document.querySelector('#ui-fixture')?.remove();
       const f=document.createElement('div');f.id='ui-fixture';f.innerHTML=html;document.querySelector('#main').prepend(f);}""", html)
+
+
+def test_the_component_page_has_the_servers_security_policy(live_server, component_origin):
+    assert {httpx.get(origin + '/').headers['content-security-policy'] for origin in (live_server, component_origin)} == {CSP}
 
 
 @pytest.mark.parametrize('entry', ['cell', 'bulk'])
@@ -100,8 +106,8 @@ def test_committed_table_edit_is_not_rejected_when_after_save_refresh_fails(brow
 
 
 @pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
-def test_action_row_refits_when_labels_or_visibility_change(browser, live_server, width, scheme):
-    context, page = signed_in(browser, live_server, width, scheme)
+def test_action_row_refits_when_labels_or_visibility_change(component_page, width, scheme):
+    context, page = component_page(width, scheme)
     try:
         fixture(page, '<div id="fit-host"></div><output id="fit-result">0</output>')
         page.evaluate("""async () => {await document.fonts.ready;
@@ -158,8 +164,8 @@ def test_action_row_refits_when_labels_or_visibility_change(browser, live_server
 
 
 @pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
-def test_selection_bar_and_tri_state_roll_up(browser, live_server, width, scheme):
-    context, page = signed_in(browser, live_server, width, scheme)
+def test_selection_bar_and_tri_state_roll_up(component_page, width, scheme):
+    context, page = component_page(width, scheme)
     try:
         fixture(page, '<div id="list" class="ui-list"><input type=checkbox id=all aria-label="Select all">'
                       '<input type=checkbox id=g1 aria-label="Group 1"><input type=checkbox id=a aria-label=a><input type=checkbox id=b aria-label=b>'
@@ -221,8 +227,8 @@ def test_selection_bar_and_tri_state_roll_up(browser, live_server, width, scheme
 
 
 @pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
-def test_side_panel_is_docked_resizable_and_names_what_is_open(browser, live_server, width, scheme):
-    context, page = signed_in(browser, live_server, width, scheme)
+def test_side_panel_is_docked_resizable_and_names_what_is_open(component_page, width, scheme):
+    context, page = component_page(width, scheme)
     try:
         fixture(page, '<div id="dock" class="wk-layout"><div id="content" class="ui-content">Content</div></div>'
                       '<ul id="items"><li>One</li><li>Two</li><li>Three</li></ul>')
@@ -295,8 +301,8 @@ def test_side_panel_is_docked_resizable_and_names_what_is_open(browser, live_ser
 
 
 @pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
-def test_pill_list_shows_first_pills_then_a_numbered_list(browser, live_server, width, scheme):
-    context, page = signed_in(browser, live_server, width, scheme)
+def test_pill_list_shows_first_pills_then_a_numbered_list(component_page, width, scheme):
+    context, page = component_page(width, scheme)
     try:
         fixture(page, '<div id="plain"></div><div id="wrapped" class="dt-wrap"></div>')
         page.evaluate("""async () => {const {pillList}=await window.importBundle('table_menu.js');const {badge}=await window.importBundle('dom.js');
@@ -481,8 +487,8 @@ def test_every_field_uses_the_one_control_look(browser, live_server, width, sche
         context.close()
 
 
-def test_pending_button_returns_only_unclaimed_focus_after_success_or_error(browser, live_server):
-    context, page = signed_in(browser, live_server, 1440, 'light')
+def test_pending_button_returns_only_unclaimed_focus_after_success_or_error(component_page):
+    context, page = component_page()
     try:
         fixture(page, '<input aria-label="Another field"><p id="focus-elsewhere">Read something else</p>')
         page.evaluate("""async () => {
@@ -527,8 +533,8 @@ def test_pending_button_returns_only_unclaimed_focus_after_success_or_error(brow
         context.close()
 
 
-def test_popover_entry_preserves_preceding_controls_and_unchecked_radio_fallback(browser, live_server):
-    context, page = signed_in(browser, live_server, 1440, 'light')
+def test_popover_entry_preserves_preceding_controls_and_unchecked_radio_fallback(component_page):
+    context, page = component_page()
     try:
         for before in ['search', 'action', 'unchecked']:
             fixture(page, '<div id="entry-focus-host"></div>')

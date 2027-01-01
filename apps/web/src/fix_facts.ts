@@ -57,9 +57,9 @@ export function forgetFixList(id:string,revision:number){
   forgetInflight(fixPath(id)+'view=lean');
 }
 // A current check can replace another at the same revision, even with identical totals.
-const fitsDraft=(l:FixList,w?:Row|null)=>!w||((!w.id||l.workspace_id===w.id)&&
-  (w.revision==null||l.revision===w.revision)&&
-  (w.validation_current!==true||!w.validation?.fingerprint||w.validation.fingerprint===l.fingerprint));
+const fitsDraft=(l:FixList,w?:Row|null,pageList?:FixList)=>(!w?.id||l.workspace_id===w.id)&&
+  (w?.revision==null||l.revision===w.revision)&&
+  (pageList?l===pageList:w?.validation_current!==true||!w.validation?.fingerprint||w.validation.fingerprint===l.fingerprint);
 /** `group`: the scheduling group's effective version the causes are classified for (P2-BE group_version_id). Opens on
  *  the lean view only; details load per cause (loadDetail). A list a live update forgot while it was read (forgetFixList:
  *  an approval's own update, seconds after the page opened) never fails its asker, who pressed Publish or opened the list:
@@ -83,8 +83,8 @@ export const readFixList=(id:string,group?:string|null,w?:Row|null,again=3):Prom
 };
 /** The Fix list this page last read for the rota, while it is still the check `s` describes (F-10: the footer popover
  *  opens on it at once instead of reading it again). */
-export const heldFixList=(id:string,s:FixSummary,w?:Row|null):FixList|null=>{const l=held.get(id)?.list;
-  return l&&fitsDraft(l,w)&&compareCheckedAt(l.summary.checked_at,s.checked_at)===0&&l.summary.must===s.must&&l.summary.could===s.could?l:null;};
+export const heldFixList=(id:string,s:FixSummary,w?:Row|null,pageList?:FixList):FixList|null=>{const l=held.get(id)?.list;
+  return l&&fitsDraft(l,w,pageList)&&compareCheckedAt(l.summary.checked_at,s.checked_at)===0&&l.summary.must===s.must&&l.summary.could===s.could?l:null;};
 /** The rota's Fix list this page last read (whole rota), or null. */
 export const lastFixList=(id:string)=>held.get(id)?.list||null;
 /** The Fix list wherever the server attached it (a rota summary, a Home item, a lifecycle reply), or null. */

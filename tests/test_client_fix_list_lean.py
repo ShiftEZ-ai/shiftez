@@ -94,3 +94,23 @@ console.log(JSON.stringify([
     done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == [[True, True], [False, False], [False, False], [False, False], True]
+
+
+def test_footer_can_reuse_only_the_exact_list_that_superseded_the_draft_read(client_modules):
+    fix = (client_modules / 'fix_list.js').as_uri()
+    script = (GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};" + SERVER +
+              f"const m=await import({json.dumps(fix)});" + """
+const w={id:'w',revision:1,validation_current:true,validation:{fingerprint:'earlier'}};
+const page=await m.readFixList('w',null,w);
+page.summary.checked_at='2026-10-04T09:00:00Z';
+const summary={...page.summary},held=(draft=w,s=summary)=>m.heldFixList('w',s,draft,page);
+const out=[held()===page,held({...w,revision:2})===null,held({...w,id:'other'})===null,
+  held(w,{...summary,checked_at:'2026-10-04T09:00:00.000001Z'})===null,held(w,{...summary,must:0})===null];
+const replacement=await m.readFixList('w',null,w);
+replacement.summary.checked_at=summary.checked_at;
+out.push(held()===null,m.heldFixList('w',summary,w,replacement)===replacement);
+console.log(JSON.stringify(out));
+""")
+    done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [True] * 7

@@ -1397,18 +1397,40 @@ def _quota_quantum(data, rule):
     return Fraction(1, 10000)  # Hours and credits use the report's four decimal places.
 
 
-def _tail_capacity(data, policy, pid, days, cache):
+def _exact_hours(spans):
+    elapsed = sum((hi - lo for lo, hi in spans), timedelta())
+    return Fraction(elapsed // timedelta(microseconds=1), 3_600_000_000)
+
+
+def _quota_headroom(data, policy, pid, days, cache, earned, weekends, intervals, tail_out):
+    """Count the union of credited work and possible work, never crediting the same time twice."""
+    rule = policy['definition']['rule']
+    if rule['metric'] in ('scheduled_hours', 'reserved_hours'):
+        zone = data['organisation']['timezone']
+        future = merge_intervals((local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone))
+                                 for day in days)
+        if tail_out is not None:
+            tail_out['intervals'] = future
+        if intervals:
+            occupied = merge_intervals(intervals)
+            earned = _exact_hours(occupied)
+            if future and occupied and occupied[-1][1] > future[0][0]:
+                return earned, _exact_hours(merge_intervals([*future, *occupied])) - earned
+        return earned, _exact_hours(future)
+    if rule['metric'] == 'weekends':
+        possible = {start for day in days if (start := weekend_of(day, rule)) is not None}
+        if tail_out is not None:
+            tail_out['weekends'] = possible
+        return earned, len(possible.difference(weekends))
+    return earned, _duty_tail_capacity(data, policy, pid, days, cache)
+
+
+def _duty_tail_capacity(data, policy, pid, days, cache):
     """A provable ceiling. Unplanned days have no roster yet, so missing shifts cannot prove zero."""
     if not days:
         return 0
     rule = policy['definition']['rule']
     metric = rule['metric']
-    if metric in ('scheduled_hours', 'reserved_hours'):
-        zone = data['organisation']['timezone']
-        return sum(duration_hours(local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone))
-                   for day in days)
-    if metric == 'weekends':
-        return len({start for day in days if (start := weekend_of(day, rule)) is not None})
     if metric not in ('duties', 'lead_turns', 'session_units'):
         return None
     # Only universally applicable, non-exceptable daily caps can bound a future duty without
@@ -1444,7 +1466,7 @@ def _tail_capacity(data, policy, pid, days, cache):
     return sum(ceilings)
 
 
-def _decision(data, policy, pid, amount, earned, working, available, cache, mode, source):
+def _decision(data, policy, pid, amount, earned, working, available, cache, mode, source, *, weekends, intervals, tail_out):
     rule = policy['definition']['rule']
     first, last = rule['starts_on'], rule['ends_on']
     spans = planned_spans(data, first, last)
@@ -1458,14 +1480,14 @@ def _decision(data, policy, pid, amount, earned, working, available, cache, mode
     plan = WindowRange(account.starts_on, date.fromisoformat(end))
     tail = {day for day in available if day >= plan.ends_on
             and not any(a <= str(day) < b for a, b in spans)}
-    capacity = _tail_capacity(data, policy, pid, tail, cache) if tail else 0
+    earned, capacity = _quota_headroom(data, policy, pid, tail, cache, earned, weekends, intervals, tail_out)
     planned = sum(day < plan.ends_on or any(a <= str(day) < b for a, b in spans) for day in working)
     full = len(working)
     decision = {'mode': mode, 'source': source, 'remaining_tail_capacity': capacity,
                 'planned_through': end,
                 'planned_working_days': planned, 'full_window_working_days': full}
     evaluation = _evaluate_requirement(amount, earned, decision, _quota_quantum(data, rule), account, plan)
-    if isinstance(capacity, Decimal):
+    if isinstance(capacity, Decimal | Fraction):
         decision['remaining_tail_capacity'] = float(capacity)
     decision.update(required_now=float(evaluation.required_now),
                     carryover_remaining=float(evaluation.carryover_remaining))
@@ -1499,8 +1521,13 @@ def required_quota_amount(row, *, adjusted=None, data=None, policy=None):
     return _evaluate_requirement(adjusted, 0, decision, quantum, account, plan).required_now
 
 
-def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adjust=False):
-    """Resolve one accounting obligation. Only pacing and headroom read the planning horizon."""
+def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adjust=False,
+                     weekends=(), intervals=(), tail_out=None):
+    """Resolve one accounting obligation. Only pacing and headroom read the planning horizon.
+
+    Pass counted weekend starts or all counted intervals alongside earned work for union metrics.
+    An optional solver dictionary receives the eligible tail before assignment choices, outside the report.
+    """
     data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
     mode, source = resolve_open_window_min_mode(data.get('organisation', {}), data.get('department', {}), rule)
@@ -1555,7 +1582,8 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
             # The unplanned tail has no sessions yet. Pace by the operating calendar.
             paced_days = proration_dates(data, policy, lo, hi, cache, allow_empty=True)[0]
         decision = _decision(data, policy, pid, adjusted_amount(rule, effective) if adjust else effective,
-                             earned, paced_days, available, cache, mode, source)
+                             earned, paced_days, available, cache, mode, source,
+                             weekends=weekends, intervals=intervals, tail_out=tail_out)
     if (not explicit and status == 'full' and rule.get('proration_weekdays') is None and not decision and not horizon
             and basis != 'eligible_duty_days' and full):
         return amount, None
@@ -1566,9 +1594,11 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
         **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}), **facts,
         **({'planned_days': horizon[0], 'window_days': horizon[1]} if horizon else {}),
         **({'window': decision} if decision else {}), **_freed_fields(freed)}
-    if explicit:
+    if explicit or events:
         exact = rule.get('workload_mode') == 'exact'
-        detail.update(status=status, bounds=rule['proration_bounds'], numerator=raw.numerator,
+        if explicit:
+            detail['bounds'] = rule['proration_bounds']
+        detail.update(status=status, numerator=raw.numerator,
                       denominator=raw.denominator, unrounded_amount=round(float(raw), 4),
                       eligible_dates=sorted(map(str, counted)), excluded_dates=excluded)
         if exact:
@@ -2223,6 +2253,17 @@ def proration_notes(proration):
     return notes
 
 
+def fte_factor_text(proration):
+    if proration.get('status') != 'prorated' or not proration.get('denominator'):
+        return ''
+    raw = Fraction(proration['numerator'], proration['denominator'])
+    expected = Fraction(str(proration['configured_amount'])) * Fraction(
+        proration['working_days'], proration['full_working_days'])
+    if proration.get('counted_days'):
+        expected *= Fraction(proration['kept_days'], proration['counted_days'])
+    return f" × {raw / expected} FTE" if expected and raw != expected else ''
+
+
 def explicit_display(actual, proration, metric):
     """The row text under an explicit policy: the effective amount and, when prorated, the arithmetic behind it."""
     amount = proration['amount']
@@ -2242,12 +2283,7 @@ def explicit_display(actual, proration, metric):
         formula = f"{proration['configured_amount']:g} × {proration['working_days']} / {proration['full_working_days']}"
         if proration.get('counted_days') is not None:
             formula += f" × {proration['kept_days']} / {proration['counted_days']}"
-        expected = Fraction(str(proration['configured_amount'])) * Fraction(
-            proration['working_days'], proration['full_working_days'])
-        if proration.get('counted_days'):
-            expected *= Fraction(proration['kept_days'], proration['counted_days'])
-        if raw != expected and expected:
-            formula += f" × {raw / expected} FTE"
+        formula += fte_factor_text(proration)
         unit_note = ''
         if metric == 'session_units':
             quantum = Fraction(str(proration.get('session_unit_quantum', 1)))
@@ -2547,6 +2583,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             adjust = adjusting is not None and not override and any(
                 adjusts_quota(adjusting, shift, p, a, b) for shift, p in by_person[pid])
             proration = None
+            tail = {} if include_evaluation_policy else None
             try:
                 if override:
                     amount = override['amount']
@@ -2554,7 +2591,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 else:
                     amount, proration = window_proration(
                         data, policy, pid, amount, proration_cache, subject_context_budget,
-                        earned=actual, adjust=adjust)
+                        earned=actual, adjust=adjust, weekends=weekends, intervals=intervals, tail_out=tail)
             except ScopeContextLimit:
                 unresolved('QUOTA_SCOPE_LIMIT', 'Quota proration exceeds the bounded condition scope; narrow or reconcile this quota', policy)
                 if subject_context_budget[0] <= 0:
@@ -2675,6 +2712,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                                       ('person_id', 'starts_on', 'ends_on', 'comparison', 'count_bucket')}}
             if include_evaluation_policy:
                 row['_evaluation_policy'] = counted
+                row['_tail'] = tail
             report["rows"].append(row)
             row['display'] = f"{row['actual']:g} of {shown_amount:g}"
             if proration and proration.get('status') is not None:

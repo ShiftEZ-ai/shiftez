@@ -155,6 +155,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             answers = {'row': row}
         context_terms = []
         weekends, kept_weekends = defaultdict(list), []
+        tail, occupied = row['_tail'], []
+        tail_hours = tail.get('intervals', ())
         context_hours, kept_terms = [], []  # `kept_terms`: of all work that stays, also in a session the run may fill
         # A restricted repair or round comparison cannot establish capacity for the full run.
         required = required_quota_amount(row)
@@ -170,6 +172,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         potential_hours = Fraction(0)
         potential_weekends = 0
         target = quota_window_amount(policy, required)
+        full = changed_full = quota_window_amount(policy, row['amount']) if tail else target
         # `adjusted`: 1 once the person has a duty that changes this number, then `changed` holds (None: no number).
         adjusted, changed = 0, target
         selector = adjustment_selector(data, rule) if 'override_amount' not in row.get('target_calculation', {}) else None
@@ -179,6 +182,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                         and adjusts_quota(selector, shift, participant, a, b)]
             if matching:
                 amount = adjusted_amount(rule, row['amount'])
+                changed_full = Fraction(str(amount or 0))
                 changed = None if amount is None else Fraction(str(
                     required_quota_amount(row, adjusted=amount, data=data, policy=policy)))
                 if any(x == 1 if isinstance(x, int) else x.domain.min() == 1 for x in matching):
@@ -188,7 +192,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                             if score_strengths is not None:
                                 score_strengths.append(score_strength)
                         continue
-                    target = changed
+                    target, full = changed, changed_full
                 else:
                     adjusted = ScoreModel(model).any(matching)
         excused = (limit_excuse(data, policy, QUOTA_DEVIATION_CODES['above_maximum'], data.get('_kept_overlap_pairs', ()))
@@ -271,10 +275,12 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     priority_terms.append((weight, x, [((shift['id'], pid), x)]))
         if '_beside' in policy and own and len(own) >= len(decides) and not any(end > min(end for _, end in own) for _, end in elsewhere):
             continue  # its last work is always the last one: the limit for all of the work says it already
-        for covered in weekends.values():
+        for weekend, covered in weekends.items():
             worked = model.new_bool_var('quota_weekend_worked')
             model.add_max_equality(worked, [x for _, x in covered])
             terms.append((Fraction(1), worked))
+            if weekend in tail.get('weekends', ()):
+                occupied.append(terms[-1])
             if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for _, x in covered):
                 potential_weekends += 1
             if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
@@ -287,7 +293,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if target_group:
                 priority_terms.append((Fraction(1), worked, covered))
         # Hours are a union, including overlapping protected historical duties.
-        boundaries = sorted({t for lo, hi, _, _ in intervals for t in (lo, hi)})
+        boundaries = sorted({t for lo, hi, _, _ in intervals for t in (lo, hi)}
+                            | {t for span in tail_hours for t in span})
         for lo, hi in zip(boundaries, boundaries[1:]):
             covering = [(x, key) for c, d, x, key in intervals if c <= lo and hi <= d]
             if covering:
@@ -295,6 +302,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 model.add_max_equality(present, [x for x, _ in covering])
                 weight = Fraction((hi - lo) // timedelta(microseconds=1), 3_600_000_000)
                 terms.append((weight, present))
+                if any(a <= lo and hi <= b for a, b in tail_hours):
+                    occupied.append(terms[-1])
                 if kept([x for x, _ in covering]):
                     kept_terms.append(weight)
                 if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for x, _ in covering):
@@ -334,6 +343,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 model.add_min_equality(alone, [holds, whole.Not()])
                 holds = alone
         scale = math.lcm(target.denominator, (changed or Fraction(0)).denominator, *(weight.denominator for weight, _ in terms))
+        if occupied:
+            capacity_left = Fraction(str(row['proration']['window']['remaining_tail_capacity']))
+            scale = math.lcm(scale, full.denominator, changed_full.denominator, capacity_left.denominator)
         maximum = sum(int(weight * scale) for weight, _ in terms)
         # Explicit numerical bounds, never silently round unsupported precision.
         if scale > 1_000_000_000 or max(maximum, int(target * scale), int((changed or 0) * scale)) > 2**60:
@@ -355,6 +367,14 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         if not isinstance(adjusted, int):
             lower_step = (math.ceil((changed - tolerance) * scale) if changed is not None else 0) - lower
             upper_step = (math.floor((changed + tolerance) * scale) if changed is not None else max(maximum, upper)) - upper
+        needed = lower + lower_step * adjusted
+        high_lower = max(lower, lower + lower_step)
+        if occupied:
+            # A choice that consumes tail capacity still counts for pacing. Enforce both lower bounds.
+            used = sum(int(weight * scale) * x for weight, x in occupied)
+            headroom = int((full - capacity_left) * scale) + int((changed_full - full) * scale) * adjusted + used
+            high_lower = int(max(full, changed_full) * scale)
+            needed = ScoreModel(model).maximum([needed, headroom], high_lower)
         if check_shortfall and not issues:
             potential = sum(potential_by_session.values(), potential_hours + potential_weekends)
             dates = []
@@ -396,7 +416,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 bound = max(bound, sum(int(weight * scale) for weight in kept_terms))
             name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
             if row['comparison'] == 'minimum':
-                constraint = model.add(actual >= lower + lower_step * adjusted).with_name(name)
+                constraint = model.add(actual >= needed).with_name(name)
             else:
                 # Work that stays has room under the number it met, also where a new duty raises it by less than that work
                 # is over. A new duty that lowers the number gets none.
@@ -417,13 +437,12 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 strict_minima.add(constraint.index)
         elif not scored:
             # The larger of the usual number and the one another duty brings: a shortfall can be all of it.
-            high_lower, high_target = max(lower, lower + lower_step), max(target, changed or 0)
-            deviation_bound = max(0, high_lower) if diagnostic_minimum else max(maximum, int(high_target * scale)) + 1
+            deviation_bound = high_lower if diagnostic_minimum else max(maximum, high_lower) + 1
             deviation = model.new_int_var(0, deviation_bound, 'quota_preference')
             if diagnostic_minimum:
                 diagnostic_domains[deviation.index] = deviation_bound
             if row['comparison'] in {'minimum', 'target'}:
-                constraint = model.add(actual + deviation >= lower + lower_step * adjusted).with_name(
+                constraint = model.add(actual + deviation >= needed).with_name(
                     policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
                 if diagnostic_minimum and strict_minima is not None and any(
                         overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
@@ -435,8 +454,13 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             units = {'unit': scale} if diagnostic_minimum else {}
             penalise(deviation, policy, max(int(target * scale), scale), deviation_bound, **units)
         if scored:
-            loss = _loss_against(model, scoring, target, row['comparison'], terms, scale, maximum, holds)
-            if not isinstance(adjusted, int):
+            if occupied:
+                counted = actual if holds is None else scoring.minimum([actual, maximum * holds], maximum)
+                loss = scoring.ratio(scoring.maximum([0, needed - counted], high_lower),
+                                     scoring.maximum([scale, needed], max(scale, high_lower)))
+            else:
+                loss = _loss_against(model, scoring, target, row['comparison'], terms, scale, maximum, holds)
+            if not occupied and not isinstance(adjusted, int):
                 after = 0 if changed is None else _loss_against(
                     model, scoring, changed, row['comparison'], terms, scale, maximum, holds)
                 loss = scoring.maximum([scoring.minimum([loss, SCORE_SCALE * (1 - adjusted)]),

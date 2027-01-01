@@ -10,7 +10,9 @@ from packages.domain.quotas import (
     MAX_SUBJECT_CONTEXTS, applicable_policies, required_quota_amount, window_proration,
 )
 from packages.domain import cp_sat
+from packages.domain.time import aware
 from packages.domain.validation import evaluate
+from packages.domain.validation_scope import assignment_scope, evaluate_assignments
 from packages.domain.window_proration import resolve_open_window_min_mode
 from tests.rota_strategies import policy, snapshot, uid
 
@@ -156,8 +158,6 @@ def test_open_window_does_not_relax_a_maximum_or_mandatory_rest():
 
 
 def test_open_session_minimum_keeps_one_amount_in_the_fix_list_and_typed_report():
-    from packages.domain.rota_summary import fix_list, fix_list_context
-
     data = rota(duties=[0, 1], planned=2, proration_basis='countable_session_days', open_window_min_mode=EAGER)
     checked = evaluate(data)
     [row] = checked['quota_report']['rows']
@@ -165,10 +165,24 @@ def test_open_session_minimum_keeps_one_amount_in_the_fix_list_and_typed_report(
     detail = row['proration']
     assert (detail['planned_days'], detail['window_days'], detail['window']['remaining_tail_capacity']) == (2, 7, None)
     assert QuotaProration.model_validate(detail).model_dump(mode='json') == detail
+    text = explanation(data, checked)
+    assert 'configured amount of 4 applies in full' in text and '× 2 / 7' not in text
+
+
+def explanation(data, checked):
+    from packages.domain.rota_summary import fix_list, fix_list_context
+
     causes = fix_list(checked, {'places_filled': 0, 'places_needed': 0, 'places_open': 0},
                       context=fix_list_context(data))['causes']
     [text] = [e['explanation'] for c in causes for e in c['evidence'] if e.get('explanation')]
-    assert 'configured amount of 4 applies in full' in text and '× 2 / 7' not in text
+    return text
+
+
+@pytest.mark.parametrize('bounds', [None, 'minimum'])
+def test_fix_list_includes_the_contract_fraction(bounds):
+    data = rota(planned=2, amount=10, open_window_min_mode=EAGER, proration_bounds=bounds,
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}])
+    assert '10 × 5 / 5 working days × 1/2 FTE' in explanation(data, evaluate(data))
 
 
 def test_invalid_modes_and_conflicting_contracts_fail_closed():
@@ -244,6 +258,73 @@ def test_no_tail_eligibility_requires_the_balance_immediately():
     row = report(data)
     assert (row['amount'], required_quota_amount(row)) == (3, 3)
     assert row['proration']['window']['code'] == 'UNREACHABLE_MIN_HEADROOM'
+
+
+def check_tail(data, reachable):
+    row = report(data)
+    partial = evaluate_assignments(data, assignment_scope(data, [], data['shifts']), draft_assignment_save=True)
+    assert partial['quota_report']['rows'] == [row]
+    data['shifts'][0]['participants'] = []  # The solver must choose the duty, not just check a fixed assignment.
+    result = cp_sat.generate(data, time_budget_seconds=3, feasibility_only=True)
+    assert result['solver_status'] == ('FEASIBLE' if reachable else 'INFEASIBLE'), result
+    return row['proration']['window']
+
+
+def incremental_window(data, **work):
+    [item] = applicable_policies(data)
+    amount = item['definition']['rule']['amount']
+    _, detail = window_proration(data, item, uid('p0'), amount, {}, [MAX_SUBJECT_CONTEXTS], **work)
+    QuotaProration.model_validate(detail)
+    return detail['window']
+
+
+@pytest.mark.parametrize('friday,remaining', [(12, 0), (5, 1)])
+def test_saturday_can_only_add_a_distinct_weekend(friday, remaining):
+    data = rota(days=14, planned=13, window_alignment='fixed', window_days=14, metric='weekends',
+                weekend_start=4, weekend_days=2, amount=2, proration_bounds='none', duties=[friday], placed=[0])
+    tail = {}
+    decision = incremental_window(data, earned=1, weekends={FIRST + timedelta(days=friday)}, tail_out=tail)
+    assert tail == {'weekends': {FIRST + timedelta(days=12)}}
+    assert decision['remaining_tail_capacity'] == remaining
+    assert decision['required_now'] == 2 - remaining
+    assert decision.get('code') == (None if remaining else 'UNREACHABLE_MIN_HEADROOM')
+    assert decision.get('shortfall', 0) == 1 - remaining
+    assert check_tail(data, remaining == 1) == decision
+
+
+@pytest.mark.parametrize('metric', ['scheduled_hours', 'reserved_hours'])
+@pytest.mark.parametrize('start,remaining', [(22, 18), (16, 24)])
+def test_overnight_work_cannot_be_earned_twice(metric, start, remaining):
+    data = rota(planned=6, metric=metric, amount=30, proration_bounds='none', duties=[5], placed=[0])
+    lo = aware(on(5) + f'T{start}:00:00Z')
+    decision = incremental_window(data, earned=8, intervals=[(lo, lo + timedelta(hours=8))])
+    assert decision['remaining_tail_capacity'] == remaining
+    assert decision['required_now'] == 30 - remaining
+    assert decision.get('code') == ('UNREACHABLE_MIN_HEADROOM' if start == 22 else None)
+    assert decision.get('shortfall', 0) == (4 if start == 22 else 0)
+    [shift] = data['shifts']
+    for item in (shift, shift['participants'][0]):
+        item.update(start=lo.isoformat(), end=(lo + timedelta(hours=8)).isoformat())
+    assert check_tail(data, start == 16) == decision
+
+
+@pytest.mark.parametrize('day,midnight,hours', [(42, '05', 23), (280, '04', 25)])
+def test_clock_change_counts_overlapping_work_once_and_excludes_planned_days(day, midnight, hours):
+    # Only the Sunday when New York changes clocks remains unplanned.
+    data = rota(days=day + 7, planned=day, window_alignment='fixed', window_days=day + 7,
+                metric='scheduled_hours', amount=hours + 2, proration_bounds='none')
+    data['organisation']['timezone'] = 'America/New_York'
+    data['quota_context']['planned_publication_intervals'] = [(on(day + 1), on(day + 7))]
+    start = aware(on(day) + f'T{midnight}:00:00Z')
+    end = start + timedelta(hours=hours)
+    occupied = [(start - timedelta(hours=2), start + timedelta(hours=3)),
+                (start + timedelta(hours=1), start + timedelta(hours=4, minutes=10))]
+    tail = {}
+    decision = incremental_window(data, earned=6 + 1 / 6, intervals=occupied, tail_out=tail)
+    assert tail == {'intervals': [(start, end)]}
+    assert decision['remaining_tail_capacity'] == pytest.approx(hours - 4 - 1 / 6)
+    assert decision['required_now'] == pytest.approx(6 + 1 / 6)
+    assert 'code' not in decision
 
 
 def test_eligible_session_denominator_includes_an_issued_day_beyond_the_draft():

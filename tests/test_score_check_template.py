@@ -336,3 +336,42 @@ def test_fix_complete_session_cell_and_save_open_duty(h):
     with transaction(h.app.state.engine) as db:
         shift, = snapshots.workspace_shifts(db, saved)
         assert shift['participants'] == [] and shift['location_id'] == h.seed['locations'][0]
+
+
+@pytest.mark.usefixtures('score_check_enabled')
+@pytest.mark.parametrize('staff', [('',), ('Staff 01(test)', 'Staff 02(test)')])
+def test_fix_refused_session_keeps_id_and_other_seats_through_save(h, staff):
+    with transaction(h.app.state.engine) as db:
+        room = db.get(m.Location, h.seed['locations'][0]).name
+        duty = db.get(m.AssignmentType, h.seed['type']).name
+        clinic = db.get(m.Service, h.seed['services'][0]).name
+    rows = [f'S1,2026-10-04,07:00,00:00,{duty},{room},{clinic},scheduled,{name},no,no' for name in staff]
+    rows.append(f'S2,2026-10-04,15:00,19:00,{duty},{room},{clinic},scheduled,Staff 03(test),no,no')
+    value = upload(h, ('hours.csv', '\n'.join([HEADER, *rows]).encode(), 'text/csv'))
+    cells = [item for item in check(h, value)['items'] if item['kind'] == 'cell']
+    assert len(cells) == 1, [c['detail'] for c in cells]
+    cell, = cells
+    assert 'lasts 17 hours' in cell['detail'] and 'allows 16' in cell['detail']
+    context = cell['reading_context']
+    reading = {'file_ref': context['file_ref'], 'cell_ref': context['cell_ref'], 'duty_code': duty,
+               'person': staff[0], 'date': '2026-10-04', 'start': '07:00', 'end': '12:00', 'location': room,
+               'session_id': 'S1', 'services': [clinic]}
+    conflict = decide(h, value, cell, {'kind': 'confirm', 'reading': {**reading, 'session_id': 'S2'}}, status=422)
+    assert conflict['error']['code'] == 'EXTRACTION_SESSION'
+    decide(h, value, cell, {'kind': 'confirm', 'reading': reading})
+    value = current(h, value)
+    source, = value['sources']
+    assert source['unclear_cells'] == 0 and source['period_end'] == '2026-10-05'
+    for item in check(h, value)['items']:
+        if not item['decision']:
+            assert item['section'] == 'missing'
+            decide(h, value, item, {'kind': 'acknowledge'})
+            value = current(h, value)
+    saved = change(h, value, 'save')['workspace_id']
+    with transaction(h.app.state.engine) as db:
+        fixed, other = snapshots.workspace_shifts(db, saved)
+        assert fixed['end'].startswith('2026-10-04T10:00:00')
+        assert {p['person_id'] for p in fixed['participants']} == (set(h.seed['people'][:2]) if staff[0] else set())
+        assert [p['person_id'] for p in other['participants']] == [h.seed['people'][2]]
+        assert other['end'].startswith('2026-10-04T17:00:00')
+        assert db.get(m.ImportSource, source['id']).extraction['sessions'][0]['end'] == '00:00'

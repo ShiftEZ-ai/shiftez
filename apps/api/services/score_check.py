@@ -165,6 +165,19 @@ def _corrected(extraction, assignment, *, replace_cell=True):
     complete = candidate.get('coverage_basis') == 'complete_sessions'
     state = assignment.get('state', 'scheduled')
     person = assignment['person']
+    if replace_cell:
+        ref = assignment['cell_ref']
+        candidate['assignments'] = [a for a in candidate['assignments'] if a['cell_ref'] != ref]
+        if complete:
+            # A refused spreadsheet row can own the session declaration as well as one seat.
+            # Replace that declaration before checking for a clash with a different row.
+            replaced = {row['session_id'] for row in candidate['sessions'] if row['cell_ref'] == ref}
+            candidate['sessions'] = [row for row in candidate['sessions'] if row['cell_ref'] != ref]
+            for seat in candidate['assignments']:
+                if seat['session_id'] in replaced:
+                    require(seat['session_id'] == assignment.get('session_id'), 'EXTRACTION_SESSION',
+                            'Keep the session ID when correcting a duty with other people')
+                    seat.update({key: assignment.get(key) for key in _SESSION_FIELDS})
     labels = [('people', 'as_written', person), ('duty_codes', 'code', assignment['duty_code']),
               ('clinics', 'as_written', assignment['clinic'])]
     if complete:
@@ -184,8 +197,6 @@ def _corrected(extraction, assignment, *, replace_cell=True):
         labels.extend(('clinics', 'as_written', name) for name in assignment.get('services', []))
     else:
         require(person and state == 'scheduled', 'EXTRACTION_SESSION', 'An assignment must name a person')
-    if replace_cell:
-        candidate['assignments'] = [a for a in candidate['assignments'] if a['cell_ref'] != assignment['cell_ref']]
     if person:
         candidate['assignments'].append({k: v for k, v in assignment.items() if k != 'state'})
     for collection, label, text in labels:
@@ -222,19 +233,20 @@ def _with_period_days(reading, parsed, source, read):
     return reading
 
 
-def _effective_extraction(source, decisions):
-    extraction = source.extraction or {}
+def _effective_extraction(source, decisions, *, correcting=None, evidence=None):
+    extraction = _period_evidence(source, decisions) if evidence is None else evidence
     if not extraction:
         return extraction
     tabular = source.format in {'csv', 'tsv', 'xlsx'}
     unreadable = {r['cell_ref'] for r in extraction['unparsed']} if tabular else set()
+    # Keep the declaration and its remaining seats together until the proposed edit is validated.
+    unreadable.discard(correcting)
+    unreadable.difference_update(d.replacement['cell_ref'] for d in decisions.values()
+                                 if d.source_id == source.id and d.action == 'resolve')
     excluded = {d.gap_id for d in decisions.values() if d.source_id == source.id and d.action == 'exclude'}
     if unreadable:
         extraction = {**extraction, **{key: [a for a in extraction.get(key, []) if a['cell_ref'] not in unreadable]
                                       for key in ('assignments', 'sessions')}}
-    for decision in decisions.values():
-        if decision.source_id == source.id and decision.action == 'resolve':
-            extraction = _corrected(extraction, decision.replacement, replace_cell=tabular)
 
     def kept(entity, label):
         return not excluded or snapshot_hash([source.id, entity, label]) not in excluded
@@ -280,11 +292,11 @@ def refresh(db, batch):
     dates, ends, decisions = [], [], _decisions(db, batch)
     types = {r.id: r for r in db.scalars(select(m.AssignmentType).where(m.AssignmentType.department_id == batch.department_id))}
     for source in sources:
-        extraction = _effective_extraction(source, decisions)
+        inference = _period_evidence(source, decisions)
+        extraction = _effective_extraction(source, decisions, evidence=inference)
         if not extraction:
             continue
         file = extraction['files'][0]
-        inference = _period_evidence(source, decisions)
         complete = extraction.get('coverage_basis') == 'complete_sessions'
         rows = inference.get('sessions' if complete else 'assignments', [])
         days, source_ends = [date.fromisoformat(a['date']) for a in rows], []
@@ -648,7 +660,7 @@ def decide(db, actor, command, settings):
         assignment = s.ScoreCheckCellReading.model_validate(value.replacement).model_dump(mode='json')
         require(assignment['file_ref'] == source.file_ref and assignment['cell_ref'] in gap['cell_refs'],
                 'EXTRACTION_CELL', 'Resolve the original unreadable cell')
-        candidate = _corrected(_effective_extraction(source, decisions), assignment,
+        candidate = _corrected(_effective_extraction(source, decisions, correcting=assignment['cell_ref']), assignment,
                                replace_cell=source.format in {'csv', 'tsv', 'xlsx'})
         validate_extraction(db, actor, source, candidate)
     decision = m.ScoreCheckGapDecision(department_id=actor.department_id, batch_id=batch.id,

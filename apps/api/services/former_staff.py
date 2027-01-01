@@ -162,7 +162,8 @@ def with_current_labels(db, value, people, *, gone=None):
                     labels = [''] * len(ids)
                 result[field] = [gone.get(pid, label) for pid, label in zip(ids, labels, strict=True)]
             pid = next((item[name] for name in ('person_id', 'id') if isinstance(item.get(name), str) and item[name] in gone), None)
-            for name in ('display_name', 'person_name', *(('name',) if pid and item.get('id') == pid else ())):
+            own_name = pid and (item.get('id') == pid or key == 'fairness' and item.get('person_id') == pid)
+            for name in ('display_name', 'person_name', *(('name',) if own_name else ())):
                 if pid and result.get(name):
                     result[name] = gone[pid]
             return emptied(result, gone[pid]) if pid and item.get('id') == pid else result
@@ -287,7 +288,9 @@ def of_reports(db, actor, reports):
     gone = left(db, _mentioned(reports, erased))
     if not gone:
         return reports
-    shown = _without_earlier_names(db, actor.organisation_id, without_patches(reports), gone)
+    # A list starts a name scope per entry. Keep the scope on each fairness row, not the entire report.
+    indexed = {str(index): report for index, report in enumerate(reports)}
+    shown = list(_without_earlier_names(db, actor.organisation_id, without_patches(indexed), gone).values())
     # Keep the positions paired with labels, removing identifiers only after all historical names were checked.
     for report in shown:
         for side in [*report.get('rotas', []), *report.get('frontend', report).get('sides', [])]:
@@ -296,6 +299,12 @@ def of_reports(db, actor, reports):
                     if 'person_ids' in row:
                         row['person_ids'] = ['' if pid in gone else pid for pid in row['person_ids']]
     return shown
+
+
+def benchmark_reply(db, actor, reply):
+    """Apply the same labels and identifier removal to fresh and replayed benchmark commands."""
+    report, = of_reports(db, actor, [reply['benchmark']])
+    return {**reply, 'benchmark': report}
 
 
 def of_publications(db, publication_ids, *, department_id=None):

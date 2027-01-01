@@ -539,7 +539,11 @@ def test_schedule_sessions_former_staff_names_are_redacted_in_live_and_saved_rep
     source = imported(h)
     source = h.shift(source, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                      people=[gone, stays])['workspace']
-    report = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [source['id']]})['benchmark']
+    payload = {'workspace_ids': [source['id']]}
+    key = 'benchmark-before-anonymisation'
+    original = h.command('coordinator', 'score_check.benchmark', payload, key=key)
+    report = original['benchmark']
+    assert {row['person_id'] for row in report['frontend']['fairness'] if row['name'] == shared_name} == {gone, stays}
     recorded = report['rotas'][0]['schedule_sessions']
     assert [row['people'] for row in recorded] == [[shared_name], [shared_name, shared_name]]
     with transaction(h.app.state.engine, write=True) as db:
@@ -556,7 +560,20 @@ def test_schedule_sessions_former_staff_names_are_redacted_in_live_and_saved_rep
     saved = h.get('auditor', '/api/benchmarks/' + report['id'])['benchmark']
     listed, = h.get('auditor', '/api/benchmarks')['benchmarks']
     assert listed == saved
-    for side in (live['sides'][0], saved['frontend']['sides'][0], saved['rotas'][0]):
+    replay = h.command('coordinator', 'score_check.benchmark', payload, key=key)['benchmark']
+    assert h.get('coordinator', '/api/commands/' + key)['result']['benchmark'] == replay
+    fresh = h.command('coordinator', 'score_check.benchmark', payload)['benchmark']
+    for frontend in (saved['frontend'], replay['frontend']):
+        names = {row['person_id']: row['name'] for row in frontend['fairness']}
+        assert names[gone] == label
+        assert names[stays] == shared_name
+    # New evaluations omit inactive staff from the current workload goal.
+    for frontend in (live, fresh['frontend']):
+        names = {row['person_id']: row['name'] for row in frontend['fairness']}
+        assert gone not in names and names[stays] == shared_name
+    saved_sides = [saved['frontend']['sides'][0], saved['rotas'][0]]
+    for side in (live['sides'][0], *saved_sides, replay['frontend']['sides'][0], replay['rotas'][0],
+                 fresh['frontend']['sides'][0], fresh['rotas'][0]):
         first, second = side['schedule_sessions']
         assert first['people'] == [label]
         assert first['person_ids'] == ['']
@@ -565,11 +582,12 @@ def test_schedule_sessions_former_staff_names_are_redacted_in_live_and_saved_rep
         assert gone not in by_person
         assert by_person['']['person_names'] == [label]
         assert by_person[stays]['person_names'] == [shared_name]
-        if side is not live['sides'][0]:
+        if side in saved_sides:
             assert by_person['']['message'] == f'{label} exceeds hours'
             assert by_person[stays]['message'] == f'{shared_name} exceeds hours'
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.BenchmarkResult, report['id']).report['rotas'][0]['schedule_sessions'] == recorded
+        assert db.get(m.BenchmarkResult, report['id']).report == snapshot
+        assert db.get(m.CommandReceipt, original['receipt_id']).result['benchmark'] == report
 
 
 def test_legacy_benchmark_report_without_schedule_sessions_is_readable(h):

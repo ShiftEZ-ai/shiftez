@@ -54,6 +54,7 @@ export function AppShell({ children, session }: { children?: ReactNode; session?
   }, [])
 
   const switchClassic = async () => {
+    setPalette(false)
     try {
       await switchUiPreference('v1')
       window.location.assign('/')
@@ -103,7 +104,7 @@ export function AppShell({ children, session }: { children?: ReactNode; session?
           <div className="text-sm font-medium">ShiftEZ v2</div>
           <div className="flex items-center gap-2">
             <Button variant="secondary" className="min-h-11" aria-label="Command palette" onClick={() => setPalette(true)}><Command size={15} aria-hidden="true" /> <span className="hidden sm:inline">Command palette</span></Button>
-            <div className="relative"><Button className="min-h-11" aria-expanded={account} onClick={() => setAccount(value => !value)}>Account</Button>{account ? <div className="absolute right-0 z-20 mt-1 grid min-w-48 gap-1 rounded-control border border-line bg-surface p-1 shadow-md" role="menu">{!session?.billingOnly && <button type="button" role="menuitem" className="min-h-11 rounded-control px-3 text-left hover:bg-subtle" onClick={() => { setAccount(false); void switchClassic() }}>Switch to classic UI</button>}<button type="button" role="menuitem" className="min-h-11 rounded-control px-3 text-left hover:bg-subtle" onClick={() => { setAccount(false); void logout() }}>Sign out</button></div> : null}</div>
+            <div className="relative"><Button className="min-h-11" aria-expanded={account} onClick={() => setAccount(value => !value)}>Account</Button>{account ? <div className="absolute right-0 z-20 mt-1 grid min-w-48 gap-1 rounded-control border border-line bg-surface p-1 shadow-md" role="menu"> <button type="button" role="menuitem" className="min-h-11 rounded-control px-3 text-left hover:bg-subtle" onClick={() => { setAccount(false); void switchClassic() }}>Switch to classic UI</button><button type="button" role="menuitem" className="min-h-11 rounded-control px-3 text-left hover:bg-subtle" onClick={() => { setAccount(false); void logout() }}>Sign out</button></div> : null}</div>
           </div>
         </header>
         <section className="p-4">{children ?? <div className="rounded-panel border border-line bg-surface p-6"><h1 className="text-xl font-semibold">Schedule</h1><p className="mt-2 text-muted">Your schedule will appear here.</p></div>}</section>
@@ -117,7 +118,7 @@ export function AppShell({ children, session }: { children?: ReactNode; session?
         {visible.map(item => <button key={item.path} type="button" className="min-h-11 rounded-control px-3 text-left hover:bg-subtle" onClick={() => jump(item.path)}>{item.label}<span className="ml-2 text-muted">{item.path}</span></button>)}
         {!visible.length ? <p className="p-3 text-sm text-muted">No available routes</p> : null}
       </div>
-      {!session?.billingOnly && <Button className="mt-3 min-h-11" onClick={() => void switchClassic()}><RotateCcw size={15} /> Switch back to classic UI</Button>}
+      <Button className="mt-3 min-h-11" onClick={() => void switchClassic()}><RotateCcw size={15} /> Switch back to classic UI</Button>
     </Dialog>
   </div>
 }

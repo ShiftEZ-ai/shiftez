@@ -5,10 +5,12 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 
+from apps.api.db import transaction
+from apps.api.models import OrganisationFeatureFlag
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_billing_plans import save_plan
-from .test_browser import browser, live_server, new_context, reads_settled  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, new_context, reads_settled  # noqa: F401
 from .v2.test_v2_verifier_suite import _ensure_v2_build
 
 pytestmark = pytest.mark.browser
@@ -55,15 +57,6 @@ def test_v2_billing_access_and_navigation(browser, live_server, h):  # noqa: F81
     with signed_in(browser, live_server, "plans_only", "/v2") as (page, seen):
         expect(page.get_by_role("heading", name="Plan & billing")).to_be_visible()
         expect(page.get_by_role("navigation", name="Primary").get_by_role("link")).to_have_text(["Plan & billing"])
-        account = page.get_by_role("button", name="Account", exact=True)
-        account.click()
-        expect(page.get_by_role("menuitem")).to_have_text(["Sign out"])
-        account.click()
-        page.get_by_role("button", name="Command palette").click()
-        palette = page.get_by_role("dialog", name="Command palette")
-        expect(palette.get_by_role("button")).to_have_count(1)
-        expect(palette.get_by_role("button")).to_contain_text("Plan & billing")
-        page.keyboard.press("Escape")
         page.get_by_role("button", name="Billing details").click()
         page.get_by_label("Invoice name").fill("Synthetic buyer")
         page.get_by_label("Reason").fill("x")
@@ -112,3 +105,23 @@ def test_v2_billing_access_and_navigation(browser, live_server, h):  # noqa: F81
         assert "/api/billing/plans" in seen
         reads_settled(page)
         assert not seen.intersection(CUSTOMER)
+
+
+@pytest.mark.parametrize("palette", [False, True])
+def test_billing_switches_to_classic_under_rollout(browser, live_server, h, palette):  # noqa: F811
+    identity(h, "plans_only", ["billing"])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(OrganisationFeatureFlag(organisation_id=h.seed["organisation_id"], flag_key="web_v2", enabled=True))
+    with signed_in(browser, live_server, "plans_only", "/") as (page, _):
+        expect(page.get_by_text("ShiftEZ v2", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Command palette" if palette else "Account", exact=True).click()
+        with page.expect_response(lambda r: r.url.endswith("/api/ui-preference")) as preference:
+            if palette:
+                page.get_by_role("button", name="Switch back to classic UI").click()
+            else:
+                expect(page.get_by_role("menuitem", name="Sign out")).to_be_visible()
+                page.get_by_role("menuitem", name="Switch to classic UI").click()
+        assert preference.value.ok and "rota_ui=v1" in preference.value.header_value("set-cookie")
+        expect_loaded(page, "configuration/plan-and-billing")
+        page.reload()
+        expect_loaded(page, "configuration/plan-and-billing")

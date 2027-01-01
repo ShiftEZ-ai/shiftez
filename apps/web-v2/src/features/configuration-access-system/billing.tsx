@@ -1,11 +1,11 @@
 import { useCallback, useState, type FormEvent, type ReactNode } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
   BillingAccount, BillingDetails, BillingDetailsInput, BillingOverview, BillingPlan, BillingPlanList,
   Command, CommandName, Decision, InvoiceSettings, InvoiceSettingsInput, InvoiceSettingsReply,
   PlanChoiceInput, PlanTerms, Subscription,
 } from '../../contracts/types'
-import { ApiError, command, request, UnconfirmedSave } from '../../core/api/client'
+import { ApiError, command, request, requireSession, UnconfirmedSave } from '../../core/api/client'
 import type { Session } from '../../core/auth/session'
 import { pushToast } from '../../core/ui/toast'
 import { scopedKey } from '../../core/query/client'
@@ -61,13 +61,21 @@ function change(action: Action, form: FormData): Command & { kind: CommandName }
   return { kind, target_id: target?.id, expected_revision: target?.revision, payload }
 }
 
-function ConfirmChange({ action, close, reload }: { action: Action; close: () => void; reload: () => void }) {
+type Confirmation = { action: Action; close: () => void; reload: () => void; deny: (error: ApiError) => void; session: Session }
+
+function ConfirmChange({ action, close, reload, deny, session }: Confirmation) {
   const [dirty, setDirty] = useState(false)
   const save = useMutation({
-    mutationFn: (form: FormData) => command('/api/commands', change(action, form)),
-    onSuccess: () => { close(); reload(); pushToast('Billing updated.') },
+    gcTime: 0,
+    mutationFn: async (form: FormData) => {
+      await command('/api/commands', change(action, form), [], undefined, {
+        generation: session.generation, receipts: !session.billingOnly,
+      })
+      requireSession(session.generation)
+    },
+    onError: error => { if (error instanceof ApiError && [401, 403].includes(error.status)) deny(error) },
+    onSuccess: () => { reload(); pushToast('Billing updated.') },
   })
-  const dismiss = useCallback(() => { if (!save.isPending) close() }, [close, save.isPending])
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!save.isPending && !needsReload) save.mutate(new FormData(event.currentTarget))
@@ -75,6 +83,9 @@ function ConfirmChange({ action, close, reload }: { action: Action; close: () =>
   const error = save.error instanceof ApiError ? save.error : undefined
   const fields = error?.refusal.fields ?? {}
   const needsReload = error instanceof UnconfirmedSave || error?.status === 409
+  const dismiss = useCallback(() => {
+    if (!save.isPending) (needsReload ? reload : close)()
+  }, [close, reload, needsReload, save.isPending])
   const party = action.kind === 'billing.details.save' || action.kind === 'billing.settings.save'
   const field = (name: string, label: string, value?: string | number, required = true) => {
     const issue = fields[name] ?? fields[`payload.${name}`]
@@ -105,7 +116,7 @@ function ConfirmChange({ action, close, reload }: { action: Action; close: () =>
         {save.isError && <p role="alert" className="text-err">{error?.message ?? 'Could not save the change.'}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button onClick={dismiss} disabled={save.isPending}>Cancel</Button>
-          {needsReload ? <Button onClick={() => { close(); reload() }}>Reload billing</Button> :
+          {needsReload ? <Button onClick={reload}>Reload billing</Button> :
             <Button type="submit" variant={action.kind === 'billing.subscription.end' ? 'danger' : 'primary'} busy={save.isPending}>{action.confirm}</Button>}
         </div>
       </form>
@@ -117,19 +128,40 @@ function LoadState({ error, reload }: { error: unknown; reload: () => void }) {
   if (!error) return <p role="status">Loading billing…</p>
   return <div className="flex flex-wrap items-center gap-2">
     <p role="alert">{error instanceof ApiError ? error.message : 'Could not load billing.'}</p>
-    <Button onClick={reload}>Retry</Button>
+    {error instanceof ApiError && error.code === 'SESSION_CHANGED' ?
+      <Button onClick={() => window.location.reload()}>Reload page</Button> : <Button onClick={reload}>Retry</Button>}
   </div>
 }
 
-export function CustomerBilling({ session }: { session: Session }) {
+function useBilling<T>(session: Session, scope: string, load: () => Promise<T>) {
+  const client = useQueryClient()
   const [action, setAction] = useState<Action>()
+  const [denied, setDenied] = useState<ApiError>()
+  const queryKey = scopedKey(session.orgId, session.deptId, scope, session.id, session.generation)
   const query = useQuery({
-    queryKey: scopedKey(session.orgId, session.deptId, 'billing', session.id),
-    queryFn: () => Promise.all([request<BillingOverview>('/api/billing'), request<BillingAccount>('/api/billing/account')]),
-    retry: false,
+    queryKey, enabled: !denied, retry: false,
+    queryFn: async () => {
+      requireSession(session.generation)
+      const data = await load()
+      requireSession(session.generation)
+      return data
+    },
   })
-  const reload = () => void query.refetch()
-  if (!query.data || query.error) return <LoadState error={query.error} reload={reload} />
+  const reload = () => { setAction(undefined); if (denied) setDenied(undefined); else void query.refetch() }
+  const deny = (error: ApiError) => {
+    setAction(undefined)
+    setDenied(error)
+    client.removeQueries({ queryKey, exact: true })
+  }
+  const dialog = action && !session.supportMode && <ConfirmChange action={action} session={session}
+    close={() => setAction(undefined)} reload={reload} deny={deny} />
+  return { query, setAction, dialog, error: denied ?? query.error, reload }
+}
+
+export function CustomerBilling({ session }: { session: Session }) {
+  const { query, setAction, dialog, error, reload } = useBilling(session, 'billing', () =>
+    Promise.all([request<BillingOverview>('/api/billing'), request<BillingAccount>('/api/billing/account')]))
+  if (!query.data || error) return <LoadState error={error} reload={reload} />
   const [overview, account] = query.data
   const { subscription, status, usage } = overview
   const writable = !session.supportMode && !query.isFetching
@@ -193,19 +225,14 @@ export function CustomerBilling({ session }: { session: Session }) {
         </li>)}</ul>
       </section>
     </div>
-    {action && !session.supportMode && <ConfirmChange action={action} close={() => setAction(undefined)} reload={reload} />}
+    {dialog}
   </CollectionPage>
 }
 
 export function SystemPlans({ session }: { session: Session }) {
-  const [action, setAction] = useState<Action>()
-  const query = useQuery({
-    queryKey: scopedKey(session.orgId, session.deptId, 'billing-plans', session.id),
-    queryFn: () => Promise.all([request<BillingPlanList>('/api/billing/plans'), request<InvoiceSettingsReply>('/api/billing/settings')]),
-    retry: false,
-  })
-  const reload = () => void query.refetch()
-  if (!query.data || query.error) return <LoadState error={query.error} reload={reload} />
+  const { query, setAction, dialog, error, reload } = useBilling(session, 'billing-plans', () =>
+    Promise.all([request<BillingPlanList>('/api/billing/plans'), request<InvoiceSettingsReply>('/api/billing/settings')]))
+  if (!query.data || error) return <LoadState error={error} reload={reload} />
   const [{ plans }, { settings }] = query.data
   return <CollectionPage title={FALLBACK_DESCRIPTORS.billing_plans.label} actions={!session.supportMode && !query.isFetching &&
     <Button onClick={() => setAction({ kind: 'billing.settings.save', title: 'Invoice settings', confirm: 'Save settings', target: settings })}>Invoice settings</Button>}>
@@ -213,6 +240,6 @@ export function SystemPlans({ session }: { session: Session }) {
     <ul className="max-w-4xl wrap-anywhere">{plans.map(plan => <PlanRow key={plan.id} plan={plan}>
       <StatusBadge status={plan.available ? 'ok' : 'neutral'}>{plan.available ? 'Available' : 'Unavailable'}</StatusBadge>
     </PlanRow>)}</ul>
-    {action && !session.supportMode && <ConfirmChange action={action} close={() => setAction(undefined)} reload={reload} />}
+    {dialog}
   </CollectionPage>
 }

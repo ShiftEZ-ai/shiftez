@@ -2,10 +2,11 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { App } from '../../App'
 import { queryClient } from '../../core/query/client'
-import { normalizeSession } from '../../core/auth/session'
+import { clearSession, switchSession } from '../../core/api/client'
+import { bootstrapSession } from '../../core/auth/session'
 import { Lane2Route } from './index'
 import { CAPABILITY, type BillingAccount, type BillingOverview, type Subscription } from '../../contracts/types'
 
@@ -18,10 +19,15 @@ const overview: BillingOverview = {
 }
 const account: BillingAccount = {
   organisation_name: 'Example org', balance_minor: 0, currency: null, checkout_open: false,
-  details: { id: 'buyer', revision: 3, name: 'Old name' }, invoices: [], payments: [], pay_online: null, today,
+  details: { id: 'buyer', revision: 3, name: 'Old name' }, invoices: [{
+    id: 'i', number: 'INV-001', issued_on: today, due_on: today, period_starts_on: today, period_ends_on: today,
+    buyer: { name: 'Buyer' }, seller: { name: 'Seller' }, currency: 'USD', status: 'open', lines: [], taxes: [],
+    subtotal_minor: 100, tax_minor: 0, total_minor: 100, paid_minor: 0, tax_name: '',
+  }], payments: [], pay_online: null, today,
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+beforeEach(() => { document.cookie = 'rota_csrf=first; path=/' })
+afterEach(() => { cleanup(); clearSession(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 function openBilling(data = overview, refused = false) {
   window.history.replaceState(null, '', '/v2')
@@ -52,6 +58,14 @@ function openBilling(data = overview, refused = false) {
   return { requests, events, refuseNextRead: () => { refused = true } }
 }
 
+it('does not reuse a previous session header when me omits confirmation', async () => {
+  const network = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ identity_id: 'user' },
+    { headers: { 'X-Session-Id': 'previous' } })).mockResolvedValueOnce(Response.json({ identity_id: 'user' }))
+  await bootstrapSession()
+  await expect(bootstrapSession()).rejects.toThrow('Session not confirmed')
+  expect(network).toHaveBeenCalledTimes(2)
+})
+
 it('isolates phone entry, keeps read refusals on the page and retries explicitly', async () => {
   const { requests, events } = openBilling(overview, true)
   expect(await screen.findByRole('alert')).toHaveTextContent('Account unavailable')
@@ -64,6 +78,11 @@ it('isolates phone entry, keeps read refusals on the page and retries explicitly
   const palette = within(screen.getByRole('listbox'))
   expect(palette.getAllByRole('button')).toHaveLength(1)
   expect(palette.getByRole('button')).toHaveTextContent('Plan & billing')
+  requests.mockResolvedValueOnce(new Response(null, { status: 403 }))
+  fireEvent.click(screen.getByRole('button', { name: 'Switch back to classic UI' }))
+  expect(await screen.findByText('Could not switch to classic UI')).toBeVisible()
+  expect(window.location.pathname).toBe('/v2')
+  expect(requests.mock.calls.at(-1)?.[0]).toBe('/api/ui-preference')
 })
 
 it('removes cached account data and actions when a later read is refused', async () => {
@@ -75,6 +94,47 @@ it('removes cached account data and actions when a later read is refused', async
   expect(screen.queryByText('Old name')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Billing details' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Choose Example' })).toBeNull()
+})
+
+it.each([401, 403, 'cookie', 'session', 'missing'])('discards stale billing and edits after %s', async failure => {
+  const { requests, refuseNextRead } = openBilling()
+  fireEvent.click(await screen.findByRole('button', { name: 'Billing details' }))
+  expect(screen.getByText(/INV-001/)).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Update invoice' } })
+  if (typeof failure === 'number') requests.mockResolvedValueOnce(Response.json({ error: { message: 'Denied' } }, { status: failure }))
+  else if (failure === 'session') switchSession('replacement', 'other')
+  else document.cookie = 'rota_csrf=' + (failure === 'cookie' ? 'second' : '') + '; path=/'
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(typeof failure === 'number' ? 'Denied' : /session/i)
+  expect(requests.mock.calls.filter(([url]) => url === '/api/commands')).toHaveLength(typeof failure === 'number' ? 1 : 0)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('Old name')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Billing details' })).toBeNull()
+  expect(screen.queryByText(/INV-001/)).toBeNull()
+  expect(queryClient.getQueriesData({}).some(([, data]) => JSON.stringify(data)?.includes('Old name'))).toBe(false)
+  if (typeof failure === 'number') {
+    refuseNextRead()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Account unavailable')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Old name')).toBeVisible()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  }
+})
+
+it('requires a fresh read after an unconfirmed save without polling a restricted receipt', async () => {
+  const { requests } = openBilling()
+  fireEvent.click(await screen.findByRole('button', { name: 'Billing details' }))
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Update invoice' } })
+  requests.mockRejectedValueOnce(new TypeError('Connection lost'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/confirm whether it saved/)
+  expect(screen.queryByRole('button', { name: 'Save details' })).toBeNull()
+  expect(requests.mock.calls.at(-1)?.[0]).toBe('/api/commands')
+  expect(screen.getByRole('button', { name: 'Reload billing' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(await screen.findByRole('button', { name: 'Billing details' })).toBeVisible()
+  expect(requests.mock.calls.slice(-2).map(([path]) => path)).toEqual(['/api/billing', '/api/billing/account'])
 })
 
 const current: Subscription = {
@@ -101,6 +161,7 @@ it.each([
   expect(reason).toHaveValue('Synthetic change')
   expect(requests.mock.calls.filter(([url]) => url === '/api/commands')).toHaveLength(1)
   const init = requests.mock.calls.find(([url]) => url === '/api/commands')![1]!
+  expect(new Headers(init.headers).get('X-CSRF-Token')).toBe('first')
   expect(new Headers(init.headers).get('X-Session-Id')).toBe('authenticated')
   expect(new Headers(init.headers).get('Idempotency-Key')).toBeTruthy()
   expect(JSON.parse(String(init.body))).toEqual({
@@ -126,12 +187,14 @@ it('reads and submits seller settings only through the operator route', async ()
   const settings = { id: 'seller', revision: 2, name: 'Seller', tax_name: 'Tax', tax_rate_bp: 1200,
     address: 'Office', number_prefix: 'INV-', tax_number: 'TEST', due_days: 14, bill_paused: false }
   const network = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    if (url === '/api/me') return Response.json({ identity_id: 'operator', org_id: 'org',
+      roles: CAPABILITY['billing.plans'], permissions: ['billing.plans'] }, { headers: { 'X-Session-Id': 'operator-session' } })
     if (url === '/api/billing/plans') return Response.json({ plans: [plan] })
     if (url === '/api/billing/settings') return Response.json({ settings })
     if (url === '/api/commands') return Response.json({ error: { message: 'Settings changed' } }, { status: 409 })
     throw new Error(String(url))
   })
-  const operator = normalizeSession({ roles: CAPABILITY['billing.plans'], permissions: ['billing.plans'] })
+  const operator = await bootstrapSession()
   render(<QueryClientProvider client={new QueryClient()}>
     <Lane2Route path="/configuration/billing-plans" session={operator} />
   </QueryClientProvider>)
@@ -140,9 +203,9 @@ it('reads and submits seller settings only through the operator route', async ()
   fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'New terms' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Settings changed')
-  expect(network.mock.calls.map(([url]) => url)).toEqual(['/api/billing/plans', '/api/billing/settings', '/api/commands'])
+  expect(network.mock.calls.map(([url]) => url)).toEqual(['/api/me', '/api/billing/plans', '/api/billing/settings', '/api/commands'])
   const { id, revision, ...values } = settings
-  expect(JSON.parse(String(network.mock.calls[2][1]?.body))).toEqual({
+  expect(JSON.parse(String(network.mock.calls[3][1]?.body))).toEqual({
     kind: 'billing.settings.save', target_id: id, expected_revision: revision,
     payload: { ...values, due_days: 20, reason: 'New terms' },
   })

@@ -1,10 +1,11 @@
 import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from 'react'
 import { CAPABILITY } from '../../contracts/types'
-import { request, clearSession, getLatestSessionId, switchSession } from '../api/client'
+import { request, clearSession, requestWithSession } from '../api/client'
 
 export type Capability = string
 export type Session = {
   id: string
+  generation?: number
   personId?: string
   orgId: string
   deptId?: string
@@ -50,9 +51,9 @@ export function normalizeSession(payload: unknown): Session {
 }
 
 export async function bootstrapSession() {
-  const session = normalizeSession(await request<SessionPayload>('/api/me'))
-  switchSession(getLatestSessionId() ?? session.id, session.orgId)
-  return session
+  const { body, bind } = await requestWithSession<SessionPayload>('/api/me')
+  const session = normalizeSession(body)
+  return { ...session, generation: bind(session.orgId) }
 }
 
 export function SessionProvider({ value, status, children }: { value?: Session; status?: SessionContextValue['status']; children: ReactNode }) {

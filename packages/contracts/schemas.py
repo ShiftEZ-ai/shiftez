@@ -59,6 +59,7 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/account/password"),
     ("POST", "/api/billing/checkout"),
     ("POST", "/api/billing/checkout/refresh"),
+    ("POST", "/api/ui-preference"),
 })
 # Department-member roles can use the operational people and planning surfaces.
 DEPARTMENT_MEMBER_ROLES: tuple[RoleName, ...] = tuple(role for role in ROLE_NAMES if role != BILLING_ROLE)

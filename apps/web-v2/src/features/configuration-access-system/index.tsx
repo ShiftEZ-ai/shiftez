@@ -91,7 +91,8 @@ export function Lane2Route({
   const target = resolved.route?.path;
   if (session?.billingOnly || target === customerBilling.path || target === systemPlans.path) {
     if (!session || resolved.refusal) return <p role="alert">{resolved.refusal?.message}</p>;
-    return target === customerBilling.path ? <CustomerBilling session={session} /> : <SystemPlans session={session} />;
+    const Billing = target === customerBilling.path ? CustomerBilling : SystemPlans;
+    return <Billing key={JSON.stringify([session.generation, session.orgId, session.deptId, session.id, session.supportMode])} session={session} />;
   }
 
   const Access = access[path];

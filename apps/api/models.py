@@ -1440,6 +1440,7 @@ class ProgrammeMembership(Withdrawable, InsertionOrdered, Record, DepartmentReco
     # An external rotator: a trainee of another programme placed here and managed by this department's programme lead.
     external: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     home_programme: Mapped[str] = mapped_column(String(160), default="", server_default="")
+    training_years: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     __table_args__ = (CheckConstraint("ends_on > starts_on"),)
 
 

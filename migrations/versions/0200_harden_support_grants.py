@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 
 revision = '0200_harden_support_grants'
-down_revision = '0228_series_selection'
+down_revision = '0200_training_years'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

@@ -27,9 +27,7 @@ from .audit_log import record_event
 
 EXPORT_FORMAT = 1
 
-# Reconnect external services and sign in again after recovery. Never move
-# bearer capabilities, transient delivery state, or arbitrary command responses
-# (which can themselves contain a previous export). Keep their inventory entries.
+# Keep empty inventory entries for credentials, deliveries and receipts (which may contain older exports).
 _NON_PORTABLE = {
     "account_links", "agent_calls", "agent_grants", "agent_tokens", "billing_checkouts",
     "bulk_jobs", "bulk_staged", "calendar_feeds", "command_receipts", "email_deliveries",
@@ -94,18 +92,14 @@ def _disconnect(name, row):
     # has been cancelled. Keep the key, never a resumable delivery or payload.
     if name == "outbox" and row["state"] not in {"sent", "available_in_app", "superseded"}:
         return {**row, "state": "superseded", "payload": {}, "last_error": None}
-    if name == "departments":
-        config = row["email_settings"]
-        if config.get("smtp_enabled") or config.get("m365_enabled"):
-            return {**row, "email_settings": {**config, "smtp_enabled": False, "m365_enabled": False}}
+    if name == "departments" and any(row["email_settings"].get(k) for k in ("smtp_enabled", "m365_enabled")):
+        return {**row, "email_settings": {**row["email_settings"], "smtp_enabled": False, "m365_enabled": False}}
     if name == "score_check_extraction_jobs" and row["state"] in {"queued", "running"}:
         return {**row, "state": "cancelled"}
     if name == "jobs":
         from .jobs import _FILL_OPTIONS_CONSUMERS
-        if _FILL_OPTIONS_CONSUMERS in row["input_snapshot"]:
-            snapshot = row["input_snapshot"].copy()
-            del snapshot[_FILL_OPTIONS_CONSUMERS]
-            row = {**row, "input_snapshot": snapshot}
+        if _FILL_OPTIONS_CONSUMERS in (snapshot := row["input_snapshot"]):
+            row = {**row, "input_snapshot": {k: v for k, v in snapshot.items() if k != _FILL_OPTIONS_CONSUMERS}}
         if row["status"] in {"queued", "running"}:
             return {**row, "status": "cancelled", "worker_id": None, "heartbeat_at": None}
     return row
@@ -186,7 +180,8 @@ def _validated_rows(content, tables):
     for name, data in rows.items():
         owner = tenancy.TABLES[name].owner
         for row in data:
-            if row.get("organisation_id", source) != source or (owner.scope and row[owner.scope] != source):
+            legacy = name == "audit_events" and owner == tenancy.DEPARTMENT and row.get("organisation_id") is None
+            if not legacy and (row.get("organisation_id", source) != source or (owner.scope and row[owner.scope] != source)):
                 raise OrganisationExportError(f"Foreign organisation in {name}")
             parents = [(row[key], parent) for key, parent in owner.parents if row[key] is not None]
             if owner.parents and (not parents or any(value not in ids[parent] for value, parent in parents)):

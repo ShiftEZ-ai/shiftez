@@ -13,7 +13,7 @@ from apps.api.db import OrganisationContextError, bind_organisation
 from apps.api.errors import Problem
 from apps.api.services import organisation_export as recovery
 from apps.api.services.platform_organisations import change_state
-from apps.api.settings import Settings, env_alias_names
+from apps.api.settings import Settings
 from apps.api.snapshots import domain_snapshot, publication_snapshot
 from apps.api.workspace_baselines import capture_draft_baseline
 from packages.contracts import tenancy
@@ -25,13 +25,8 @@ from .test_postgres_roles import runtime  # noqa: F401
 
 
 @pytest.fixture
-def settings(monkeypatch):
-    key, legacy = env_alias_names("DATA_KEY")
-    for name in (key, legacy):
-        monkeypatch.delenv(name + "_FILE", raising=False)
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv(key, bytes(range(32)).hex())
-    return Settings.from_env()
+def settings():
+    return Settings(fmuc_data_key=bytes(range(32)).hex())
 
 
 def _actor(h, *, organisation=None, department=None, role="operator"):
@@ -40,8 +35,7 @@ def _actor(h, *, organisation=None, department=None, role="operator"):
 
 
 def _source(engine, actor, settings, *, operator=None, published=False):
-    # Model a lost tenant with a rollback. Its pre-existing platform identity
-    # and the neighbouring organisation remain live throughout the drill.
+    # Roll back the lost tenant while keeping the neighbouring organisation and platform identity live.
     with Session(engine) as db:
         bind_organisation(db, actor.organisation_id)
         db.add(m.Organisation(id=actor.organisation_id, name="Recovered"))
@@ -50,6 +44,9 @@ def _source(engine, actor, settings, *, operator=None, published=False):
                             email_settings={"smtp_enabled": True, "m365_enabled": True}))
         db.flush()
         db.add(m.Person(organisation_id=actor.organisation_id, display_name="Synthetic member"))
+        db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
+                            action="department.create", detail={}, reason="Legacy", correlation_id=m.uid()))
+        recovery.record_event(db, actor, "department.settings", reason="Current")
         for role, days in ((INSTALLATION_ADMIN_ROLE, -1), ("operator", -1), ("auditor", 7)):
             db.add(m.RoleBinding(identity_id=actor.identity_id, department_id=actor.department_id,
                                  role=role, starts_on=now().date() + timedelta(days=days)))
@@ -100,8 +97,9 @@ def _source(engine, actor, settings, *, operator=None, published=False):
         path = actor.organisation_id + "/reports/one.csv"
         artifact = recovery.create_export_artifact(db, actor, settings, files=[(path, b"synthetic-file")])
         content = recovery.open_export_artifact(db, operator or actor, settings, artifact)
-        assert set(content["tables"]) == {key for key, item in tenancy.TABLES.items()
-                                          if item.owner.kind == "organisation"}
+        assert set(content["tables"]) == {key for key, item in tenancy.TABLES.items() if item.owner.kind == "organisation"}
+        assert {r["action"]: r["organisation_id"] for r in content["tables"]["audit_events"]["rows"]} == {
+            "department.create": None, "department.settings": actor.organisation_id}
         assert content["tables"]["people"]["count"] == 1
         assert content["tables"]["role_bindings"]["count"] == 3
         for name in ("sessions", "command_receipts", "support_grants", "integration_credentials",
@@ -115,9 +113,9 @@ def _source(engine, actor, settings, *, operator=None, published=False):
         profile, = content["tables"]["ai_provider_profiles"]["rows"]
         assert profile["key_ciphertext"] is profile["key_saved_at"] is None and not profile["enabled"]
         assert "Synthetic member" not in repr(artifact) and "synthetic-file" not in repr(artifact)
-        assert [event.action for event in db.scalars(select(m.AuditEvent).where(
-            m.AuditEvent.department_id == actor.department_id).order_by(m.AuditEvent.seq))] == [
-                "organisation.export", "organisation.export.read"]
+        actions = select(m.AuditEvent.action).where(m.AuditEvent.department_id == actor.department_id).order_by(m.AuditEvent.seq)
+        assert list(db.scalars(actions)) == [
+            "department.create", "department.settings", "organisation.export", "organisation.export.read"]
         return artifact, content
 
 
@@ -158,7 +156,8 @@ def test_operator_restore_beside_active_tenant_under_runtime_role(runtime, setti
             assert db.scalar(select(model.id).where(model.department_id == source.department_id)) is None
         events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == source.department_id)
                             .order_by(m.AuditEvent.seq)).all()
-        assert [event.action for event in events] == ["organisation.pause", "organisation.restore"]
+        assert {e.action: e.organisation_id for e in events[:-2]} == {"department.create": None, "department.settings": target}
+        assert [event.action for event in events[-2:]] == ["organisation.pause", "organisation.restore"]
         event = events[-1]
         assert (event.actor_id, event.action, event.target_id) == (operator.identity_id, "organisation.restore", target)
         assert event.detail == {key: artifact[key] for key in ("artifact_id", "expires_at", "content_sha256")}
@@ -219,10 +218,12 @@ def test_outer_rollback_undoes_successful_restore_and_audit(h, settings):
     actor = _actor(h, organisation=m.uid(), department=m.uid())
     target = m.uid()
     artifact, _ = _source(engine, actor, settings)
-    audit = select(m.AuditEvent.action).where(m.AuditEvent.department_id == actor.department_id)
+    audit = select(m.AuditEvent.action, m.AuditEvent.organisation_id).where(m.AuditEvent.department_id == actor.department_id)
     with engine.connect() as connection, Session(connection) as db:
         recovery.restore_organisation(db, actor, settings, artifact, target_organisation_id=target)
-        assert set(db.scalars(audit)) == {"organisation.pause", "organisation.restore"}
+        recorded = dict(db.execute(audit).all())
+        assert set(recorded) == {"department.create", "department.settings", "organisation.pause", "organisation.restore"}
+        assert recorded["department.create"] is None and recorded["department.settings"] == recorded["organisation.restore"] == target
         db.rollback()
         with Session(engine) as other:
             assert other.get(m.Organisation, target) is None
@@ -275,14 +276,20 @@ def test_refuse_corruption_foreign_keys_and_missing_tables(h, settings, monkeypa
         content["tables"].pop("people")
         with pytest.raises(ValueError, match="inventory"):
             recovery.restore_organisation(db, actor, settings, artifact)
-        content = deepcopy(original)
-        part = content["tables"]["role_bindings"]
-        part["rows"][0]["department_id"] = h.seed["department_id"]
-        with pytest.raises(ValueError, match="Checksum"):
-            recovery.restore_organisation(db, actor, settings, artifact)
-        part["sha256"] = recovery._digest(part["rows"])
-        with pytest.raises(ValueError, match="parent"):
-            recovery.restore_organisation(db, actor, settings, artifact)
+        for table, field, value, error in (
+            ("role_bindings", "department_id", h.seed["department_id"], "parent"),
+            ("audit_events", "department_id", h.seed["department_id"], "parent"),
+            ("audit_events", "department_id", None, "parent"),
+            ("audit_events", "organisation_id", h.seed["organisation_id"], "Foreign organisation"),
+        ):
+            content = deepcopy(original)
+            part = content["tables"][table]
+            next(row for row in part["rows"] if row.get("organisation_id") is None)[field] = value
+            with pytest.raises(ValueError, match="Checksum"):
+                recovery.restore_organisation(db, actor, settings, artifact)
+            part["sha256"] = recovery._digest(part["rows"])
+            with pytest.raises(ValueError, match=error):
+                recovery.restore_organisation(db, actor, settings, artifact)
         content = deepcopy(original)
         next(iter(content["files"].values()))["sha256"] = "wrong"
         with pytest.raises(ValueError, match="File checksum"):

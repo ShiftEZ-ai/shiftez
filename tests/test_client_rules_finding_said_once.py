@@ -30,6 +30,8 @@ def test_a_pair_that_a_finding_names_is_not_listed_again(listed):
     assert listed(*({'pairs': PAIR, 'findings': [[kind, '2', '1']]} for kind in kinds)) == [[]] * len(kinds)
     # Line 3 stands against both others. That those two apply together is said by nothing else.
     assert listed(*({'pairs': THREE, 'findings': [[kind, '3', '1', '2']]} for kind in ('impossible', 'weaker'))) == [[1, 2]] * 2
+    # A 3-line impossible finding (two disjoint minimums + one maximum) suppresses the matching 3-line explained conflict.
+    assert listed({'pairs': [['1', '2', '3']], 'findings': [['impossible', '1', '2', '3']]}) == [[]]
 
 
 def test_what_no_finding_of_this_rule_names_is_still_listed(listed):

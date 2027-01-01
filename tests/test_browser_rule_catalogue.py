@@ -32,7 +32,11 @@ def rules_action(page, name):
 
 def rule_action(page, name):
     """A rule's secondary actions use the shared menu in the top bar."""
-    page.locator('.topbar').get_by_role('button', name='More actions for this rule', exact=True).click()
+    topbar = page.locator('.topbar').get_by_role('button', name='More actions for this rule', exact=True)
+    if topbar.count():
+        topbar.click()
+    else:
+        page.get_by_role('button', name=re.compile(r'^More for ')).click()
     page.get_by_role('menuitem', name=name, exact=True).click()
 
 
@@ -520,9 +524,15 @@ def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_serve
         expect(panel).to_have_count(0)
         expect(page).to_have_url(re.compile(r'#rules/duties_per_week$'))
         expect(opener).to_have_count(0)  # the list's ↗ action navigated to this rule-detail page
-        # Focus returns to the open line: its card's own button on a phone, else the page.
+        # Focus returns inside the line that was open: its card's own button on a phone, else the line itself or what it holds.
         line_id = detail_url.rsplit('/', 1)[1]
-        expect(page.locator(f'article.dt-card[data-line="{line_id}"] > .dt-card-open') if width == 390 else page.locator('#main')).to_be_focused()
+        if width == 390:
+            expect(page.locator(f'article.dt-card[data-line="{line_id}"] > .dt-card-open')).to_be_focused()
+        else:
+            page.wait_for_function("id => document.activeElement.closest('[data-line]')?.dataset.line === id", arg=line_id)
+        # Handed back, not asked for: no tip opens by itself.
+        page.clock.run_for(2000)
+        expect(page.get_by_role('tooltip')).to_have_count(0)
         expect(page.get_by_role('dialog', name='Discard changes?', exact=True)).to_have_count(0)
     finally:
         context.close()

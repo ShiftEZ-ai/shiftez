@@ -612,6 +612,22 @@ def test_someone_whose_record_is_gone_is_named_as_on_the_screen_never_by_an_id(c
     assert 'Unavailable record' in one['text'] and 'Unavailable record (' not in one['html'] and 'gone-' not in json.dumps(one)
 
 
+@pytest.mark.parametrize('key', LAYOUTS)
+@pytest.mark.parametrize('a, b, names', [('gone-1', 'gone-2', ('Unavailable record (1)', 'Unavailable record (2)')), ('p016', 'p017', ('Alex Kim (S16)', 'Alex Kim (S17)'))])
+def test_an_export_in_parts_tells_people_apart_once_over_all_of_them(client_modules, key, a, b, names):
+    """A page for each week: the first week has one of two leavers, or of two people of one name, the second the other, the
+    third both. The same words are never two people, and a record that came with one week only serves the others."""
+    who, starts = people(19), ('2026-12-07', '2026-12-14', '2026-12-21')
+    parts = [schedule([session(n * 10 + i, start, [p]) for i, p in enumerate(on)], {k: who[k] for k in held}, days(start, 7))
+             for n, (start, on, held) in enumerate(zip(starts, ([a, 'p018'], [b, 'p018'], [a, b]), (['p018', 'p016'], ['p017'], ['p002'])))]
+    shown = run(client_modules, f"""const l = layout({json.dumps(key)}, {{}});
+        return nameOnce(input.map(schedule => ({{schedule}}))).map(({{schedule: data}}) => [r.renderLayout(x.buildLayout(data, l)).root.textContent, JSON.stringify(x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords))]);""",
+                parts, nameOnce='schedule_print')
+    for out in zip(*shown):
+        assert [[n in part for n in names] for part in out] == [[True, False], [False, True], [True, True]]
+        assert 'gone-' not in ''.join(out) and ('Unavailable' in ''.join(out)) == (a == 'gone-1') and 'Person 018' in out[1]
+
+
 @pytest.mark.parametrize('key', ['services', 'people', 'bars', 'list'])
 def test_a_reader_without_coverage_has_no_empty_column_for_places_filled(client_modules, key):
     """A shared layout may have the field on: for staff it is left out of the page, the web page and the data."""
@@ -760,7 +776,7 @@ def test_a_team_lead_or_a_skill_nobody_has_is_said_wherever_an_open_place_is(cli
             assert seen['full'] == (1 if key in ('services', 'people', 'bars', 'plainbars') else 0), (status, key, seen)
             assert '1 needs a team lead · 1 needs a skill or supervisor' in seen['facts'], seen['facts']
     draft = got['draft']
-    assert draft['services']['figures'] == ['2/2 !', '2/2 !', '✓2 of 2 places filled', '1/2 1 open'] and draft['bars']['figures'] == ['!', '!', '', '1']
+    assert draft['services']['figures'] == ['2/2 !TL', '2/2 !', '✓2 of 2 places filled', '1/2 1 open'] and draft['bars']['figures'] == ['!TL', '!', '', '1']
     assert draft['counts']['figures'] == [] and draft['nokey']['text'].count(lead) >= 1
     for key in ('people', 'bars', 'totals'):
         assert {'Open places', lead, skill} <= set(draft[key]['heads']), (key, draft[key]['heads'])
@@ -788,16 +804,16 @@ def test_bars_as_they_come_say_what_is_wrong_with_who_supervises(client_modules)
 
 def test_only_switches_and_fields_that_change_something_are_offered(client_modules):
     """Closed sessions says nothing while Status is off; as data, a person's marks have no tags, their cells no compact form,
-    bars no totals, and people's counts no places filled."""
+    bars no totals, and people's counts no places filled. On a sheet its head adds places up in every layout."""
     got = run(client_modules, """return Object.fromEntries(input.keys.map(k => [k, [[false, true], [false, false], [true, true]].map(([data, status]) => x.flagsOf(layout(k), data, status)).concat([[false, true].map(d => x.usefulFields(layout(k), d).some(f => f.key === 'tags'))])]));""", {'keys': LAYOUTS})
     assert got == {
         'services': [['coverage', 'closed', 'compact'], ['coverage', 'compact'], ['coverage', 'closed', 'compact'], [True, True]],
-        'days': [['closed', 'compact'], ['compact'], ['closed', 'compact'], [True, True]],
-        'calendar': [['closed', 'compact'], ['compact'], ['closed', 'compact'], [True, True]],
+        'days': [['coverage', 'closed', 'compact'], ['coverage', 'compact'], ['closed', 'compact'], [True, True]],
+        'calendar': [['coverage', 'closed', 'compact'], ['coverage', 'compact'], ['closed', 'compact'], [True, True]],
         'people': [['coverage', 'totals', 'closed', 'compact'], ['coverage', 'totals', 'compact'], ['coverage', 'totals', 'closed'], [True, False]],
         'bars': [['coverage', 'totals', 'closed', 'overnight'], ['coverage', 'totals', 'overnight'], ['coverage', 'closed', 'overnight'], [True, False]],
         'totals': [['coverage', 'totals', 'closed'], ['coverage', 'totals'], ['totals', 'closed'], [False, False]],
-        'list': [['closed'], [], ['closed'], [True, True]]}
+        'list': [['coverage', 'closed'], ['coverage'], ['closed'], [True, True]]}
 
 
 def test_the_next_person_starts_without_the_last_ones_title_and_sheet(client_modules):
@@ -1160,8 +1176,8 @@ def test_with_status_off_nothing_says_published_or_closed_and_who_is_away_is_sti
     who, period = people(20), days('2026-12-07', 4)
     data = schedule([session(0, period[0], [{'person_id': 'p018', 'absent': True}], cover='short'), session(1, period[1], ['p018'], closed=True), session(2, period[2], ['p019'], context=True), session(3, period[3], [])], who, period)
     on, off = run(client_modules, """return [true, false].map(status => { const l = layout(input.key), m = x.buildLayout(input.data, l, status), d = r.renderLayout(m), rows = x.layoutRows(x.buildLayout(input.data, x.csvForm(l), status), r.markWords);
-        return {drawn: m.drawn, left: x.leftOut([m]), page: r.markup(d.root) + d.legend.textContent, rows, widths: [...new Set(rows.map(x => x.length))]}; });""", {'data': data, 'key': key})
-    assert (on['drawn'], on['left'], off['drawn'], off['left']) == (4, '', 3, '1 closed session not shown')
+        return {drawn: m.drawn, page: r.markup(d.root) + d.legend.textContent, rows, widths: [...new Set(rows.map(x => x.length))]}; });""", {'data': data, 'key': key})
+    assert (on['drawn'], off['drawn']) == (4, 3)
     for said in (off['page'], json.dumps(off['rows'])):
         assert not re.search('losed|ublished|Status', said), said
     if key != 'totals':

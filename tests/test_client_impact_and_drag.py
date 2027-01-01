@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from .test_client_dates_roles import run
+from .test_client_toast_save import FAKE_DOM
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
 
@@ -100,6 +101,19 @@ def test_published_impact_notice_is_shared_for_grants_and_eligibilities(client_m
               'input.map(([msg,res,kind])=>m.publishedImpactDetails(msg,res,kind))',
               [[msg, res, kind] for msg, res, kind, _ in cases])
     assert got == [expected for _, _, _, expected in cases]
+
+
+def test_a_cut_configuration_impact_does_not_claim_a_schedule_link_for_hidden_rows(client_modules):
+    script = FAKE_DOM + f"const m=await import({json.dumps((client_modules / 'configuration_impact.js').as_uri())});" + r"""
+const rows=Array.from({length:2},(_,i)=>({type:'Duty '+i,start:'2026-10-0'+(i+1)+'T08:00:00Z'}));
+const root=m.coverLines({published_impact:{count:5,sessions:rows}},'UTC');body.append(...root);
+const rest=body.querySelector('.muted'),open=rest.querySelector('button');
+open.click();
+console.log(JSON.stringify({text:open.textContent,hash:location.hash}));
+"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {'text': 'Open schedule (5)', 'hash': '#schedule'}
 
 
 def test_grant_published_impact_notice_has_one_owner():

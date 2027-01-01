@@ -945,6 +945,7 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
         page.keyboard.press('Escape')
         people_view(page, 'Sheet')
         grid = main.get_by_role('grid', name='People sheet')
+        expect(grid.locator('thead th').filter(has_text='In use')).to_be_visible()  # the sheet's code comes when it is first opened
         headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
         assert {'In use', 'Title', 'Short code'} <= set(headers), headers
         assert not set(headers) & contact_labels(), headers
@@ -1150,6 +1151,7 @@ def test_staged_cells_ask_before_a_reload_loses_them(browser, live_server, h):
         page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='Show their…').click()
         page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
         main = page.locator('#main')
+        expect(main.get_by_role('heading', name='Clinic permissions', exact=True, level=1)).to_be_visible()  # the list before has the same tools
         toolbar(main, 'View settings').get_by_role('radio', name='Sheet', exact=True).click()
         page.keyboard.press('Escape')
         edit_until(page, main, main.get_by_role('grid', name='Clinic permissions sheet'), 'Staff 02(test)', '31/12/2026')
@@ -1977,6 +1979,7 @@ def test_an_empty_calendar_type_offers_paste_that_only_adds_rows(browser, live_s
         page.get_by_role('listbox', name='Record types').get_by_role('option', name=re.compile('^Academic calendar entries')).click()
         main.get_by_role('button', name='Paste from Excel').click()
         dialog = page.get_by_role('dialog', name='Paste from Excel')
+        expect(dialog).to_be_visible()
         expect(dialog.get_by_label('Mode', exact=True)).to_have_count(0)
         expect(dialog.locator('button[type=submit]')).to_have_text('Review 0 new rows')
         dialog.get_by_label('Pasted').fill('Programme\tName\tType\tFrom\tLast day\n'

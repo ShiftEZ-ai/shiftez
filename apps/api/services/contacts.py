@@ -1,5 +1,7 @@
 """Department contact configuration, audited values and the single contact disclosure policy."""
+import re
 from datetime import date
+from types import SimpleNamespace
 from typing import Annotated
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -10,7 +12,7 @@ from sqlalchemy import event, select
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import record, records_many
 from packages.contracts import schemas as s
 from .audit_log import erased_people
 from .common import expected, history, scoped, bump_inputs
@@ -53,6 +55,54 @@ def can_edit(actor, typ, person_id):
         actor.person_id == person_id and typ.edited_by == 'person_and_admins')
 
 
+def two_numbers(text):
+    """Whether what is written may be more than one number: read as one, it would dial a wrong one.
+
+    A line break, a tab, a hyphen beside a space, "--" or ".." parts two. "4321-4325" is a range: groups of one length
+    that begin alike, the second larger. "202-205-0123" is not: with three digits the number goes on after them.
+    """
+    if any(re.search(r'[\t\r\n\v\f\x85\u2028\u2029]|\s-|-\s|--|\.\.', gap)
+           for gap in re.findall(r'(?<=[0-9])[^0-9]+(?=[0-9])', text)):
+        return True
+    return any(len(a) == len(b) and a[:2] == b[:2] and a < b and (len(a) > 3 or not goes_on)
+               for a, b, goes_on in re.findall(r'(?<![0-9])(?=([0-9]+)-([0-9]+)([\s().-]*[0-9])?)', text))
+
+
+# "+44" or "0044" before a bracket, but not Italy, San Marino and the Vatican, whose numbers keep their 0.
+COUNTRY = r'\s*(?:\+|00)[\s.-]*(?!39|37[89])[1-9][0-9]{0,2}[\s.-]*'
+
+
+def phone_number(value):
+    """A written phone number as what is dialled and its extension, or None when it cannot be read for certain.
+
+    "+44 (0)20 …": the 0 in brackets is dialled only without the country code. In Italian numbers it belongs to
+    the number, so there it says nothing certain; nor does the longer bracket of "+44 (020) …". More than 13 digits
+    without a country code are no one number.
+    """
+    number, extension = re.fullmatch(
+        r'(.*?)(?:[\s,;(]*(?:extension|extn|ext|x)[\s.:]*([0-9]{1,15})\)?)?\s*', value, re.I | re.S).groups()
+    if two_numbers(number):
+        return None
+    number = re.sub(rf'^({COUNTRY})\(\s*0\s*\)', r'\1', number)
+    if re.search(r'[0-9].*\(\s*0\s*\)', number, re.S) or re.match(COUNTRY + r'\(\s*0', number):
+        return None
+    number = re.sub(r'[\s().-]', '', number)
+    return (number, extension) if re.fullmatch(r'\+[1-9][0-9]{1,14}|00[1-9][0-9]{1,14}|[0-9]{1,13}', number) else None
+
+
+def joined(typ, line, extension):
+    return line + (',' if typ.dial.get('join') == 'pause' else ';') + extension
+
+
+def dial_parts(typ, value):
+    """Several extensions in one value ("4321 / 8765"), each with its own target: never one long number.
+
+    A hyphen parts two only between spaces: "43-21" is one extension and "4321-4325" may be a range, so neither is read.
+    """
+    parts = [part for part in re.split(r'\s*[,;/]\s*|\s+-\s+', value.strip()) if part] if typ.kind == 'extension' else []
+    return [{'value': part, 'dial_target': dial_target(typ, part)} for part in parts] if len(parts) > 1 else None
+
+
 def dial_target(typ, value):
     action = s.CONTACT_KIND_ACTIONS.get(typ.kind)
     if action is None or typ.action_off or not value:
@@ -64,17 +114,16 @@ def dial_target(typ, value):
             return None
         return 'mailto:' + quote(value, safe='@.+-_')
     # Dial targets never interpret service codes, URI parameters or injected headers.
-    import re
     if typ.kind == 'phone':
-        number = re.sub(r'[\s().-]', '', value)
-        return 'tel:' + number if re.fullmatch(r'\+?[0-9]+', number) else None
+        read = phone_number(value)
+        return read and 'tel:' + (joined(typ, *read) if read[1] else read[0])
     line = typ.dial.get('line', '')
     if re.fullmatch(r'[0-9]{1,15}', value):
         if not line:
             return 'tel:' + value
         if not re.fullmatch(r'\+[1-9][0-9]{1,14}', line):
             return None
-        return 'tel:' + line + (',' if typ.dial.get('join') == 'pause' else ';') + value
+        return 'tel:' + joined(typ, line, value)
     return None
 
 
@@ -103,21 +152,55 @@ def _batch_anonymised(db, actor, person):
     return person.id in stored[actor.department_id] or person.id in db.info.get('anonymised_people', ())
 
 
-def visible_contacts(db, actor, people, *, include_empty=False):
+def _contact_people_and_removed(db, actor, people):
+    """Resolve department-scoped people, unshared legacy eligibility, and erased status in one read."""
+    other = select(m.Department.id).where(
+        m.Department.organisation_id == actor.organisation_id,
+        m.Department.id != actor.department_id,
+        department_person(actor.organisation_id, m.Department.id)).correlate(m.Person).exists()
+    # Second barrier (D67): person.anonymise empties the stored values and keeps the rows and earlier evidence. A
+    # removed person's contacts stay hidden here whatever a stored row holds.
+    erased = erased_people(actor.organisation_id, people)
+    rows = db.execute(select(m.Person.id, ~other, m.Person.id.in_(erased)).where(
+        m.Person.id.in_(people), department_person(actor.organisation_id, actor.department_id))).all()
+    scoped = {pid for pid, _, _ in rows}
+    if '' in people:  # Import previews use an empty person to resolve contact-type defaults.
+        scoped.add('')
+    unshared = {pid for pid, is_unshared, _ in rows if is_unshared}
+    removed = ({pid for pid, _, is_removed in rows if is_removed}
+               | db.info.get('anonymised_people', set()).intersection(people))
+    return scoped, unshared, removed
+
+
+def visible_contacts(db, actor, people, *, include_empty=False, prefetched=None):
     """Batched reads independent of the number of people; never trust a stored contact projection."""
     people = {p['id']: p for p in people}
     result = {pid: [] for pid in people}
     if not people:
         return result
-    today = m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
-    configured = types(db, actor)
-    scoped, legacy = contact_people(db, actor, people)
-    # Second barrier (D67): person.anonymise empties the stored values and keeps the rows and earlier evidence. A
-    # removed person's contacts stay hidden here whatever a stored row holds.
-    removed = anonymised(db, actor, people.keys())
-    values = contact_rows(db, actor, scoped)
+    if prefetched is not None:
+        acquired = prefetched
+        tz = (prefetched['organisation'][0]['timezone'] if prefetched.get('organisation')
+              else db.get(m.Organisation, actor.organisation_id).timezone)
+    else:
+        acquired = records_many(db, {
+            'organisation': (m.Organisation, m.Organisation.id == actor.organisation_id),
+            'types': (m.ContactType, m.ContactType.department_id == actor.department_id),
+            'rows': (m.PersonContact, (m.PersonContact.department_id == actor.department_id)
+                     & m.PersonContact.person_id.in_(people)),
+        })
+        tz = acquired['organisation'][0]['timezone']
+    require(len(acquired['types']) <= 2000, 'CATALOGUE_LIMIT', 'Page the contact type catalogue before adding more types', 409)
+    today_iso = m.now().astimezone(ZoneInfo(tz)).date().isoformat()
+    configured = [SimpleNamespace(**row) for row in sorted(
+        acquired['types'], key=lambda r: (r['sort_order'], r['name'], r['id']))]
+    scoped, legacy, removed = _contact_people_and_removed(db, actor, people)
+    values = {(row['person_id'], row['contact_type_id']): SimpleNamespace(**row)
+              for row in acquired['rows'] if row['person_id'] in scoped}
     for typ in configured:
-        if not typ.active or typ.starts_on > today or typ.ends_on is not None and typ.ends_on <= today:
+        starts_on = typ.starts_on.isoformat() if isinstance(typ.starts_on, date) else typ.starts_on
+        ends_on = typ.ends_on.isoformat() if isinstance(typ.ends_on, date) else typ.ends_on
+        if not typ.active or starts_on > today_iso or ends_on is not None and ends_on <= today_iso:
             continue
         for pid, person in people.items():
             if pid not in scoped or pid in removed:
@@ -129,9 +212,11 @@ def visible_contacts(db, actor, people, *, include_empty=False):
                 continue
             if row and row.visibility_override and typ.person_may_change and not permits(actor, row.visibility_override, pid):
                 continue
+            parts = dial_parts(typ, value)
             result[pid].append({'id': row.id if row else None, 'revision': row.revision if row else None,
                 'contact_type_id': typ.id, 'name': typ.name, 'kind': typ.kind, 'icon': typ.icon,
                 'sort_order': typ.sort_order, 'value': value, 'dial_target': dial_target(typ, value),
+                **({'dial_parts': parts} if parts else {}),
                 'can_edit': can_edit(actor, typ, pid), 'legacy_field': typ.legacy_field})
     return result
 

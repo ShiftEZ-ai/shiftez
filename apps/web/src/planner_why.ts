@@ -7,16 +7,17 @@ import {working} from './loading.js';
 import {bidi,el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
 import {request,onSessionReset} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates,warningLines} from './findings.js';
-import {peopleChoices,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {peopleChoices} from './form_facts.js';
 import {COMPONENT_LABELS} from './score.js';
 import {allRows} from './issue_marker.js';
 import type {Row,WorkspaceData} from './types.js';
-import {supervisedBy} from './planner_teams.js';
+import {leavesGap,supervisedBy} from './planner_teams.js';
 
 /** What the Why tab remembers while its panel is open. */
 export type WhyState={mode?:'session'|'person';person?:string;group?:string;q?:string};
 /** Rules and exceptions, from the planner page (the rule sheet and the exception form are its canonical forms). */
-export interface WhyRules{policy:(id:string)=>Row|undefined;open:(id:string,personId?:string)=>void;allowOnce:(ruleId:string,personId:string,iso:string)=>HTMLElement|null}
+export interface WhyRules{policy:(id:string)=>Row|undefined;open:(id:string,personId?:string)=>void;allowOnce:(ruleId:string,personId:string,session:Row,finding?:Row)=>HTMLElement|null}
 export interface WhyHooks{
   /** A coordinator's draft session that may change: Assign, Remove and Allow once… are offered. */
   editable:(shift:Row)=>boolean;
@@ -75,7 +76,7 @@ function reason(r:Row,policy:WhyRules['policy']|undefined):string{
   if(r.group==='assigned')return ['On this session',r.team_lead?'team lead':'',r.participation&&r.participation!=='staff'?r.participation:'',...score].filter(Boolean).join(' · ');
   if(r.group==='free'){
     const lead=e&&e.points<0?`Not chosen: score ${signed(e.points)}`:e&&e.points>0?`Could be chosen: score ${signed(e.points)}`:'No rule stops them';
-    return [lead,...score,`${r.week_hours} h this week`,r.fills===false?'does not close the gap alone':''].filter(Boolean).join(' · ');
+    return [lead,...score,`${r.week_hours} h this week`,leavesGap(r)?'does not close the gap alone':''].filter(Boolean).join(' · ');
   }
   const f=(r.findings as Row[]).find(x=>x.severity==='error')||r.findings[0];
   return f?findingWords(f,policy):reasonText({kind:'RULE'});
@@ -181,7 +182,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
       :pairing?(r.supervision.choices.length&&hooks.chooseSupervisor?button('Choose supervisor…',()=>hooks.chooseSupervisor!(s),'secondary small'):null)
       // One primary per list: the first free person (the best fit); the others are secondary (G-43).
       :r.group==='free'?button('Assign',()=>hooks.assign(s,r),firstFree.get(s.id)===r?'primary small':'secondary small')
-      :r.group==='rule'&&f&&!many?hooks.rules?.allowOnce(f.rule_id,r.person_id,s.start)||null:null;
+      :r.group==='rule'&&f&&!many?hooks.rules?.allowOnce(f.rule_id,r.person_id,s,f)||null:null;
     act?.setAttribute('aria-label',`${act.textContent} ${who}`);
     // A rule that takes no exception (a safety rule, or one set up without) says so, not an empty cell that reads as
     // still loading (SR-21).
@@ -192,7 +193,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     const leave=(r.findings as Row[]|undefined)?.find(x=>x.leave)?.leave;
     const supervisor=supervisedBy(r,id=>people.get(id)?.display_name||'');
     if(many){
-      const asks=may&&r.group==='rule'&&!pairing,acts=all.map(x=>asks&&x.rule?hooks.rules?.allowOnce(x.rule,r.person_id,s.start)||null:null),fixed=acts.filter(a=>!a).length;
+      const asks=may&&r.group==='rule'&&!pairing,acts=all.map(x=>asks&&x.rule?hooks.rules?.allowOnce(x.rule,r.person_id,s,(r.findings as Row[]|undefined)?.find(y=>y.severity==='error'&&y.rule_id===x.rule))||null:null),fixed=acts.filter(a=>!a).length;
       acts.forEach((a,i)=>{const p=hooks.rules?.policy(all[i].rule);a?.setAttribute('aria-label',`${a.textContent} ${(p&&labelOf(p))||all[i].words[0]}: ${who}`);});
       const said=!asks?`${all.length} reasons stop them.`:!fixed?`${all.length} rules stop them. Each exception admits one of them.`
         :fixed<all.length?`${all.length} reasons stop them, and ${fixed===1?'one takes':fixed+' take'} no exception: an exception for the others is not enough.`:`${all.length} reasons stop them. No exception allowed.`;

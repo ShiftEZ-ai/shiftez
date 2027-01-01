@@ -1,11 +1,12 @@
 """The platform operator sets up, pauses and reactivates organisations. Two synthetic ones, the second not clinical."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 import json
 import sys
 from threading import Barrier
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select, update
@@ -18,10 +19,12 @@ from apps.api.main import create_app
 from apps.api.services import auth_configuration, platform_organisations
 from apps.worker.main import oldest_queued_job
 from packages.contracts import schemas as s
+from packages.domain.time import aware
 from scripts import manage
 from .test_accounts import PASSWORD, anonymous, sign_in, token_of
 from .test_agent_oauth import enable, swap_token, tokens_for
 from .test_agent_transport import call
+from .test_billing_plans import PLAN, SELLER
 from .test_monitor_events import EVENT, EVENTS, configure
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
@@ -64,6 +67,14 @@ def accept(h, link):
 
 
 @pytest.fixture
+def owner_engine(platform, request):
+    """Reads and prepares any organisation's rows; on PostgreSQL the application's own role sees one at a time."""
+    if platform.app.state.engine.dialect.name == "postgresql":
+        return request.getfixturevalue("pg").app.state.engine
+    return platform.app.state.engine
+
+
+@pytest.fixture
 def harbour(platform):
     """The second organisation, set up through the platform, with its administrator signed in."""
     h, request = platform, value()
@@ -93,6 +104,53 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     assert client.get("/api/catalogues").json()["leave_types"]
     text = client.get("/api/access").text + client.get("/api/directory").text
     assert h.seed["organisation_id"] not in text and "Fictional" not in text
+
+
+def test_platform_list_is_cursor_paged_and_hides_administrator_identity(harbour):
+    h, organisation, _ = harbour
+    first = h.client("operator").get(PATH, params={"limit": 1})
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert len(page["organisations"]) == 1 and page["next_cursor"]
+    second = h.client("operator").get(PATH, params={"limit": 1, "cursor": page["next_cursor"]})
+    assert second.status_code == 200, second.text
+    assert {row["id"] for row in page["organisations"]}.isdisjoint(
+        {row["id"] for row in second.json()["organisations"]})
+    searched = h.client("operator").get(PATH, params={"search": "harbour", "limit": 1}).json()
+    row = next(row for row in searched["organisations"] if row["id"] == organisation)
+    assert set(row["first_admin"]) == {"reference", "accepted_at", "invite_expires_at"}
+    assert organisation not in row["first_admin"]["reference"]
+    detail = h.client("operator").get(f"{PATH}/{organisation}").json()
+    assert all(event["actor"] is None for event in detail["events"])
+
+
+@pytest.mark.parametrize("path, collection, cursor, next_cursor", [
+    (PATH, "organisations", "cursor", "next_cursor"),
+    ("/api/feature-rollouts", "organisations", "organisation_cursor", "organisations_next_cursor"),
+    (PATH + "/{organisation}/support", "departments", "department_cursor", "departments_next_cursor"),
+])
+def test_selector_pages_use_the_database_order_for_non_ascii_names(
+        harbour, owner_engine, path, collection, cursor, next_cursor):
+    h, organisation, _ = harbour
+    # The first page exposes Python casefold vs SQL lower. The second must fit a full-length Unicode name.
+    names = ["Cursor Straße A", "Cursor Straße B" + "界" * 145, "Cursor Straße C"]
+    with transaction(owner_engine, write=True) as db:
+        if collection == "departments":
+            db.add_all(m.Department(organisation_id=organisation, name=name) for name in names)
+        else:
+            db.add_all(m.Organisation(name=name) for name in names)
+
+    params = {"search": "Cursor", "limit": 1}
+    for index, name in enumerate(names):
+        response = h.client("operator").get(path.format(organisation=organisation), params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert [row["name"] for row in page[collection]] == [name]
+        assert bool(page[next_cursor]) == (index < len(names) - 1)
+        params[cursor] = page[next_cursor]
+        if index == 0:
+            changed = h.client("operator").get(path.format(organisation=organisation), params={**params, "search": "Other"})
+            assert changed.status_code == 422 and changed.json()["error"]["code"] == "INVALID_CURSOR"
 
 
 def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
@@ -164,6 +222,59 @@ def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour):
     assert client.get("/api/me").status_code == 200  # the same session, still signed in
     assert sign_in(h, "avery.quill", PASSWORD)[1] == 200
     assert refusal(h, f"/{organisation}/reactivate", status=409) == "ORGANISATION_STATE"
+
+
+@pytest.mark.parametrize("trial_days, activated, extended", [(10, False, True), (-1, False, False), (10, True, False)])
+def test_reactivating_gives_back_the_days_a_running_trial_was_paused(harbour, owner_engine, trial_days, activated, extended):
+    """A trial that had ended before the pause stays ended, and a paid plan keeps its dates."""
+    h, organisation, _ = harbour
+    post(h, f"/{organisation}/pause")
+    with transaction(owner_engine, write=True) as db:
+        row = db.get(m.Organisation, organisation)
+        row.paused_at -= timedelta(days=5)
+        paused_on = aware(row.paused_at).astimezone(ZoneInfo(row.timezone)).date()
+        ends = paused_on + timedelta(days=trial_days)
+        plan = m.BillingPlan(name="Synthetic plan", currency="SAR", interval="month", price_minor=50000,
+                             limits={"people": None, "departments": None}, available=True)
+        db.add(plan)
+        db.flush()
+        db.add(m.OrganisationSubscription(organisation_id=organisation, plan_id=plan.id, terms={}, trial_ends_on=ends,
+                                          started_on=paused_on - timedelta(days=4), activated_on=paused_on if activated else None))
+    post(h, f"/{organisation}/reactivate")
+    with transaction(owner_engine) as db:
+        row = db.scalar(select(m.OrganisationSubscription).where(m.OrganisationSubscription.organisation_id == organisation))
+        assert (row.trial_ends_on, row.revision) == ((ends + timedelta(days=5), 2) if extended else (ends, 1))
+        assert row.activated_on == (paused_on if activated else None)
+
+
+@pytest.mark.parametrize("default, chosen, billed", [
+    (False, None, False), (True, None, True), (True, False, False), (False, True, True)])
+def test_paused_days_are_billed_as_chosen_for_the_pause_or_else_as_the_settings_say(harbour, owner_engine, default, chosen, billed):
+    h, organisation, _ = harbour
+    with transaction(owner_engine, write=True) as db:
+        db.add(m.InvoiceSettings(**SELLER, bill_paused=default))
+    detail = h.get("operator", f"{PATH}/{organisation}")
+    assert detail["pause_billed"] is default, "what the form for the next pause starts with"
+    post(h, f"/{organisation}/pause", {"reason": REASON, **({} if chosen is None else {"billed": chosen})})
+    assert h.get("operator", f"{PATH}/{organisation}")["pause_billed"] is billed
+    with transaction(owner_engine, write=True) as db:
+        row = db.get(m.Organisation, organisation)
+        row.paused_at -= timedelta(days=5)
+        starts = aware(row.paused_at).astimezone(ZoneInfo(row.timezone)).date() - timedelta(days=1)
+        plan = m.BillingPlan(name="Synthetic plan", currency="SAR", interval="month", price_minor=50000,
+                             limits={"people": None, "departments": None}, available=True)
+        db.add(plan)
+        db.flush()
+        db.add(m.OrganisationSubscription(organisation_id=organisation, plan_id=plan.id, started_on=starts, activated_on=starts,
+                                          terms={**PLAN, "person_price_minor": 0}, agreement=1))
+    post(h, f"/{organisation}/reactivate")
+    with transaction(owner_engine) as db:
+        issued = db.scalars(select(m.BillingInvoice).where(m.BillingInvoice.organisation_id == organisation)).all()
+        # A billed pause leaves the invoice to the worker, as for any organisation.
+        assert [[line["description"] for line in row.lines] for row in issued] == ([] if billed else [["Synthetic plan", "4 paused days"]])
+        assert db.get(m.Organisation, organisation).pause_billed is None
+        assert not any("billed" in json.dumps(event.detail) for event in db.scalars(select(m.AuditEvent))), "support reads these"
+    assert h.get("operator", f"{PATH}/{organisation}")["pause_billed"] is default
 
 
 def test_signing_out_during_a_pause_ends_the_session_for_good(harbour):
@@ -257,8 +368,7 @@ def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, mon
     run("--organisation", "harbour logistics (TEST)", "--reason", REASON)
     assert client.get("/api/me").status_code == 200
     latest = h.get("operator", f"{PATH}/{organisation}")["events"][0]
-    assert (latest["action"], latest["reason"]) == ("organisation.reactivate", REASON)
-    assert latest["actor"] == "System maintenance (not a user)"
+    assert (latest["action"], latest["actor"], latest["reason"]) == ("organisation.reactivate", None, None)
     with pytest.raises(SystemExit):
         run("--organisation", organisation, "--reason", REASON)
     assert "already active" in capsys.readouterr().err

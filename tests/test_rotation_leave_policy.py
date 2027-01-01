@@ -211,10 +211,14 @@ def test_protected_time_rejects_dates_outside_the_local_range(pg):
         assert db.scalar(sa.select(m.Availability.id).where(m.Availability.department_id == pg.seed['department_id']).limit(1)) is None
 
     protected = record_away(pg, 'protected_time')['record']
+    listed, = pg.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
+    # The list also names the row's source; a command's reply never does, because its receipt is kept for good.
+    assert 'source_ref' not in protected
+    assert listed == {**protected, 'source_ref': f"availability:{protected['id']}"}
     refused = pg.command('coordinator', 'availability.update', {'start': start, 'end': end, 'reason': REASON},
                          protected['id'], protected['revision'], status=422)
     assert refused['error']['code'] == 'INTERVAL_DATES'
-    assert pg.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'] == [protected]
+    assert pg.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'] == [listed]
 
 
 @pytest.mark.parametrize('policy,severity', [('not_allowed', 'error'), ('needs_approval', 'warning')])
@@ -402,17 +406,13 @@ def test_recheck_and_snapshot_carry_policy_and_shared_findings(h):
     assert not [finding for finding in evaluate(data)['findings'] if finding['code'].startswith('ROTATION_LEAVE')]
     setting = {key: typ[key] for key in s.RotationTypeInput.model_fields}
     changed = h.configure('rotation_types', {**setting, 'leave_policy': 'not_allowed'}, typ['id'], typ['revision'])['record']
-    captured = h.snapshot(workspace)
-    assert captured['rotation_types'][typ['id']]['leave_policy'] == 'allowed'
-    assert not rotation_leave_findings(captured)
-    workspace = h.refresh_draft_baseline(workspace)
+    # An old draft says what a new one says: no refresh is needed for a policy that got stricter, nor for a milder one.
     data = h.snapshot(workspace)
+    assert data['rotation_types'][typ['id']]['leave_policy'] == 'not_allowed'
     findings = [finding for finding in evaluate(data)['findings'] if finding['code'].startswith('ROTATION_LEAVE')]
     assert findings == rotation_leave_findings(data)
     assert findings[0]['detail']['availability_id'] == absence['id'] and findings[0]['severity'] == 'error'
     h.configure('rotation_types', {**setting, 'leave_policy': 'needs_approval'}, typ['id'], changed['revision'])
-    assert rotation_leave_findings(h.snapshot(workspace))[0]['severity'] == 'error'
-    workspace = h.refresh_draft_baseline(workspace)
     warning, = rotation_leave_findings(h.snapshot(workspace))
     assert (warning['severity'], warning['detail']['availability_id']) == ('warning', absence['id'])
 

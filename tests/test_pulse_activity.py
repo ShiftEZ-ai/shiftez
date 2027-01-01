@@ -47,7 +47,7 @@ def test_the_look_of_an_open_page_finds_a_directly_run_check_nobody_announced(h,
     async def page():
         cookie = h.client('approver').cookies['rota_session']
         endpoint = next(route.endpoint for route in h.app.routes if route.path == '/api/events')
-        response = await endpoint(Request({'type': 'http', 'path': '/api/events',
+        response = await endpoint(Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                                            'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive))
         stream = response.body_iterator
         try:

@@ -107,7 +107,7 @@ def project(db, actor, publications, shifts, zone, start, end, *, flagged=False)
     return result
 
 
-def home_attention(db, actor, *, page_size=100, exclude_sessions=None):
+def home_attention(db, actor, *, page_size=100, exclude_sessions=None, pubs=None, zone=None):
     """Keyset pages over future in-force duties only; fixed-size Home sample, no snapshots or history scan."""
     from .schedule_view import published_shifts
     # These are coordinator-owned remediation tasks.  Staff and reviewers can still read
@@ -116,10 +116,11 @@ def home_attention(db, actor, *, page_size=100, exclude_sessions=None):
     # coordinator-only (SW3-B-06), so the item is too.
     if not actor.permits('coordinator'):
         return None
-    zone = schedule.zone_of(db, actor.department_id)
+    zone = zone or schedule.zone_of(db, actor.department_id)
     now = m.now()
     first, _ = overlap_dates(now, now, zone)
-    pubs = schedule.current_publications(db, [actor.department_id], first, light=True)
+    if pubs is None:
+        pubs = schedule.current_publications(db, [actor.department_id], first, light=True)
     if not pubs:
         return None
     last = max(schedule.until(p) for p in pubs)
@@ -169,11 +170,12 @@ def home_attention(db, actor, *, page_size=100, exclude_sessions=None):
         action=sample[0]['action'] if sample else None).model_dump(mode='json') if total else None
 
 
-def amendment_duplicate(db, department_id, now):
+def amendment_duplicate(db, department_id, now, *, pubs=None, zone=None):
     """A cloned amendment duty already has a current published task; leave new draft duties in the draft query."""
-    zone = schedule.zone_of(db, department_id)
+    zone = zone or schedule.zone_of(db, department_id)
     first, _ = overlap_dates(now, now, zone)
-    pubs = schedule.current_publications(db, [department_id], first, light=True)
+    if pubs is None:
+        pubs = schedule.current_publications(db, [department_id], first, light=True)
     if not pubs:
         return false()
     P, S, A = aliased(m.Publication), aliased(m.Shift), aliased(m.Assignment)

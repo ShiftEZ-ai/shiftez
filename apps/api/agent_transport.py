@@ -16,7 +16,7 @@ from starlette.routing import Match
 
 from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
 from packages.contracts.agent_tools import INSTRUCTIONS, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSIONS, TOOLS
-from packages.contracts.schemas import BRANDING_DEFAULTS
+from packages.contracts.schemas import BRANDING_DEFAULTS, DATABASE_WRITER_BUSY
 from . import models as m
 from .agent_tools import ToolRoute, tool_routes
 from .db import bind_organisation, transaction
@@ -76,7 +76,7 @@ def _bearer_problem(origin, problem, *, scope=None):
             if problem.code != "AUTH_REQUIRED":
                 value += ', error="invalid_token"'
         headers["WWW-Authenticate"] = value
-    if problem.status == 429 and isinstance(problem.details, dict):
+    if (problem.status == 429 or problem.code == DATABASE_WRITER_BUSY) and isinstance(problem.details, dict) and problem.details.get("retry_after"):
         headers["Retry-After"] = str(problem.details["retry_after"])
     return JSONResponse({"error": problem_payload(problem)}, status_code=problem.status, headers=headers)
 

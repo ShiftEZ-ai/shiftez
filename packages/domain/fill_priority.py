@@ -8,8 +8,8 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from .conditions import active_rules, counting_key, trainee_place_placement
-from .recurrence import inactive
-from .time import aware
+from .recurrence import assigned_overlaps, inactive
+from .time import aware, week_start_of
 
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
 
@@ -175,7 +175,7 @@ def trainee_place_source(policy):
 def allocation_week(data, shift):
     org = data['organisation']
     day = aware(shift['start']).astimezone(ZoneInfo(org['timezone'])).date()
-    return day - timedelta(days=(day.weekday() - org['week_start']) % 7)
+    return day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)
 
 
 def counts_distinct_trainees(policy):
@@ -912,6 +912,7 @@ _SKIP_CATEGORY = {
     'CONSECUTIVE_DAYS': 'quota_cap',
     'CONSECUTIVE_WEEKENDS': 'quota_cap',
     'CONSECUTIVE_DUTY_DAYS': 'quota_cap',
+    'DAY_PAIRING_LIMIT': 'quota_cap',
     'MIN_REST': 'rest_or_transition',
     'REST_AFTER_DUTY_RUN': 'rest_or_transition',
     'FORBIDDEN_TRANSITION': 'rest_or_transition',
@@ -957,29 +958,21 @@ def _skip_exclusion_message(data, exclusion, policy_names):
     return code.lower().replace('_', ' ')
 
 
-def _overlapping_mandatory_shift(data, pid, shift, live_shifts):
-    from .time import overlaps
+def _overlapping_mandatory_shift(data, pid, shift, duties):
     from .validation import effective_type_definition
     from .generation import assignment_fixed
-    start, end = aware(shift['start']), aware(shift['end'])
     found = []
-    for other in live_shifts:
-        if other['id'] == shift['id']:
-            continue
-        for participant in other.get('participants', ()):
-            if participant['person_id'] != pid:
-                continue
-            if overlaps(start, end, aware(participant['start']), aware(participant['end'])):
-                definition = effective_type_definition(data, other)
-                mandatory_cover = bool(other.get('locked') or assignment_fixed(other, participant)
-                                       or participant.get('team_lead')
-                                       or any(r.get('minimum', 0) > 0 for r in definition.get('requirements', ())))
-                found.append((other, mandatory_cover))
+    for other, participant in duties(pid, shift):
+        definition = effective_type_definition(data, other)
+        mandatory_cover = bool(other.get('locked') or assignment_fixed(other, participant)
+                               or participant.get('team_lead')
+                               or any(r.get('minimum', 0) > 0 for r in definition.get('requirements', ())))
+        found.append((other, mandatory_cover))
     return found
 
 
 def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_filled_sids=(), evidence_by_shift=None,
-                                blocking=None, live_shifts=None, candidate_limit=SKIP_CANDIDATE_LIMIT):
+                                blocking=None, live_shifts=None, candidate_limit=SKIP_CANDIDATE_LIMIT, duties=None):
     """Structured skip-reason entry explaining why a higher-priority shift was left unfilled or bypassed.
 
     `candidate_limit` bounds how many people have their mandatory rules checked one at a time; 0 turns those checks
@@ -994,6 +987,9 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
         policy_names.setdefault(reported_rule_id(p), p.get('name'))
     assigned = {p['person_id'] for p in shift.get('participants', ())}
     live_shifts = live_shifts if live_shifts is not None else [s for s in data.get('shifts', ()) if not inactive(s)]
+    if duties is None:
+        duties = assigned_overlaps(live_shifts)
+    check = data.get('_check_budget', lambda: None)
     ev_map = {}
     if evidence_by_shift and sid in evidence_by_shift:
         ev_map = {row['person_id']: row for row in evidence_by_shift[sid]}
@@ -1012,7 +1008,7 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
         def errors(extra):
             res = evaluate({**reduced, 'shifts': [dict(s, participants=s['participants'] + extra)
                                                   if s['id'] == target_shift['id'] else s for s in keep]},
-                           explain_findings=False, _skip_rounds=True)
+                           explain_findings=False, _skip_rounds=True, _person_blockers_only=True)
             return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id')): f
                     for f in finding_observations(res)
                     if f['person_id'] == pid and f['severity'] == 'error'}
@@ -1034,6 +1030,7 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
     else:
         tried = 0
         for pid in sorted(members):
+            check()
             if pid in assigned:
                 continue
             ev = ev_map.get(pid) or candidate_evidence(data, pid, shift)
@@ -1047,7 +1044,7 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
                     person_reasons.append({'code': code, 'category': cat, 'message': msg, 'rule_id': rid})
                     tally(code, cat, msg, rid)
             else:
-                overlaps_found = _overlapping_mandatory_shift(data, pid, shift, live_shifts)
+                overlaps_found = _overlapping_mandatory_shift(data, pid, shift, duties)
                 for other, is_mandatory in overlaps_found:
                     code = 'MANDATORY_COVER_ELSEWHERE' if is_mandatory else 'TIME_OVERLAP'
                     cat = 'mandatory_cover_elsewhere' if is_mandatory else 'overlap'
@@ -1199,6 +1196,7 @@ def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shif
             where = (week, dept_id) if scope == 'department' else loc_where
             groups[rule_id, scope, where][rank].append((shift, sources[rule_id, scope, rank], frozenset(members), desired))
 
+    duties = None
     skipped = []
     seen = set()
     for (rule_id, scope, _), by_rank in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2]))):
@@ -1224,15 +1222,18 @@ def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shif
                 # Report when a lower-priority service was filled OR the higher-priority service was bypassed/unfilled.
                 if lower_filled or members:
                     seen.add(dedup_key)
+                    if duties is None:
+                        duties = assigned_overlaps(live_shifts)
                     skipped.append(explain_priority_shift_skip(
                         data, shift, policy, members=members, desired=desired,
                         lower_filled_sids=lower_filled, evidence_by_shift=evidence_by_shift,
-                        blocking=blocking, live_shifts=live_shifts, candidate_limit=candidate_limit))
+                        blocking=blocking, live_shifts=live_shifts, candidate_limit=candidate_limit, duties=duties))
     skipped.sort(key=lambda r: (-r['priority_tier'], r['start'], r['shift_id']))
     return skipped
 
 
-def allocation_round_measurements(data, shifts, presence, coverage, staffing, cover_peers, *, original=None):
+def allocation_round_measurements(data, shifts, presence, coverage, staffing, cover_peers, *, original=None,
+                                  overlap_pairs=None):
     """Keep one worst measured round per approved line, never the full pairing graph."""
     worst = {}
 
@@ -1281,7 +1282,8 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
             if (key[0], key[2]) in unreliable:
                 del worst[key]
     if any(not trainee_place_ordinal(p['definition']['rule']) for p in limited):
-        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings)
+        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings,
+                      overlap_pairs=overlap_pairs)
     return list(worst.values())
 
 
@@ -1815,7 +1817,8 @@ def _companion_demands(data, policy, shift, a, b, eligible, present, group):
         return
     possible = staffing_credit(data, policy, shift, a, b, {
         pid: 1 for pid in eligible if is_trainee(data, supervision,
-            present.get(pid, {'person_id': pid, 'participation': 'staff'}), a, b)})
+            present.get(pid, {'person_id': pid, 'participation': 'staff'}), a, b,
+            shift)})
     for supervisor, paired in credits.items():
         yield _Demand((sid,), {(sid, pid) for pid in possible if pid != supervisor},
                       {(sid, pid) for pid in paired}, policy['definition']['rule']['minimum'], group)
@@ -1841,16 +1844,19 @@ def _pooled_places(peers, selected):
     return anchors
 
 
-def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings):
+def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings, *,
+                  overlap_pairs=None):
     """Use validation's exact intervals, including relief and changes on pooled peers."""
     from .candidate_evidence import candidate_eligible
     from .generation_scope import population_allows
-    from .validation import (duty_requirements, effective_type_definition, rule_coverage_people,
+    from .validation import (DoubleBooked, duty_requirements, effective_type_definition, rule_coverage_people,
                              staffing_applies, staffing_counts, staffing_credit)
 
     check = data.get('_check_budget', lambda: None)
     minimum_cover = [p for p in staffing if p['definition']['rule']['kind'] == 'minimum_cover']
     pooled = any(p['definition']['rule'].get('aggregation') == 'service_group' for p in minimum_cover)
+    if overlap_pairs is None:
+        overlap_pairs = DoubleBooked([s for s in data['shifts'] if not inactive(s)])
 
     selected = bookings.editable & shifts.keys()
     members, sessions, windows, blocked = {}, {}, {}, set()
@@ -1880,7 +1886,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                 eligible, minimum, limits[sid], pools = _order_cover(data, shift, definition, a, b, (), distinct=distinct)
                 eligible = eligible.intersection(members[sid])
                 present = {p['person_id']: p for p in rule_coverage_people(
-                    data, shift, a, b, presence=presence, definition=definition)}
+                    data, shift, a, b, presence=presence, definition=definition, overlap_pairs=overlap_pairs)}
                 for p in shift['participants']:
                     pid = p['person_id']
                     # Maximum participation counts scheduled people even when they cannot cover a minimum.
@@ -1929,7 +1935,8 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                     anchors = _pooled_places(peers, selected)
                     if not anchors:
                         return
-                observations = staffing_counts(data, policy, shift, a, b, peers=peers, presence=presence, include_credit=False)
+                observations = staffing_counts(data, policy, shift, a, b, peers=peers, presence=presence,
+                                               include_credit=False, overlap_pairs=overlap_pairs)
                 if not observations:
                     continue
                 owners = {duty: anchor for anchor in anchors for duty in anchor}
@@ -2009,16 +2016,16 @@ class FillPriority:
         self.include_unranked = include_unranked or min(tiers.values(), default=0) < 0
 
     def target(self, terms, amount, active=1, *, stage='desired'):
-        """Each term is (integer quantity, choice, [(assignment key, contributing choice)])."""
+        """Each term is (integer quantity, choice, [(assignment key, contributing choice)]).
+
+        A term is chosen only while at least one of its contributing choices is."""
         if not self.enabled or amount <= 0 or isinstance(active, int) and not active:
             return
         terms = [(quantity, chosen, sources) for quantity, chosen, sources in terms if quantity > 0]
         if not any(self.include_unranked or self.tiers[key] for _, _, sources in terms for key, _ in sources):
             return
 
-        def fixed_presence(choice):
-            return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
-
+        fixed_presence = self._fixed_presence
         unit = gcd(amount, *(quantity for quantity, _, _ in terms))
         amount //= unit
         terms = [(quantity // unit, chosen, sources) for quantity, chosen, sources in terms]
@@ -2037,7 +2044,17 @@ class FillPriority:
             model.add_max_equality(flag, choices)
             return flag
 
+        per_tier = self._credited_per_tier(terms)
+        tier_supply = defaultdict(list)
         for quantity, chosen, sources in terms:
+            if per_tier:
+                tier = self.tiers[sources[0][0]]
+                if tier or self.include_unranked:
+                    tier_supply[tier].append((min(quantity, amount), chosen))
+                if not isinstance(chosen, int) or chosen:
+                    movable_supply.append(quantity * chosen)
+                    movable_upper += quantity
+                continue
             by_tier = defaultdict(list)
             tiered_sources = []
             plain_sources = []
@@ -2090,6 +2107,12 @@ class FillPriority:
             if fixed_chosen is not chosen:
                 movable_supply.append(quantity * (effective_chosen - fixed_chosen))
                 movable_upper += quantity
+        for tier, supply in tier_supply.items():
+            # The people of one tier reach every whole total up to their joint supply, so one credit stands for them all.
+            credit = model.new_int_var(0, min(amount, sum(quantity for quantity, _ in supply)), 'fill_stage_credit')
+            model.add(credit <= sum(quantity * chosen for quantity, chosen in supply))
+            credited[tier].append(credit)
+            all_credits.append(credit)
         capacity = amount * active
         # A shared credit budget lets the ordered objectives decide how to divide credit among tiers.
         model.add(sum(all_credits) <= capacity)
@@ -2141,6 +2164,39 @@ class FillPriority:
                 cost = model.new_int_var(0, -(-1000 * bound // amount), 'fill_stage_cost')
                 model.add(cost * amount >= 1000 * (capacity - sum(credits) + excess))
             self.costs[stage, tier].append(cost)
+
+    @staticmethod
+    def _fixed_presence(choice):
+        return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
+
+    def _credited_per_tier(self, terms):
+        """Whether every person's credit belongs to one tier alone, so that only the tier totals matter.
+
+        Fixed work, a person credited in part or by several tiers, and tiered trainee places need a credit per person."""
+        person_tiers = defaultdict(set)
+        for _, _, sources in terms:
+            for key, _ in sources:
+                person_tiers[self._source_person(key)].add(self.tiers[key])
+        return (all(len(tiers) == 1 for tiers in person_tiers.values())
+                and all(len({self.tiers[key] for key, _ in sources}) == 1
+                    and any(self._same_choice(chosen, source) for _, source in sources)
+                    and not any(self._fixed_presence(self.assignments.get(key, source)) for key, source in sources)
+                    for _, chosen, sources in terms)
+                # Asking for a trainee's flag creates it, so this comes last.
+                and (self.tiered_trainees is None
+                     or all(self.tiered_trainees(key) is None for _, _, sources in terms for key, _ in sources)))
+
+    @staticmethod
+    def _source_person(key):
+        return key[1] if isinstance(key, tuple) and len(key) > 1 else key
+
+    @staticmethod
+    def _same_choice(left, right):
+        if isinstance(left, int) and isinstance(right, int):
+            return left == right
+        if isinstance(left, int) or isinstance(right, int):
+            return False
+        return left.index == right.index
 
     def fixed_objectives(self, stage=None):
         stages = STAGE_ORDER if stage is None else (stage,)

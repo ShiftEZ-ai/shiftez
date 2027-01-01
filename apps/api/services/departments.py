@@ -7,13 +7,15 @@ from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.settings import new_department_display_settings, new_department_session_limits
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
+
+from . import billing
 from .access import live_role_holder, require_sign_in, sign_in_identities
 from .common import history_many
 from .independence import person_key, today
 from .leave_types import seed as seed_leave_types
+from .organisations import new_department_defaults
 from .test_classification import is_test_identity
 
 
@@ -86,7 +88,10 @@ def prepare(db, actor, command, settings):
 
 
 def preview(db, actor, command, settings):
-    return prepare(db, actor, command, settings)[-1]
+    review = prepare(db, actor, command, settings)[-1]
+    if review['would_create']:
+        billing.require_room(db, actor, new_departments=1)
+    return review
 
 
 def create(db, actor, command, settings):
@@ -99,10 +104,7 @@ def create(db, actor, command, settings):
             'The department preview changed. Preview again before confirming', 409)
     # The command bus serializes writers before this name check; all steps commit together or roll back.
     department = m.Department(organisation_id=actor.organisation_id, name=value.name,
-        generation_defaults=s.GenerationOptions().model_dump(mode='json'),
-        wish_settings=s.WishSettings().model_dump(mode='json'), bulk_settings=s.BulkSettings().model_dump(mode='json'),
-        display_settings=new_department_display_settings(),
-        **new_department_session_limits())
+                              **new_department_defaults())
     db.add(department)
     db.flush()
     seed_leave_types(db, department.id)

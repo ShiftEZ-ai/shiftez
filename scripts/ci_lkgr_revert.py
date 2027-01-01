@@ -954,7 +954,11 @@ def alerts_cleared_by_green_main(
             continue
         if not str(issue.get("title") or "").startswith(f"{ROLLFORWARD_TITLE_PREFIX}{markers[0][:12]}"):
             continue
-        if named_failed_tests(body) != ():
+        # A green full-suite run proves named tests passed, while migration-safety alerts
+        # remain open until an explicit forward fix.
+        if ("### Protected migration files touched" in body
+                or "### Why automated revert is blocked" in body
+                or named_failed_tests(body) is None):
             continue
         try:
             if _is_ancestor(markers[0], commit_sha, cwd=cwd):

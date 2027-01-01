@@ -6,7 +6,6 @@
 /* ---- controls ---- */
 .wb-ib{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1-5);min-width:32px;height:32px;flex:none;padding:0;border:0;border-radius:var(--radius-md);background:none;color:var(--ink-2);font-size:var(--text-sm)}
 .wb-ib.small{min-width:26px;height:26px;border-radius:var(--radius-sm);color:var(--muted)}
-.wb-ib.off{color:var(--muted)}
 .wb-ib.boxed{background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink-2))}
 .wb-b{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1-5);height:32px;padding:0 var(--space-3);border:1px solid var(--control-line);border-radius:var(--radius-md);background:var(--surface);color:var(--ink);font-size:var(--text-sm);font-weight:600;white-space:nowrap}
 .wb-b.primary{border-color:transparent;background:var(--accent);color:var(--accent-ink)}
@@ -146,6 +145,10 @@
 .wb-filter .cond-list:empty+.cond-actions{padding-inline-start:0}
 .wb-page[inert]{opacity:.6}
 @media (max-width:1000px){.wb-search:not(:focus-within,.on){width:32px;overflow:hidden}}
-@media (forced-colors:active){.wb-switch{border:1px solid}.wb-row[aria-checked=true]>.wb-switch{background:Highlight}:is(.wb-chip,.wb-tiles>button,.wb-icons>button):is([aria-pressed=true],[aria-checked=true]){outline:2px solid Highlight;outline-offset:-3px}.wb-tab[aria-selected=true]{border-bottom:2px solid Highlight}}
+@media (forced-colors:active){
+.wb-switch{border:1px solid}.wb-row[aria-checked=true]>.wb-switch{background:Highlight}:is(.wb-chip,.wb-tiles>button,.wb-icons>button):is([aria-pressed=true],[aria-checked=true]){outline:2px solid Highlight;outline-offset:-3px}.wb-tab[aria-selected=true]{border-bottom:2px solid Highlight}
+/* Keep the utilities layer's Highlight ring inside the clipped tab list. */
+.wb-tab:focus-visible{outline-offset:-2px!important}
+}
 @media (prefers-reduced-motion:reduce){.wb-switch::after,.wb-search{transition:none}}
 }

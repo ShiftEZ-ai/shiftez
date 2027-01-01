@@ -6,13 +6,16 @@ import pytest
 from fastapi.testclient import TestClient
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.requests import Request
 
 from apps.api import models as m
+from apps.api import serialization
 from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import conditional_reads
 from apps.api.services import bulk_selection
+from apps.api.services import calendar as calendar_service
 from packages.contracts import schemas as s
 from .clock_support import freeze_clock
 from .test_backend_scale import measure, scale_department
@@ -50,14 +53,23 @@ def test_if_none_match_uses_weak_comparison_and_returns_no_body(known):
 
 
 def test_conditional_json_serializes_once_and_binds_current_reader_scope(monkeypatch):
-    renders = []
-    render = conditional_reads.JSONResponse.render
-    def counted(self, value):
-        renders.append(value)
-        return render(self, value)
-    monkeypatch.setattr(conditional_reads.JSONResponse, "render", counted)
+    fast_calls, json_renders = [], []
+    real_fast_json_bytes = serialization.fast_json_bytes
+    real_render = JSONResponse.render
+
+    def counted_fast(value):
+        fast_calls.append(value)
+        return real_fast_json_bytes(value)
+
+    def counted_render(self, value):
+        json_renders.append(value)
+        return real_render(self, value)
+
+    monkeypatch.setattr(serialization, "fast_json_bytes", counted_fast)
+    monkeypatch.setattr(JSONResponse, "render", counted_render)
     first = conditional_reads.conditional_json(request(), {"rows": ["same"]}, ACTOR)
-    assert renders == [{"rows": ["same"]}]
+    assert fast_calls == [{"rows": ["same"]}]
+    assert json_renders == []
     assert json.loads(first.body) == {"rows": ["same"]}
     for change in ({"identity_id": "other"}, {"department_id": "other"}, {"person_id": "other"}, {"roles": {"auditor"}}):
         actor = SimpleNamespace(**{**vars(ACTOR), **change})
@@ -67,6 +79,44 @@ def test_conditional_json_serializes_once_and_binds_current_reader_scope(monkeyp
     post = conditional_reads.conditional_json(request("POST", [(b"if-none-match", first.headers["etag"].encode())]),
                                                {"rows": ["same"]}, ACTOR)
     assert post.status_code == 412 and post.body == b""
+
+    class _Payload(BaseModel):
+        rows: list[str]
+
+    model_dumps = []
+    real_dump_json = _Payload.model_dump_json
+
+    def counted_dump_json(self, *args, **kwargs):
+        model_dumps.append(self)
+        return real_dump_json(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Payload, "model_dump_json", counted_dump_json)
+    fast_calls.clear()
+    payload = _Payload(rows=["same"])
+    model_first = conditional_reads.conditional_json(request(), payload, ACTOR)
+    assert model_dumps == [payload]
+    assert fast_calls == []
+    assert json_renders == []
+    assert model_first.body == first.body
+    assert model_first.headers["etag"] == first.headers["etag"]
+    model_cached = conditional_reads.conditional_json(
+        request(headers=[(b"if-none-match", model_first.headers["etag"].encode())]),
+        payload, ACTOR,
+    )
+    assert model_cached.status_code == 304 and model_cached.body == b""
+    assert model_cached.headers["etag"] == model_first.headers["etag"]
+    for change in ({"identity_id": "other"}, {"department_id": "other"}, {"person_id": "other"}, {"roles": {"auditor"}}):
+        actor = SimpleNamespace(**{**vars(ACTOR), **change})
+        current = conditional_reads.conditional_json(
+            request(headers=[(b"if-none-match", model_first.headers["etag"].encode())]),
+            payload, actor,
+        )
+        assert current.status_code == 200 and current.headers["etag"] != model_first.headers["etag"]
+    model_post = conditional_reads.conditional_json(
+        request("POST", [(b"if-none-match", model_first.headers["etag"].encode())]),
+        payload, ACTOR,
+    )
+    assert model_post.status_code == 412 and model_post.body == b""
 
 
 def test_calendar_revalidates_current_rows_and_checks_access_first(h):
@@ -81,6 +131,7 @@ def test_calendar_revalidates_current_rows_and_checks_access_first(h):
     headers = {"if-none-match": first.headers["etag"]}
     repeat = client.get("/api/calendar", params=params, headers=headers)
     assert repeat.status_code == 304 and repeat.content == b""
+    assert repeat.headers["vary"] == "Cookie, Accept-Encoding"
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Location, h.seed["locations"][0]).name = "Changed calendar place"
     changed = client.get("/api/calendar", params=params, headers=headers)
@@ -90,6 +141,84 @@ def test_calendar_revalidates_current_rows_and_checks_access_first(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed["identities"]["coordinator"]).disabled = True
     assert client.get("/api/calendar", params=params, headers=headers).status_code == 401
+
+
+def test_calendar_304_validates_revisions_before_projecting(h, monkeypatch):
+    client = h.client("coordinator")
+    params = {"start": "2026-10-04", "end": "2026-10-05"}
+    first = client.get("/api/calendar", params=params)
+    assert first.status_code == 200 and first.headers["etag"].startswith("W/")
+
+    def projected(*args, **kwargs):
+        pytest.fail(
+            "unchanged calendar validators must not build the calendar projection")
+
+    monkeypatch.setattr(calendar_service, "calendar", projected)
+    repeat = client.get(
+        "/api/calendar", params=params, headers={"if-none-match": first.headers["etag"]})
+    assert repeat.status_code == 304 and repeat.content == b""
+
+
+@pytest.mark.parametrize("role", ["coordinator", "staff"])
+def test_calendar_isolated_publication_invalidates_etag(h, role):
+    workspace = h.workspace(start="2026-10-04", end="2026-10-11")
+    h.shift(workspace)
+    workspace = h.detail(workspace)["workspace"]
+    client = h.client(role)
+    params = {"start": "2026-10-04", "end": "2026-10-11"}
+
+    before = client.get("/api/calendar", params=params)
+    assert before.status_code == 200 and before.headers["etag"].startswith("W/")
+
+    h.publish(workspace)
+
+    current = client.get(
+        "/api/calendar", params=params, headers={"if-none-match": before.headers["etag"]}
+    )
+    assert current.status_code == 200
+    assert current.headers["etag"] != before.headers["etag"]
+    assert any(
+        event["kind"] == "duty" and event["state"] == "published"
+        for event in current.json()["events"]
+    )
+
+
+def test_calendar_validator_rejects_invalid_scope_before_projection(h, monkeypatch):
+    workspace = h.shift(h.workspace())['workspace']
+    projection_calls = []
+
+    def projected(*args, **kwargs):
+        projection_calls.append(True)
+        pytest.fail("invalid calendar requests must fail before projection")
+
+    monkeypatch.setattr(calendar_service, "calendar", projected)
+    coordinator = h.client("coordinator")
+    invalid_mode = coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-10-05", "mode": "unsupported",
+    })
+    assert (
+        invalid_mode.status_code == 422
+        and invalid_mode.json()["error"]["code"] == "CALENDAR_MODE")
+    bad_range = coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-11-05",
+    })
+    assert (
+        bad_range.status_code == 422
+        and bad_range.json()["error"]["code"] == "CALENDAR_RANGE")
+    unauthorized_invalid_mode = h.client("credentialer").get("/api/calendar", params={
+        "start": "2026-10-04",
+        "end": "2026-10-05",
+        "workspace_id": workspace['id'],
+        "mode": "unsupported",
+    })
+    assert unauthorized_invalid_mode.status_code == 403
+    assert unauthorized_invalid_mode.json()["error"]["code"] == "FORBIDDEN"
+    bad_range_invalid_mode = coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-11-05", "mode": "unsupported",
+    })
+    assert bad_range_invalid_mode.status_code == 422
+    assert bad_range_invalid_mode.json()["error"]["code"] == "CALENDAR_RANGE"
+    assert projection_calls == []
 
 
 def test_bulk_get_reuses_post_contract_and_keeps_conditional_methods_correct(h):
@@ -159,3 +288,13 @@ def test_department_scale_conditional_reads_have_zero_response_byte_budget(scale
         "/api/requests/all", headers={"if-none-match": first.headers["etag"]}))
     assert repeat.status_code == 304 and repeat.content == b""
     assert metrics["sql"]["SELECT"] <= 12, metrics
+
+
+def test_conditional_json_keeps_the_encoded_bytes():
+    from datetime import date, datetime, timezone
+    actor = SimpleNamespace(identity_id='i', department_id='d', person_id=None, roles={'staff'})
+    request = Request({'type': 'http', 'method': 'GET', 'headers': []})
+    for value in ({'a': [1, 1.0, True, None, 'é"'], 'b': date(2026, 10, 4), 'c': (1, {'d': datetime(2026, 10, 4, tzinfo=timezone.utc)})},
+                  {'s': {'only'}, 1: 'number key'}, {date(2026, 10, 4): 'date key'}):
+        assert conditional_reads.conditional_json(request, value, actor).body == JSONResponse(jsonable_encoder(value)).body
+    assert json.loads(conditional_reads.conditional_json(request, {'a': 1}, actor).body) == {'a': 1}

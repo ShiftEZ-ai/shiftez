@@ -41,12 +41,20 @@ def _prepare(db, actor, value):
             end = training._block_end(start, block)
             rotations.append(s.RotationInput(person_id=value.person_id, cohort_id=cohort.id,
                 rotation_type_id=block.rotation_type_id, service_id=block.service_id,
+                include_service_ids=block.include_service_ids, exclude_service_ids=block.exclude_service_ids,  # noqa: E501
                 department_available=block.department_available, starts_on=start, ends_on=end))
             start = end
         return rotations, source, not direct
     values = training._rotation_value(source).model_dump() if source is not None else {}
-    values.update({key: getattr(value, key) for key in s.RotationInput.model_fields
-                   if key in value.model_fields_set})
+    changes = {key: getattr(value, key) for key in s.RotationInput.model_fields
+               if key in value.model_fields_set}
+    values.update(changes)
+    if 'include_service_ids' in changes and 'service_id' not in changes:
+        included = values.get('include_service_ids') or []
+        values['service_id'] = included[0] if len(included) == 1 else None
+    elif 'service_id' in changes and 'include_service_ids' not in changes:
+        service_id = values.get('service_id')
+        values['include_service_ids'] = [service_id] if service_id else []
     values["person_id"], values["starts_on"] = value.person_id, value.starts_on
     if value.ends_on is None and source is not None:
         try:
@@ -130,7 +138,8 @@ def _apply(db, actor, value, rotations, source, requires_approval):
         proposed = rotations[0]
         result = training.request_change(db, actor, s.Command(kind="rotation.request_change", payload={
             "rotation_id": source.id, "rotation_type_id": proposed.rotation_type_id,
-            "service_id": proposed.service_id, "starts_on": proposed.starts_on.isoformat(),
+            "service_id": proposed.service_id, "include_service_ids": proposed.include_service_ids,  # noqa: E501
+            "exclude_service_ids": proposed.exclude_service_ids, "starts_on": proposed.starts_on.isoformat(),  # noqa: E501
             "ends_on": proposed.ends_on.isoformat(), "private_reason": value.reason}))
         request = result["record"]
         return {"action": value.action, "status": "submitted", "created": [], "records": [],

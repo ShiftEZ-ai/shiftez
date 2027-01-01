@@ -27,7 +27,7 @@ def precheck_issues(findings, classification, previous=()):
         for field in ('owner_roles', 'remediation_path'):
             if finding.get(field):
                 group.setdefault(field, finding[field])
-        sample = {key: finding[key] for key in ('shift_id', 'person_id', 'rule_id') if finding.get(key)}
+        sample = {key: finding[key] for key in ('shift_id', 'person_id', 'rule_id', 'maximum_rule_id') if finding.get(key)}
         if finding.get('source_kind') == 'fact':
             sample.pop('rule_id', None)
         if sample and sample not in group['samples'] and len(group['samples']) < AUTOSCHEDULE_PRECHECK_LIMITS['samples']:

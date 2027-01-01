@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event, insert
+from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -20,6 +20,7 @@ from packages.domain.quotas import METRIC_VERSION
 from tests.governance_support import identity
 from tests.test_rule_catalogue_api import approve, propose
 from tests.test_rule_catalogue_guard import line
+from . import once_a_minute
 
 
 def endpoint(person, suffix=''):
@@ -433,6 +434,31 @@ def test_staff_fairness_has_own_published_trend_without_peer_standing_or_drafts(
     h.get('unlinked-fairness', endpoint(a), status=403)
 
 
+def test_person_standing_reads_no_stored_check_and_builds_no_manifest(h, monkeypatch):
+    from packages.domain import input_manifest
+
+    person = h.seed['people'][0]
+    scalar_goal(h)
+    h.publish(h.shift(h.workspace(), people=[person])['workspace'])
+    before = h.get('coordinator', endpoint(person))
+    statements = []
+
+    def record_statement(conn, cursor, statement, *_):
+        statements.append(statement.split('FROM')[0])
+
+    def refused(*args, **kwargs):
+        raise AssertionError('A standing exposes no snapshot fingerprint')
+
+    monkeypatch.setattr(input_manifest, 'manifest', refused)
+    once_a_minute.listen(h.app.state.engine, record_statement)
+    try:
+        assert h.get('coordinator', endpoint(person)) == before
+    finally:
+        once_a_minute.remove(h.app.state.engine, record_statement)
+    assert before['goals']
+    assert not any('workspaces.validation' in statement for statement in statements)
+
+
 def test_person_pair_minimum_and_trend_reuse_saved_domain_reports(h):
     a, b, c = h.seed['people']
     goal = h.policy({'kind': 'balance_goal', 'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 2,
@@ -530,13 +556,13 @@ def person_fairness_scale(scale_harness):
         if statement.lstrip().upper().startswith('SELECT'):
             queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', count)
+    once_a_minute.listen(h.app.state.engine, count)
     started = time.process_time()
     try:
         result = h.get('coordinator', endpoint(people[0], '?workspace_id=' + w['id']
                        + '&starts_on=2025-09-01&ends_on=2026-10-01'))
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.remove(h.app.state.engine, count)
     elapsed = time.process_time() - started
     return result, queries, elapsed, goal
 
@@ -631,13 +657,13 @@ def test_history_batches_thousand_goals_and_preserves_scalar_weekend_pair_window
             if statement.lstrip().upper().startswith('SELECT'):
                 queries.append(statement)
 
-        event.listen(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.listen(h.app.state.engine, count)
         try:
             result = fairness.history(db, data, policies)
             assert fairness.history(db, data, [{**policy_base, 'id': 'no-history', 'definition': {
                 'scope': {}, 'rule': {'metric': 'duties', 'aim': 'equal_share', 'period': 'rota'}}}]) == {}
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', count)
+            once_a_minute.remove(h.app.state.engine, count)
     assert len(queries) <= 4, len(queries)
     assert set(result) == {policy['id'] for policy in policies}
     for policy in policies:

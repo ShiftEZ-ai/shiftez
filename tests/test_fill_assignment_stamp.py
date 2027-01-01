@@ -103,6 +103,7 @@ def test_stamp_refuses_assignment_when_the_session_capture_is_missing(h, monkeyp
     result = options(h, w, shift['id'])
     candidate = next(row for row in result['candidates'] if row['status'] == 'ok')
     content = planning.workspace_content
+    retain = planning._retain_edited_shift
     shift_records = snapshots.shift_records
 
     def omit_saved_session(db, rows, **kwargs):
@@ -113,8 +114,11 @@ def test_stamp_refuses_assignment_when_the_session_capture_is_missing(h, monkeyp
 
     with monkeypatch.context() as patch:
         if missing == 'before':
+            patch.setattr(snapshots, 'preview_edit_base', lambda *args, **kwargs: None)
             patch.setattr(planning, 'workspace_content', lambda *args: {**content(*args), 'shifts': []})
         else:
+            patch.setattr(planning, '_retain_edited_shift',
+                          lambda db, workspace, before, row, **kwargs: retain(db, workspace, before, row))
             patch.setattr(snapshots, 'shift_records', omit_saved_session)
         refused = edit(h, w, shift, [{**result['slot'], 'person_id': candidate['person_id']}],
                        expected_fingerprint=result['assignment_stamp'], status=409)

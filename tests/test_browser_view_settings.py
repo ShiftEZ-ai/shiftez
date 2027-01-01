@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, view_settings, choose_radio, choose_layout, save_dialog, pick_view, choose, draft_chip
+from .test_browser import unfold, browser, live_server, sign_in, navigate, toolbar, close_popover, view_settings, choose_radio, choose_layout, save_dialog, pick_view, choose, draft_chip
 from .test_browser_combined_acceptance import save_view
 
 pytestmark = pytest.mark.browser
@@ -176,6 +176,7 @@ def test_view_settings_fit_a_phone(browser, live_server, h):
     context, page = sign_in(browser, live_server, "coordinator", {"width": 390, "height": 844}, route="schedule/week/2026-10-04")
     try:
         bar = page.locator(".planner-toolbar")
+        unfold(page)
         expect(bar.locator(".dt-saved .dt-tool-label")).to_be_visible()  # the view's name stays readable on a phone
         panel = view_settings(bar)
         expect(panel).to_be_in_viewport(ratio=1)

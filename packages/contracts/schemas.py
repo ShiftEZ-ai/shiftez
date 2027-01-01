@@ -659,6 +659,20 @@ class FairnessExposure(Schema):
     row_totals: list[float]
 
 
+TERM_MAX_LENGTH = 40
+OrganisationTerm = Annotated[str, StringConstraints(
+    min_length=1, max_length=TERM_MAX_LENGTH, pattern=r"^[^\p{Cc}\p{Zl}\p{Zp}<>]+$")]
+
+
+class OrganisationTerminology(Schema):
+    """Legacy clinical preset. Rows predating terminology have no overrides and retain their existing labels."""
+    term_service: OrganisationTerm = "Service"
+    term_services: OrganisationTerm = "Clinics"
+    term_rank: OrganisationTerm = "Rank"
+    term_trainee: OrganisationTerm = "Trainee"
+    term_supervisor: OrganisationTerm = "Supervisor"
+
+
 class MeAccount(Schema):
     username: str
 
@@ -694,6 +708,7 @@ class Me(Schema):
     department: dict[str, Any]
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
+    terminology: OrganisationTerminology = Field(default_factory=OrganisationTerminology)
     # Optional features that are on for this organisation (services/feature_flags.py).
     features: list[str]
     clear_leaver_absence_notes: bool | None = Field(default=None,
@@ -9922,20 +9937,6 @@ def dns_names(values: list[str]) -> list[str]:
     if any(not re.fullmatch(DNS_NAME_PATTERN, value) or ".." in value for value in normalized):
         raise ValueError("Use exact DNS names without a scheme, path or wildcard")
     return sorted(set(normalized))
-
-
-TERM_MAX_LENGTH = 40
-OrganisationTerm = Annotated[str, StringConstraints(
-    min_length=1, max_length=TERM_MAX_LENGTH, pattern=r"^[^\p{Cc}\p{Zl}\p{Zp}<>]+$")]
-
-
-class OrganisationTerminology(Schema):
-    """Legacy clinical preset. Rows predating terminology have no overrides and retain their existing labels."""
-    term_service: OrganisationTerm = "Service"
-    term_services: OrganisationTerm = "Clinics"
-    term_rank: OrganisationTerm = "Rank"
-    term_trainee: OrganisationTerm = "Trainee"
-    term_supervisor: OrganisationTerm = "Supervisor"
 
 
 NEUTRAL_TERMINOLOGY = OrganisationTerminology(

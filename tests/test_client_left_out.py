@@ -163,3 +163,25 @@ for(const [terminology,heading,all,required,empty] of [
   assert.ok(missingSetup(blank,'services').textContent.startsWith(empty));
 }
 """)
+
+
+def test_membership_action_field_and_receipt_use_the_current_organisation_label(client_modules):
+    run(client_modules, r"""
+const {relationshipForm}=await mod('forms.js');
+const {NEUTRAL_TERMINOLOGY}=await mod('generated.js');
+N.prototype.checkValidity=N.prototype.reportValidity=()=>true;
+globalThis.fetch=async()=>json({record:{id:'m1',revision:1}});
+const person={id:'p1',display_name:'Synthetic person'};
+ctx.me.roles=['admin'];ctx.refresh=async()=>{};
+ctx.catalogues={people:[person],categories:[{id:'r1',name:'Senior',active:true}],memberships:[],services:[]};
+for(const [terminology,label] of [[NEUTRAL_TERMINOLOGY,'Level'],[{term_rank:'Grade'},'Grade'],[undefined,'Rank']]){
+  ctx.me.terminology=terminology;
+  relationshipForm(ctx,'membership',person);
+  const dialog=document.querySelector('dialog');
+  assert.ok(dialog.querySelectorAll('button').some(b=>b.textContent==='Add '+label.toLowerCase()),dialog.textContent);
+  named(dialog,label).value='r1';
+  dialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>!dialog.isConnected);
+  assert.ok(body.textContent.includes(label+' added.'),body.textContent);
+}
+""")

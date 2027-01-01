@@ -172,7 +172,7 @@ import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover 
 import {type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor} from './draft_kinds.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {REQUEST_STAGES,type RequestStage,TERMS,organisationTerms,serviceTerms,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
+import {REQUEST_STAGES,type RequestStage,TERMS,organisationTerms,rankTerms,serviceTerms,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
@@ -8144,7 +8144,7 @@ function patternSessions(data:WorkspaceData,p:FindingFixHint['prefill']){
   formDialog(`Add ${causeWhat([{action:'add_sessions',prefill:p}])||'matching'} sessions to this rota`,
     `Draft only, as one change with one Undo: ${spanLabel(from+'T00:00:00Z',until+'T00:00:00Z','UTC')}. Recurring sessions stay as they are.`,form=>{
     const typ=select('Duty type',choices(rows('assignment_types')),p.assignment_type_ids?.[0]||''),place=select('Location',choices(rows('locations')),p.location_id||'');
-    const clinics=multi('Clinics and services',choices(rows('services')),p.service_ids||[]);
+    const clinics=multi(serviceTerms(me).series,choices(rows('services')),p.service_ids||[]);
     const t=timing(typ.input.value),begin=field('Start','text',p.start_time||t?.start_time||'08:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',inputmode:'numeric',maxlength:5});
     const finish=field('End','text',p.end_time||t?.end_time||'12:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',inputmode:'numeric',maxlength:5});
     const days=weekOrder().map(i=>({i,box:check(WEEKDAYS[i],!!p.weekdays?.includes(i))}));
@@ -10234,7 +10234,7 @@ async function peoplePage(target:HTMLElement){
     rowActions:p=>{if(!full)return [];
       const open=personSections(ctx(),p,holdsLists(catalogues)&&canLookupRules()).map(([key,label,icon])=>({label,icon,run:():void=>personDetails(p,table.position(p.id),key)}));
       const acts=[...(may('availability.record')?[{label:'Record leave',icon:'leave' as const,form:true,run:()=>availabilityForm(ctx(),false,{person_id:p.id})}]:[]),
-        ...(may('membership.create')?[{label:'Add rank',icon:'people' as const,form:true,run:()=>relationshipForm(ctx(),'membership',p)}]:[]),
+        ...(may('membership.create')?[{label:rankTerms(me).add,icon:'people' as const,form:true,run:()=>relationshipForm(ctx(),'membership',p)}]:[]),
         ...(may('eligibility.create')?[{label:'Authorise eligibility',icon:'shield' as const,form:true,run:()=>relationshipForm(ctx(),'eligibility',p)}]:[]),
         ...(may('grant.create')?[{label:'Grant skill',icon:'check' as const,form:true,run:()=>relationshipForm(ctx(),'grant',p)}]:[]),
         ...(may('rule.propose')?[{label:'Add a rule for this person',icon:'rules' as const,form:true,run:()=>policyForm(ctx(),'',{person_id:p.id,title:p.display_name+' · '})}]:[])];
@@ -10392,7 +10392,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       const can=(...roles:string[])=>!readOnly&&permits(...roles),add=(label:string,run:()=>void,ok:boolean,name=label)=>ok?formButton(label,run,'ghost small',{'aria-label':name}):null;
       const clinical=[records(p,source,organisationTerms(me).term_services,'eligibilities','service_id','services',can(CAPABILITY.CREDENTIALER),add('Authorise',()=>relationshipForm(ctx(),'eligibility',p),can(CAPABILITY.CREDENTIALER),'Authorise eligibility')),
         records(p,source,'Skills','grants','capability_id','capabilities',can(CAPABILITY.CREDENTIALER),add('Grant',()=>relationshipForm(ctx(),'grant',p),can(CAPABILITY.CREDENTIALER),'Grant skill'))];
-      const rank=[records(p,source,organisationTerms(me).term_rank,'memberships','category_id','categories',can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),add('Add rank',()=>relationshipForm(ctx(),'membership',p),can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))),
+      const rank=[records(p,source,organisationTerms(me).term_rank,'memberships','category_id','categories',can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),add(rankTerms(me).add,()=>relationshipForm(ctx(),'membership',p),can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))),
         records(p,source,'Programmes','programme_memberships','programme_id','programmes',!readOnly&&catalogueEditable('programme_memberships'),null)];
       // A credentialer's own work comes first for them.
       // Sign-ins and roles are on the Access tab.

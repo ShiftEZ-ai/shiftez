@@ -10,7 +10,12 @@ export const assignedOn=(s:Row)=>s.participants||s.colleagues?new Set([...((s.pa
 /** One name per concept. Navigation, page titles, the command menu and forms use these words, and so do the
  *  user guides. API and field names are unchanged (a rota is still a `workspace` there). */
 /** Read from the current session, never a shared mutable label table. Older servers have the legacy wording. */
-export const organisationTerms=(me?:Me|null):Required<OrganisationTerminology>=>me?.terminology??ORG;
+export const organisationTerms=(me?:Me|null):Required<OrganisationTerminology>=>me?.terminology?{...ORG,...me.terminology}:ORG;
+
+export function rankTerms(me?:Me|null){
+  const label=organisationTerms(me).term_rank,one=label.toLowerCase();
+  return {label,one,add:`Add ${one}`,added:`${label} added.`};
+}
 
 /** Legacy forms use "clinic" for a choice and "service" for its catalogue. Only that original pair
  *  gets the combined heading. A custom label is never pluralised by guessing its ending. */

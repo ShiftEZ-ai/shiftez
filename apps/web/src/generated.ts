@@ -4229,6 +4229,7 @@ export type Me = {
   "department": Record<string, unknown>;
   "organisation": Record<string, unknown>;
   "can_edit_organisation_settings": boolean;
+  "terminology"?: OrganisationTerminology;
   "features": Array<string>;
   "clear_leaver_absence_notes"?: boolean | null;
   "catalogue_version": 1 | 2;

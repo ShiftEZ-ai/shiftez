@@ -59,9 +59,11 @@ def test_organisation_words_reach_people_and_undo_restores_the_previous_labels(b
         expect(changes).to_be_hidden()
         panel = open_person(page, member)
         expect(section(panel, 'Grade')).to_be_visible()
+        expect(panel.get_by_role('button', name='Add grade', exact=True)).to_be_visible()
         expect(section(panel, 'Work areas')).to_be_visible()
         page.get_by_role('button', name='Undo', exact=True).click()
         expect(section(panel, 'Rank')).to_be_visible()
+        expect(panel.get_by_role('button', name='Add rank', exact=True)).to_be_visible()
         expect(section(panel, 'Clinics')).to_be_visible()
     finally:
         context.close()

@@ -3780,6 +3780,54 @@
         ],
         "title": "MeSupport",
         "type": "object"
+      },
+      "OrganisationTerminology": {
+        "additionalProperties": false,
+        "description": "Legacy clinical preset. Rows predating terminology have no overrides and retain their existing labels.",
+        "properties": {
+          "term_service": {
+            "default": "Service",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}<>]+$",
+            "title": "Term Service",
+            "type": "string"
+          },
+          "term_services": {
+            "default": "Clinics",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}<>]+$",
+            "title": "Term Services",
+            "type": "string"
+          },
+          "term_rank": {
+            "default": "Rank",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}<>]+$",
+            "title": "Term Rank",
+            "type": "string"
+          },
+          "term_trainee": {
+            "default": "Trainee",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}<>]+$",
+            "title": "Term Trainee",
+            "type": "string"
+          },
+          "term_supervisor": {
+            "default": "Supervisor",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}<>]+$",
+            "title": "Term Supervisor",
+            "type": "string"
+          }
+        },
+        "title": "OrganisationTerminology",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -3822,6 +3870,9 @@
       "can_edit_organisation_settings": {
         "title": "Can Edit Organisation Settings",
         "type": "boolean"
+      },
+      "terminology": {
+        "$ref": "#/$defs/OrganisationTerminology"
       },
       "features": {
         "items": {

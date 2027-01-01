@@ -19,7 +19,7 @@ import {configurationImpact,notifyPublishedImpact,type Impacts} from './configur
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {renderPager} from './table_view.js';
 import {warningLines} from './findings.js';
-import {TERMS,organisationTerms,serviceTerms,onlyRotaCoordinator} from './terms.js';
+import {TERMS,organisationTerms,rankTerms,serviceTerms,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
 import {dockPanel,rowMark,type Parked} from './side_panel.js';
@@ -1521,14 +1521,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
 export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,saved?:()=>void){
   // The page's words (P-03): Add rank · Authorise clinics · Grant skill. The governance line stays visible: it limits
   // what the record means, so it is not cut with the other helper text.
-  const words=serviceTerms(ctx.me);
-  const titles={membership:'Add rank',eligibility:`Authorise ${words.many}`,grant:'Grant skill'};
+  const words=serviceTerms(ctx.me),rank=rankTerms(ctx.me);
+  const titles={membership:rank.add,eligibility:`Authorise ${words.many}`,grant:'Grant skill'};
   const list=kind==='membership'?'categories':kind==='eligibility'?'services':'capabilities';
-  const said={membership:'Rank added.',eligibility:`${words.singular} authorised.`,grant:'Skill granted.'};
+  const said={membership:rank.added,eligibility:`${words.singular} authorised.`,grant:'Skill granted.'};
   formDialog(titles[kind],'Membership labels do not establish clinical authority. Clinical records require an authorised credentialer.',form=>{
     const who=select('Person',peopleChoices(ctx),person?.id||'');
     attachEmptySetup(ctx,who,'people','',!person&&!all(ctx,'people').length);
-    const category=select(kind==='membership'?organisationTerms(ctx.me).term_rank:'Skill',options(all(ctx,list)));
+    const category=select(kind==='membership'?rank.label:'Skill',options(all(ctx,list)));
     if(kind!=='eligibility')attachEmptySetup(ctx,category,list,'',false);
     const start=field('From','date',departmentToday(),{required:true}),end=field('Last day (optional)','date','');lastDayIncluded(end.input);
     const service=select(`Only at ${words.one}`,options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
@@ -1551,15 +1551,15 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       // Add rank opens over this form, which keeps what is chosen here and reads the rank once it is saved.
       const syncRankHint=()=>{
         rankHint.replaceChildren();
-        const missingRanks=missingSetup(ctx,'categories','People also need a current rank (department membership) before they can be scheduled.');
+        const missingRanks=missingSetup(ctx,'categories',`People also need a current ${rank.one} (department membership) before they can be scheduled.`);
         if(missingRanks){rankHint.hidden=false;rankHint.append(missingRanks);return;}
         const pid=person?.id||who.input.value;
         if(!pid){rankHint.hidden=true;return;}
         const target=person||lookup(ctx,'people',pid),day=departmentToday();
         const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
         if(ranked){rankHint.hidden=true;return;}
-        const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
-        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(formButton('Add rank',()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
+        const line=el('p',{class:'hint missing-setup',role:'status'},`This person has no current ${rank.one} (department membership) yet — they also need a ${rank.one} before they can be scheduled. `);
+        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(formButton(rank.add,()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
         rankHint.hidden=false;rankHint.append(line);
       };
       if(!person)who.input.addEventListener('change',syncRankHint);

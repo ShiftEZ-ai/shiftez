@@ -532,7 +532,11 @@ def test_terminology_is_sparse_audited_and_undoable_without_changing_stored_bran
     assert private_domain not in str(staff)
     saved = save(h, settings={'term_services': '  Facilities  ', 'term_rank': 'Rank'})
     assert stored(h) == {'invitation_email_domains': [private_domain], 'term_services': 'Facilities'}
-    assert h.get('staff', '/api/me')['terminology'] == {**staff['terminology'], 'term_services': 'Facilities'}
+    updated = h.get('staff', '/api/me')
+    assert updated['terminology'] == {**staff['terminology'], 'term_services': 'Facilities'}
+    assert s.Me.model_validate(updated).terminology.model_dump() == updated['terminology']
+    assert private_domain not in str(updated)
+    assert updated['clear_leaver_absence_notes'] is None
     with transaction(h.app.state.engine) as db:
         events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'organisation.settings'))
         changes = [item for entry in events for item in entry.detail['changes'] if item['field'] == 'term_services']

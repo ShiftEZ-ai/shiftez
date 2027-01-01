@@ -5903,6 +5903,13 @@ def create_app(settings: Settings | None = None, engine=None):
         return save_release(request, lambda db, actor: releases.remove_rollout(
             db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
 
+    @app.get("/api/platform/audit", response_model=s.PlatformAuditPage)
+    def platform_audit_page(request: Request, filters: Annotated[s.PlatformAuditQuery, Query()]):
+        from .services import platform_audit
+        require(all(key == 'action' or len(request.query_params.getlist(key)) == 1 for key in request.query_params),
+                'DUPLICATE_FILTER', 'Only action can be specified more than once', 422)
+        return platform_audit.listing(engine, lambda db: actor_for(request, db), settings, filters)
+
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
     def platform_organisation_list(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
                                    cursor: str | None = Query(None, max_length=1000),

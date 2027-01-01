@@ -97,7 +97,7 @@ CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceIn
             s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
-            s.PlatformOrganisationChanged]
+            s.PlatformOrganisationChanged, s.PlatformAuditQuery, s.PlatformAuditPage]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -249,7 +249,7 @@ def render():
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS', 'WEEKEND_START_DEFAULT', 'WEEKEND_DAYS_DEFAULT',
                  'PASSWORD_LIMITS', 'CSV_IMPORT_LIMITS', 'DATE_SET_IMPORT_CHARACTERS', 'SHIFT_COPY_LIMIT',
                  'SCHEDULE_EXPORT_MAX_ROWS', 'SCHEDULE_EXPORT_FILTERED_MAX', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
-                 'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
+                 'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS', 'PLATFORM_AUDIT_ACTIONS', 'AUDIT_OUTCOMES'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ORG_FLOOR_ALLOWED_KINDS = " + json.dumps(sorted(s.ORG_FLOOR_ALLOWED_KINDS)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"

@@ -18,6 +18,10 @@ from apps.api.errors import require
 from apps.api.schema import require_current_schema
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
+from packages.contracts.audit import ORGANISATION_CREATED as CREATED
+from packages.contracts.audit import ORGANISATION_PAUSED as PAUSED
+from packages.contracts.audit import ORGANISATION_REACTIVATED as REACTIVATED
+from packages.contracts.audit import PLATFORM_PAYMENT as PAYMENT
 from packages.domain.time import aware
 
 from . import billing, invoices
@@ -27,8 +31,6 @@ from .organisations import provision
 from .platform_cursor import name_matches, name_page, opaque_reference
 
 PERMISSION = 'platform.organisations'
-CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
-PAYMENT = 'organisation.payment.record'
 EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
 
 

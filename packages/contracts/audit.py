@@ -181,8 +181,19 @@ for _action in ('department.create', 'auth.config.update', 'auth.config.undo', '
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
 # The plans on offer belong to the installation, not to the organisation whose log holds the entry.
 AUDIT_ACTION_CATALOGUE['billing.plan.save']['group'] = 'system'
-for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate'):
+ORGANISATION_CREATED = 'organisation.create'
+ORGANISATION_PAUSED = 'organisation.pause'
+ORGANISATION_REACTIVATED = 'organisation.reactivate'
+PLATFORM_LIFECYCLE_ACTIONS = (ORGANISATION_CREATED, ORGANISATION_PAUSED, ORGANISATION_REACTIVATED)
+for _action in PLATFORM_LIFECYCLE_ACTIONS:
     AUDIT_ACTION_CATALOGUE[_action] |= {'noun': 'organisation', 'plural': 'organisations'}
+
+# Candidates only. Each family requires separate proof of operator origin in platform_audit.
+PLATFORM_PAYMENT = 'organisation.payment.record'
+PLATFORM_ORGANISATION_ACTIONS = (*PLATFORM_LIFECYCLE_ACTIONS, PLATFORM_PAYMENT)
+PLATFORM_SUPPORT_DIRECT = ('support.request', 'support.end')
+PLATFORM_SUPPORT_SESSION = ('support.open', 'support.leave')
+PLATFORM_AUDIT_ACTIONS = (*PLATFORM_ORGANISATION_ACTIONS, *PLATFORM_SUPPORT_DIRECT, *PLATFORM_SUPPORT_SESSION)
 _INVALID_AUDIT_TONES = {
     action: meta['colour'] for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['colour'] not in AUDIT_TONES
 }

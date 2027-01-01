@@ -3255,7 +3255,8 @@ def target_override(db, actor, command):
     source_rows = [row for row in report.get('rows', []) if row['policy_id'] == policy.id]
     source_targets = [row for row in source_rows if row['comparison'] == 'target']
     require(source_targets or not source_rows,
-            'TARGET_ONLY', 'Only configurable rota targets may be adjusted; mandatory limits remain unchanged')
+            'TARGET_ONLY', 'Only calculated rota targets can be adjusted. Mandatory limits still apply. '
+            'Review the limits in Rules and plan duties within them.')
     targets = [row for row in source_targets if row['person_id'] == value.person_id and row.get('target_calculation') is not None]
     require(targets,
             'TARGET_NOT_APPLICABLE', 'This target does not apply to this employee and rota')
@@ -4080,10 +4081,7 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
         db, workspace, own_shifts=own_shifts,
         include_objectives=False, include_fairness=False, include_manifest=False,
     )
-    candidates = automatic_closure_candidates(snap, start, end)
-    if shift_ids is not None:
-        allowed = set(shift_ids)
-        candidates = [c for c in candidates if c['shift_id'] in allowed]
+    candidates = automatic_closure_candidates(snap, start, end, shift_ids=shift_ids)
     if not candidates:
         return []
     rows = {
@@ -4115,7 +4113,8 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
     return applied
 
 
-def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, reason=None, emit_audit=False):
+def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, shift_ids=None,
+                             reason=None, emit_audit=False):
     """Reconcile and persist policy-gated automatic closures on an open draft with ChangeSet + optional AuditEvent."""
     if workspace.status != 'draft' or workspace.archived_at is not None:
         return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
@@ -4128,7 +4127,8 @@ def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=No
     zone = schedule.zone_of(db, workspace.department_id)
     start, end = local_midnight(start_day, zone), local_midnight(end_day, zone)
     before = workspace_content(db, workspace)
-    closed_details = _apply_automatic_closures_to_rows(db, workspace, start=start, end=end, own_shifts=before['shifts'])
+    closed_details = _apply_automatic_closures_to_rows(
+        db, workspace, start=start, end=end, shift_ids=shift_ids, own_shifts=before['shifts'])
     if not closed_details:
         return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
                 'closed_shift_ids': [], 'closure_policy_ids': [], 'closure_provenance': {}}
@@ -5215,7 +5215,7 @@ def reopen(db, actor, command):
     return result
 
 
-def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
+def lifecycle(db, actor, command, *, validation=None, shared_inputs=None, notify_reviewers=True):
     if command.kind == 'workspace.validate':
         workspace = validation_workspace(db, actor, command, check_revision=validation is None)
         if validation is None:
@@ -5243,6 +5243,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     from . import acknowledged_gaps
     action = command.kind.removeprefix("workspace.")
     review_organisation = None
+    approval_warning = None
     if action == 'approve' and 'rejected_review_item_ids' in value.model_fields_set:
         current_items = acknowledged_gaps.review_items(workspace)
         if any(item['kind'] == 'absence_open_point' for item in current_items):
@@ -5334,7 +5335,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
-        on_reviewed(db, actor, workspace, value.reason, fresh=True)
+        approval_warning = on_reviewed(db, actor, workspace, value.reason, fresh=True,
+                                       notify_reviewers=notify_reviewers)
         # Submission can change preference reservations. Preserve the checked inputs when there are none.
         if data['wishes']:
             data = domain_snapshot(db, workspace)
@@ -5386,7 +5388,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             require_own_roles(db, workspace, data)
             review_organisation = _lock_review_check_inputs(db, actor, data)
         decision = reviews.approve_step(db, actor, workspace, value)
-        on_reviewed(db, actor, workspace, value.recorded_reason)
+        approval_warning = on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
     elif action == "publish":
         require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
@@ -5521,7 +5523,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         db.info.pop('_isolated_publication', None)
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
-               {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
+               {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(db, workspace),
                 "supersedes_id": workspace.base_publication_id or publication.supersedes_id,
                 "replaces_publication_id": workspace.replaces_publication_id,
                 'person_changes': person_changes,
@@ -5570,6 +5572,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     projected_validation = redact_validation(db, actor, workspace.validation, cache=cache)
     return {"workspace": record(workspace, exclude=("validation",)), "validation": projected_validation,
             **review_payload(db, workspace, actor),
+            **({'approval_warning': approval_warning} if approval_warning is not None else {}),
             **({'approval_base_revision': command.expected_revision,
                 'review_progress': reviews.viewer_progress(db, actor, workspace, stale_inputs=False)}
                if action == 'approve' else {}),

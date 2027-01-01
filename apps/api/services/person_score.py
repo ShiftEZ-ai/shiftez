@@ -228,7 +228,7 @@ def _record(db, actor, person, workspace, publication, limit, offset):
                            'score_delta': round(after['score'] - opportunity_score, 1),
                            **({'supervision': candidates[0]['supervision']} if team and candidates[0].get('supervision') else {})})
     return {'workspace_id': workspace.id, 'publication_id': publication.id if publication else None,
-            'name': neutral_rota_name(workspace.name), 'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat(),
+            'name': neutral_rota_name(db, workspace), 'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat(),
             'basis': 'issued_publication' if publication else 'stored_draft_check', 'fresh': fresh,
             'score': issued.get('score') if team else None,
             'person_score': person_score,

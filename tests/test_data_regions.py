@@ -1,4 +1,6 @@
 """Deployment region policy and public contracts, without database or provider access."""
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -50,6 +52,30 @@ def test_downloads_follow_the_loaded_storage_policy_without_disclosing_keys(conf
         error = caught.value
         assert (error.status, error.code, error.details) == (409, "INCOMPATIBLE_DATA_REGION", None)
         assert error.message == "This deployment cannot provide downloads for this organisation"
+
+
+def test_github_approval_is_for_one_repository_in_the_storage_region(configure):
+    repo = "example/feedback.test_v2"
+    assert configure().permits_provider("github", repo)
+    assert not configure("default", '[{"key":"default"}]').permits_provider("github", repo)
+    regions = configure("north", json.dumps([
+        {"key": "north", "providers": [{"kind": "github", "target": repo}]},
+        {"key": "south", "providers": [{"kind": "github", "target": "example/other"}]},
+    ]))
+    assert regions.permits_provider("github", repo.upper())
+    for target in (repo + "-extra", "other/feedback.test_v2", "example/other", repo + "/issues"):
+        assert not regions.permits_provider("github", target)
+
+
+@pytest.mark.parametrize("target", [
+    "private", "private/*", "private/..", "./private", "private/repo/issues",
+    "Private/repo", "https://github.com/private/repo", "private/repo?token=secret",
+])
+def test_github_targets_require_canonical_repositories_without_echoing_input(configure, target):
+    rows = [{"key": "north", "providers": [{"kind": "github", "target": target}]}]
+    with pytest.raises(RuntimeError, match="invalid row 1") as caught:
+        configure("north", json.dumps(rows))
+    assert target not in str(caught.value)
 
 
 @pytest.mark.parametrize("storage,rows,reason", [

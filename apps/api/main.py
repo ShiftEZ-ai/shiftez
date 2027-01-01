@@ -2044,8 +2044,6 @@ def create_app(settings: Settings | None = None, engine=None):
                     return (hit if fresh else None), building, owner
                 hit, building, owner = cached()
                 if building is not None:
-                    # Concurrent readers can reuse a prior fragment on timeout.
-                    # These lists must agree with the current validator even during a rebuild.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -2053,8 +2051,9 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None or (kind in {'people', 'programme_memberships', 'department_content'}
-                                           and hit[1] != current_stamp):
+                        # Programme scope can change with the local day, even without a write.
+                        needs_current = restricted or kind in {'people', 'programme_memberships', 'department_content'}
+                        if hit is None or (needs_current and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"

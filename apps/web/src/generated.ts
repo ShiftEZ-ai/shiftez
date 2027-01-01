@@ -9505,6 +9505,7 @@ export type WorkspaceBaselineDependenciesPage = {
   "has_more": boolean;
   "manifest"?: WorkspaceBaselineManifest | null;
   "manifest_state"?: string | null;
+  "page_token"?: string | null;
 };
 
 export type WorkspaceBaselineManifest = {

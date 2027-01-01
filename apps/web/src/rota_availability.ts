@@ -2,7 +2,8 @@
  * The server decides each day (GET /api/timeline, its whereabouts projection: outside › leave › academic › protected
  * › away rotation); work is hidden on purpose, the duties are on the schedule beside it. This file only draws the days. */
 import {el,hoverCard,plural,formatDate,note,legend,emptyLine} from './dom.js';
-import {get,ApiError,onSessionReset} from './api.js';
+import {forgetRead,keptAnswers,keptRead,notReadable,pageReadSignal,request,sessionChanged,sessionKey} from './api.js';
+import type {WorkspaceData} from './types.js';
 import {leaveShown} from './findings.js';
 import {collectionToolbar,builtinViewItems} from './table_view.js';
 import {working} from './loading.js';
@@ -70,27 +71,36 @@ export function viewPeople(all:Availability[],view:View,eligibility:boolean):Ava
 }
 const keep:{view:View;q:string}={view:'eligible',q:''};
 type Read={people:TimelinePerson[];eligibility:boolean};
-// One read per rota version, availability revision and leave display setting (the server pages by 200): a leave type
-// shows as far as the setting allows (findings.ts leaveShown). A sign-out leaves none behind.
-const reads=new Map<string,Promise<Read>>();
-onSessionReset(()=>reads.clear());
-async function readAll(start:string,end:string,rota:string):Promise<Read>{
+// Like the rules beside it, keep a few rotas for Back. Draft edits are distinguished by content revision below.
+const READS={cap:4,byId:['workspace'],scopes:['availability','people','catalogue','settings','access'],pastDraftEdits:true} as const;
+async function readAll(start:string,end:string,rota:string,stop:AbortSignal):Promise<Read>{
+  // The URL carries neither revision nor disclosure. Share the whole read by key, never individual pages by URL.
+  const signal=AbortSignal.any([stop,pageReadSignal()]);
   const q=`/api/timeline?start=${start}&end=${end}&bucket=day&hide=work&layers=rank&group_by=rank&limit=200&eligible_workspace_id=${encodeURIComponent(rota)}`;
-  let page=await get<TimelineResponse>(q);const people=[...page.people],first=page;
-  while(page.has_more){page=await get<TimelineResponse>(`${q}&offset=${page.offset+page.people.length}`);people.push(...page.people);}
+  let page=await request<TimelineResponse>(q,{signal});const people=[...page.people],first=page;
+  while(page.has_more){page=await request<TimelineResponse>(`${q}&offset=${page.offset+page.people.length}`,{signal});people.push(...page.people);}
   return {people,eligibility:!!first.rota_eligibility&&first.rota_eligibility.sessions>0};
 }
 
 /** The tab: a toolbar (views with their counts, search), a strip per person over the rota's dates, and the key. */
 /** `code`: a rank's short code, said beside its name only when two ranks in the list are named alike. */
-export function availabilityPanel(w:{id:string;starts_on?:unknown;ends_on?:unknown},revision:unknown,code:(rankId:string)=>string=()=>''):HTMLElement{
+export function availabilityPanel({workspace:w,current_input_revision,current_availability_revision}:WorkspaceData,code:(rankId:string)=>string=()=>''):HTMLElement{
   const start=String(w.starts_on).slice(0,10),end=String(w.ends_on).slice(0,10),days=daysOf(start,end);
   const root=el('div',{class:'ra'},working('Reading who is away…'));
-  const key=[w.id,start,end,String(revision??''),leaveShown()].join('|');
-  if(!reads.has(key))reads.set(key,readAll(start,end,w.id).catch(e=>{reads.delete(key);throw e;}));
-  reads.get(key)!.then(r=>draw(root,r.people.map(p=>summarise(p,days)),days,code,r.eligibility)).catch(e=>{
-    const refused=e instanceof ApiError&&(e.status===403||e.status===404);
-    root.replaceChildren(refused?note('Your role can’t see other people’s availability.','info'):note(`Who’s available can’t be shown: ${(e as Error).message}`,'error',e));});
+  // The server qualifies people against the rota's active sessions and general inputs, even on unchanged dates.
+  const version=[w.id,start,end,w.content_revision??w.revision,current_input_revision,current_availability_revision].join('|')+'|';
+  const display=leaveShown(),key=version+display,session=sessionKey();
+  for(const [other,entry] of keptAnswers(READS)){
+    if(!other.startsWith(w.id+'|'))continue;
+    // A completed answer can be reused under its own setting. Never finish a partial one under another.
+    if(!other.startsWith(version)||!entry.done&&(other!==key||entry.page.aborted))forgetRead(other,READS);
+  }
+  const read=keptRead(key,stop=>readAll(start,end,w.id,stop),READS);
+  read.p.then(r=>{
+    if(session===sessionKey()&&display===leaveShown()&&!read.stop.signal.aborted)draw(root,r.people.map(p=>summarise(p,days)),days,code,r.eligibility);
+  }).catch(e=>{
+    if(sessionChanged(e))return;
+    root.replaceChildren(notReadable(e)?note('Your role can’t see other people’s availability.','info'):note(`Who’s available can’t be shown: ${(e as Error).message}`,'error',e));});
   return root;
 }
 function draw(root:HTMLElement,all:Availability[],days:string[],code:(rankId:string)=>string,eligibility:boolean){

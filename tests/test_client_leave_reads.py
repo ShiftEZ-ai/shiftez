@@ -5,7 +5,7 @@ served from a reply read under the wider setting, even before (or without) the l
 import json
 import subprocess
 
-from .test_client_autoschedule_live import FAKE_DOM, GLOBALS
+from .test_client_autoschedule_live import CLICKS, FAKE_DOM, GLOBALS, TOTALS_DOM
 
 
 def test_a_changed_leave_display_setting_reads_leave_again(client_modules):
@@ -92,28 +92,136 @@ def test_the_people_timeline_reads_again_when_the_leave_display_setting_changes(
                                                                  'restricted': ['none', 2]}
 
 
-
-def test_whos_available_reads_again_when_the_leave_display_setting_changes(client_modules):
-    """A rota's Who's available (rota_availability.ts) keeps one read per rota, revision and leave display setting. Each
-    request is recorded with the setting the server read it under: a changed setting that sends none would be shown
-    an answer kept from another setting (a narrowed one the wider one's leave types). An unchanged setting shares the
-    kept answer, and a sign-out leaves none behind."""
+def _available(client_modules, body):
     findings, api, panel = ((client_modules/name).as_uri() for name in ('findings.js', 'api.js', 'rota_availability.js'))
     script = (
-        GLOBALS + FAKE_DOM + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
-        # The panel's loading line asks the fake DOM for prepend.
-        "N.prototype.prepend=function(...ns){const old=this.kids;this.kids=[];this.append(...ns);this.kids.push(...old);};"
+        GLOBALS + FAKE_DOM + CLICKS + TOTALS_DOM
+        + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};N.prototype.placeholder='';"
         f"const f=await import({json.dumps(findings)}),api=await import({json.dumps(api)}),ra=await import({json.dumps(panel)});"
-        "const sent=[];globalThis.fetch=async()=>{sent.push(f.leaveShown());return new Response(JSON.stringify({people:[],"
-        "layers:[],timezone:'UTC',offset:0,has_more:false,rota_eligibility:null}),{status:200});};"
-        "const settle=async()=>{for(let i=0;i<50;i++)await new Promise(r=>setTimeout(r,0));};"
-        "const show=async display=>{f.setLeaveDisplay(display,'p1');ra.availabilityPanel({id:'w1',starts_on:'2027-02-01',"
-        "ends_on:'2027-02-07'},7);await settle();return [...sent];};"
-        "const out={};out.wide=await show('type');out.narrowed=await show('none');out.widened=await show('details');"
-        "out.same=await show('details');api.clearSessionState();out.signedOut=await show('details');"
-        "console.log(JSON.stringify(out));")
-    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+        + """
+        const {default:assert}=await import('node:assert/strict');
+        const flush=()=>new Promise(resolve=>setImmediate(resolve));
+        const workspace={id:'w1',starts_on:'2027-02-01',ends_on:'2027-02-07',revision:1,content_revision:1};
+        const data={workspace,current_input_revision:4,current_availability_revision:7};
+        const show=(id='w1')=>ra.availabilityPanel({...data,workspace:{...workspace,id}});
+        const names=root=>root.querySelectorAll('.ra-name').map(n=>n.textContent);
+        const sent=[];
+        globalThis.fetch=async(path,{signal})=>{
+            const q=new URL(path,'https://example.test').searchParams;
+            const offset=Number(q.get('offset')),id=q.get('eligible_workspace_id');
+            sent.push([id,offset,f.leaveShown()]);
+            return answer(offset,signal);
+        };
+        const page=(people,offset=0,has_more=false,sessions=1)=>new Response(JSON.stringify({
+            people,offset,has_more,rota_eligibility:{sessions}
+        }));
+        const person=(name,eligible=true)=>({id:name,display_name:name,rota_eligible:eligible,items:[],segments:[]});
+        """ + body)
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout.strip().splitlines()[-1]) == {
-        'wide': ['type'], 'narrowed': ['type', 'none'], 'widened': ['type', 'none', 'details'],
-        'same': ['type', 'none', 'details'], 'signedOut': ['type', 'none', 'details', 'details']}
+
+
+def test_whos_available_reads_again_when_the_leave_display_setting_changes(client_modules):
+    """The same dates and revisions can carry different disclosures. A session reset forgets them all."""
+    _available(client_modules, """
+        const answer=()=>page([person(f.leaveShown())]);
+        for(const display of ['type','none','details','details','none','details']){
+            f.setLeaveDisplay(display,'p1');
+            const root=show();await flush();assert.deepEqual(names(root),[display]);
+        }
+        assert.deepEqual(sent.map(x=>x[2]),['type','none','details']);
+        api.clearSessionState();const root=show();await flush();
+        assert.deepEqual(names(root),['details']);assert.deepEqual(sent.map(x=>x[2]),['type','none','details','details']);
+    """)
+
+
+def test_availability_does_not_finish_an_old_read_under_a_new_leave_setting(client_modules):
+    _available(client_modules, """
+        const delayed=Promise.withResolvers();
+        const away=type=>({...person('P1'),segments:[{kind:'leave',starts_on:workspace.starts_on,
+            ends_on:workspace.ends_on,label:'On leave',leave_type:type}]});
+        const answer=()=>sent.length===1?delayed.promise:page([away(null)]);
+        f.setLeaveDisplay('details','p1');const wide=show();
+        f.setLeaveDisplay('none','p1');const narrow=show();await flush();
+        delayed.resolve(page([away('Synthetic type')],0,true));await flush();
+        const label=narrow.querySelector('.ra-strip:not(.ra-ticks)').getAttribute('aria-label');
+        assert.match(label,/On leave/);assert.doesNotMatch(label,/Synthetic type/);
+        assert.deepEqual(names(narrow),['P1']);assert.deepEqual(names(wide),[]);
+        assert.deepEqual(sent.map(x=>x[2]),['details','none']);
+    """)
+
+
+def test_availability_retires_old_answers_and_tracks_qualification_inputs(client_modules):
+    """Qualification changes and a cancelled last session matter even when leave and dates stay put."""
+    _available(client_modules, """
+        let sessions=1,eligible='A';
+        const answer=()=>page(['A','B'].map(n=>person(n,sessions?n===eligible:null)),0,false,sessions);
+        const check=async(expected,count)=>{const root=show();await flush();
+            assert.deepEqual(names(root),expected);assert.equal(sent.length,count);};
+        await check(['A'],1);
+        workspace.revision++;await check(['A'],1);
+        data.current_input_revision++;eligible='B';await check(['B'],2);
+        workspace.content_revision++;sessions=0;await check(['A','B'],3);
+        data.current_availability_revision++;await check(['A','B'],4);
+        data.current_availability_revision--;await check(['A','B'],5);
+    """)
+
+
+def test_availability_keeps_other_rotas_across_draft_changes_with_a_bound_for_back(client_modules):
+    _available(client_modules, """
+        const answer=()=>page([person(sent.at(-1)[0])]);
+        const visit=async id=>{const root=show(id);await flush();assert.deepEqual(names(root),[id]);};
+        await visit('w1');await visit('w2');
+        dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'shift.update',payload:{}}}));
+        api.forgetReads(new Set(['workspace']),[{scope:'workspace',id:'w1'}]);
+        await visit('w2');await visit('w1');
+        assert.deepEqual(sent.map(x=>x[0]),['w1','w2','w1']);
+        for(const id of ['w3','w4','w5','w1','w2'])await visit(id);
+        assert.deepEqual(sent.slice(3).map(x=>x[0]),['w3','w4','w5','w2']);
+    """)
+
+
+def test_replacing_a_paged_availability_read_stops_old_pages_and_shares_the_new_read(client_modules):
+    _available(client_modules, """
+        const delayed=Promise.withResolvers();
+        let old=true,second;
+        const answer=(offset,signal)=>{
+            if(old&&offset===200){second=signal;return delayed.promise;}
+            return page(Array.from({length:Math.min(200,401-offset)},(_,i)=>person('P'+(offset+i))),offset,offset<400);
+        };
+        const before=show();await flush();assert.equal(sent.length,2);
+        old=false;data.current_availability_revision++;api.forgetReads(new Set(['availability']));
+        const a=show(),b=show();await flush();
+        delayed.resolve(page([person('old')],200,true));await flush();
+        assert.equal(second.aborted,true);assert.deepEqual(names(before),[]);
+        const expected=Array.from({length:401},(_,i)=>'P'+i);
+        assert.deepEqual(names(a),expected);assert.deepEqual(names(b),expected);
+        assert.deepEqual(sent.map(x=>x[1]),[0,200,0,200,400]);
+    """)
+
+
+def test_availability_failures_are_visible_and_never_drop_a_new_sessions_read(client_modules):
+    _available(client_modules, """
+        const delayed=Promise.withResolvers();
+        let mode='old';
+        const answer=offset=>{
+            if(!offset)return page([person('first')],0,true);
+            if(mode==='old')return delayed.promise;
+            if(mode==='lost')throw Error('offline');
+            if(mode==='denied')return new Response('{}',{status:403});
+            return page([person('last')],offset);
+        };
+        const prior=show();await flush();api.clearSessionState();
+        mode='ok';const current=show();await flush();
+        delayed.reject(Error('lost old page'));await flush();
+        const again=show();await flush();
+        assert.deepEqual(names(prior),[]);assert.deepEqual(names(current),['first','last']);
+        assert.deepEqual(names(again),['first','last']);assert.equal(sent.length,4);
+        api.forgetReads(new Set(['access']));
+        mode='denied';const refused=show();await flush();
+        assert.match(refused.textContent,/role can’t see/);assert.deepEqual(names(refused),[]);
+        mode='lost';const lost=show();await flush();
+        assert.match(lost.textContent,/Connection lost/);assert.deepEqual(names(lost),[]);
+        mode='ok';const recovered=show();await flush();
+        assert.deepEqual(names(recovered),['first','last']);assert.equal(sent.length,10);
+    """)

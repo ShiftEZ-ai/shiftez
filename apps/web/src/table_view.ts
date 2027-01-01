@@ -213,6 +213,7 @@ export interface TableSpec<T>{
   /** Built-in views that set a whole view (a layout, its grouping and settings), offered under Built-in after the
    *  default or status views: People › Where is everyone. Choosing one names the toolbar's Saved view until another view is chosen. */
   presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void;
+    /** A lazy preset's read only holds its own empty state. */loading?:()=>boolean;
     /** Its rows could not be told, because a read failed: said in place of the empty list. */failed?:()=>HTMLElement|null}[];
   /** Pin this preset's layout (People on a phone: Where is everyone). Its state is kept apart from the list's own (another
    *  device's choices stay), and the Saved view control stays first while keeping the pinned layout. */
@@ -1517,6 +1518,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const builtins=()=>spec.views?.()||[];
   type Builtin=ReturnType<typeof builtins>[number];
   const presetOn=()=>!v.viewId&&v.preset?spec.presets?.find(x=>x.label===v.preset):undefined;
+  const loading=()=>spec.loading?.()||presetOn()?.loading?.();
   const dims=()=>[...new Set(builtins().flatMap(b=>Object.keys(b.filters)))];
   const sameSet=(a:string[]=[],b:string[]=[])=>[...a].sort().join('\n')===[...b].sort().join('\n');
   const builtinOn=()=>{if(v.viewId||presetOn())return undefined;const keys=dims();return builtins().find(b=>keys.every(k=>sameSet(v.filters[k],b.filters[k])));};
@@ -2123,7 +2125,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const optionWords=()=>searching?searchWords(v.search_options):'';
     // The toolbar's filtered strip says what the search and the filters beyond the view's own hide (a list the server
     // searches or filters says only how many it shows), none left included: that is the way back.
-    if(rows.length||!spec.loading?.())bar.shown(rows.length,(spec.onSearch||spec.onFilter)&&rows.length>=offered?undefined:offered,spec.noun);
+    if(rows.length||!loading())bar.shown(rows.length,(spec.onSearch||spec.onFilter)&&rows.length>=offered?undefined:offered,spec.noun);
     const why=unresolvedWhy();unresolvedNote.hidden=!why;
     if(why)unresolvedNote.replaceChildren(icon('alert'),el('span',{},`${why}: the list is not filtered by it yet, and Select all matching waits.`),
       button('Retry',()=>{void retryUnresolved();},'',{class:'link-button'}));
@@ -2143,7 +2145,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         notify('Undone. The previous values are back.');},'',{class:'link-button'}),
       el('a',{href:'#system/audit',class:'link-button'},'History')]:[]));
     // Nothing matches: one message, with the way back (Show all) inside it.
-    if(!rows.length&&spec.loading?.()){spec.onEmptyAction?.(false);body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
+    if(!rows.length&&loading()){spec.onEmptyAction?.(false);body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     const failed=rows.length?null:presetOn()?.failed?.();
     if(failed){spec.onEmptyAction?.(false);body.replaceChildren(failed);pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     // A built-in view with its own words, shown as it is (no search or conditions): those words, and the unfiltered view.
@@ -2355,5 +2357,5 @@ export function dataTable<T>(spec:TableSpec<T>){
   const filters=():FilterState=>({filters:{...v.filters},conditions:v.conditions||null});
   /** One row's cell saved from elsewhere on the row (its menu), exactly as an edit in the cell. */
   const change=async(r:T,key:string,value:unknown)=>{const c=spec.columns.find(c=>c.key===key);if(c?.edit)await commit(c,[r],value,()=>{});};
-  return {root,change,refresh,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
+  return {root,change,refresh,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters,presetOn};
 }

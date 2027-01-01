@@ -249,3 +249,20 @@ console.log(JSON.stringify(seen));
         'waiting': [{'checking': True, 'stale': False, 'check_status': 'queued'}],
     }
 
+
+
+def test_footer_zero_findings_distinguish_completed_missed_and_superseded_checks(client_modules):
+    out = run_node(client_modules, r"""
+const queued = '2026-10-04T09:00:00.000001Z';
+const summary = {must:0, could:0, score:0, checking:false, check_status:'not_started', check_queued_at:queued};
+for(const [key, patch] of Object.entries({
+  absent:{check_status:null,checked_at:null}, missed:{checked_at:null}, failed:{check_status:'failed',checked_at:queued},
+  done:{check_status:'succeeded',checked_at:queued},
+  newer:{checked_at:'2026-10-04T09:00:00.000002+00:00'},
+})){
+  const s = {...summary,...patch};
+  out[key] = [r.summaryGateCheck(s,{current:true}).kind, f.fixPills(s,{step:'submit'}).textContent];
+}
+""")
+    assert out == {'absent': ['stale', ''], 'missed': ['unstarted', ''], 'failed': ['stopped', ''],
+                   'done': ['idle', 'Ready · score 0'], 'newer': ['idle', 'Ready · score 0']}

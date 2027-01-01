@@ -50,6 +50,6 @@ let held:Promise<PageAssets>|null=null;
 /** The program, stylesheet and font, read once from the app itself; a failed read is tried again next time. */
 export const pageAssets=():Promise<PageAssets>=>held??=(async()=>{
   const get=async(path:string)=>{const r=await fetch(new URL(path,import.meta.url));if(!r.ok)throw new Error('The page could not be prepared. Try again.');return r;};
-  const [css,program,font]=await Promise.all([get('./schedule_page.css').then(r=>r.text()),get('./schedule_page.js').then(r=>r.text()),get('./fonts/Geist-Variable.woff2').then(r=>r.arrayBuffer())]);
+  const [marks,loads,own,program,font]=await Promise.all([get('./raised_marks.css').then(r=>r.text()),get('./load_bar.css').then(r=>r.text()),get('./schedule_page.css').then(r=>r.text()),get('./schedule_page.js').then(r=>r.text()),get('./fonts/Geist-Variable.woff2').then(r=>r.arrayBuffer())]),css=[marks,loads,own].join('\n');
   return {css,tokens:pageTokens(css),program,font:base64(new Uint8Array(font))};
 })().catch(e=>{held=null;throw e;});

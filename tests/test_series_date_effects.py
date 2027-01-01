@@ -95,7 +95,8 @@ def test_overlap_preview_and_save_validate_references_and_clear_explicitly(h):
 
 @pytest.mark.parametrize('fixed', [True, False])
 def test_move_cancel_and_replay_reconcile_only_affected_generated_seats(h, fixed):
-    holiday = date_set(h)
+    # An existing fixed placement cannot be released by a calendar move. Restoring one is safe.
+    holiday = date_set(h, last='2026-10-07') if fixed else date_set(h)
     series = pattern(h, usual_assignees_fixed=fixed, suspend_default_date_set_ids=[holiday['id']])
     w = materialise(h, series)
     before = days(h, w)
@@ -103,12 +104,12 @@ def test_move_cancel_and_replay_reconcile_only_affected_generated_seats(h, fixed
     moved = move(h, holiday, '2026-10-06', '2026-10-07')
     w = h.refresh_draft_baseline(w)
     result = reconcile(h, w, series, from_on='2026-10-04')
-    assert (result['updated_count'], result['preserved_count']) == (3, 4)
+    assert (result['updated_count'], result['preserved_count']) == ((2, 5) if fixed else (3, 4))
     w = result['workspace']
     after = days(h, w)
     assert {d: r['id'] for d, r in before.items()} == {d: r['id'] for d, r in after.items()}
     assert not after['2026-10-06']['participants'] and not after['2026-10-07']['participants']
-    assert after['2026-10-05'] == before['2026-10-05']
+    assert after['2026-10-08'] == before['2026-10-08']
     seat, = after['2026-10-04']['participants']
     assert seat['source'] == 'recurring' and seat['fixed'] is fixed
     assert reconcile(h, w, series, from_on='2026-10-04', status=409)['error']['code'] == 'NO_NEW_OCCURRENCES'
@@ -122,7 +123,7 @@ def test_move_cancel_and_replay_reconcile_only_affected_generated_seats(h, fixed
 def test_project_and_apply_moved_exclusion_keep_other_days(h):
     from apps.api.services.planning import project_series_dates
     holiday = date_set(h)
-    series = pattern(h, excluded_date_set_ids=[holiday['id']])
+    series = pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[holiday['id']])
     w = materialise(h, series)
     before = days(h, w)
     with transaction(h.app.state.engine) as db:
@@ -142,22 +143,65 @@ def test_project_and_apply_moved_exclusion_keep_other_days(h):
         assert after[day] == before[day]
 
 
-@pytest.mark.parametrize('action', ['lock', 'manual'])
-def test_protected_session_refuses_date_change_even_with_replace_checked(h, action):
+def test_cancel_exclusion_preserves_mixed_lineage_and_restores_other_series(h):
+    from apps.api.services.planning import project_series_dates
     holiday = date_set(h)
-    series = pattern(h, suspend_default_date_set_ids=[holiday['id']])
+    mixed = pattern(h, excluded_date_set_ids=[holiday['id']])
+    other = pattern(h, service_ids=[h.seed['services'][1]], default_person_ids=[h.seed['people'][1]],
+                    excluded_date_set_ids=[holiday['id']])
+    w = h.command('coordinator', 'workspace.create', {'name': 'Mixed lineage',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-07', 'series_ids': [mixed['id'], other['id']]})['workspace']
+    with transaction(h.app.state.engine) as db:
+        data = domain_snapshot(db, db.get(m.Workspace, w['id']))
+    # The exclusion grew to cover an existing legacy session before it was cancelled.
+    extended = move(h, holiday, '2026-10-04', '2026-10-05')
+    cancelled = move(h, extended, None, None)
+    legacy = next(r for r in data['shifts'] if r['series_id'] == mixed['id'] and r['occurrence_on'] == '2026-10-05')
+    legacy.update(occurrence_on=None, series_revision=None)
+    before = deepcopy([r for r in data['shifts'] if r['series_id'] == mixed['id']])
+    proposal = {**data, 'date_sets': {holiday['id']: cancelled}}
+    projected, conflicts = project_series_dates(proposal, {holiday['id']: extended}, holiday['id'])
+    assert [r for r in projected['shifts'] if r['series_id'] == mixed['id']] == before
+    assert conflicts == [{'series_id': mixed['id'], 'shift_id': legacy['id'],
+                          'occurrence_on': None, 'code': 'SERIES_LINEAGE_UNKNOWN'}]
+    assert [r['occurrence_on'] for r in projected['shifts'] if r['series_id'] == other['id']] == [
+        '2026-10-04', '2026-10-05', '2026-10-06']
+
+
+@pytest.mark.parametrize(('action', 'code'), [
+    ('lock', 'ASSIGNMENT_LOCKED'), ('manual', 'SERIES_MODIFIED'), ('manual_fixed', 'ASSIGNMENT_FIXED'),
+    ('exception', 'SERIES_MODIFIED'), ('generated_fixed', 'ASSIGNMENT_FIXED'), ('revision', 'SERIES_CHANGED'),
+])
+def test_protected_session_refuses_date_change_even_with_replace_checked(h, action, code):
+    from apps.api.services.planning import project_series_dates
+    holiday = date_set(h)
+    series = pattern(h, usual_assignees_fixed=action == 'generated_fixed', suspend_default_date_set_ids=[holiday['id']])
     w = materialise(h, series)
-    row = days(h, w)['2026-10-04']
-    if action == 'lock':
+    restoring = action in ('lock', 'manual', 'manual_fixed')
+    row = days(h, w)['2026-10-04' if restoring else '2026-10-05']
+    if action in ('lock', 'exception'):
         w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [row['id']],
-            'action': 'lock', 'reason': REASON}, revision=w['revision'])['workspace']
+            'action': 'lock' if action == 'lock' else 'cancel', 'reason': REASON}, revision=w['revision'])['workspace']
+    elif action in ('manual', 'manual_fixed'):
+        w = edit(h, w, row, participants=[{'person_id': h.seed['people'][1], 'start': row['start'], 'end': row['end'],
+                                          'fixed': action == 'manual_fixed'}])
+    elif action == 'revision':
+        series = update(h, 'recurring_series', series, description='New revision')
+        w = h.refresh_draft_baseline(w)
     else:
-        w = edit(h, w, row, participants=[{'person_id': h.seed['people'][1], 'start': row['start'], 'end': row['end']}])
-    move(h, holiday, '2026-10-05', '2026-10-05')
+        assert not row['locked'] and row['participants'][0]['fixed'] and row['participants'][0]['source'] == 'recurring'
+    with transaction(h.app.state.engine) as db:
+        data = domain_snapshot(db, db.get(m.Workspace, w['id']))
+    moved = move(h, holiday, None, None) if restoring else move(h, holiday, '2026-10-04', '2026-10-05')
+    proposal = {**data, 'date_sets': {**data['date_sets'], moved['id']: moved}}
+    expected = deepcopy(data['shifts'])
+    projected, conflicts = project_series_dates(proposal, data['date_sets'], moved['id'])
+    assert projected['shifts'] == expected
+    assert {'series_id': series['id'], 'shift_id': row['id'], 'occurrence_on': row['occurrence_on'], 'code': code} in conflicts
     w = h.refresh_draft_baseline(w)
     before = days(h, w)
     refused = reconcile(h, w, series, from_on='2026-10-04', status=409, replace_modified=True)
-    assert refused['error']['code'] == ('ASSIGNMENT_LOCKED' if action == 'lock' else 'SERIES_MODIFIED')
+    assert refused['error']['code'] == code
     assert days(h, w) == before
 
 
@@ -180,16 +224,21 @@ def test_wholly_omitted_template_needs_explicit_selection_before_restore(h):
     assert result['created_count'] == 7 and len(days(h, result['workspace'])) == 7
 
 
-@pytest.mark.parametrize('protection', ['manual', 'unknown', 'override', 'supervisor', 'closed', 'moved', 'frozen'])
+@pytest.mark.parametrize('protection', ['manual', 'unknown', 'override', 'supervisor', 'closed', 'moved', 'frozen',
+                                        'fixed', 'usual_fixed'])
 def test_protected_work_is_never_treated_as_generated_even_when_the_name_matches(protection):
     from apps.api.services.series_dates import changed_dates
     series, day = {'id': 'series', 'revision': 1}, date(2026, 10, 4)
     times = {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
-    seat = {**times, 'person_id': 'usual', 'source': 'recurring', 'participation': 'staff', 'fixed': True}
+    seat = {**times, 'person_id': 'usual', 'source': 'recurring', 'participation': 'staff', 'fixed': False}
     row = {**times, 'id': 'session', 'series_revision': 1, 'participants': [seat],
-           'series_snapshot': {'definition': {'default_person_ids': ['usual'], 'usual_assignees_fixed': True}}}
+           'series_snapshot': {'definition': {'default_person_ids': ['usual'], 'usual_assignees_fixed': False}}}
     assert changed_dates(series, {day: row}, {}) == ({day: None}, [])
-    if protection == 'closed':
+    if protection == 'fixed':
+        seat['fixed'] = True
+    elif protection == 'usual_fixed':
+        row['series_snapshot']['definition']['usual_assignees_fixed'] = True
+    elif protection == 'closed':
         row['cancelled'] = True
     elif protection == 'frozen':
         row['series_state_frozen'] = True
@@ -197,8 +246,9 @@ def test_protected_work_is_never_treated_as_generated_even_when_the_name_matches
         seat.update({'manual': {'source': 'manual'}, 'unknown': {'source': None},
                      'override': {'override_reason': 'Reviewed exception'}, 'supervisor': {'supervisor_person_id': 'senior'},
                      'moved': {'start': '2026-10-04T08:30:00+02:00'}}[protection])
+    code = 'ASSIGNMENT_FIXED' if protection in ('fixed', 'usual_fixed') else 'SERIES_MODIFIED'
     assert changed_dates(series, {day: row}, {}) == ({}, [{'series_id': 'series', 'occurrence_on': day.isoformat(),
-        'shift_id': 'session', 'code': 'SERIES_MODIFIED'}])
+        'shift_id': 'session', 'code': code}])
 
 
 @pytest.mark.parametrize('status', ['submitted', 'approved', 'published', 'superseded'])
@@ -208,3 +258,24 @@ def test_project_preserves_reviewed_and_issued_work(status):
     original = deepcopy(data)
     assert project_series_dates(data, {}, 'calendar') == (original, [])
     assert data == original
+
+
+def test_approved_series_is_not_reconciled_after_calendar_change(h):
+    from apps.api.services.planning import project_series_dates
+    holiday = date_set(h)
+    definition = candidate(h)['definition']
+    definition.update(usual_assignees_fixed=False, excluded_date_set_ids=[holiday['id']])
+    series = template(h, definition=definition)
+    w = materialise(h, series)
+    w = h.lifecycle(w, 'submit')['workspace']
+    w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    before = days(h, w)
+    assert set(before) == {'2026-10-05'}
+    with transaction(h.app.state.engine) as db:
+        data = domain_snapshot(db, db.get(m.Workspace, w['id']))
+    moved = move(h, holiday, '2026-10-05', '2026-10-05')
+    proposal = {**data, 'date_sets': {**data['date_sets'], moved['id']: moved}}
+    projected, conflicts = project_series_dates(proposal, data['date_sets'], moved['id'])
+    assert not conflicts and projected['shifts'] == data['shifts']
+    assert reconcile(h, w, series, status=409, replace_modified=True)['error']['code'] == 'WORKFLOW_STATE'
+    assert days(h, w) == before

@@ -37,7 +37,7 @@ from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapsh
                                 shift_record, workspace_content, workspace_shifts)
 from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
-from .series_dates import changed_dates, date_placements, project_series_dates as project_series_dates
+from .series_dates import changed_dates, date_placements, project_series_dates as project_series_dates, saved_dates
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
@@ -5073,8 +5073,11 @@ def reconcile_series(db, actor, command):
 
 def _reconcile_series_dates(db, actor, workspace, before, value, series, definition, data,
                             selected, previous, old_records, planned):
-    saved = {day: old_records[row.id] for day, row in selected.items()}
     snapshot = record(series)
+    saved, conflicts = saved_dates(snapshot, (old_records[row.id] for row in selected.values()))
+    if conflicts:
+        raise Problem(409, conflicts[0]['code'], "Review the recurring session version before changing its dates. "
+                      "No sessions were changed.", {'conflicts': conflicts})
     changes, conflicts = changed_dates(snapshot, saved, planned)
     if conflicts:
         first = conflicts[0]

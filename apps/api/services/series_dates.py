@@ -7,7 +7,7 @@ from uuid import NAMESPACE_URL, uuid5
 from packages.domain.date_sets import prepare_date_sets
 from packages.domain.recurrence import (inactive, occurrence_participants, occurrence_snapshot, series_date_effect,
                                         series_date_sets, series_definition, stored_series_definition,
-                                        template_bookings, with_series_state)
+                                        template_bookings, usual_assignee_fixed, with_series_state)
 from packages.domain.time import aware
 from packages.domain.validation import index_person_rows
 
@@ -16,18 +16,35 @@ def _protected(row):
     """Unknown provenance, an edited generated seat or an external decision is never a default."""
     if row.get('locked'):
         return 'ASSIGNMENT_LOCKED'
+    if any(seat.get('fixed') or usual_assignee_fixed(row, seat['person_id']) for seat in row['participants']):
+        return 'ASSIGNMENT_FIXED'
     if (row.get('series_modified') or inactive(row) or row.get('capacity_slot_closures')
             or row.get('series_state_frozen') or not row.get('series_snapshot')):
         return 'SERIES_MODIFIED'
     prior = series_definition(row)
     for seat in row['participants']:
         if (seat.get('source') != 'recurring' or seat['person_id'] not in prior.get('default_person_ids', ())
-                or seat.get('fixed', False) != prior.get('usual_assignees_fixed', False)
                 or seat.get('participation') != 'staff' or seat.get('override_reason') or seat.get('overtime')
                 or seat.get('supervisor_person_id') or seat.get('team_lead') or seat.get('segments')
                 or any(aware(seat[key]) != aware(row[key]) for key in ('start', 'end'))):
             return 'SERIES_MODIFIED'
     return None
+
+
+def saved_dates(series, rows):
+    """Never derive a missing day from a start time or apply a new template revision as a date edit."""
+    saved, conflicts = {}, []
+    for row in rows:
+        if not row.get('occurrence_on') or row.get('series_revision') is None:
+            code = 'SERIES_LINEAGE_UNKNOWN'
+        elif row['series_revision'] != series['revision']:
+            code = 'SERIES_CHANGED'
+        else:
+            saved[date.fromisoformat(row['occurrence_on'])] = row
+            continue
+        conflicts.append({'series_id': series['id'], 'shift_id': row['id'],
+                          'occurrence_on': row.get('occurrence_on'), 'code': code})
+    return saved, conflicts
 
 
 def changed_dates(series, saved, planned):
@@ -36,8 +53,7 @@ def changed_dates(series, saved, planned):
     for day in sorted(saved.keys() | planned.keys()):
         row, occurrence = saved.get(day), planned.get(day)
         if row:
-            if (occurrence and row['series_revision'] == series['revision']
-                    and bool((row.get('series_snapshot') or {}).get('defaults_suspended'))
+            if (occurrence and bool((row.get('series_snapshot') or {}).get('defaults_suspended'))
                     == bool(occurrence.get('defaults_suspended'))):
                 continue
             if code := _protected(row):
@@ -77,10 +93,10 @@ def project_series_dates(data, previous_date_sets, set_id):
     if workspace['status'] != 'draft':
         return data, []
     focus = set(data['focus_ids'])
-    grouped = defaultdict(dict)
+    grouped = defaultdict(list)
     for row in data['shifts']:
-        if row['id'] in focus and row.get('series_id') and row.get('occurrence_on'):
-            grouped[row['series_id']][date.fromisoformat(row['occurrence_on'])] = row
+        if row['id'] in focus and row.get('series_id'):
+            grouped[row['series_id']].append(row)
     old = {'date_sets': previous_date_sets, 'workspace': workspace}
     current = {'date_sets': data['date_sets'], 'workspace': workspace}
     for calendar in (old, current):
@@ -90,7 +106,10 @@ def project_series_dates(data, previous_date_sets, set_id):
         if (not series['active'] or set_id not in series_date_sets(series['definition'])
                 or series['department_id'] != workspace['department_id']):
             continue
-        saved = grouped[series['id']]
+        saved, held = saved_dates(series, grouped[series['id']])
+        if held:
+            conflicts.extend(held)
+            continue
         definition = stored_series_definition(series['definition'])
         first = max(workspace['starts_on'], series['starts_on'])
         last = min(workspace['ends_on'], series['ends_on'] or workspace['ends_on'])

@@ -1,6 +1,7 @@
 import {working,skeleton} from './loading.js';
 import {ownNumberWords} from './replacing_rule.js';
 import {sidePanel,panelResizeButton} from './side_panel.js';
+import {sessionToken,sessionTokens} from './dom.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
@@ -376,14 +377,13 @@ function markSelection(){
   for(const n of main.querySelectorAll<HTMLElement>('.rk-selected'))mark(n,false);
   if(!keys.size)return;
   for(const n of main.querySelectorAll<HTMLElement>('[data-rk-pin]'))if(keys.has(keyOfTarget(targetOf(n))))mark(n,true);
-  // Match CSS.escape's NUL replacement even when comparing tokens directly.
   const sessions=new Set<string>();
-  for(const t of sel)if(t.kind==='session'&&t.shift)sessions.add(t.shift.replaceAll('\0','\ufffd'));
-  // Keep the single-session selector. For bulk selections scan once, splitting on CSS ~= ASCII whitespace only.
+  for(const t of sel)if(t.kind==='session'&&t.shift)sessions.add(sessionToken(t.shift));
+  // Keep the single-session selector. For bulk selections scan once.
   if(sessions.size<=1){
     for(const id of sessions)for(const n of main.querySelectorAll<HTMLElement>(`[data-session~="${CSS.escape(id)}"]`))mark(n,true);
   }else for(const n of main.querySelectorAll<HTMLElement>('[data-session]')){
-    if(n.getAttribute('data-session')!.split(/[ \t\n\r\f]+/).some(id=>sessions.has(id)))mark(n,true);
+    if(sessionTokens(n).some(id=>sessions.has(id)))mark(n,true);
   }
 }
 /** Select mode (the panel's Select toggle, for touch): every tap adds to or takes from the selection. */

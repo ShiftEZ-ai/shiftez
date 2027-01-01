@@ -204,7 +204,7 @@ import {sessionBack,notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,st
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {ruleChangeLines} from './rule_changes.js';
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
-import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,noPutBack,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
+import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,noPutBack,plannerPutBack,plannerScrollWrites,scrollPlannerTo,sessionToken,sessionTokens} from './dom.js';
 
 const root=document.querySelector('#app')!;
 let me:Me|null=null,catalogues:Catalogues={people:[]},view='home',workspaceId='',publicationId='',catalogueKind='assignment_types',planMode='week',searchText='';
@@ -8404,7 +8404,20 @@ const footerCounts=(w:Row,data:WorkspaceData|null,rows:readonly Row[])=>heldFixS
 /** The list a footer was last drawn from, per rota: a panel read that changes the counts draws the footer again, once. */
 const footerFrom=new Map<string,FixSummary|null>(),footerRedrawn=new WeakSet<FixList>();
 const sessionsOf=(c:FixCause,data:WorkspaceData)=>{const ids=new Set(causeShifts(c));return data.shifts.filter(s=>ids.has(s.id)).sort((a,b)=>String(a.start).localeCompare(String(b.start)));};
-const drawnSession=(id:string)=>document.querySelector<HTMLElement>(`#main [data-session~="${CSS.escape(id)}"]`);
+const sessionSelector=(id:string)=>`[data-session~="${CSS.escape(id)}"]`;
+const drawnSession=(id:string,main=document.getElementById('main'))=>main?.querySelector<HTMLElement>(sessionSelector(id));
+/** One pass per draw, keeping all copies in scroll order. A cell can belong to several sessions. */
+function causeNodes(main:HTMLElement,ids:string[]){
+  const nodes=new Map<string,HTMLElement[]>();
+  if(ids.length===1)nodes.set(sessionToken(ids[0]),[...main.querySelectorAll<HTMLElement>(sessionSelector(ids[0]))]);
+  else if(ids.length){
+    for(const id of ids)nodes.set(sessionToken(id),[]);
+    for(const n of main.querySelectorAll<HTMLElement>('[data-session]'))for(const token of sessionTokens(n)){
+      const hits=nodes.get(token);if(hits&&hits.at(-1)!==n)hits.push(n);
+    }
+  }
+  return nodes;
+}
 /** The cause in focus and its session in focus (the one asked for, else the first open one on screen, else the first). */
 function focusedCause(l:FixList,data:WorkspaceData|null):{cause:FixCause;shift:Row|null}|null{
   const f=fixFocus;if(!f||!data||f.rota!==data.workspace.id)return null;
@@ -8412,15 +8425,22 @@ function focusedCause(l:FixList,data:WorkspaceData|null):{cause:FixCause;shift:R
   if(!cause)return null;
   const open=sessionsOf(cause,data),waiting=hasCheck(data.workspace)&&data.workspace.validation?.scope==='command_changes'?outOfDate(data.workspace):null;
   const ready=waiting?.size?open.filter(s=>!waiting.has(String(s.id))):open;
-  return {cause,shift:open.find(s=>s.id===f.shift)||ready.find(s=>!!drawnSession(s.id))||ready[0]||open.find(s=>!!drawnSession(s.id))||open[0]||null};
+  const explicit=open.find(s=>s.id===f.shift),candidates=ready.length?ready:open;
+  if(explicit||!candidates.length)return {cause,shift:explicit||null};
+  const main=document.getElementById('main'),first=candidates[0];
+  if(!main||drawnSession(first.id,main)||candidates.length===1)return {cause,shift:first};
+  const nodes=causeNodes(main,candidates.map(s=>s.id));
+  return {cause,shift:candidates.find(s=>nodes.get(sessionToken(s.id))?.length)||first};
 }
 /** The cause's sessions ringed on the schedule: the one in focus solid, the others dashed (a ring, not colour alone). */
 function ringCause(at:{cause:FixCause;shift:Row|null}|null,scroll=false){
-  for(const n of document.querySelectorAll('#main .cause-near'))n.classList.remove('cause-near');
-  if(!document.querySelector('.cause-bar'))for(const n of document.querySelectorAll('#main .cause-ring'))n.classList.remove('cause-ring');
+  const main=document.getElementById('main');if(!main)return;
+  for(const n of main.querySelectorAll('.cause-near'))n.classList.remove('cause-near');
+  if(!document.querySelector('.cause-bar'))for(const n of main.querySelectorAll('.cause-ring'))n.classList.remove('cause-ring');
   if(!at)return;
-  for(const id of causeShifts(at.cause))for(const n of document.querySelectorAll(`#main [data-session~="${CSS.escape(id)}"]`))n.classList.add(id===at.shift?.id?'cause-ring':'cause-near');
-  if(scroll&&at.shift)scrollPlannerTo(drawnSession(at.shift.id),{block:'nearest',inline:'nearest'});
+  const ids=causeShifts(at.cause),nodes=causeNodes(main,ids);
+  for(const id of ids)for(const n of nodes.get(sessionToken(id))!)n.classList.add(id===at.shift?.id?'cause-ring':'cause-near');
+  if(scroll&&at.shift)scrollPlannerTo(nodes.get(sessionToken(at.shift.id))?.[0],{block:'nearest',inline:'nearest'});
 }
 const chipDay=(s:Row)=>formatDay(s.start,zone()).split(' ').slice(0,2).join(' ');  // "Fri 11": the month is in its name and tip
 /** Where a cause is: its sessions (open, and those its edits fixed) as the one session-chip model (issue_marker.ts
@@ -8606,7 +8626,7 @@ const causeShifts=(c:FixCause)=>[...new Set([...(c.shift_ids||[]),...(c.action?.
 function focusCause(id:string,causes:FixCause[],at:number){
   const list=causes.filter(c=>causeShifts(c).length);if(!list.length)return;
   const i=Math.max(0,list.indexOf(causes[at])),c=list[i];causeFocus={id,causes:list,at:i};
-  const first=scheduleCache.drafts.get(id)?.shifts.filter(s=>causeShifts(c).includes(s.id)).sort((a,b)=>a.start.localeCompare(b.start))[0];
+  const data=scheduleCache.drafts.get(id),first=data&&sessionsOf(c,data)[0];
   workspaceId=id;draftNone=false;if(first)toCalendar(first);else if(c.action?.scope?.starts_on)planDay=c.action.scope.starts_on;
   closeDialogs();navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));
 }
@@ -8621,7 +8641,7 @@ function drawCauseFocus(main:HTMLElement){
     c.action&&permits(CAPABILITY.COORDINATOR)?button(actionLabel(c),()=>fixAction(c,f.id,scheduleCache.drafts.get(f.id)||null),'secondary small'):'',
     iconButton('Leave focus (Esc)','close',()=>{causeFocus=null;drawCauseFocus(main);},{class:'bare'}));
   (main.querySelector('.planner-main')||main).prepend(bar);main.classList.add('cause-focus');
-  for(const id of causeShifts(c))for(const n of main.querySelectorAll(`[data-session~="${CSS.escape(id)}"]`))n.classList.add('cause-ring');
+  for(const group of causeNodes(main,causeShifts(c)).values())for(const n of group)n.classList.add('cause-ring');
 }
 /** A link to a day opens a phone's day list there, once: a later redraw leaves the page where the person has it. */
 function goToLinkedDay(main:HTMLElement){

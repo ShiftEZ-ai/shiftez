@@ -1470,6 +1470,9 @@ if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box'
  *  first, or the next size change would put the older place back. Every such scroll goes through here. */
 export function scrollPlannerTo(n:Element|null|undefined,how:ScrollIntoViewOptions){
   if(!n?.isConnected)return;if(n.closest('#main .planner-main'))plannerPutBack.end();n.scrollIntoView(how);}
+/** Match [data-session~=...] in bulk: CSS.escape replaces NUL and only ASCII whitespace separates tokens. */
+export const sessionToken=(id:string)=>id.replaceAll('\0','\ufffd');
+export const sessionTokens=(n:Element)=>n.getAttribute('data-session')!.match(/[^ \t\n\r\f]+/g)??[];
 let explained:Element[]=[];
 /** Side panels: the item a panel explains stays highlighted (where it is drawn) while the panel is open. */
 export const panelHighlight={

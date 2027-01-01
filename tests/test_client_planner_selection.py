@@ -1,5 +1,7 @@
 """Planner selection rings on the compiled client, with deterministic DOM traversal counts."""
 
+import json
+
 from .test_client_app_fragments import cut, node
 from .test_print_paper_layout_defects import PRINT_DOM
 
@@ -8,7 +10,8 @@ def test_selection_marks_all_visible_sessions_in_one_pass(client_modules):
     rules = (client_modules / 'planner_rules.js').read_text(encoding='utf-8')
     selection = cut(rules, r'\n(const keyOfTarget = .*?\nfunction markSelection\(\) \{.*?\n\})\n')
     target = cut(rules, r'\n(const targetOf = .*?return t; \};)\n')
-    assert node(PRINT_DOM + selection + target + r"""
+    helpers = f"const {{sessionToken,sessionTokens}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+    assert node(PRINT_DOM + helpers + selection + target + r"""
 import assert from 'node:assert/strict';
 const main=new N('main'),parsed=new WeakMap(),dataNow={workspace:{id:'w'}};
 const session=shift=>({kind:'session',shift}),person={kind:'person',person:'p'},day={kind:'day',day:'d'};

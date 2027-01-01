@@ -530,3 +530,27 @@ def test_whole_undo_batch_is_checked_before_any_patch_and_redo_keeps_its_receipt
     assert got == {'stages': [['read', 2], ['read', 2], ['patch', 1], ['read', 1]],
                    'events': [{'t': 'rota-saved', 'replayed': False}], 'sends': 1,
                    'saving': False, 'revision': 2, 'undo': True}
+
+
+def test_workbook_retry_keeps_only_the_digest_and_replays_the_exact_selection(client_modules):
+    got = run(client_modules, "(n)=>n===1?'html200':n===2?'drop':'ok'", r"""
+const sent=[],send=globalThis.fetch;
+globalThis.fetch=async(path,options)=>{
+  const fields=options.body;
+  sent.push({csrf:options.headers.get('X-CSRF-Token'),fields:[...fields.keys()],
+    file:await fields.get('file').text(),selection:JSON.parse(fields.get('selection')),stored:[...store.values()]});
+  return send(path,options);
+};
+const file=new File(['Synthetic data'], 'example.xlsx');
+await m.stageWorkbook(file,{fingerprint:'review',rows:[{row:7,decision:'leave'}]},()=>true);
+console.log(JSON.stringify({keys,sent,writes:committed.size,events}));
+""")
+    assert len(got['keys']) == 3 and len(set(got['keys'])) == 1 and got['writes'] == 1
+    assert got['events'] == [{'t': 'rota-save-checking'}, {'t': 'rota-saved', 'replayed': True}]
+    for attempt in got['sent']:
+        assert attempt['fields'] == ['file', 'selection'] and attempt['file'] == 'Synthetic data'
+        assert attempt['csrf'] == 'fictional'
+        assert attempt['selection'] == {'fingerprint': 'review', 'rows': [{'row': 7, 'decision': 'leave'}]}
+        assert attempt['stored'] and not any(
+            word in str(attempt['stored']) for word in ('Synthetic data', 'example.xlsx', 'review', 'leave')
+        )

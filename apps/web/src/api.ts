@@ -1,7 +1,7 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
-import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
-import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
+import type {ContinuityStageUpload,ContinuityStaged,ContinuitySelection,BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
+import {CONTINUITY_STAGE_PATH,BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
@@ -548,7 +548,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   }
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
-  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
+  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||path===CONTINUITY_STAGE_PATH||reading&&response.status!==204);
   if(!unreadable&&response.status!==304)came();
   if(!response.ok||unreadable) {
     // A 4xx without a body is a form problem; a 5xx is the server's, not the person's.
@@ -842,7 +842,7 @@ export const STILL_UNCONFIRMED='Couldn’t confirm whether your earlier save wen
 /** How many of the person's own saves this page has sent: one press that sends several has no single receipt. */
 let ownSent=0;
 export const ownSavesSent=()=>ownSent;
-const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+const bodyId=async(body:string|ArrayBuffer)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',typeof body==='string'?new TextEncoder().encode(body):body))].map(b=>b.toString(16).padStart(2,'0')).join('');
 // Commands on their way or waiting for their turn: a live update that would redraw the page waits for them (see onPulse),
 // never for a merge's worker job (`way`), which can last as long as no worker runs.
 let inFlight=0;
@@ -1217,7 +1217,14 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
     });
   });
 }
-async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
+/** Workbook writes have normal save holds, receipt recovery and retries. Keep file contents and absence
+ *  choices out of save events and session storage. Only their combined digest identifies a retry. */
+export function stageWorkbook(file:File,selection:ContinuitySelection,current:()=>boolean){
+  const kind='publication.changes.stage',upload:ContinuityStageUpload={file,selection:JSON.stringify(selection)};
+  return countedSave<ContinuityStaged>(kind,{},undefined,token=>
+    sendCommand(kind,{},undefined,undefined,undefined,current,token,upload));
+}
+async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null,upload?:ContinuityStageUpload):Promise<T> {
   const generation=sessionGeneration,sender=signedInAs;
   // Re-check send boundary right before dispatch (in case state moved before entering sendCommand).
   if(STEP_DECISIONS.has(kind)){
@@ -1227,7 +1234,13 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   // Declined: nothing is sent, and the empty message tells forms and reportError there is nothing to say (PAGE_LEFT).
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
-  const body=JSON.stringify(value),id=await bodyId(body);
+  let body:string|FormData,id:string;
+  if(upload){
+    body=new FormData();body.set('file',upload.file);body.set('selection',upload.selection);
+    id=await bodyId(JSON.stringify([kind,await bodyId(await upload.file.arrayBuffer()),upload.selection]));
+  }else{
+    body=JSON.stringify(value);id=await bodyId(body);
+  }
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.
@@ -1266,7 +1279,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       const limit=attempt?Math.min(REPLAY_TIMEOUT_MS,Math.max(0,deadline-Date.now())):COMMAND_TIMEOUT_MS;
       const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),limit);
       sentAt=Date.now();const doubt=unconfirmedKeys.get(key);if(doubt)doubt.sentAt=sentAt;refusedKeys.delete(key);
-      const sent=request<T>('/api/commands',{method:'POST',body,headers:{'Idempotency-Key':key},signal:stop.signal});
+      const sent=request<T>(upload?CONTINUITY_STAGE_PATH:'/api/commands',{method:'POST',body,headers:{'Idempotency-Key':key},signal:stop.signal});
       try{result=await (own?track(sent):sent);break;}
       // Abandoned at the timeout (sent() says PAGE_LEFT for an aborted request): as unknown as no answer at all.
       // Once one answer for this key was unknown, being turned away cannot say "not saved" either: asked again.

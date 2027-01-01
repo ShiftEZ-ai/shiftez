@@ -39945,6 +39945,58 @@
     "title": "ReviewDecisionInput",
     "type": "object"
   },
+  "ApprovalWarning": {
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "const": "NO_ELIGIBLE_APPROVER",
+        "title": "Code",
+        "type": "string"
+      },
+      "step_key": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$",
+        "title": "Step Key",
+        "type": "string"
+      },
+      "role": {
+        "enum": [
+          "approver",
+          "programme_lead"
+        ],
+        "title": "Role",
+        "type": "string"
+      },
+      "is_next_step": {
+        "title": "Is Next Step",
+        "type": "boolean"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "suggestion": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Suggestion"
+      }
+    },
+    "required": [
+      "code",
+      "step_key",
+      "role",
+      "is_next_step",
+      "message"
+    ],
+    "title": "ApprovalWarning",
+    "type": "object"
+  },
   "AuthorityRestoreInput": {
     "additionalProperties": false,
     "description": "review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.\n\nRestore preserves provenance, scope and dates. The server reactivates a self-approval permission\nin place and records a successor for a review delegation.",

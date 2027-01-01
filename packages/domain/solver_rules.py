@@ -86,6 +86,7 @@ from .rule_serialization import stored_definition
 # 128: compile day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
 # 130: post-midnight hours stay counted on a dated quota line's last night (#4669).
+# 138: candidate evidence and choices use the duty revision's effective eligibility mode (#6243).
 # 151: prove the fewest duties above opted-in workload minima before discretionary staffing.
 COMPILER_VERSION = 'cp-sat-151'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}

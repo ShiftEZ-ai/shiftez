@@ -511,11 +511,12 @@ def fills_lead_place(data, shift, participant, *, overlap_pairs=None):
 
 def available_lead(data, duty, participant, a, b, *, overlap_pairs=None):
     """Apply the canonical available-coverage population to one named attendee."""
-    from .validation import coverage_eligible, effective_type_definition
+    from .validation import booked_duty, coverage_eligible, effective_type_definition
     reason = participant.get('override_reason')
     if overlap_pairs is not None and (duty.get('id'), participant.get('person_id')) in overlap_pairs:
         reason = None
-    return coverage_eligible(data, duty, effective_type_definition(data, duty), participant['person_id'], a, b,
+    booked = booked_duty(duty, participant)
+    return coverage_eligible(data, booked, effective_type_definition(data, duty), participant['person_id'], a, b,
                              override_reason=reason)
 
 
@@ -553,11 +554,14 @@ def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pai
                    if requirement_key(r) == key]
         if not windows:
             return [set() for _ in order]
-        participants = {p['person_id']: p for p in shift.get('participants', ())}
-        candidates = [pid for pid in candidates if all(
-            available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
-                           overlap_pairs=overlap_pairs)
-            for lo, hi in windows)]
+        bookings = {}
+        for p in shift.get('participants', ()):
+            bookings.setdefault(p['person_id'], []).append(p)
+        # One booking must cover every window. A hypothetical person has only the
+        # caller's duty mode, while an editable seat may have several alternatives.
+        candidates = [pid for pid in candidates if any(
+            all(available_lead(data, shift, p, lo, hi, overlap_pairs=overlap_pairs) for lo, hi in windows)
+            for p in bookings.get(pid) or [{'person_id': pid, 'overtime': shift.get('overtime')}])]
     scope_data = safety_scope_inputs(data, requirement)
     # ``selection_order`` is authored with canonical tag IDs.  Person facts keep
     # display names for catalogue compatibility, so resolve each tier through the
@@ -1165,11 +1169,11 @@ def mark_qualified(data, shift, participant, *, outside=None):
     """
     if not participant.get('team_lead'):
         return False
-    from .validation import coverage_boundary_inputs, effective_type_definition, qualified as duty_qualified
+    from .validation import booked_duty, coverage_boundary_inputs, effective_type_definition, qualified as duty_qualified
     pid = participant['person_id']
     a, b = aware(participant['start']), aware(participant['end'])
     definition = effective_type_definition(data, shift)
-    if not duty_qualified(data, pid, shift, definition, a, b):
+    if not duty_qualified(data, pid, booked_duty(shift, participant), definition, a, b):
         return False
     rules = requirements(data, shift, a, b)
     if not rules:

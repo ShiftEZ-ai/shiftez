@@ -2349,9 +2349,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 model.add_max_equality(counts[pid], xs)
         return counts
 
+    @cache
+    def alternative_bookings(pid):
+        # The generic participant is a placeholder for editable seats. These are the
+        # mutually exclusive bookings actually offered, including a kept override.
+        forms = defaultdict(list)
+        for duty, participant, _, _, choice in by_person[pid]:
+            key = duty['id'], pid
+            if key in overtime_choices or key in stays_choices:
+                forms[duty['id']].append((participant, choice))
+        return forms
+
+    def staffing_forms(sid, pid):
+        key = sid, pid
+        if key not in overtime_choices and key not in stays_choices:
+            return ((participants[key], choices[key]),)
+        return alternative_bookings(pid)[sid]
+
     def attendees(duty):
         sid = duty['id']
-        return ((participants[sid, pid], presence(sid, pid)) for pid in by_shift[sid])
+        return ((p, presence(sid, pid)) for pid in by_shift[sid] for p, _ in staffing_forms(sid, pid))
 
     strict_constraints = set()
     handover_sessions = set()
@@ -2372,7 +2389,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             meetings.append(meeting)
             terms = []
             for sid, people in zip(ids, sides):
-                side = [(pid, choices[sid, pid]) for pid in sorted(people)]
+                side = []
+                for pid, modes in sorted(people.items()):
+                    forms = staffing_forms(sid, pid)
+                    eligible = [x for p, x in forms if bool(p.get('overtime')) in modes]
+                    if len(eligible) == len(forms):
+                        eligible = [choices[sid, pid]]
+                    side.extend((pid, x) for x in eligible)
                 model.add_bool_or([x for _, x in side]).only_enforce_if(meeting)
                 terms.extend(side)
             model.add(sum(distinct(terms).values()) >= 2).only_enforce_if(meeting)
@@ -2549,8 +2572,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return {}
         shift = shift_lookup[sid]
         lead = leadership.summary(data, shift, a, b)
-        pool, orders = leadership.lead_order(data, shift, a, b,
-            (participants[sid, pid] for pid in present_at(shift, a, b, True)), lead)
+        # Whole-duty tiers inspect the bookings on the duty, including editable alternatives.
+        available = present_at(shift, a, b, True)
+        trial = {**shift, 'participants': [p for pid in available for p, _ in staffing_forms(sid, pid)]}
+        pool, orders = leadership.lead_order(data, trial, a, b, (participants[sid, pid] for pid in available), lead)
         memberships = {}
         for requirement, groups in orders:
             key = leadership.requirement_key(requirement)
@@ -2636,17 +2661,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         if not isinstance(term, int):
                             model.add(term == 0).with_name('duty:' + sid)
                         continue
-                    # Availability is interval-specific. A promotable attendee on leave for
-                    # one sub-interval stays eligible for other intervals of the same shift.
-                    lead_participant = (stays_choices[sid, pid][1]
-                                        if (sid, pid) in stays_choices and stays_choices[sid, pid][1].get('team_lead')
-                                        else participants[sid, pid])
-                    if not leadership.available_lead(data, duty, lead_participant,
-                                                     group['start'], group['end'],
-                                                     overlap_pairs=data['_kept_double_booked']):
-                        continue
                     if membership is not None and pid not in membership:
                         continue
+                    # Availability is interval-specific. Only the chosen booking can
+                    # supply minimum credit, even when another mode qualifies elsewhere.
+                    forms = staffing_forms(sid, pid)
+                    eligible = [x for p, x in forms if leadership.available_lead(
+                        data, duty, p, group['start'], group['end'], overlap_pairs=data['_kept_double_booked'])]
+                    if not eligible:
+                        continue
+                    if len(eligible) != len(forms):
+                        qualified_lead = model.new_bool_var('qualified_shared_lead')
+                        model.add_min_equality(qualified_lead, [term, sum(eligible)])
+                        term = qualified_lead
                     leads_by_person[pid].append(term)
             distinct_terms = {}
             for pid, terms in sorted(leads_by_person.items()):

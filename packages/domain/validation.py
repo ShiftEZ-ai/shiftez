@@ -6288,8 +6288,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         # makes it a must, whichever of them reports it.
                         optional = all(is_open_extra_cover(definitions[duty['id']]) and not duty['participants']
                                        for duty, _ in group['duties'])
+                        # A protected gap keeps its identity when generation orders the same duties by ID.
                         extra = {'lead_sources': [leadership.source(requirement)],
-                                 'affected_shift_ids': [duty['id'] for duty, _ in group['duties']]}
+                                 'affected_shift_ids': sorted(duty['id'] for duty, _ in group['duties'])}
                     else:
                         scheduled_count = lead['scheduled']
                         extra = {'lead_sources': [leadership.source(requirement)]}

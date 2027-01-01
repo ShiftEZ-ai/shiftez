@@ -9,7 +9,7 @@ import {handoverFields,handoverOpen} from './handover.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepFocus,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday,toggleClass} from './dom.js';
-import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
+import {get,request,pageReadSignal,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
 import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,coverageIndex,coverageRowsOf,outOfDate,checkOver,checkWords,waitSays,waitingWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
@@ -26,7 +26,7 @@ import {mustWords} from './fix_facts.js';
 import {routeHash} from './routes.js';
 import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
-import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
+import {sessionAnswer,whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {Column,TableSpec,ToolbarSpec} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf,describePerson} from './person_label.js';
@@ -433,10 +433,9 @@ function teamList(ctx:Context,shift:Row,people:Row[],name:(id:string)=>string,er
     return boxed?el('li',{},teamView(team,{density:'card',key,nameOf:id=>name(id)||'Named supervisor',rankOf:id=>rankOn(ctx.catalogues,id,day),problem,
       layout:teamLayout(),words:true,member:e=>el('div',{class:'wk-person'},...item(e.p,true))})):el('li',{class:'wk-person'},...item(team[0].p,false));}));
 }
-const ruleCache=new Map<string,Promise<Row>>();
 /** Candidate checks are shared by key, with one consumer token per surface. */
 const asks=askRegistry((body,o)=>fillOptions(body,o));
-onSessionReset(()=>{ruleCache.clear();asks.reset();});
+onSessionReset(()=>asks.reset());
 /** A surface closed (the Fix list dock or session panel): release only its consumer. */
 export const stopAsking=(surface:'fix'|'panel'|'bench')=>asks.stop(surface);
 
@@ -626,10 +625,10 @@ export const line=(tone:'ok'|'err'|'warn'|'info'|'na',title:string,detail='')=>e
  * after the pointer rests on the name (SI-04): sweeping across the grid reads nothing; shown when it arrives, never a
  * loading line. */
 const WHY_DWELL=700;
-export function whyHere(w:Row,s:Row,personId:string):HTMLElement{
+export function whyHere(data:WorkspaceData,s:Row,personId:string):HTMLElement{
   const list=el('ul',{class:'hc-lines','aria-label':'Why here'});list.hidden=true;
   window.setTimeout(()=>{if(!list.isConnected)return;
-    whyOne(w,s.id,personId).then(r=>{
+    whyOne(data,s.id,personId).then(r=>{
       const e=r?.effect as Row|undefined;
       if(!list.isConnected||!e)return;
       const parts=effectWords(e,false).join(' · ');
@@ -948,9 +947,9 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   if(hooks.open)return {root,redraw,openPanel,rulesFor};
   if(panel&&panel.workspace!==w.id){panel=null;panelOpener='';}
   function rulesFor(s:Row){
-    const key=`${w.id}:${held().workspace.revision}:${s.id}`;
-    if(!ruleCache.has(key))ruleCache.set(key,get<Row>(`/api/workspaces/${w.id}/shifts/${s.id}/rules`).catch(e=>{ruleCache.delete(key);throw e;}));
-    return ruleCache.get(key)!;
+    // The URL alone cannot distinguish simultaneous reads either side of an edit.
+    const path=`/api/workspaces/${w.id}/shifts/${s.id}/rules`;
+    return sessionAnswer(held(),path,()=>request<Row>(path,{method:'GET',signal:pageReadSignal()}));
   }
   function openPanel(next:Omit<Panel,'workspace'>,here=false){
     // The new Schedule fills an open place in its people panel; the session panel keeps the rest (a tab, a lead, an issue, a search).
@@ -1665,7 +1664,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const lines=[...booked,...(hooks.open?[]:personFacts(s,p.person_id)),...(rules?[rules]:[])];
     const drag=hooks.editable&&!hooks.open&&!s.locked;
     return [hcHead(hooks.code(person),fullNameOf(person),`${s.type_snapshot.name} · ${dayLabel(dayOf(s))} · ${time(s)}`,`duty-${hue(s)}`),
-      ...(who?[who]:[]),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
+      ...(who?[who]:[]),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...(hooks.open?[]:[whyHere(cur,s,p.person_id)]),
       el('div',{class:'hc-foot'},`Click to open · code ${hooks.code(person)}${drag?' · drag to move or exchange':''}`)];
   }
   /** Open places on a session as drawn (with a proposal shown, as it would leave them). */

@@ -13,8 +13,7 @@ CACHES = {
     "app.ts": ["autoFound", "accessRead", "academicCache", "liveChecks", "pillCounts", "draftChoice", "draftMaps",
                "baselineDriftCache", "missingCatalogueIds"],
     "baseline_drift.ts": ["seenInputs"],  # its epoch is a counter: keys from a past account are cleared with baselineDriftCache
-    "planner_week.ts": ["ruleCache"],  # held fill asks: asks.reset(), guarded in test_web_ssot_guards.py
-    "planner_why.ts": ["cache"],
+    "planner_why.ts": ["cache"],  # Why, hover and planner_week.ts session rules share sessionAnswer.
     "kept_answers.ts": ["answersCache"],
     "person_timeline.ts": ["available"],
     "requests.ts": ["swapDecliners"],

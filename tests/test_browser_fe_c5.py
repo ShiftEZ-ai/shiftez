@@ -212,6 +212,11 @@ def test_someone_away_is_replaced_first_and_the_recorded_reason_is_not_asked_aga
         expect(panel.get_by_role('radiogroup')).to_have_count(0)  # SX-18: the reason is not asked again
         expect(panel.locator('.pc-step')).to_contain_text('Away ·')
         shot(page, 'SX-18-replace-recorded-reason')
+        with page.expect_request(lambda r: r.url.endswith('/api/commands')
+                                 and r.post_data_json['kind'] == 'publication.change') as made:
+            panel.get_by_role('button', name=re.compile('^Assign ')).first.click()
+        assert 'absence_reason' not in made.value.post_data_json['payload']
+        expect(panel.locator('.change-summary')).to_contain_text('No new absence will be recorded')
     finally:
         context.close()
 

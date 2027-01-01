@@ -8,8 +8,10 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as Po
 from apps.api import models as m
 from apps.api.db import (_set_organisation, bind_organisation, bump_snapshot_input_revisions, read_side_write,
                          request_database, sqlite_no_busy_wait)
+from apps.api.errors import incompatible_supervision, may_hold_new_format, ranked_turn_format
 from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
+from packages.contracts import schemas
 from packages.domain.input_manifest import advice_cache_hint, digest
 
 
@@ -149,14 +151,20 @@ def _write_batch(connection, audience, kind, values, stamps, seen, source):
     return written == len(values)
 
 
+def _incompatible_format(values):
+    if schemas.SUPERVISION_WRITES and schemas.CANDIDATE_TIER_WRITES:
+        return False
+    # A match may be a retired rule or catalogue text. Only the exact checks can refuse a write.
+    return may_hold_new_format(values) and (incompatible_supervision(values) or ranked_turn_format(values))
+
+
 def _store(db, audience, kind, values, stamps, seen, *, source=None):
     """Only refresh rows observed at the same stamp. A miss permits an insert only.
 
     For personal rows, source is the organisation and input revision *before* building the payload.
     """
-    from apps.api.errors import incompatible_supervision, ranked_turn_format
     if ((kind not in NAMELESS and (source is None or db.info.get('rota_organisation_id', source[0]) != source[0]))
-            or incompatible_supervision(values) or ranked_turn_format(values)):
+            or _incompatible_format(values)):
         db.info['read_projection_store_skipped'] = True
         return
     bind = db.get_bind()

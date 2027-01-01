@@ -1,5 +1,6 @@
 """Read projections keep their original source and observation through the end of a response."""
 from contextlib import contextmanager
+from copy import deepcopy
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -11,6 +12,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 from apps.api import models as m
 from apps.api.db import OrganisationContextError, RequestDatabase, organisation_engine, request_database, transaction
 from apps.api.services import read_projections as reads
+from packages.contracts import schemas
 
 
 @pytest.mark.parametrize('observed', [False, True])
@@ -122,6 +124,59 @@ def deferred():
         yield queued
     finally:
         request_database.reset(token)
+
+
+@pytest.mark.parametrize('source', [None, ('other', 7), ('org', 7)])
+@pytest.mark.parametrize('enabled', [False, True])
+def test_ordinary_projection_scans_only_once_when_needed(monkeypatch, source, enabled):
+    class Rules(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', enabled)
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', enabled)
+    rules = Rules([{'settings': {'mode': 'spread'}, 'ranked_turns': None}])
+    db, connection = _reader(False, 'postgresql')
+    db.info['rota_organisation_id'] = 'org'
+    connection.scalar.return_value = True
+    connection.execute.side_effect = lambda statement, *args: (
+        [('w', 'org', 7)] if 'input_revision' in str(statement) else MagicMock(rowcount=1))
+    reads._store(db, 'audience', 'rule_map', {'w': {'rules': rules}}, {'w': 'stamp'}, None, source=source)
+    allowed = source == ('org', 7)
+    assert rules.scans == int(allowed and not enabled)
+    assert db.info.get('read_projection_store_skipped', False) is not allowed
+    assert any(call.args[0].is_insert for call in connection.execute.call_args_list) is allowed
+
+
+@pytest.mark.parametrize('supervision,ranked', [(False, False), (True, False), (False, True), (True, True)])
+def test_projection_store_respects_each_format_and_its_exceptions(monkeypatch, supervision, ranked):
+    monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', supervision)
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', ranked)
+    weekly = {'settings': {'within': 1}}
+    turns = {'kind': 'balance_goal', 'aim': schemas.RANKED_TURNS}
+    catalogue = {'family': 'spread', 'numbers': {}, 'setting_labels': {'weekly_rounds': 'Label'}}
+    for row, allowed in [
+        ({'ranked_turns': None}, True), (weekly, supervision), (turns, ranked),
+        ([weekly, turns], supervision and ranked), ({'status': 'retired', 'definition': turns}, True),
+        ({'status': 'retired', 'definition': weekly}, supervision), (catalogue, True),
+        ({**catalogue, 'setting_help': {'weekly_rounds': []}}, supervision), ({'overtime_pins': [1]}, True),
+    ]:
+        values = {'w': {'rules': [({'nested': row},)]}}
+        original = deepcopy(values)
+        db, _ = _reader(False, 'postgresql')
+        db.info['rota_organisation_id'] = 'org'
+        with deferred() as queue:
+            reads._store(db, 'audience', 'rule_map', values, {'w': 'stamp'}, None, source=('org', 7))
+        assert values == original
+        assert db.info.get('read_projection_store_skipped', False) is not allowed, row
+        assert len(queue) == int(allowed), row
+        if allowed:
+            [store] = queue
+            values['w']['rules'].clear()
+            assert store.args[3] == original and store.keywords['source'] == ('org', 7)
 
 
 def stored(engine):

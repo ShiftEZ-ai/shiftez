@@ -277,7 +277,9 @@ def preview(db, actor, tag_id, value):
     _, after = counts(then)
     # A view's filter names a tag by id, or by its name as a list shows it ("Name" on People, "#Name" elsewhere).
     named = lambda text: tag.id in text or any(f'"{n}{tag.name.lower()}"' in text.lower() for n in ("", "#"))  # noqa: E731
-    views = [v for v in db.scalars(select(m.TableView).where(m.TableView.department_id == actor.department_id)) if named(json.dumps(v.definition))]
+    views = [v for v in db.scalars(select(m.TableView).where(
+        m.TableView.department_id == actor.department_id, ~m.TableView.table_key.startswith("paste-")))
+        if named(json.dumps(v.definition))]
     sessions, drafts = _draft_sessions(db, actor, add | remove, day)
     rules = [{"policy_id": p["id"], "name": p["name"], "status": p["status"], "lines": lines_naming(p["definition"], tag),
               "people_before": before.get(p["id"], 0), "people_after": after.get(p["id"], 0)} for p in policies]

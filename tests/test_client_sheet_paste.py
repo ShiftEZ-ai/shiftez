@@ -310,3 +310,38 @@ assert.equal(stage().textContent,'Review 1 new row');assert.match(dialog.textCon
 assert.deepEqual(staged,[]);assert.deepEqual(reviewed,[]);
 await send();assert.deepEqual(reviewed,[{pager:'201'}]);assert.deepEqual(staged,[]);
 }""")
+
+
+def test_surplus_cells_do_not_reset_manual_choices_in_either_direction(client_modules):
+    run(client_modules, WINDOW + r"""
+const text='Staff number\tExtension\n1\t201';
+await fill(text);
+change(named(dialog,'Extension goes to'),'pager');await settle();
+await fill(text+'\textra');
+assert.equal(named(dialog,'Extension goes to').value,'pager');
+assert.doesNotMatch(dialog.textContent,/Remember columns/);
+change(named(dialog,'Extension used for'),'match');await settle();
+const layout=await pasteLayout(scope,false,fields,['Staff number','Extension'],fold);
+scope.read=async()=>[{scope:'personal',name:layout.name,definition:{paste:layout.encode(['staff_number','pager'],['match','value'])}}];
+await fill(text);
+assert.equal(named(dialog,'Extension goes to').value,'pager');
+assert.equal(named(dialog,'Extension used for').value,'match');
+assert.equal(stage().textContent,'Stage 0 changes');
+assert.match(dialog.textContent,/Saved columns edited/);
+change(named(dialog,'Extension used for'),'value');await settle();
+assert.match(dialog.textContent,/Forget columns/);
+await send();assert.deepEqual(staged,[['p1','201']]);
+}""")
+
+
+def test_mapping_undo_names_the_columns_and_keeps_view_wording_for_real_views(client_modules):
+    run(client_modules, r"""
+for(const paste of [true,false]){
+  const previous_view={definition:paste?{paste:{columns:[]}}:{}};
+  globalThis.fetch=async()=>json({previous_view,view:{id:'test',revision:2,...previous_view}});
+  await api.command('table_view.update',previous_view,'test',1);
+  assert.equal(api.takeUndo().said,paste?'Saved columns updated':'View updated');
+  await api.command('table_view.delete',{},'test',2);
+  assert.equal(api.takeUndo().said,paste?'Columns forgotten':'View deleted');
+}
+""")

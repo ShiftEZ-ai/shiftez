@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from io import StringIO
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -13,6 +14,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import swaps
 from apps.worker.main import deliver_notifications
+from migrations import source_safety
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import NOTIFICATION_AUDIENCES
 from packages.domain import generation
@@ -34,18 +36,34 @@ def respond(h, call, action="take", who="staff_two", status=200, payload=None):
     return h.command(who, f"cover.{action}", payload, call["id"], call["revision"], status=status)
 
 
-def test_cover_migration_scopes_reads_writes_and_references_to_the_tenant():
+def test_cover_migration_source_proves_additive_without_the_catalogue():
+    migration = import_module("migrations.versions.0214_cover_calls")
+    proof = source_safety.analyze(Path(migration.__file__))
+    assert proof["findings"] == []
+    assert proof["class"] == "additive"
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "sqlite"])
+def test_cover_migration_scopes_reads_writes_and_references_to_the_tenant(dialect):
     migration = import_module("migrations.versions.0214_cover_calls")
     output = StringIO()
-    context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output})
+    context = MigrationContext.configure(dialect_name=dialect, opts={"as_sql": True, "output_buffer": output})
     with Operations.context(context):
         migration.upgrade()
-    sql = output.getvalue()
+    sql = " ".join(output.getvalue().split())
+    assert "CREATE UNIQUE INDEX uq_cover_calls_open_seat ON cover_calls " \
+           "(publication_id, assignment_id) WHERE status != 'stopped';" in sql
+    assert "CREATE UNIQUE INDEX uq_cover_invites_taken ON cover_invites (call_id) WHERE state = 'taken';" in sql
     owner = "organisation_id = current_setting('rota.organisation_id', true)"
     for table in ("cover_calls", "cover_invites"):
-        assert f"CREATE POLICY organisation_owner ON {table} FOR ALL USING ({owner}) WITH CHECK ({owner})" in sql
-        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY" in sql
-        assert f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY" in sql
+        assert f"CREATE INDEX ix_{table}_department_id ON {table} (department_id);" in sql
+        if dialect == "postgresql":
+            assert f"CREATE POLICY organisation_owner ON {table} AS PERMISSIVE FOR ALL " \
+                   f"USING ({owner}) WITH CHECK ({owner});" in sql
+            assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY" in sql
+            assert f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY" in sql
+    if dialect == "sqlite":
+        assert "CREATE POLICY" not in sql and "ROW LEVEL SECURITY" not in sql
     assert sql.count("FOREIGN KEY(organisation_id, department_id) REFERENCES departments (organisation_id, id)") == 2
     assert "FOREIGN KEY(department_id, publication_id) REFERENCES publications (department_id, id)" in sql
     assert "FOREIGN KEY(department_id, call_id) REFERENCES cover_calls (department_id, id)" in sql

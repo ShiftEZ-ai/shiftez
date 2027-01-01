@@ -908,8 +908,8 @@
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
   "0214_cover_calls": {
-    "class": "destructive",
+    "class": "additive",
     "review": "Creates two empty organisation-owned cover reservation tables with forced PostgreSQL row-level security, composite tenant references and filtered uniqueness indexes. No existing rows or columns change.",
-    "sha256": "09e5a64f06ce6cce805ff07ae290ef7e12dee2c23d81572a0b47642ea768440f"
+    "sha256": "770a4e6308bdb6fe6f0f8213956072e0d80954efc25c8f6fe3b9e9331022b474"
   }
 }

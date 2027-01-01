@@ -35,6 +35,17 @@ def signed_in(browser_instance, origin, username, path, viewport=None, *, sign_i
             )
             assert response.ok
         page = context.new_page()
+        # Collect in Python so the switch and reload cannot erase an earlier violation.
+        violations, policies = [], []
+        page.expose_function("reportBillingCsp", lambda directive: violations.append(directive))
+        page.add_init_script("addEventListener('securitypolicyviolation', e => reportBillingCsp(e.effectiveDirective))")
+
+        def record_policy(response):
+            if response.request.resource_type == "document" and response.ok:
+                header = response.headers.get("content-security-policy", "")
+                policies.append({part.strip() for part in header.split(";")})
+
+        page.on("response", record_policy)
         seen = set()
         page.on("request", lambda request: seen.add(urlsplit(request.url).path))
         page.goto(origin + path, wait_until="domcontentloaded")
@@ -45,7 +56,16 @@ def signed_in(browser_instance, origin, username, path, viewport=None, *, sign_i
         expect(page.locator("main")).to_be_visible()
         yield page, seen
         reads_settled(page)
-        expect(page.locator("[style]")).to_have_count(0)
+        if path == "/":
+            assert len(policies) >= 3  # Rollout shell, classic navigation and reload.
+        else:
+            expect(page.locator("[style]")).to_have_count(0)
+        assert policies and "style-src-attr 'none'" in policies[0]
+        for policy in policies:
+            assert "style-src 'self'" in policy
+            assert "script-src 'self'" in policy
+            assert all("'unsafe-inline'" not in part for part in policy)
+        assert violations == []
     finally:
         context.close()
 
@@ -107,6 +127,13 @@ def test_v2_billing_access_and_navigation(browser, live_server, h):  # noqa: F81
         assert not seen.intersection(CUSTOMER)
 
 
+def expect_classic_billing(page):
+    expect_loaded(page, "configuration/plan-and-billing")
+    reads_settled(page)
+    # Classic measures the bars on <html> and positions #toast-tray via CSSOM (dom.ts).
+    expect(page.locator("#main[style], #main [style]")).to_have_count(0)
+
+
 @pytest.mark.parametrize("palette", [False, True])
 def test_billing_switches_to_classic_under_rollout(browser, live_server, h, palette):  # noqa: F811
     identity(h, "plans_only", ["billing"])
@@ -115,13 +142,15 @@ def test_billing_switches_to_classic_under_rollout(browser, live_server, h, pale
     with signed_in(browser, live_server, "plans_only", "/") as (page, _):
         expect(page.get_by_text("ShiftEZ v2", exact=True)).to_be_visible()
         page.get_by_role("button", name="Command palette" if palette else "Account", exact=True).click()
+        expect(page.locator("[style]")).to_have_count(0)
         with page.expect_response(lambda r: r.url.endswith("/api/ui-preference")) as preference:
             if palette:
                 page.get_by_role("button", name="Switch back to classic UI").click()
             else:
                 expect(page.get_by_role("menuitem", name="Sign out")).to_be_visible()
                 page.get_by_role("menuitem", name="Switch to classic UI").click()
+        assert preference.value.request.method == "POST"
         assert preference.value.ok and "rota_ui=v1" in preference.value.header_value("set-cookie")
-        expect_loaded(page, "configuration/plan-and-billing")
+        expect_classic_billing(page)
         page.reload()
-        expect_loaded(page, "configuration/plan-and-billing")
+        expect_classic_billing(page)

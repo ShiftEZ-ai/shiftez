@@ -102,6 +102,7 @@ FEWER_ROWS = "What helps: count limits each calendar week instead of over any 7 
 DATE_FIELDS = {'date', 'date_set_ids'}
 MAX_SUBJECT_CONTEXTS = SCOPE_CONTEXT_BUDGET  # one report-wide ceiling, not multiplied by people or quota windows
 BASIS = ("Quotas count this rota, the context draft and department publications across the accounting period. "
+         "Availability can change the amount using department days, rotation weekdays or matching duty days. "
          "A draft boundary never changes the full amount. Minimums check remaining capacity and any configured "
          "pacing. Maximums apply immediately. Credits are planned, not completed training or pay.")
 
@@ -1113,8 +1114,8 @@ def _day_scope(policy, cache):
 def proration_dates(data, policy, lo, hi, cache, *, allow_empty=False):
     """The working days a department or rotation basis divides by: (dates, calendar, duty dates, facts to report).
 
-    The rule's own weekdays and dates limit them when the full window has at least one matching date, so a partial
-    slice without such a day asks for nothing while an unreachable full period keeps its shortfall finding. Chosen
+    The rule's own weekdays and dates limit them when the full window has at least one matching date.
+    A missing match in a draft never erases the full obligation. Chosen
     proration weekdays are the department's alternative basis: they are kept, and the days on which the rule counts
     no duty are reported.
     """
@@ -1297,7 +1298,7 @@ def _quota_days(data, policy, pid, cache, budget):
         policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')),
         json.dumps(policy['definition']['scope'], sort_keys=True),
     ) if session_based else None
-    key = ('quota_days', pid, scope_text, first, last, tuple(spans), basis,
+    key = ('quota_days', pid, scope_text, first, last, tuple(spans), basis, explicit_proration(rule),
            tuple(weekdays) if weekdays is not None else None, session_key,
            None if session_based else quota_duty_dates(data, policy['definition']['scope'], lo, hi, cache),
            json.dumps(policy['definition']['scope'], sort_keys=True))
@@ -1349,7 +1350,7 @@ def _quota_days(data, policy, pid, cache, budget):
                       calendar_id, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None, present)
         return cache[key]
     # A calendar that resolves to no working days is a verified zero-day period; a missing one stays unresolved.
-    working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=True)
+    working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=explicit_proration(rule))
     excluded = []
     if weekdays is not None:
         nominal = (lo + timedelta(days=n) for n in range((hi - lo).days))
@@ -1421,7 +1422,7 @@ def _tail_capacity(data, policy, pid, days, cache):
         units = [row['definition'].get('session_units', 1) for key, row in types.items()
                  if row['department_id'] == data['workspace']['department_id']
                  and (not rule['assignment_type_ids'] or key in rule['assignment_type_ids'])]
-        return sum(ceilings) * max(units, default=0)
+        return sum(ceilings) * max(units) if units else None
     return sum(ceilings)
 
 
@@ -1460,7 +1461,7 @@ def _evaluate_requirement(amount, earned, decision, quantum, account, plan):
     capacity = decision['remaining_tail_capacity']
     bounds = ProratedQuotaBounds(Decimal(str(amount)), None, Decimal(1), quantum, False)
     return evaluate_open_window_quota(
-        account, plan, bounds, earned, amount if capacity is None else capacity,
+        account, plan, bounds, earned, capacity,
         decision['planned_working_days'], max(1, decision['full_window_working_days']), decision['mode'])
 
 
@@ -1482,7 +1483,7 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
     """Resolve one accounting obligation. Only pacing and headroom read the planning horizon."""
     data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
-    mode, source = resolve_open_window_min_mode(data['organisation'], data.get('department', {}), rule)
+    mode, source = resolve_open_window_min_mode(data.get('organisation', {}), data.get('department', {}), rule)
     explicit = explicit_proration(rule)
     side = rule['comparison']
     if side == 'maximum' and not explicit:
@@ -1507,14 +1508,18 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
     elif days and not full:
         raise ValueError('Rotation days are open but the department calendar has no working days for proration')
     elif not full:
-        retain = not explicit and (basis in {'countable_session_days', 'eligible_duty_days'}
-                                   or rule.get('proration_weekdays') is not None) and present
+        # An empty session set needs positive evidence (checked in countable_session_days).
+        # A rule active only on closed days can have none. Draft dates cannot prove that.
+        retain = not explicit and basis in {'countable_session_days', 'eligible_duty_days'} and present
+        if retain and horizon and horizon[0]:
+            operating, _ = department_working_dates(data, lo, hi, cache, allow_empty=True)
+            retain = bool(operating.intersection(present))
         status, raw, effective = ('full', configured, amount) if retain else ('zero', Fraction(0), 0)
     else:
         bounds = prorate_accounting_window(
             WindowRange(lo, hi), working, events, amount, amount, (quantum,),
             eligible_days=counted, retained_share=_left(freed), rounding=rounding)
-        effective = float(bounds.prorated_min)
+        effective = int(bounds.prorated_min) if bounds.prorated_min % 1 == 0 else float(bounds.prorated_min)
         raw = configured * bounds.exact_ratio
         status = 'full' if not bounds.proration_applied else 'zero' if not raw else 'prorated'
     decision = None
@@ -1530,7 +1535,7 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
             paced_days = proration_dates(data, policy, lo, hi, cache, allow_empty=True)[0]
         decision = _decision(data, policy, pid, adjusted_amount(rule, effective) if adjust else effective,
                              earned, paced_days, available, cache, mode, source)
-    if (not explicit and status == 'full' and not facts and not decision and not horizon
+    if (not explicit and status == 'full' and rule.get('proration_weekdays') is None and not decision and not horizon
             and basis != 'eligible_duty_days' and full):
         return amount, None
     detail = {
@@ -2177,8 +2182,8 @@ ROUNDING_WORDS = {'down': 'rounded down to', 'nearest': 'rounded to', 'up': 'rou
 
 
 def rounding_words(proration, metric):
-    if (proration.get('status') is not None and metric is not None
-            and metric not in WHOLE_COUNT_METRICS and metric != 'session_units'):
+    if (proration.get('status') is not None or proration.get('rounding') == 'nearest') and (
+            metric is not None and metric not in WHOLE_COUNT_METRICS and metric != 'session_units'):
         return 'to four decimal places'
     return ROUNDING_WORDS[proration.get('rounding', 'up')]
 
@@ -2670,12 +2675,13 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 days += proration_notes(proration)
                 if not proration['full_working_days'] and amount == proration['configured_amount']:
                     row['display'] += f" ({days}, configured amount retained)"
-                elif ('weekdays' in proration or proration.get('basis') == 'eligible_duty_days') and amount == proration['configured_amount']:
+                elif amount == proration['configured_amount'] and (
+                        'weekdays' in proration or proration.get('basis') in ('eligible_duty_days', 'countable_session_days')):
                     row['display'] += f" ({days})"
                 else:
                     row['display'] += f" (prorated: {days})"
             if decision:
-                if amount == proration['configured_amount'] and not explicit_proration(rule):
+                if amount == proration['configured_amount'] and not explicit_proration(rule) and proration['full_working_days']:
                     row['display'] = f"{row['actual']:g} of {shown_amount:g}" + proration_notes(proration)
                 row['display'] += f" ({required:g} required now)"
                 if decision.get('code') == 'UNREACHABLE_MIN_HEADROOM':

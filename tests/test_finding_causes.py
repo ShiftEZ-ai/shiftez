@@ -210,7 +210,7 @@ def test_partial_leave_keeps_unreachable_minimum_cause_and_privacy(cause_data):
 @pytest.mark.parametrize('boundary,days,amount', [('rota', 3, 2), ('rotation', 1, 1)])
 def test_partial_window_reports_overlap_and_prorated_minimum(cause_data, boundary, days, amount):
     data, pid = cause_data
-    quota(data, pid, amount=2)
+    quota(data, pid, amount=2, open_window_min_mode='eager_proportional_pacing')
     if boundary == 'rota':
         data['workspace']['ends_on'] = '2026-10-07'
     else:
@@ -220,6 +220,9 @@ def test_partial_window_reports_overlap_and_prorated_minimum(cause_data, boundar
     assert (result['cause']['days_in_window'], result['cause']['days_available']) == (7, days)
     assert result['cause']['required'] == amount and result['severity'] == 'error'
     assert result['cause']['proration']['amount'] == amount
+    if boundary == 'rota':
+        decision = result['cause']['proration']['window']
+        assert (decision['code'], decision['required_now']) == ('PREFIX_PACING_NOT_MET', 2)
     assert {h['action'] for h in result['fix_hints']} == ({'add_sessions'} if boundary == 'rota' else {'run_auto_schedule'})
 
 

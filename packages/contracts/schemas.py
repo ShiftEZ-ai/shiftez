@@ -6468,9 +6468,9 @@ class QuotaWindowDecision(Schema):
     required_now: float = Field(ge=0)
     carryover_remaining: float = Field(ge=0)
     remaining_tail_capacity: float | None = None
-    pacing_min: float | None = None
-    code: Literal['UNREACHABLE_MIN_HEADROOM', 'PREFIX_PACING_NOT_MET', 'MIN_NOT_MET', 'MAX_EXCEEDED'] | None = None
-    shortfall: float | None = None
+    pacing_min: float | None = _optional_setting()
+    code: Literal['UNREACHABLE_MIN_HEADROOM', 'PREFIX_PACING_NOT_MET', 'MIN_NOT_MET', 'MAX_EXCEEDED'] | None = _optional_setting()
+    shortfall: float | None = _optional_setting()
 
 
 class QuotaProration(Schema):

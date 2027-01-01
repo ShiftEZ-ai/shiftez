@@ -19,6 +19,7 @@ def department_proration(department_quota_preparation, request):
     data = copy.deepcopy(source)
     data['rotations'], data['availability'] = [], []
     data['quota_context']['start'] = '2026-10-01T00:00:00+02:00'
+    data['workspace']['starts_on'] = '2026-10-01'
     calendar_id = uid('scale-proration-calendar')
     calendar = OperatingCalendarInput.model_validate({'name': 'Department scale working days',
         'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/GMT-2', 'week': [
@@ -31,7 +32,7 @@ def department_proration(department_quota_preparation, request):
     people = list(data['people'])
     expected = {pid: 20 if n < 75 else 1 for n, pid in enumerate(people)}
     for membership in data['memberships']:
-        membership['starts_on'] = '2020-01-01' if expected[membership['person_id']] == 20 else '2026-10-29'
+        membership['starts_on'] = '2026-10-04' if expected[membership['person_id']] == 20 else '2026-10-29'
     for policy in data['policies']:
         for line in policy['definition']['rule']['lines']:
             line['numbers'] = {'min': {'value': 21, 'level': 'mandatory'}}

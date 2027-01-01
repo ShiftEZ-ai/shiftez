@@ -187,6 +187,22 @@ def test_carryover_checks_tail_headroom_and_hard_maximum_first():
     assert exceeded.violation_codes == ("MAX_EXCEEDED",)
 
 
+def test_unknown_capacity_is_neither_a_proven_shortfall_nor_a_numeric_ceiling():
+    account = WindowRange(date(2027, 1, 1), date(2027, 1, 29))
+    prefix = WindowRange(account.starts_on, date(2027, 1, 15))
+    result = bounds()
+    carry = evaluate_open_window_quota(account, prefix, result, 2, None, 10, 20)
+    assert (carry.status, carry.required_now, carry.carryover_remaining) == ("ok_carryover", 0, 8)
+    paced = evaluate_open_window_quota(account, prefix, result, 2, None, 10, 20, "eager_proportional_pacing")
+    assert (paced.violation_codes, paced.required_now) == (("PREFIX_PACING_NOT_MET",), 5)
+    assert paced.diagnostics[0].remaining_tail_capacity is None
+    exceeded = evaluate_open_window_quota(account, prefix, result, 21, None, 10, 20)
+    assert exceeded.violation_codes == ("MAX_EXCEEDED",)
+    assert exceeded.diagnostics[0].remaining_tail_capacity is None
+    closed = evaluate_open_window_quota(account, account, result, 2, None, 20, 20)
+    assert (closed.violation_codes, closed.required_now) == (("MIN_NOT_MET",), 10)
+
+
 def test_eager_pacing_is_quantized_and_closed_windows_reconcile():
     account = WindowRange(date(2027, 1, 1), date(2027, 1, 29))
     planning = WindowRange(date(2027, 1, 1), date(2027, 1, 15))

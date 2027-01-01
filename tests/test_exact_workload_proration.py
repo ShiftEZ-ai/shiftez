@@ -12,7 +12,7 @@ from packages.contracts.schemas import BlockQuota, CatalogueRule, PolicyDefiniti
 from packages.domain.quotas import quota_csv, rounded_quota_amount
 from packages.domain.validation import evaluate
 from .test_finding_causes import cause_data, cause_snapshot, uid
-from .test_quota_working_day_proration import working_data
+from .test_quota_working_day_proration import leave_until, working_data
 
 # The fixture calendar works Sunday to Thursday; 2026-09-27 is a Sunday.
 WEEK = {'starts_on': '2026-09-27', 'ends_on': '2026-10-04', 'window_alignment': 'calendar_week'}
@@ -76,7 +76,7 @@ def excluded(proration):
 @pytest.mark.parametrize('worked,states', [(1, ('below_minimum', 'met')), (2, ('met', 'met')), (3, ('met', 'above_maximum'))])
 def test_seven_units_over_four_qualifying_days_round_up_to_one_exact_amount(working_data, worked, states):
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     policy = quota(data, pid, proration_weekdays=[6, 0, 1, 2], rounding='up', **exact(7))
     for day, start, end in [('2026-09-30', '08:00', '12:00'), ('2026-09-30', '13:00', '17:00'),
                             ('2026-10-01', '13:00', '17:00')][:worked]:
@@ -96,7 +96,7 @@ def test_seven_units_over_four_qualifying_days_round_up_to_one_exact_amount(work
         'calendar_id': data['department']['operating_calendar_id'], 'rounding': 'up', 'weekdays': [0, 1, 2, 6],
         'status': 'prorated', 'bounds': 'both', 'workload_mode': 'exact', 'numerator': 7, 'denominator': 4,
         'unrounded_amount': 1.75, 'eligible_dates': ['2026-09-30'],
-        'excluded_dates': [{'date': day, 'reason': 'outside_planned_period'}
+        'excluded_dates': [{'date': day, 'reason': 'leave'}
                            for day in ('2026-09-27', '2026-09-28', '2026-09-29')],
         'effective_minimum': 2, 'effective_maximum': 2, 'commitments': 0, 'remaining': max(0, 2 - worked)}
     assert rows['minimum']['display'] == f'{worked} of exactly 2 (prorated: 1 of 4 days, 7 × 1 / 4 = 1.75, rounded up to 2)'
@@ -108,7 +108,7 @@ def test_seven_units_over_four_qualifying_days_round_up_to_one_exact_amount(work
 @pytest.mark.parametrize('rounding,amount', [('nearest', 0), ('up', 1), ('down', 0)])
 def test_a_fraction_below_half_follows_the_rule_rounding_in_report_finding_and_export(working_data, rounding, amount):
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     policy = quota(data, pid, proration_weekdays=[6, 0, 1, 2], rounding=rounding, proration_bounds='minimum')
     checked, rows = report(data)
     row = by_comparison(rows, policy)['minimum']
@@ -123,7 +123,7 @@ def test_a_fraction_below_half_follows_the_rule_rounding_in_report_finding_and_e
     assert (record['proration_numerator'], record['proration_denominator'], record['proration_rounding']) == ('1', '4', rounding)
     assert record['proration_eligible_dates'] == '2026-09-30'
     assert record['proration_excluded_dates'].split() == [
-        f'{day}:outside_planned_period' for day in ('2026-09-27', '2026-09-28', '2026-09-29')]
+        f'{day}:leave' for day in ('2026-09-27', '2026-09-28', '2026-09-29')]
     findings = [f for f in checked['findings'] if f.get('rule_id') == policy['id']]
     if amount:
         [finding] = findings
@@ -161,7 +161,7 @@ def test_exact_amount_constrains_cp_sat_and_greedy_to_the_effective_amount(worki
     from .test_finding_causes import type_definition
 
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     type_definition(data, requirements=[])
     data['shifts'] = data['shifts'][:1]
     base = data['shifts'][0]
@@ -235,14 +235,16 @@ def split_block(working_data):
     return data, pid, first
 
 
-def test_first_fragment_rounds_its_own_planned_days(working_data):
+def test_first_fragment_paces_only_the_minimum_and_preserves_the_cap(working_data):
     data, pid = working_data
     data['workspace'].update(starts_on='2026-09-27', ends_on='2026-09-29')
     data['shifts'], data['focus_ids'] = [], []
-    policy = quota(data, pid, rounding='up', **exact(7))
+    policy = quota(data, pid, rounding='up', open_window_min_mode='eager_proportional_pacing', **exact(7))
     _, rows = report(data)
-    proration = by_comparison(rows, policy)['minimum']['proration']
-    assert (proration['amount'], proration['working_days'], proration['full_working_days'], proration['unrounded_amount']) == (3, 2, 5, 2.8)
+    bounds = by_comparison(rows, policy)
+    assert bounds['minimum']['amount'] == bounds['maximum']['amount'] == 7
+    window = bounds['minimum']['proration']['window']
+    assert (window['planned_working_days'], window['full_window_working_days'], window['required_now']) == (2, 5, 3)
 
 
 @pytest.mark.parametrize('later,state', [(3, ('below_minimum', 'met')), (4, ('met', 'met')), (5, ('met', 'above_maximum'))])
@@ -273,8 +275,9 @@ def test_unpublished_first_fragment_is_neither_counted_nor_planned(split_block):
     duty(data, pid, '2026-09-27', workspace_id=first)
     _, rows = report(data)
     proration = by_comparison(rows, policy)['minimum']['proration']
-    assert (by_comparison(rows, policy)['minimum']['actual'], proration['amount'], proration['commitments']) == (0, 5, 0)
-    assert excluded(proration) == {'2026-09-27': 'outside_planned_period', '2026-09-28': 'outside_planned_period'}
+    assert (by_comparison(rows, policy)['minimum']['actual'], proration['amount'], proration['commitments']) == (0, 7, 0)
+    assert excluded(proration) == {}
+    assert (proration['window']['code'], proration['remaining']) == ('MIN_NOT_MET', 7)
 
 
 def test_fixed_one_day_weekly_requirement_across_holiday_leave_rotation_and_trailing_week(working_data):
@@ -301,7 +304,7 @@ def test_fixed_one_day_weekly_requirement_across_holiday_leave_rotation_and_trai
         '2026-10-04': (1, 0, 'met', 'zero', {'2026-10-07': 'calendar_closed'}),
         '2026-10-11': (0, 0, 'met', 'zero', {'2026-10-14': 'leave'}),
         '2026-10-18': (0, 0, 'met', 'zero', {'2026-10-21': 'rotation_away'}),
-        '2026-10-25': (0, 0, 'met', 'zero', {'2026-10-28': 'outside_planned_period'}),
+        '2026-10-25': (0, 1, 'met', 'full', {}),
     }
 
 
@@ -342,7 +345,7 @@ def test_zero_and_unknown_remain_distinct_and_visible(working_data, case):
 
 def test_legacy_rules_keep_their_report_until_a_version_opts_in(working_data):
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-10-01'
+    leave_until(data, pid, '2026-10-01')
     legacy = quota(data, pid, comparison='range', amount=6, maximum_amount=6)
     _, rows = report(data)
     rows = by_comparison(rows, legacy)
@@ -436,7 +439,7 @@ def test_catalogue_exact_line_expands_to_two_bounds_with_one_amount(working_data
     from .test_rule_lines import line, person, rule as catalogue_rule
 
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     rule = catalogue(None, proration_weekdays=[6, 0, 1, 2], rounding='up')
     validated = CatalogueRule.model_validate({**rule, 'lines': [line(who=person(pid), numbers={
         'min': {'value': 7}, 'max': {'value': 7}})]}).model_dump(mode='json')
@@ -552,7 +555,7 @@ def test_a_mid_period_role_change_keeps_one_exact_amount_through_apply_and_reloa
 
 
 @pytest.mark.parametrize('context', ['unpublished_fragment', 'incomplete'])
-def test_missing_context_is_planned_away_or_unresolved_never_met_by_apply_and_reload(split_block, context):
+def test_unpublished_work_never_satisfies_the_minimum_and_incomplete_context_blocks_apply(split_block, context):
     data, pid, first = split_block
     data['quota_context'].update(publications=[], planned_publication_intervals=[])
     policy = quota(data, pid, rounding='up', **exact(5))
@@ -566,8 +569,9 @@ def test_missing_context_is_planned_away_or_unresolved_never_met_by_apply_and_re
         return
     open_sessions(data, ('2026-09-29', '08:00'), ('2026-09-30', '08:00'), ('2026-10-01', '13:00'), ('2026-10-01', '17:00'))
     result, mine, (complete, rows, codes) = proposed_applied_reloaded(data, policy)
-    # 5 × 3 / 5 planned working days = 3: the unpublished first fragment is neither counted nor planned.
-    assert complete and len(mine) == 3 and [row[1:5] for row in rows] == [('maximum', 3, 3, 'met'), ('minimum', 3, 3, 'met')]
+    # All five local duties are needed. The unpublished duty earns no credit.
+    assert result['status'] == 'candidate_feasible' and complete and not codes
+    assert len(mine) == 5 and [row[1:5] for row in rows] == [('maximum', 5, 5, 'met'), ('minimum', 5, 5, 'met')]
 
 
 @pytest.mark.parametrize('alignment', ['calendar_week', 'rolling'])
@@ -592,7 +596,7 @@ def test_fixed_weeks_reset_at_the_week_start_and_rolling_windows_never_reset(wor
 @pytest.mark.parametrize('dates', ['bounded', 'open'])
 def test_exact_equal_bounds_against_minimum_only_and_legacy_readings(working_data, rounding, prorated, dates):
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'  # Wednesday: 2 of the week's 5 working days are planned.
+    leave_until(data, pid, '2026-09-30')  # Wednesday: 2 of the week's 5 working days remain after leave.
     data['shifts'], data['focus_ids'] = [], []
     period = {} if dates == 'bounded' else {'ends_on': None, 'repeat': True}
     readings = {
@@ -639,7 +643,7 @@ def test_distinct_exact_calendars_keep_both_pairs_in_either_order(working_data, 
     from .test_rule_lines import line, person, rule
 
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     broad = line(numbers={'min': {'value': 5}, 'max': {'value': 5}})
     named = line(who=person(pid), numbers={'min': {'value': 10}, 'max': {'value': 10}},
                  settings={'block_quota': change})
@@ -660,7 +664,7 @@ def test_explicit_maxima_have_distinct_finding_identities_and_fixed_minimum_can_
     from packages.domain.validation import finding_observations
 
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     for index, days in enumerate(([6, 0, 2], [6, 1, 2])):
         quota(data, pid, name=str(index), comparison='range', amount=7, maximum_amount=9,
               proration_bounds='maximum', proration_weekdays=days)
@@ -696,7 +700,7 @@ def test_null_direct_keys_and_inherited_settings_cannot_escape_admission(monkeyp
 
 def test_positive_maximum_only_scales_without_creating_demand(working_data):
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     quota(data, pid, comparison='maximum', amount=7, proration_bounds='maximum', rounding='down')
     checked, [row] = report(data)
     assert (row['comparison'], row['amount'], row['actual'], row['status']) == ('maximum', 2, 0, 'met')
@@ -729,7 +733,7 @@ def test_fractional_hours_and_calendar_provenance_reach_fix_list_and_export(work
     from packages.domain.rota_summary import fix_list, fix_list_context
 
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-09-30'
+    leave_until(data, pid, '2026-09-30')
     for basis in ('department_days', 'rotation_weekdays'):
         quota(data, pid, name=basis, metric='scheduled_hours', rounding='up', proration_bounds='minimum',
               proration_basis=basis, proration_weekdays=[6, 0, 2])
@@ -746,10 +750,10 @@ def test_fractional_hours_and_calendar_provenance_reach_fix_list_and_export(work
     data['policies'] = []
     quota(data, pid, metric='scheduled_hours', amount=5, proration_weekdays=[6, 0, 2])
     checked, [row] = report(data)
-    assert row['amount'] == 2
+    assert row['amount'] == 1.6667
     causes = fix_list(checked, {'places_filled': 0, 'places_needed': 1, 'places_open': 1},
                       context=fix_list_context(data))['causes']
-    assert any('rounded up to 2' in (e.get('explanation') or '') for c in causes for e in c['evidence'])
+    assert any('four decimal places 1.6667' in (e.get('explanation') or '') for c in causes for e in c['evidence'])
     [legacy] = csv_records(checked)
     assert not any(column.startswith('proration_') for column in legacy)
 

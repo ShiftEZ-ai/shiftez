@@ -309,7 +309,7 @@ def evaluate_open_window_quota(
     planning_window: WindowRange,
     prorated_bounds: ProratedQuotaBounds,
     earned_so_far: Decimal | int | Fraction,
-    max_achievable_in_unplanned_tail: Decimal | int | Fraction,
+    max_achievable_in_unplanned_tail: Decimal | int | Fraction | None,
     planned_working_days: int,
     full_window_working_days: int,
     open_window_min_mode: OpenWindowMinMode = DEFAULT_OPEN_WINDOW_MIN_MODE,
@@ -320,8 +320,8 @@ def evaluate_open_window_quota(
     if planned_working_days < 0 or full_window_working_days <= 0 or planned_working_days > full_window_working_days:
         raise ValueError("working-day counts must satisfy 0 <= planned <= full")
     earned = _as_decimal(earned_so_far)
-    capacity = _as_decimal(max_achievable_in_unplanned_tail)
-    if earned < 0 or capacity < 0:
+    capacity = None if max_achievable_in_unplanned_tail is None else _as_decimal(max_achievable_in_unplanned_tail)
+    if earned < 0 or (capacity is not None and capacity < 0):
         raise ValueError("earned and tail capacity cannot be negative")
     has_tail = planning_window.ends_on < accounting_window.ends_on
     minimum = prorated_bounds.prorated_min
@@ -336,9 +336,11 @@ def evaluate_open_window_quota(
         if open_window_min_mode == "eager_proportional_pacing":
             share = Fraction(planned_working_days, full_window_working_days)
             pacing_min = min(minimum, quantize_to_gcd(Fraction(minimum) * share, prorated_bounds.quantum, "up"))
-        required = max(minimum - capacity, pacing_min or Decimal(0))
-        reachable = earned + capacity >= minimum
-        if not reachable:
+        # An unknown ceiling cannot prove a shortfall. Pacing and hard maxima still bind.
+        required = pacing_min or Decimal(0)
+        if capacity is not None:
+            required = max(minimum - capacity, required)
+        if capacity is not None and earned + capacity < minimum:
             shortfall = minimum - earned - capacity
             diagnostic = QuotaDiagnostic("UNREACHABLE_MIN_HEADROOM", True, "remaining tail capacity cannot reach the minimum", shortfall, capacity)
             return OpenWindowQuotaEvaluation("unreachable_min_headroom", True, max(Decimal(0), minimum - earned),

@@ -65,6 +65,9 @@ def test_calendar_month_does_not_cut_the_last_accounting_window(alignment, days,
 
 def test_headroom_uses_hard_daily_limit_and_does_not_invent_one_duty_per_day():
     data = rota(planned=5, amount=3, duties=[0], placed=[0])
+    unknown = report(data)['proration']['window']
+    assert unknown['remaining_tail_capacity'] is None
+    assert (unknown['required_now'], unknown['carryover_remaining']) == (0, 2)
     data['policies'].append(policy('daily', {'kind': 'max_duties', 'window': 'day', 'maximum': 1}))
     row = report(data)
     assert (row['status'], required_quota_amount(row)) == ('met', 1)
@@ -143,6 +146,23 @@ def test_open_window_does_not_relax_a_maximum_or_mandatory_rest():
     checked = evaluate(data)
     errors = {item['code'] for item in checked['findings'] if item['severity'] == 'error'}
     assert {'QUOTA_ABOVE_MAXIMUM', 'MIN_REST'} <= errors
+
+
+def test_open_session_minimum_keeps_one_amount_in_the_fix_list_and_typed_report():
+    from packages.domain.rota_summary import fix_list, fix_list_context
+
+    data = rota(duties=[0, 1], planned=2, proration_basis='countable_session_days', open_window_min_mode=EAGER)
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    assert (row['amount'], required_quota_amount(row), row['status']) == (4, 2, 'below_minimum')
+    detail = row['proration']
+    assert (detail['planned_days'], detail['window_days']) == (2, 7)
+    assert detail['window']['remaining_tail_capacity'] is None
+    assert QuotaProration.model_validate(detail).model_dump(mode='json') == detail
+    causes = fix_list(checked, {'places_filled': 0, 'places_needed': 0, 'places_open': 0},
+                      context=fix_list_context(data))['causes']
+    [text] = [e['explanation'] for c in causes for e in c['evidence'] if e.get('explanation')]
+    assert 'configured amount of 4 applies in full' in text and '× 2 / 7' not in text
 
 
 def test_invalid_modes_and_conflicting_contracts_fail_closed():

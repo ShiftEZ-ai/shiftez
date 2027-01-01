@@ -125,13 +125,6 @@ WATCH_DOM = """(selector, click = true) => {
 }"""
 
 
-def visible_ms(page, selector):
-    expect(page.locator(selector).first).to_be_visible(timeout=PAGE_LOAD_MS)
-    sample = page.wait_for_function('() => window.sample', timeout=PAGE_LOAD_MS).json_value()
-    assert sample['end'] > sample['start']
-    return round(sample['end'] - sample['start'], 1)
-
-
 PUT = '.wg-bench .wg-pbody:not([aria-busy=true]) button.wg-put[aria-label^="Put "]'
 
 
@@ -172,6 +165,13 @@ def put_first(page, shift, record_property, index=1):
     for key, value in result.items():
         record_property(f'save_{index}_{key}', value)
     return person, chip, response.value
+
+
+def visible_ms(page, selector):
+    expect(page.locator(selector).first).to_be_visible(timeout=PAGE_LOAD_MS)
+    sample = page.wait_for_function('() => window.sample', timeout=PAGE_LOAD_MS).json_value()
+    assert sample['end'] > sample['start']
+    return round(sample['end'] - sample['start'], 1)
 
 
 def assign_twice(page, targets, record_property):

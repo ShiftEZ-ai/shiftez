@@ -26,6 +26,7 @@ export interface OfflineDuty {
 
 export interface OfflineDutiesSnapshot {
   v: typeof OFFLINE_DUTIES_VERSION;
+  snapshot_id?: string; // Older v1 copies have no ID.
   organisation_id: string;
   department_id: string;
   department_name: string;
@@ -74,39 +75,76 @@ function invalidate() {
   activeView?.dismiss();
 }
 
+// Only a fresh save gets a new ID. Pruning and TTL changes keep the original
+// one, even when the clock moves backwards or another tab rewrites the copy.
+const CLEAR_KEY = OFFLINE_DUTIES_KEY + '.cleared-through';
+const UNKNOWN_COPY = '*';
+let lastWrittenId: string | undefined;
+let clearedId: string | null | undefined; // undefined until session storage is readable
+
 if (typeof window !== 'undefined') window.addEventListener('storage', event => {
-  if (event.key === null || event.key === OFFLINE_DUTIES_KEY) invalidate();
+  if (event.key === null || event.key === OFFLINE_DUTIES_KEY) {
+    lastWrittenId = undefined;
+    invalidate();
+  }
 });
 
-// If the device refuses both ways of erasing the copy, keep only a sync cutoff.
-// sessionStorage covers a reload in this tab, never an independent tab. With both
-// stores denied, only this document can remember the clear until storage recovers.
-const CLEAR_KEY = OFFLINE_DUTIES_KEY + '.cleared-through';
-let clearedThrough: number | null | undefined; // undefined until first read
+function snapshotId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+    ? value : undefined;
+}
 
-function rememberClear(cutoff: number | null) {
-  if (cutoff === null && clearedThrough === null) return;
-  clearedThrough = cutoff;
+function pendingClear() {
+  if (clearedId === undefined) {
+    try {
+      const marker = sessionStorage.getItem(CLEAR_KEY);
+      clearedId = marker === null ? null : snapshotId(marker) ?? UNKNOWN_COPY;
+    } catch {
+      // Retry on the next read. Until then, only policy reconciliation can use the copy.
+    }
+  }
+  return clearedId;
+}
+
+function rememberClear(id: string | null) {
+  if (id === null && clearedId === null) return;
+  clearedId = id;
   try {
-    if (cutoff === null) sessionStorage.removeItem(CLEAR_KEY);
-    else sessionStorage.setItem(CLEAR_KEY, String(cutoff));
+    if (id === null) sessionStorage.removeItem(CLEAR_KEY);
+    else sessionStorage.setItem(CLEAR_KEY, id);
   } catch {
-    // Keep the in-memory decision even if this tab cannot persist it.
+    // Without session storage the decision survives only in this document.
   }
 }
 
-export function clearOfflineDuties(nowMs = Date.now()): void {
-  let cutoff: number | null = null;
+function remainingCopy() {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(OFFLINE_DUTIES_KEY);
+  } catch {
+    return lastWrittenId ?? UNKNOWN_COPY;
+  }
+  if (!raw) return null;
+  try {
+    return snapshotId(JSON.parse(raw)?.snapshot_id) ?? UNKNOWN_COPY;
+  } catch {
+    return UNKNOWN_COPY;
+  }
+}
+
+export function clearOfflineDuties(): void {
+  let remaining: string | null = null;
   try {
     localStorage.removeItem(OFFLINE_DUTIES_KEY);
   } catch {
     try {
       localStorage.setItem(OFFLINE_DUTIES_KEY, '');
     } catch {
-      cutoff = Math.max(clearedThrough ?? nowMs, nowMs);
+      remaining = remainingCopy();
     }
   }
-  rememberClear(cutoff);
+  lastWrittenId = undefined;
+  rememberClear(remaining);
   invalidate();
 }
 
@@ -135,7 +173,7 @@ export function saveOfflineDuties(
   const departmentId = typeof me?.department?.id === 'string' ? me.department.id : '';
   const organisationId = typeof me?.organisation?.id === 'string' ? me.organisation.id : '';
   if (!personId || !identityId || !departmentId || !organisationId || ttlHours <= 0) {
-    clearOfflineDuties(nowMs);
+    clearOfflineDuties();
     return null;
   }
   if (!deviceOwner(identityId)) return null;
@@ -171,6 +209,7 @@ export function saveOfflineDuties(
   cleaned.sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || Date.parse(a.end) - Date.parse(b.end) || a.id.localeCompare(b.id));
   const snapshot: OfflineDutiesSnapshot = {
     v: OFFLINE_DUTIES_VERSION,
+    snapshot_id: globalThis.crypto?.randomUUID?.(),
     organisation_id: organisationId,
     department_id: departmentId,
     department_name: typeof me?.department?.name === 'string' ? me.department.name.trim() : '',
@@ -181,7 +220,9 @@ export function saveOfflineDuties(
     expires_at: new Date(nowMs + ttlHours * HOUR_MS).toISOString(),
     duties: cleaned.slice(0, OFFLINE_DUTIES_MAX_ITEMS),
   };
-  return storeSnapshot(snapshot, nowMs);
+  const saved = storeSnapshot(snapshot, nowMs);
+  if (saved) rememberClear(null);
+  return saved;
 }
 
 function armExpiry(snapshot: OfflineDutiesSnapshot, nowMs: number) {
@@ -202,26 +243,23 @@ function refreshOfflineDuties() {
 function storeSnapshot(snapshot: OfflineDutiesSnapshot, nowMs: number) {
   try {
     localStorage.setItem(OFFLINE_DUTIES_KEY, JSON.stringify(snapshot));
-    rememberClear(null);
+    lastWrittenId = snapshot.snapshot_id;
     armExpiry(snapshot, nowMs);
     return snapshot;
   } catch {
     // A full store must not leave an older or longer-lived copy behind.
-    clearOfflineDuties(nowMs);
+    clearOfflineDuties();
     return null;
   }
 }
 
-function readRawSnapshot(): OfflineDutiesSnapshot | null {
+function readRawSnapshot(reconciling: boolean): OfflineDutiesSnapshot | null {
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(OFFLINE_DUTIES_KEY);
-    if (raw && clearedThrough === undefined) {
-      const marker = sessionStorage.getItem(CLEAR_KEY);
-      if (marker !== null && (!Number.isSafeInteger(Number(marker)) || !marker.trim())) return null;
-      clearedThrough = marker === null ? null : Number(marker);
-    }
   } catch {
+    // An unreadable copy cannot be checked against the current department or TTL.
+    if (reconciling) clearOfflineDuties();
     return null;
   }
   if (!raw) return null;
@@ -273,6 +311,7 @@ function readRawSnapshot(): OfflineDutiesSnapshot | null {
   }
   return {
     v: OFFLINE_DUTIES_VERSION,
+    snapshot_id: snapshotId(s.snapshot_id),
     organisation_id: s.organisation_id,
     department_id: s.department_id,
     department_name: typeof s.department_name === 'string' ? s.department_name : '',
@@ -287,19 +326,23 @@ function readRawSnapshot(): OfflineDutiesSnapshot | null {
 
 /** Read and validate the local offline copy; removes and returns null if missing, malformed, or past `expires_at`. */
 export function readOfflineDuties(nowMs = Date.now()): OfflineDutiesSnapshot | null {
-  const snap = readRawSnapshot();
+  return checkedSnapshot(nowMs, false);
+}
+
+function checkedSnapshot(nowMs: number, reconciling: boolean): OfflineDutiesSnapshot | null {
+  const snap = readRawSnapshot(reconciling);
   if (!snap) return null;
   const syncedMs = Date.parse(snap.synced_at);
   const expiresMs = Date.parse(snap.expires_at);
-  // An event can be delayed. Only a strictly newer sync from another tab
-  // supersedes a failed clear. Retry erasure on recovery before any fallback.
+  const blocked = pendingClear();
   if (!deviceOwner(snap.identity_id) || !Number.isFinite(syncedMs) || !Number.isFinite(expiresMs)
-      || (clearedThrough != null && syncedMs <= clearedThrough)
+      || (blocked != null && (blocked === UNKNOWN_COPY || !snap.snapshot_id || snap.snapshot_id === blocked))
       || syncedMs > nowMs || expiresMs - syncedMs > OFFLINE_DUTIES_TTL_HOURS_LIMITS.maximum * HOUR_MS
       || nowMs >= expiresMs) {
-    clearOfflineDuties(nowMs);
+    clearOfflineDuties();
     return null;
   }
+  if (blocked === undefined && !reconciling) return null;
   const upcomingDuties = snap.duties.filter(d => Date.parse(d.end) > nowMs);
   if (upcomingDuties.length !== snap.duties.length) return storeSnapshot({...snap, duties: upcomingDuties}, nowMs);
   armExpiry(snap, nowMs);
@@ -311,22 +354,22 @@ export function reconcileOfflineDuties(me: Me | null | undefined, nowMs = Date.n
   activeView?.stop();
   const ttlHours = offlineDutiesTtlHours(me);
   if (!me?.person_id || ttlHours <= 0) {
-    clearOfflineDuties(nowMs);
+    clearOfflineDuties();
     return;
   }
-  const snap = readOfflineDuties(nowMs);
+  const snap = checkedSnapshot(nowMs, true);
   if (!snap) return;
   if (snap.organisation_id !== String(me.organisation?.id || '')
       || snap.department_id !== String(me.department?.id || '')
       || snap.identity_id !== String(me.identity_id || '')
       || snap.person_id !== String(me.person_id || '')) {
-    clearOfflineDuties(nowMs);
+    clearOfflineDuties();
     return;
   }
   const syncedMs = Date.parse(snap.synced_at);
   const storedExpiresMs = Date.parse(snap.expires_at);
   const cappedExpiresMs = Math.min(storedExpiresMs, syncedMs + ttlHours * HOUR_MS);
-  if (nowMs >= cappedExpiresMs) clearOfflineDuties(nowMs);
+  if (nowMs >= cappedExpiresMs) clearOfflineDuties();
   else if (cappedExpiresMs < storedExpiresMs) {
     storeSnapshot({...snap, expires_at: new Date(cappedExpiresMs).toISOString()}, nowMs);
   }

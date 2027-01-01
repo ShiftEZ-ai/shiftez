@@ -17,7 +17,7 @@ SW_JS = Path(__file__).resolve().parents[1] / 'apps/web/public/assets/sw.js'
 
 STORAGE_SHIM = r"""
 const store = new Map();
-const session = new Map();
+let session = new Map();
 Object.defineProperty(globalThis, 'sessionStorage', {configurable: true, value: {
   getItem: k => session.get(k) ?? null,
   setItem: (k, v) => session.set(k, String(v)),
@@ -315,9 +315,9 @@ console.log(JSON.stringify({{
     }
 
 
-def test_failed_clear_blocks_stale_fallback_across_recovery_and_same_tab_reload(client_modules):
+def _storage_scenario(client_modules, scenario):
     mod_url = json.dumps((client_modules / 'offline_duties.js').as_uri())
-    script = FORM_HARNESS + STORAGE_SHIM + f"const url = {mod_url};" + """
+    return _run_node(FORM_HARNESS + STORAGE_SHIM + f"const url = {mod_url};" + """
 const m = await import(url);
 const key = m.OFFLINE_DUTIES_KEY;
 const me = {identity_id:'id', person_id:'p', organisation:{id:'org'},
@@ -328,6 +328,11 @@ const duty = {id:'old', person_id:'p', kind:'duty', state:'published',
 account(me.identity_id);
 const working = {...storageApi};
 const deny = () => { throw new Error('storage denied'); };
+""" + scenario)
+
+
+def test_failed_clear_blocks_stale_fallback_across_recovery_and_same_tab_reload(client_modules):
+    got = _storage_scenario(client_modules, """
 function disableDuringOutage() {
   m.saveOfflineDuties(me, [duty]);
   const before = m.offlineDutiesGeneration();
@@ -373,12 +378,126 @@ m.clearOfflineDuties();
 const erased = !store.get(key);
 console.log(JSON.stringify({blocked, unreadable, afterReload, purged, failedSave, whileReadOnly, recovered,
                             purgedOnRecovery, local, remote, erased}));
-"""
-    assert _run_node(script) == {
+""")
+    assert got == {
         'blocked': ['old', True, True],
         'unreadable': None, 'afterReload': None, 'purged': True,
         'failedSave': None, 'whileReadOnly': None, 'recovered': None, 'purgedOnRecovery': True,
         'local': 'local', 'remote': 'other', 'erased': True,
+    }
+
+
+def test_failed_clear_survives_clock_rewind_and_accepts_independent_saves(client_modules):
+    got = _storage_scenario(client_modules, """
+const base = now;
+const results = {};
+for (const mode of ['live', 'reload', 'repeat', 'earlier', 'equal']) {
+  now = base;
+  m.saveOfflineDuties(me, [duty]);
+  storageApi.removeItem = storageApi.setItem = deny;
+  if (mode !== 'repeat') now -= 60_000;
+  m.reconcileOfflineDuties(disabled);
+  const reader = mode === 'live' ? m : await import(url + '?' + mode);
+  if (mode === 'repeat') {
+    now -= 60_000;
+    reader.reconcileOfflineDuties(disabled);
+  }
+  Object.assign(storageApi, working);
+  if (mode === 'earlier' || mode === 'equal') {
+    if (mode === 'earlier') now -= 60_000;
+    const originalSession = session;
+    session = new Map();
+    const tab = await import(url + '?writer-' + mode);
+    tab.saveOfflineDuties(me, [{...duty, id:mode}]);
+    session = originalSession;
+  }
+  now = base + 1000;
+  results[mode] = [reader.readOfflineDuties()?.duties[0].id, store.has(key)];
+}
+console.log(JSON.stringify(results));
+""")
+    assert got == {
+        'live': [None, False], 'reload': [None, False], 'repeat': [None, False],
+        'earlier': ['earlier', True], 'equal': ['equal', True],
+    }
+
+
+def test_reconcile_enforces_scope_and_ttl_when_session_marker_cannot_be_read(client_modules):
+    got = _storage_scenario(client_modules, """
+const results = {};
+const readSession = sessionStorage.getItem;
+for (const mode of ['switch', 'shorten', 'healthy', 'malformed', 'pending']) {
+  session.clear();
+  m.saveOfflineDuties(me, [duty]);
+  const reader = await import(url + '?' + mode);
+  if (mode === 'malformed') session.set(key + '.cleared-through', 'bad');
+  if (mode === 'pending') {
+    storageApi.removeItem = storageApi.setItem = deny;
+    m.reconcileOfflineDuties(disabled);
+    Object.assign(storageApi, working);
+  }
+  if (mode !== 'malformed') sessionStorage.getItem = deny;
+  const department = {...me.department, offline_duties_ttl_hours:mode === 'healthy' ? 6 : 1};
+  if (mode === 'switch' || mode === 'malformed') department.id = 'other';
+  reader.reconcileOfflineDuties({...me, department});
+  const during = reader.readOfflineDuties();
+  sessionStorage.getItem = readSession;
+  const early = reader.readOfflineDuties(now + 1000);
+  const later = (await import(url + '?later-' + mode)).readOfflineDuties(now + 2 * 3_600_000);
+  results[mode] = [during, early?.expires_at, later?.duties[0].id, store.has(key)];
+}
+console.log(JSON.stringify(results));
+""")
+    assert got == {
+        'switch': [None, None, None, False],
+        'shorten': [None, '2026-11-10T10:00:00.000Z', None, False],
+        'healthy': [None, '2026-11-10T15:00:00.000Z', 'old', True],
+        'malformed': [None, None, None, False],
+        'pending': [None, None, None, False],
+    }
+
+
+def test_pruning_does_not_create_a_replacement_and_unidentified_copies_fail_closed(client_modules):
+    got = _storage_scenario(client_modules, """
+const base = now;
+const short = {...duty, id:'short', start:'2026-11-10T08:00:00Z', end:'2026-11-10T09:10:00Z'};
+const saved = m.saveOfflineDuties(me, [short, duty]);
+storageApi.removeItem = storageApi.setItem = deny;
+m.reconcileOfflineDuties(disabled);
+Object.assign(storageApi, working);
+const originalSession = session;
+session = new Map();
+const tab = await import(url + '?prune');
+const pruned = tab.readOfflineDuties(base + 600_000);
+session = originalSession;
+const marker = [...session.values()];
+const reload = await import(url + '?after-prune');
+const afterPrune = reload.readOfflineDuties(base + 600_000);
+
+const legacy = {...saved};
+delete legacy.snapshot_id;
+localStorage.setItem(key, JSON.stringify(legacy));
+const compatible = reload.readOfflineDuties()?.duties[0].id;
+storageApi.removeItem = storageApi.setItem = deny;
+reload.clearOfflineDuties();
+Object.assign(storageApi, working);
+const afterLegacy = (await import(url + '?legacy')).readOfflineDuties();
+
+m.saveOfflineDuties(me, [duty]);
+const unseen = await import(url + '?unseen');
+Object.assign(storageApi, {getItem:deny, removeItem:deny, setItem:deny});
+unseen.reconcileOfflineDuties({...me, department:{...me.department, id:'other'}});
+Object.assign(storageApi, working);
+const afterUnknown = (await import(url + '?recovered')).readOfflineDuties();
+console.log(JSON.stringify({
+  onlyId:!!saved.snapshot_id && marker.length === 1 && marker[0] === saved.snapshot_id,
+  pruned:pruned.duties.map(d => d.id), sameId:pruned.snapshot_id === saved.snapshot_id,
+  afterPrune, compatible, afterLegacy, afterUnknown, erased:!store.has(key),
+}));
+""")
+    assert got == {
+        'onlyId': True, 'pruned': ['old'], 'sameId': True, 'afterPrune': None,
+        'compatible': 'short', 'afterLegacy': None, 'afterUnknown': None, 'erased': True,
     }
 
 

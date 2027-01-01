@@ -15,7 +15,7 @@ from .test_leavers import leaving_person, remove_details, stored_details
 
 
 def test_migration_preserves_existing_and_new_people_without_a_hold():
-    migration = import_module("migrations.versions.0199_person_legal_hold")
+    migration = import_module("migrations.versions.0215_person_legal_hold")
     engine = sa.create_engine("sqlite://")
     try:
         with engine.begin() as db:
@@ -107,7 +107,7 @@ def test_anonymisation_waits_for_a_concurrent_hold_and_reads_its_committed_value
 def test_hold_ddl_uses_native_boolean_defaults(dialect, literal):
     from io import StringIO
 
-    migration = import_module("migrations.versions.0199_person_legal_hold")
+    migration = import_module("migrations.versions.0215_person_legal_hold")
     output = StringIO()
     context = MigrationContext.configure(dialect_name=dialect, opts={"as_sql": True, "output_buffer": output})
     with Operations.context(context):

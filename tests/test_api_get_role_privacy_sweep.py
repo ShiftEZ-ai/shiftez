@@ -216,6 +216,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/notifications": GetSpec(ALL),
     "/api/notifications/{notification_id}/destination": GetSpec(frozenset({"staff"}), denied_status=404, object_scoped=True),
     "/api/openapi.json": GetSpec(ALL, installation_scoped=True),
+    "/api/console/organisations/{organisation_id}/jobs": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/console/organisations/{organisation_id}/jobs/{job_id}": GetSpec(OPERATOR, installation_scoped=True),
     "/api/console/overview": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
@@ -505,6 +507,9 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
             path = _resolve_path(template, world, spec)
             params = {**spec.params, **_dynamic_params(world, template)}
             named = {world.org2_ids["organisation_id"], h.seed["organisation_id"]} if spec.cross_organisation_ids else set()
+            if template.startswith("/api/console/organisations/"):
+                # The operator explicitly selected this organisation, regardless of their home department.
+                named.add(world.ids["job_id"])
             if template.endswith("/support"):  # asking for support access picks one of that organisation's departments
                 named |= {row["department_id"] for row in (h.seed, world.sibling_ids, world.org2_ids)}
 

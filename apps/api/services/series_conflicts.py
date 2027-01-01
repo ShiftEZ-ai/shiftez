@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from itertools import zip_longest
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, or_, select
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import Problem, require
@@ -20,6 +20,7 @@ from packages.domain.time import (LocalTimeUnresolved, aware, configured_duratio
                                   local_midnight, local_minute_instants, local_stamp, repeated_time, within_duty_duration_limit)
 from .common import NAMED_PER_READ, scoped, expected
 from .leave_disclosure import overlap_labels
+from .people_projection import OUTSIDE_PERSON
 from .schedule import LIVE, current_publications, in_force_clause
 
 
@@ -479,9 +480,9 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
     people_ids = {pid for item in items for pid in item.value.definition.default_person_ids}
     people_ids.update(participant['person_id'] for row in [*stored, *virtual] for participant in row.get('participants', ()))
     people_ids.update(pid for row in stored for pid in usual_assignee_ids(row))
+    label = case((department_person(org.id, actor.department_id), m.Person.display_name), else_=OUTSIDE_PERSON)
     data['people'] = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == org.id,
-                                                        m.Person.id.in_(people_ids)))}
+        select(m.Person.id, label).where(m.Person.organisation_id == org.id, m.Person.id.in_(people_ids)))}
     availability = {row.id: record(row, exclude=('private_reason',)) for query in bounded_queries(
         select(m.Availability).where(m.Availability.person_id.in_(data['people']),
         m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)),
@@ -547,8 +548,13 @@ def validate_pending(db, actor, items, *, ignore_invalid=False, inherited_overri
     ids = [item.series_id for item in items if item.series_id is not None]
     require(len(ids) == len(set(ids)), 'SERIES_PENDING_DUPLICATE', 'Send each pending series once')
     people = {pid for item in items for pid in item.value.definition.default_person_ids}
-    context = {'people': set(db.scalars(select(m.Person.id).where(
-        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(people)))) if people else set()}
+    context = {'people': set(), 'organisation_people': set()}
+    if people:
+        scope = department_person(actor.organisation_id, actor.department_id)
+        links = dict(db.execute(select(m.Person.id, scope).where(
+            m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(people))).all())
+        context['people'] = {pid for pid, local in links.items() if local}
+        context['organisation_people'] = set(links)
     # Keep referenced rows alive so scoped db.get calls reuse the identity map throughout validation.
     context['rows'] = [row for cls, keys in (
         (m.RecurringSeries, ids), (m.AssignmentType, {item.value.assignment_type_id for item in items}),

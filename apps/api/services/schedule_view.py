@@ -42,8 +42,8 @@ _SUMMARIES_LOCK = Lock()
 _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
-_DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v12"  # v12: team lead marks use the attendee's booked overtime mode
+_DAYS_ETAG_VERSION = "days-v7"  # Department filters exclude anonymous assignments.
+_SESSIONS_ETAG_VERSION = "v13"  # Staff see anonymous counts for people outside their department.
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -847,11 +847,8 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
             if source['kind'] == 'draft':
                 workspace = db.get(m.Workspace, row.id)
                 shifts += project_series_shifts(db, workspace, workspace_shifts(db, row.id))
-        if include_colleagues:
-            participants = {shift['id']: shift['participants'] for shift in shifts}
-            shifts = staff_department_shifts(db, actor, [staff_shift(shift, actor.person_id) for shift in shifts], participants)
-        elif person:
-            shifts = [staff_shift(shift, person) for shift in shifts]
+        if not planner:
+            shifts = staff_duties(db, actor, shifts, everyone=include_colleagues)
         _prepare_collection_data(db, actor, shifts, filtering)
         allowed_by_source = {}
         for shift in _filter_shifts(shifts, filtering, collection_filter):
@@ -1026,26 +1023,44 @@ def staff_colleague(participant):
     return {key: participant[key] for key in STAFF_COLLEAGUE_FIELDS if key in participant}
 
 
-def staff_department_shifts(db, actor, shifts, participants):
-    """Extend an already redacted duty with public assignment fields for department colleagues."""
-    person_ids = {p['person_id'] for shift in shifts for p in participants[shift['id']]}
-    permitted = set(db.scalars(select(m.Person.id).where(m.Person.id.in_(person_ids),
-        department_person(actor.organisation_id, actor.department_id)))) if person_ids else set()
+def staff_duties(db, actor, shifts, *, everyone=False):
+    from .people_projection import reader_ids
+    participants = {shift['id']: shift['participants'] for shift in shifts}
+    permitted = reader_ids(db, actor, (p['person_id'] for rows in participants.values() for p in rows))
+    return staff_department_shifts(actor, [staff_shift(shift, actor.person_id) for shift in shifts],
+                                    participants, permitted=permitted, everyone=everyone)
+
+
+def staff_department_shifts(actor, shifts, participants, *, permitted, everyone):
+    """Count the full duty, but never expose an outside assignment or a pointer to it."""
     result = []
     for shift in shifts:
-        assigned = [p for p in participants[shift['id']] if p['person_id'] in permitted]
-        assigned_ids = {p['person_id'] for p in assigned}
+        full = participants[shift['id']]
+        assigned = full if everyone else shift['participants']
+        assigned_ids = {p['person_id'] for p in assigned if p['person_id'] in permitted}
         roster = []
         for participant in assigned:
-            row = staff_colleague(participant)
-            # Preserve the viewer's existing pair only when both names are visible on this duty.
+            if participant['person_id'] not in assigned_ids:
+                continue
+            row = staff_colleague(participant) if everyone else dict(participant)
             supervisor = participant.get('supervisor_person_id')
             if supervisor in assigned_ids and actor.person_id in (participant['person_id'], supervisor):
                 row['supervisor_person_id'] = supervisor
+            elif supervisor:
+                row.pop('supervisor_person_id', None)
             roster.append(row)
-        result.append({**shift, 'participants': roster,
-                       'usual_assignee_unavailability': [row for row in shift.get('usual_assignee_unavailability', [])
-                                                         if row['person_id'] == actor.person_id]})
+        projected = {**shift, 'participants': roster}
+        full_ids = {p['person_id'] for p in full}
+        if full_ids - permitted:
+            projected['staffing'] = {'on_duty': len(full_ids), 'anonymous': len(full_ids - permitted)}
+        if (state := projected.pop('capacity_absence', None)) is not None:
+            if shown := staff_capacity(state, assigned_ids):
+                projected['capacity_absence'] = shown
+        if everyone or 'usual_assignee_unavailability' in projected:
+            projected['usual_assignee_unavailability'] = [
+                row for row in shift.get('usual_assignee_unavailability', ())
+                if row['person_id'] in assigned_ids and (not everyone or row['person_id'] == actor.person_id)]
+        result.append(projected)
     return result
 
 
@@ -1458,8 +1473,9 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 _schedule_etags.popitem(last=False)
     if _etag_matches(if_none_match, tag):
         return tag, None
-    if include_colleagues:
-        shifts = staff_department_shifts(db, actor, shifts, scheduled_participants)
+    if not planner:
+        shifts = staff_department_shifts(actor, shifts, scheduled_participants,
+                                         permitted=overlap_people.keys(), everyone=include_colleagues)
     _prepare_collection_data(db, actor, shifts, filtering)
     shifts = _filter_shifts(shifts, filtering, collection_filter)
     staff_participant_counts = {}
@@ -1471,7 +1487,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 continue
             colleagues = []
             for participant in scheduled_participants[shift['id']]:
-                if participant['person_id'] in visible:
+                if participant['person_id'] in visible or participant['person_id'] not in overlap_people:
                     continue
                 colleagues.append(staff_colleague(participant))
             if colleagues:

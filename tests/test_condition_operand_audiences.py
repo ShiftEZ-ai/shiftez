@@ -10,6 +10,7 @@ from apps.api.errors import Problem
 from apps.api.services import email_audiences, policies, tags
 from packages.contracts import schemas as s
 from .test_bulk_selection import actor
+from .test_email_api import parsed
 from .test_events import event_type, value
 
 
@@ -76,7 +77,7 @@ def unlinked_recipients(h):
 
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("negative", [False, True])
-def test_email_preview_includes_named_unlinked_people_without_widening_negative_audiences(h, unlinked_recipients, shape, negative):
+def test_named_unlinked_audience_preserves_draft_targets_and_scopes_preview(h, unlinked_recipients, shape, negative):
     chosen = unlinked_recipients["selected"]
     selected = audience(literal("person_ids", chosen, shape, negative=negative))
     with transaction(h.app.state.engine) as db:
@@ -87,10 +88,25 @@ def test_email_preview_includes_named_unlinked_people_without_widening_negative_
         assert {person.id for person in email_audiences.extra_people(db, h.seed["department_id"], selected,
             date(2026, 10, 4))} == expected
     event = h.configure("events", value(event_type(h), audience=selected), role="coordinator")["record"]
-    result = h.get("coordinator", f"/api/events/{event['id']}/email-preview")
+    path = f"/api/events/{event['id']}/email-preview"
+    result = h.get("coordinator", path)
+    draft = parsed(h.client("coordinator").get(result["draft_url"]))
+    bcc = {address.addr_spec for address in draft["Bcc"].addresses}
+    if negative:
+        assert "operand-1@example.test" in bcc
+        assert bcc.isdisjoint({"operand-0@example.test", "operand-2@example.test"})
+    else:
+        # Naming a recipient permits delivery without granting directory access.
+        assert bcc == {"operand-0@example.test"}
+        assert result["recipients"] == result["missing_addresses"] == result["addresses"] == []
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.Membership(department_id=h.seed["department_id"], person_id=chosen,
+                                category_id=h.seed["category"], starts_on=date(2020, 1, 1)))
+        result = h.get("coordinator", path)
+        assert result["addresses"] == sorted(bcc)
     assert {person["person_id"] for person in result["recipients"] + result["missing_addresses"]
             if person["identity_id"] is None} == expected
-    assert not unlinked_recipients["unaffiliated"] in {person["person_id"] for person in result["recipients"]}
+    assert unlinked_recipients["unaffiliated"] not in {person["person_id"] for person in result["recipients"]}
 
 
 @pytest.mark.parametrize("shape", SHAPES)

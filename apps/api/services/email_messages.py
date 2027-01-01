@@ -17,6 +17,7 @@ from packages.domain.time import aware
 from . import audiences
 from .common import scoped
 from .independence import today
+from .people_projection import reader_identities, reader_ids, reader_people
 
 
 def linked_person(organisation_id):
@@ -111,11 +112,10 @@ def _source(db, actor, kind, rid):
     return db.get(m.Event, occurrence.event_id), [occurrence]
 
 
-def _audience_targets(db, actor, row, occurrences):
+def _audience_targets(db, actor, row, occurrences, *, facts):
     """One request-local projection; reuse facts while evaluating each occurrence's own date."""
     from .email_audiences import extra_context, extra_people
     from .event_delivery import targets as occurrence_targets
-    facts = audiences.recipient_facts(db, actor.department_id)
     extra_facts = extra_context(db, actor.department_id)
     if isinstance(row, m.DepartmentContent):
         day = today(db, actor.department_id)
@@ -169,53 +169,75 @@ def _extra_targets(prepared, occurrence_ids=None, *, current_only=False):
     return list(people.values())
 
 
-def preview(db, actor, kind, rid, settings, page=1, page_size=50):
-    row, occurrences = _source(db, actor, kind, rid)
-    config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
-    prepared = _audience_targets(db, actor, row, occurrences)
-    return _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared, page, page_size)
-
-
-def _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared, page=1, page_size=50):
+def _recipients(db, actor, prepared, *, visible_identities):
+    """Downloaded drafts deliver to the whole audience. Only the interactive preview is a directory read."""
     recipients, missing = [], []
     contacts = select(m.Identity, m.Person, m.Account).outerjoin(m.Person, linked_person(actor.organisation_id)) \
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id) \
         .where(m.Identity.id.in_(_targets(prepared))).order_by(m.Identity.id)
+    if visible_identities is not None:
+        contacts = contacts.where(m.Identity.id.in_(visible_identities))
     for identity, person, account in db.execute(contacts):
         address = _address(identity, person, account)
         item = {'identity_id': identity.id, 'person_id': person.id if person else None,
                 'display_name': person.display_name if person else identity.display_name}
         (recipients if address else missing).append({**item, **({'address': address} if address else {})})
-    for person in _extra_targets(prepared):
+    extra = _extra_targets(prepared)
+    if visible_identities is not None:
+        allowed = reader_ids(db, actor, (person.id for person in extra))
+        extra = [person for person in extra if person.id in allowed]
+    for person in extra:
         address = _address(SimpleNamespace(disabled=False), person, None)
         item = {'identity_id': None, 'person_id': person.id, 'display_name': person.display_name}
         (recipients if address else missing).append({**item, **({'address': address} if address else {})})
+    return recipients, missing
+
+
+def preview(db, actor, kind, rid, settings, page=1, page_size=50):
+    row, occurrences = _source(db, actor, kind, rid)
+    config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    facts = audiences.recipient_facts(db, actor.department_id)
+    visible = reader_identities(db, actor, bindings=facts[0])
+    prepared = _audience_targets(db, actor, row, occurrences, facts=facts)
+    recipients, missing = _recipients(db, actor, prepared, visible_identities=visible)
     source = occurrences[0] if occurrences else row
     source_data = source.data if isinstance(source, m.EventOccurrence) else record(source)
     mode = source_data.get('email_sender') or config.default_sender
-    sender_id = sender_identity_id(db, occurrences[0] if occurrences else row, SimpleNamespace(payload={'actor_id': actor.identity_id}))
-    message = ''
-    if mode == 'microsoft':
-        from . import mailboxes
-        if not config.m365_enabled or not mailboxes.connected(db, sender_id, actor.department_id, settings):
-            message = 'Connect your Microsoft mailbox to send automatically, or download the email draft. No other sender is used.'
-    elif not config.smtp_enabled:
-        message = 'Department email is off. Download the email draft to send it yourself.'
-    if mode == 'microsoft' and occurrences and not address_for(db, db.get(m.Identity, sender_id) if sender_id else None, actor.department_id):
-        message = 'Select your own mailbox and add your work or linked account email before automatic invitations. Download the draft to complete it yourself.'
+    sender_id = sender_identity_id(db, source, SimpleNamespace(payload={'actor_id': actor.identity_id}))
     source_key = m.Outbox.payload['content_id' if kind == 'content' else 'event_id'].as_string()
     delivery_query = select(m.EmailDelivery).join(m.Outbox, m.Outbox.id == m.EmailDelivery.source_outbox_id).where(
         m.EmailDelivery.department_id == actor.department_id, source_key == row.id)
     if kind == 'event' and rid != row.id:
         delivery_query = delivery_query.where((m.EmailDelivery.event_occurrence_id == rid) |
             m.EmailDelivery.receipt_id.in_(select(m.AnnouncementReceipt.id).where(m.AnnouncementReceipt.event_occurrence_id == rid)))
+    delivery = m.EmailDelivery
+    delivery_query = delivery_query.where(
+        delivery.person_id.is_(None) | delivery.person_id.in_(reader_people(actor)),
+        delivery.identity_id.is_(None) | delivery.identity_id.in_(visible))
     delivery_total = db.scalar(select(func.count()).select_from(delivery_query.subquery()))
     deliveries = list(db.scalars(delivery_query.order_by(m.EmailDelivery.created_at.desc(), m.EmailDelivery.seq.desc())
         .offset((page - 1) * page_size).limit(page_size)))
+    senders = {sender_id, *(d.sender_identity_id for d in deliveries)} - {None}
+    shown = set(db.scalars(visible.where(m.Identity.id.in_(senders)))) if senders else set()
+
+    def visible_sender(identity_id):
+        return identity_id if identity_id in shown else None
+
+    sender_id = visible_sender(sender_id)
+    message = ''
+    if mode == 'microsoft':
+        from . import mailboxes
+        if occurrences and (not sender_id or not address_for(db, db.get(m.Identity, sender_id), actor.department_id)):
+            message = 'Select your own mailbox and add your work or linked account email before automatic invitations. Download the draft to complete it yourself.'
+        elif not config.m365_enabled or not sender_id or not mailboxes.connected(db, sender_id, actor.department_id, settings):
+            message = 'Connect your Microsoft mailbox to send automatically, or download the email draft. No other sender is used.'
+    elif not config.smtp_enabled:
+        message = 'Department email is off. Download the email draft to send it yourself.'
     return {'addresses': sorted({r['address'] for r in recipients}), 'recipients': recipients, 'missing_addresses': missing,
             'recipient_header': config.recipient_header, 'sender_mode': mode, 'sender_identity_id': sender_id,
             'draft_url': f'/api/{"content" if kind == "content" else "events"}/{rid}/draft.eml', 'message': message,
-            'email_deliveries': [{**record(d), 'channel': 'email'} for d in deliveries],
+            'email_deliveries': [{**record(d), 'channel': 'email',
+                                  'sender_identity_id': visible_sender(d.sender_identity_id)} for d in deliveries],
             'delivery_page': page, 'delivery_page_size': page_size, 'delivery_total': delivery_total}
 
 
@@ -261,13 +283,16 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
 def draft(db, actor, kind, rid, settings, *, group=None):
     row, occurrences = _source(db, actor, kind, rid)
     config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    sender_mode = None
     if len(occurrences) > 1:
         selections = {(r.data.get('email_sender') or config.default_sender,
                        r.data.get('email_sender_identity_id')) for r in occurrences}
         require(len(selections) == 1, 'EMAIL_SENDERS_DIFFER',
                 'These occurrences have different senders. Download each occurrence draft separately.', 409,
                 details={'draft_urls': [f'/api/events/{r.id}/draft.eml' for r in occurrences]})
-    prepared = _audience_targets(db, actor, row, occurrences)
+        sender_mode, _ = selections.pop()
+    prepared = _audience_targets(db, actor, row, occurrences,
+                                 facts=audiences.recipient_facts(db, actor.department_id))
     if len(occurrences) > 1:
         for current_only in (False, True):
             recipient_sets = [{*('identity:' + iid for iid in _targets(prepared, [r.id], current_only=current_only)),
@@ -276,19 +301,21 @@ def draft(db, actor, kind, rid, settings, *, group=None):
             require(all(targets == recipient_sets[0] for targets in recipient_sets), 'EMAIL_AUDIENCES_DIFFER',
                     'These occurrences have different audiences. Download each occurrence draft separately.', 409,
                     details={'draft_urls': [f'/api/events/{r.id}/draft.eml' for r in occurrences]})
-    info = _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared)
+    recipients, _ = _recipients(db, actor, prepared, visible_identities=None)
+    sender_id = sender_identity_id(db, occurrences[0] if occurrences else row,
+                                   SimpleNamespace(payload={'actor_id': actor.identity_id}))
     current_ids = _targets(prepared, current_only=True)
     current_people = {p.id for p in _extra_targets(prepared, current_only=True)}
-    current_addresses = {r['address'] for r in info['recipients'] if r['identity_id'] in current_ids
+    current_addresses = {r['address'] for r in recipients if r['identity_id'] in current_ids
                          or (r['identity_id'] is None and r['person_id'] in current_people)}
-    former_addresses = set(info['addresses']) - current_addresses
+    former_addresses = {r['address'] for r in recipients} - current_addresses
     has_former = (_targets(prepared) != current_ids
                   or {p.id for p in _extra_targets(prepared)} != current_people)
     selected = group or ('current' if current_addresses or not has_former else 'former')
     addresses = sorted(former_addresses if selected == 'former' else current_addresses)
     require(group is None or addresses, 'EMAIL_DRAFT_GROUP_EMPTY', 'This draft group has no email recipients', 404)
-    return _message(db, row, occurrences, addresses, info['sender_identity_id'], config, settings,
-                    draft=True, sender_mode=info['sender_mode'], redacted=selected == 'former')
+    return _message(db, row, occurrences, addresses, sender_id, config, settings,
+                    draft=True, sender_mode=sender_mode, redacted=selected == 'former')
 
 
 def delivery_message(db, event, identity_id, settings, draft=False, occurrence_id=None, sender_mode=None, sender_id=None, person_id=None):

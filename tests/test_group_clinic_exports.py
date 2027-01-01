@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 
+from packages.domain import reports, schedule_export
 from packages.domain.input_manifest import FORMAT
 from packages.domain.reports import assignments_csv
 from packages.domain.schedule_export import presence_rows, schedule_csv, schedule_xlsx
@@ -142,6 +143,33 @@ def test_validated_clinic_coverage_labels_preserve_absence_and_gap_kinds():
     assert by_case['partial'] == 'Unknown'
     assert by_case['closure'] == ''
     assert by_case['inactive'] == ''
+
+
+def test_schedule_csv_checks_each_repeated_text_once_per_download(monkeypatch):
+    data = clinic_rows()
+    people = {**PEOPLE, MINE: '　＝Synthetic'}
+    rows = list(presence_rows(data['shifts'], people, {}, {}, 'UTC'))
+    findings = [dict(person_id=MINE, shift_id='replacement', code='COVERAGE_GAP',
+                     severity='error', message=people[MINE], finding_key='synthetic')]
+    cells = [*schedule_export.grouped_rows(rows, 'day'), ('',), ('Validation findings',),
+             schedule_export.FINDING_COLUMNS, *schedule_export.finding_summary_rows(findings, people)]
+    expected = reports.csv_text(cells).encode()
+    texts = [value for row in cells for value in row if type(value) is str]
+    assert len(texts) > 2 * len(set(texts))
+    checked = []
+    safe_cell = reports.safe_cell
+
+    def count(value):
+        if type(value) is str:
+            checked.append(value)
+        return safe_cell(value)
+
+    monkeypatch.setattr(reports, 'safe_cell', count)
+    for _ in range(2):
+        checked.clear()
+        assert schedule_csv(rows, 'day', findings=findings) == expected
+        assert len(checked) == len(set(texts))
+        assert set(checked) == set(texts)
 
 
 def test_team_schedule_keeps_unknown_coverage_separate_from_assignment_status():

@@ -1,6 +1,6 @@
 /** The end of a person's row in the new Schedule: each total of the view as a bar, a number or both (load_bar.ts, as on the
  *  exported page), its card on hover, and the same card kept open by a press. Counts and targets come from planner_totals.ts. */
-import {el,hoverCard,icon,labelOf,popover} from './dom.js';
+import {el,hoverCard,icon,labelOf,opens,popover} from './dom.js';
 import {dutyColour,weekView} from './week_state.js';
 import {alsoPast,quotaOver,totalCount,totalName,type QuotaMatch,type TotalSource} from './planner_totals.js';
 import {loadBar,loadCard,loadNumber,loadText,loadWords,targetNote,type LoadPart,type LoadTarget,type PersonLoad} from './load_bar.js';
@@ -28,9 +28,9 @@ export function personLoad(key:string,n:number,duties:readonly Duty[],o:{zone:st
 /** One total of a person. `most`: the largest beside it, which a bar without a target is drawn against. */
 export function loadButton({load,over}:{load:PersonLoad;over:boolean},most:number,who:string,open:()=>void):HTMLElement{
   const look=weekView.look?.load,form=look?.form||'both',bare=!load.have&&!load.target,card=()=>loadCard(el,load);
-  const b=el('button',{type:'button',class:'wg-tot'+(load.unit?' wide':'')+(over?' over':''),'aria-haspopup':'dialog','aria-expanded':'false','aria-label':`${who}, ${loadWords(load)}${load.whole?', '+loadWords(load.whole):''}${over&&!load.target?.over?' · over target':''}`},
+  const b=el('button',{type:'button',class:'wg-tot'+(load.unit?' wide':'')+(over?' over':''),'aria-label':`${who}, ${loadWords(load)}${load.whole?', '+loadWords(load.whole):''}${over&&!load.target?.over?' · over target':''}`},
     form==='bar'&&!bare?null:el('span',{},over?icon('alert'):null,loadText(load,look?.number||'of')),form==='number'||bare?null:loadBar(el,load,most));
-  hoverCard(b,()=>[card()],280,{cls:'ld-tip'});
+  opens(b,'dialog'); hoverCard(b,()=>[card()],280,{cls:'ld-tip'});
   b.addEventListener('click',e=>{e.stopPropagation();popover(b,(panel,close)=>{const go=(words:string,i:'user'|'gauge',act:()=>void)=>wbButton(words,i,()=>{close();act();});
     panel.classList.add('ld-panel');panel.append(el('strong',{},who),card(),el('div',{class:'ld-acts'},go('Person','user',open),look?.open?go('Column','gauge',look.open):null));},{label:`${load.name}, ${who}`,placement:'below-end'});});
   return b;}

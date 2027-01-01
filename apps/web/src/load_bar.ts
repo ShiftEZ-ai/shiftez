@@ -20,9 +20,9 @@ const withUnit=(words:string,x:PersonLoad)=>words+(x.unit?' '+x.unit:'');
 /** "8 h left", "4 h over"; '' where nothing is left and nothing is over. */
 export const loadGap=(x:PersonLoad):string=>{const t=x.target,gap=t?t.amount-x.have:0;
   return !t||Math.abs(gap)<.05?'':gap>0?withUnit(loadNumber(gap),x)+' left':t.over?withUnit(loadNumber(-gap),x)+' over':'';};
-/** The number as chosen. Without a target there is only the total. */
-export const loadText=(x:PersonLoad,as:LoadNumber):string=>{const t=x.target,have=loadNumber(x.have);
-  return !t||as==='total'?withUnit(have,x):as==='of'?withUnit(`${have} / ${loadNumber(t.amount)}`,x):loadGap(x)||withUnit('0',x)+' left';};
+/** The number as chosen, without its unit: what it stands under says that. Without a target there is only the total. */
+export const loadText=(load:PersonLoad,as:LoadNumber):string=>{const x={...load,unit:''},t=x.target,have=loadNumber(x.have);
+  return !t||as==='total'?have:as==='of'?`${have} / ${loadNumber(t.amount)}`:loadGap(x)||'0 left';};
 /** All of it in one line, for whoever hears it. */
 export const loadWords=(x:PersonLoad):string=>[`${x.name}: ${withUnit(loadNumber(x.have),x)}${x.target?' of '+loadNumber(x.target.amount):''}`,loadGap(x),x.target?.period,x.target?.note].filter(Boolean).join(' · ');
 
@@ -53,8 +53,8 @@ export function loadBar(make:Make,x:PersonLoad,most=0,apart=false):HTMLElement{
 const LISTED=8;
 /** What the bar stands for: how much of what, what is left or over, each part by its colour, and what the target was reduced by. */
 export function loadCard(make:Make,x:PersonLoad):HTMLElement{
-  const t=x.target,gap=loadGap(x),parts=[...x.parts].sort((a,b)=>b.n-a.n),named=parts.filter(p=>p.words),more=named.length-LISTED;
-  return make('div',{class:'ld'},make('small',{class:'ld-of'},[x.name,t?.period].filter(Boolean).join(' · ')),
+  const t=x.target,gap=loadGap(x),parts=[...x.parts].sort((a,b)=>b.n-a.n),named=parts.filter(p=>p.words),more=named.length-LISTED,times=x.unit?parts.reduce((a,p)=>a+(p.times||0),0):0;
+  return make('div',{class:'ld'},make('small',{class:'ld-of'},[x.name,t?.period,times?`${times} ${times===1?'duty':'duties'}`:''].filter(Boolean).join(' · ')),
     make('div',{class:'ld-top'},make('b',{},loadNumber(x.have)),make('span',{},t?withUnit('of '+loadNumber(t.amount),x):x.unit),gap?make('em',{class:t!.over?'past':''},gap):null),
     t||parts.length?loadBar(make,{...x,parts},0,true):null,
     named.length?make('div',{class:'ld-key'},...named.slice(0,LISTED).flatMap(p=>[make('i',{class:p.hue}),make('span',{},p.words,p.note?make('small',{},' '+p.note):null),make('small',{},p.times===undefined?'':p.times+' ×'),make('b',{},p.says||'')]),

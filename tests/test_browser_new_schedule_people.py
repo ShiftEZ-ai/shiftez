@@ -341,8 +341,8 @@ def test_a_persons_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, li
         page.reload()
         row = grid.locator(f'[data-row-person="{a}"]')
         hours = row.locator('.wg-tot').last
-        expect(hours).to_have_text('4 / 36 h')
-        expect(page.locator(f'#schedule-view .people-grid [data-row-person="{b}"] .wg-tot.over')).to_have_text('4 / 2 h')
+        expect(hours).to_have_text('4 / 36')
+        expect(page.locator(f'#schedule-view .people-grid [data-row-person="{b}"] .wg-tot.over')).to_have_text('4 / 2')
         hours.hover()
         card = page.locator('.ld-tip .ld')
         expect(card.locator('em')).to_have_text('32 h left')
@@ -355,7 +355,7 @@ def test_a_persons_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, li
         # The days still fit beside the two totals.
         assert page.locator('#schedule-view .week-scroller').first.evaluate('n => n.scrollWidth <= n.clientWidth + 1')
         window.get_by_role('radio', name='Left', exact=True).click()
-        expect(hours).to_have_text('32 h left')
+        expect(hours).to_have_text('32 left')
         window.get_by_role('radio', name='Bar', exact=True).click()
         expect(hours).to_have_text('')
         expect(hours.locator('.mix')).to_be_visible()
@@ -363,7 +363,7 @@ def test_a_persons_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, li
         expect(hours.locator('.mix')).to_have_count(0)
         # Rows of duties end in the same totals.
         page.evaluate(CHANGE, {'cells': 'names', 'totalForm': 'both', 'totalNumber': 'of'})
-        expect(row.locator('.wg-tot').last).to_have_text('4 / 36 h')
+        expect(row.locator('.wg-tot').last).to_have_text('4 / 36')
         expect(row.locator('.wg-tot .mix').last).to_be_visible()
     finally:
         context.close()

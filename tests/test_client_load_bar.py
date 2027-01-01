@@ -8,7 +8,7 @@ def test_the_number_says_what_is_asked_and_never_invents_a_target(client_modules
     got = node(client_modules, 'load_bar.js', """const x=(have,target)=>({name:'Hours',unit:'h',have,parts:[],...(target?{target}:{})}),say=l=>['of','total','left'].map(k=>m.loadText(l,k));
       console.log(JSON.stringify([say(x(32)),say(x(32,{amount:40,over:false})),say(x(44.25,{amount:40,over:true})),say(x(40,{amount:40,over:false})),
         m.loadWords(x(32,{amount:40,over:false,period:'1–30 Apr',note:'Reduced from 48'}))]));""")
-    assert got == [['32 h', '32 h', '32 h'], ['32 / 40 h', '32 h', '8 h left'], ['44.3 / 40 h', '44.3 h', '4.3 h over'], ['40 / 40 h', '40 h', '0 h left'],
+    assert got == [['32', '32', '32'], ['32 / 40', '32', '8 left'], ['44.3 / 40', '44.3', '4.3 over'], ['40 / 40', '40', '0 left'],
                    'Hours: 32 h of 40 · 8 h left · 1–30 Apr · Reduced from 48']
 
 

@@ -340,7 +340,7 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         expect(load).to_have_text('16')
         person.click()
         window = page.get_by_role('dialog')
-        expect(window.locator('.nums')).to_contain_text('2 duties'); expect(window.locator('.nums > b')).to_have_text('16')
+        expect(window.locator('.ld-of')).to_contain_text('2 duties'); expect(window.locator('.ld-top > b')).to_have_text('16')
         assert window.locator('.up span > b').all_inner_texts() == ['Missed duty', 'Kept duty', 'Duty 0']
         expect(window.locator('.up.gone')).to_contain_text('Absent on this duty')
         page.keyboard.press('Escape')
@@ -387,8 +387,8 @@ def test_whoever_is_there_for_a_part_has_their_own_times_wherever_a_time_is_said
         assert tips('Person 020') == [['02:00–08:00', True], ['23:00–04:00', True]]
         assert [hours(f'Person 0{n}') for n in (18, 19, 20, 21)] == ['31', '52', '12', '33']
         row('Person 019').click()
-        expect(window.locator('.nums > b')).to_have_text('52')
-        assert window.locator('.leg b').all_inner_texts() == ['48 h', '4 h']
+        expect(window.locator('.ld-top > b')).to_have_text('52')
+        assert window.locator('.ld-key > b').all_inner_texts() == ['48 h', '4 h']
         assert [x.split(' · ')[0] for x in window.locator('.up small').all_inner_texts()] == ['08:00–10:00, 14:00–16:00', '08:00–08:00 +2 days']
         name, rows = csv_of(page, 'Calendar (CSV)')
         # A row for each stretch, so a calendar has the gap free, with the date each ends on.
@@ -1026,7 +1026,7 @@ def test_overtime_is_marked_filtered_and_has_views_of_its_own(browser, client_mo
     late = {'person_id': 'p018', 'overtime': True}
     data = schedule([session(0, period[0], [late, {'person_id': 'p019', 'team_lead': True}], type_name='Early duty', service=0, open_places=1),
                      session(1, period[1], ['p018', 'p020'], kind=1, type_name='Ward day', service=1), session(2, period[2], ['p021'], kind=2, type_name='Lone duty', service=2)], people(28), period)
-    for x, name in zip(data['sessions'], ('Walk-in Eye Clinic', 'Virtual Eye Clinic', 'Ward')):
+    for x, name in zip(data['sessions'], ('Walk-in Eye Clinic', 'Virtual Eye Clinic', 'Ward'), strict=False):
         x['service_name'] = name
     context, page = read_page(browser, made(client_modules, tmp_path, data, filters=[], left=None)[0])
     tabs, pills = page.get_by_role('navigation', name='Views').get_by_role('button'), page.locator('.pills')

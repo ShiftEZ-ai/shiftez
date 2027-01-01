@@ -336,7 +336,7 @@ function sideOf(who:Who,ds:Set<number>):PersonLoad{const kind=SIDES.find(x=>x.ke
   return {name:kind.label,unit:'',have:kind.key==='services'?parts.length:mine.length,parts};}
 /** Two kinds are said as two figures, each in its own colour. */
 const twinOf=(l:PersonLoad)=>l.parts[0]?.hue==='one'?l.parts[0].n:0,isTwin=()=>!!SIDES.find(x=>x.key===U.side)?.two;
-const figures_=(l:PersonLoad):Kid[]=>isTwin()?l.parts.map(p=>el('b',{class:p.hue},p.says)):[el('b',{class:l.target?.over?'over':undefined},l.target?.over?icon('warn'):null,l.unit==='h'?loadText(l,U.num).replace(/ h\b/,''):loadText(l,U.num))];
+const figures_=(l:PersonLoad):Kid[]=>isTwin()?l.parts.map(p=>el('b',{class:p.hue},p.says)):[el('b',{class:l.target?.over?'over':undefined},l.target?.over?icon('warn'):null,loadText(l,U.num))];
 /** A bar with nothing in it says its figure. */
 const drawnLoad=(l:PersonLoad,most:number,joined=false):Kid[]=>{const bare=!l.have&&!l.target,says=U.bar==='bar'&&!bare?null:figures_(l);return [U.bar==='number'||U.bar==='bar'&&bare?null:loadBar(el,l,most),says&&joined?el('span',{},says):says];};
 /** Its head: what is counted, one word or two, each beside its colour; it opens all there is to choose of the column. */

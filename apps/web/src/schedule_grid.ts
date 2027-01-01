@@ -117,7 +117,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const src={times:timesOfDay(ctx.me.department),types:ctx.catalogues.assignment_types||[]};
   const totals=table&&lastHead==='Hours'?totalsOf(weekView.totals).filter(t=>t.on&&totalName(t.key,src)):null;
   // Hours against a target are the widest words of a total; a count takes half of that.
-  if(totals){grid.classList.add('wg-loads');grid.style.setProperty('--wg-loads',(totals.length<2?96:totals.reduce((a,t)=>a+(t.key==='hours'?80:46),0))+'px');}
+  if(totals){grid.classList.add('wg-loads');grid.style.setProperty('--wg-loads',(totals.length<2?96:totals.reduce((a,t)=>a+(t.key==='hours'?76:44),0))+'px');}
   const quotaOf=totals?indexQuotas(data.workspace.validation?.quota_report?.rows||[],days,data.workspace):null,breaches=table&&axes.rows==='person'?personBreaches(data.workspace):null;
   /** Draws a person's totals. `n`: what each counts. A row that is one part of the person's duties (a group of sessions)
    *  is not set against their quotas. */

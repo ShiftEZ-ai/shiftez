@@ -260,6 +260,7 @@ def marker_audit_paths(changed_files=None, *, root: Path = ROOT, anchors=MARKER_
 COLLECTION_AUDIT = """
 import ast
 from functools import cache
+import gc
 import inspect
 import json
 from pathlib import Path
@@ -309,8 +310,13 @@ class Audit:
         Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
                                                'config_only': config_only, 'missing': missing}))
 
+# This child retains the entire collection until it exits. Avoid repeatedly
+# scanning that growing graph for garbage while pytest imports modules.
+gc.disable()
+# The audit reads fixture and marker metadata. Only the processes running
+# the tests need rewritten assertions for failure diagnostics.
 audit_args = sys.argv[2:] or ['tests']
-raise SystemExit(pytest.main(['--collect-only', '-q', *audit_args, '-p', 'no:cacheprovider'], plugins=[Audit()]))
+raise SystemExit(pytest.main(['--collect-only', '--assert=plain', '-q', *audit_args, '-p', 'no:cacheprovider'], plugins=[Audit()]))
 """
 
 
@@ -495,6 +501,26 @@ def test_marker_audit_escalates_for_guard_config_helper_and_fixture_changes(tmp_
         'tests/../tests/test_plain.py',
     ):
         assert marker_audit_paths((malformed,), root=tmp_path) == ('tests',), f'expected full audit for {malformed!r}'
+
+
+def test_full_marker_audit_finds_suffix_modules_without_rewriting_assertions(tmp_path):
+    tests = tmp_path / 'tests'
+    tests.mkdir()
+    (tests / 'conftest.py').write_text(
+        "def pytest_configure(config):\n"
+        "    assert config.getoption('--collect-only')\n"
+        "    assert config.getoption('--assert') == 'plain'\n",
+        encoding='utf-8',
+    )
+    # Pytest discovers *_test.py as well as the test_*.py files named in shard plans.
+    (tests / 'route_test.py').write_text(
+        "def test_route(pg):\n    raise AssertionError('collection ran a test')\n",
+        encoding='utf-8',
+    )
+    report = tmp_path / 'report.json'
+    collected = run_collection_audit(report, root=tmp_path, changed_files=(), extra_args=('--confcutdir', str(tmp_path)))
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    assert json.loads(report.read_text())['missing'] == ['tests/route_test.py::test_route']
 
 
 def test_marker_audit_escalates_for_deleted_or_imported_test_modules_and_catches_reexported_pg_fixture(tmp_path):

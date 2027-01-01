@@ -258,6 +258,8 @@ jobs:
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
       ROTA_ALLOW_TEST_ROLES: 'yes'
       TEST_POSTGRES_URL: &postgres_url postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+      # The nightly run opens the whole desktop Chromium, so a fault its headless shell hides is seen within a day.
+      ROTA_FULL_CHROMIUM: ${{ github.event_name == 'schedule' && 'yes' || '' }}
       SHARD: ${{ matrix.shard }}
     steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

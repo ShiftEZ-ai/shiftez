@@ -512,14 +512,14 @@ def python_parts(chosen):
     return {path for path in chosen if path.startswith("tests/test_part_")}
 
 
-@pytest.mark.parametrize("browser_seconds,browser,python", [(1, 10, 10), (3, 5, 5)])
-def test_a_mixed_change_splits_by_the_related_test_time_on_each_side(mixed, browser_seconds, browser, python):
+@pytest.mark.parametrize("browser_seconds,browser_count,python", [(1, 10, 10), (3, 5, 5)])
+def test_a_mixed_change_splits_by_the_related_test_time_on_each_side(mixed, browser_seconds, browser_count, python):
     repository, known = mixed
     for path in browser_tests(repository.tests):
         known["files"][path]["seconds"] = browser_seconds
     chosen = select(["apps/web/src/week.ts", "apps/api/service.py"], repository, known, 20, EVERY_PAGE)
     # Equal times share the 20 seconds equally. Browser tests that take three times as long get three times as much.
-    assert (len(browser_tests(chosen)), len(python_parts(chosen))) == (browser, python)
+    assert (len(browser_tests(chosen)), len(python_parts(chosen))) == (browser_count, python)
 
 
 def test_python_work_does_not_grow_with_the_extra_web_workers(mixed):
@@ -2228,12 +2228,12 @@ def test_a_draft_gate_accepts_only_static_checks():
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group", "push", "schedule", "workflow_dispatch"])
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
-@pytest.mark.parametrize("browser,shards", [("success", '[{"shard":1}]'), ("skipped", '[{"shard":1}]'), ("skipped", "[]")])
-def test_static_checks_or_a_web_build_that_did_not_pass_always_fail_the_gate(event, result, browser, shards):
+@pytest.mark.parametrize("browser_result,shards", [("success", '[{"shard":1}]'), ("skipped", '[{"shard":1}]'), ("skipped", "[]")])
+def test_static_checks_or_a_web_build_that_did_not_pass_always_fail_the_gate(event, result, browser_result, shards):
     # The shards no longer wait for Static checks, so all of them may have passed.
     for tests in ("success", "skipped"):
-        assert not gate_passes(event, result, "success", tests, browser, shards)
-        assert not gate_passes(event, "success", "success", tests, browser, shards, web_build=result)
+        assert not gate_passes(event, result, "success", tests, browser_result, shards)
+        assert not gate_passes(event, "success", "success", tests, browser_result, shards, web_build=result)
 
 
 def test_shards_wait_for_the_plan_and_the_web_build_but_not_for_static_checks():

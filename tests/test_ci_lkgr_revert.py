@@ -1189,7 +1189,7 @@ class GuardRun:
 
 
 @pytest.mark.parametrize(
-    "shards,env,retry,browser",
+    "shards,env,retry,needs_browser",
     [
         ({"tests-1": ["tests/test_a.py::test_x", "tests/test_a.py::test_x"], "tests-2": ["tests/test_b.py::test_y[a b]"]}, {}, "true", "false"),
         ({"browser-1": ["tests/test_browser_a.py::test_x"]}, {"TESTS_RESULT": "success", "BROWSER_RESULT": "failure"}, "true", "true"),
@@ -1209,13 +1209,13 @@ class GuardRun:
         ({"browser-1": ["tests/test_browser_a.py::test_x"]}, {"BROWSER_RESULT": "failure"}, "false", "false"),
     ],
 )
-def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: Path, shards, env, retry, browser):
+def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: Path, shards, env, retry, needs_browser):
     guard = GuardRun(tmp_path, "apps/sample.py")
     for name, nodeids in shards.items():
         guard.shard(name, *nodeids)
     code, outputs = guard.step("Collect failed tests", **env)
     unique = sorted({nodeid for nodeids in shards.values() for nodeid in nodeids})
-    assert (code, outputs) == (0, {"count": str(len(unique)), "retry": retry, "browser": browser})
+    assert (code, outputs) == (0, {"count": str(len(unique)), "retry": retry, "browser": needs_browser})
     assert sorted((guard.temp / "failed_nodeids.txt").read_text(encoding="utf-8").splitlines()) == unique
 
 

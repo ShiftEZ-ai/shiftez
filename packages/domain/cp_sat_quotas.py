@@ -258,8 +258,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))
             if weight:
-                if ('occurrence' in row and row['comparison'] == 'minimum' and target
-                        and conflicting_occurrence_credit(occurrence_claims, (pid, n), row['occurrence'])):
+                if ('_occurrence' in policy and target
+                        and conflicting_occurrence_credit(occurrence_claims, (pid, n), policy)):
                     # The same candidate cannot receive two independent credits, even across different sets.
                     model.add(x == 0)
                 terms.append((weight, x))

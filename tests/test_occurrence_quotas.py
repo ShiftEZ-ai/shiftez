@@ -155,6 +155,40 @@ def test_missing_overlapping_or_unbounded_windows_block_check_and_solver(change)
         data['date_sets'].clear()
     else:
         data['date_sets'][SET].update(change)
+    assert_invalid_occurrence(data)
+
+
+@pytest.mark.parametrize('field', ['department_id', 'active', 'id'])
+def test_occurrence_evidence_requires_explicit_set_identity_ownership_and_activity(field):
+    data = rota([4, 5, 6])
+    del data['date_sets'][SET][field]
+    assert_invalid_occurrence(data)
+
+
+@pytest.mark.parametrize('change', [None, [], {'active': 'false'}, {'active': 1}, {'id': [SET]}, {'name': ['set']},
+                                    {'entries': [None]}, {'entries': [span(id=1)]}, {'entries': [span(id=[ENTRY])]},
+                                    {'entries': [{k: v for k, v in span().items() if k != 'id'}]},
+                                    {'entries': [span(id=' ')]}, {'entries': [span(name=['entry'])]},
+                                    {'entries': [span(name=' ')]}, {'entries': [span(last_day_of_month='false')]}])
+def test_malformed_occurrence_evidence_is_unresolved_before_counting(change):
+    data = rota([4, 5, 6])
+    data['date_sets'][SET] = {**data['date_sets'][SET], **change} if isinstance(change, dict) else change
+    assert_invalid_occurrence(data)
+
+
+@pytest.mark.parametrize('catalogue', [None, []])
+def test_invalid_date_set_catalogue_blocks_occurrence_quota(catalogue):
+    assert_invalid_occurrence({**rota([4, 5, 6]), 'date_sets': catalogue})
+
+
+def test_broken_unrelated_set_does_not_invalidate_a_valid_occurrence():
+    data = rota([4, 5, 6])
+    data['date_sets'][uid('unrelated')] = None
+    report = evaluate(data)['quota_report']
+    assert report['complete'] and [r['actual'] for r in report['rows']] == [3, 3]
+
+
+def assert_invalid_occurrence(data):
     checked = evaluate(data)
     assert not checked['quota_report']['complete'] and not checked['quota_report']['rows']
     assert any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in checked['findings'])
@@ -183,6 +217,29 @@ def test_reach_preview_and_live_mandatory_rules_follow_changed_entries():
     for count in counts:
         assert count['occurrence'] == IDENTITY
         assert (count['starts_on'], count['ends_on'], count['amount'], count['actual']) == (on(6), on(13), 3, 1)
+
+
+@pytest.mark.parametrize('first,second', [('advisory', 'advisory'), ('mandatory', 'advisory'), ('advisory', 'mandatory')])
+def test_advisory_occurrences_never_exclude_duties_needed_for_a_mandatory_minimum(first, second):
+    data = rota([4, 5, 6], placed=False)
+    other = uid('second')
+    data['date_sets'][other] = {**data['date_sets'][SET], 'id': other}
+    minimum = {**RULE, 'comparison': 'minimum', 'amount': 1, 'maximum_amount': None}
+    data['policies'] = [
+        policy('Ordinary', {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum',
+                            'amount': 3, 'starts_on': on(0), 'ends_on': on(14)}),
+        policy('First', minimum, severity=first),
+        policy('Second', {**minimum, 'date_set_id': other}, severity=second),
+    ]
+    assigned = evaluate({**data, 'shifts': rota([4, 5, 6])['shifts']})
+    solved = generate(data, 5, feasibility_only=True)
+    assert solved['status'] == 'candidate_feasible', solved.get('issues')
+    assert len(solved['additions']) == 3
+    for checked in (assigned, solved['validation']):
+        report = checked['quota_report']
+        assert report['complete'] and len(report['rows']) == 3
+        assert all(r['actual'] == 3 and r['status'] == 'met' for r in report['rows'])
+        assert not any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in checked['findings'])
 
 
 def test_different_sets_cannot_both_claim_one_duty_but_disjoint_occurrences_can():

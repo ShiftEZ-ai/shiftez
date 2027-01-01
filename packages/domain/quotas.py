@@ -283,9 +283,10 @@ def allocation_quality_receipt(limits, report, *, rounds=(), baseline_report=Non
     return receipts
 
 
-def conflicting_occurrence_credit(claims, key, occurrence):
-    """A single assignment cannot fulfil two different occurrence commitments."""
-    return claims.setdefault(key, occurrence) != occurrence
+def conflicting_occurrence_credit(claims, key, policy):
+    """Only mandatory minimums reserve a duty. Advice can score the same work freely."""
+    occurrence = policy['_occurrence']
+    return mandatory_minimum(policy) and claims.setdefault(key, occurrence) != occurrence
 
 
 def quota_identity(row):
@@ -2596,8 +2597,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 counted = {**policy, '_throughout': True}
                 intervals, credits, duties, invalid, session_units, weekends, contributing = _contributions(
                     data, counted, pid, by_person[pid], members, a, b)
-            if ('_occurrence' in policy and comparison == 'minimum' and amount
-                    and any(conflicting_occurrence_credit(occurrence_claims, (pid, duty), policy['_occurrence'])
+            if ('_occurrence' in policy and amount
+                    and any(conflicting_occurrence_credit(occurrence_claims, (pid, duty), policy)
                             for duty in duties)):
                 unresolved('QUOTA_CONTEXT_MISSING', 'One duty would count towards two date-set occurrences',
                            policy, pid, a=a, b=b, extra={'reason': 'ambiguous_occurrence_credit'})

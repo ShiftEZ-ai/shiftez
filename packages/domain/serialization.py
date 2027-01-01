@@ -1,7 +1,24 @@
 """Shared JSON date encoding for snapshots, replies and semantic input digests."""
 from datetime import date, datetime
+import json
 
 from .time import aware
+
+
+def strict_json_loads(value):
+    """Reject ambiguous object keys and non-JSON constants at external boundaries."""
+    def pairs(items):
+        result = {}
+        for key, item in items:
+            if key in result:
+                raise ValueError
+            result[key] = item
+        return result
+
+    def invalid_constant(value):
+        raise ValueError
+
+    return json.loads(value, object_pairs_hook=pairs, parse_constant=invalid_constant)
 
 
 def json_default(value):

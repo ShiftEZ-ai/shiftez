@@ -21,6 +21,7 @@ from .test_api_write_and_command_sweep import COMMAND_ROLE_EXPECTATIONS
 
 # Kinds without a valid request here, each with its reason. A kind in neither list fails test_api_declaration_guards.py.
 UNEXERCISED_COMMAND_KINDS = {
+    'publication.changes.stage': 'Workbook and choices arrive only as multipart at /api/schedule/continuity/stage in the route sweep.',
     'import.reference_preview': 'Reads a column mapping that only a deployment holds; without it no source row is found',
     **dict.fromkeys(('score_import.upload', 'score_import.add_files', 'score_check.upload'),
                     'Files come as multipart forms: proven at /api/score-imports in test_api_valid_write_route_sweep.py'),

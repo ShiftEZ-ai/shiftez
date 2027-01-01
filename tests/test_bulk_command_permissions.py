@@ -187,6 +187,7 @@ HEAD_ROLES = {
     'publication.change': ('coordinator',),
     'publication.change.undo': ('coordinator',),
     'publication.changes.prepare': ('coordinator',),
+    'publication.changes.stage': ('coordinator',),
     'publication.changes.submit': ('coordinator',),
     'publication.changes.withdraw': ('coordinator',),
     'push.rotate': ('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'auditor', 'programme_lead', 'operator'),

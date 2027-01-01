@@ -1264,16 +1264,18 @@ def rotate_session(db, actor, settings, *, presented_token):
 
 def department_person(organisation_id, department_id, *, person=Person):
     """A person's department links also preserve access to retired records."""
-    identities = select(Identity.id).where(Identity.person_id == person.id).correlate(person)
+    # Start with this person's identities so a miss needn't scan the department's roles.
+    binding = select(RoleBinding.id).where(RoleBinding.identity_id == Identity.id,
+        RoleBinding.department_id == department_id).correlate(Identity, Department).exists()
+    session = select(Session.id).where(Session.identity_id == Identity.id,
+        Session.department_id == department_id).correlate(Identity, Department).exists()
     return and_(person.organisation_id == organisation_id, or_(
         select(DefinitionHistory.id).where(DefinitionHistory.department_id == department_id,
             DefinitionHistory.kind == "people", DefinitionHistory.object_id == person.id).correlate(person, Department).exists(),
         select(Membership.id).where(Membership.department_id == department_id,
             Membership.person_id == person.id).correlate(person, Department).exists(),
-        select(RoleBinding.id).where(RoleBinding.department_id == department_id,
-            RoleBinding.identity_id.in_(identities)).correlate(person, Department).exists(),
-        select(Session.id).where(Session.department_id == department_id,
-            Session.identity_id.in_(identities)).correlate(person, Department).exists()))
+        select(Identity.id).where(Identity.person_id == person.id,
+            or_(binding, session)).correlate(person, Department).exists()))
 
 
 def person_access(db, actor: Actor, person_id: str, *, department_people=None):

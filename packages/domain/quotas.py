@@ -385,7 +385,8 @@ def paired_periods(date_sets, department_id, rule):
 
 def _paired_windows(data, policy):
     rule = policy['definition']['rule']
-    periods = paired_periods(data.get('date_sets', {}), policy['department_id'], rule)
+    source = safety_scope_inputs(data, policy['definition']['scope'])
+    periods = paired_periods(source.get('date_sets', {}), policy['department_id'], rule)
     windows = [dated(policy, starts_on=first, ends_on=stop) for first, stop in periods]
     bounds = [period_bounds(window, data['organisation']['timezone']) for window in windows]
     return [(with_marks(window, _paired_off_dates=periods[1-i], _paired_off=bounds[1-i]), *bounds[i])

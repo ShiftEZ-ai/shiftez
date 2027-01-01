@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain.cp_sat import generate
 from packages.domain.cp_sat_quotas import add_quotas
 from packages.domain.quotas import counted_periods
 from packages.domain.time import aware
@@ -209,6 +210,39 @@ def test_policy_creation_requires_authority_and_local_references(h):
             assert result['error']['code'] == 'NOT_FOUND'
 
 
+@pytest.mark.parametrize('change', ['move', 'withdraw'])
+def test_saved_draft_rechecks_paired_dates_after_catalogue_change(h, change):
+    dates = h.configure('date_sets', {'name': 'Paired dates', 'entries': entries()})['record']
+    leave = selected(h)
+    pid = h.seed['people'][0]
+    h.policy(rule(dates['id'], leave['id']), {'person_id': pid})
+    workspace = h.workspace('Saved pair', '2026-10-01', '2026-11-01')
+    pending = request_leave(h, leave, start='2026-10-03T00:00:00+02:00', end='2026-10-06T00:00:00+02:00')['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Synthetic approval'},
+              pending['id'], pending['revision'])
+    for day in (17, 18, 19):
+        workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
+                            people=[pid])['workspace']
+    before = h.snapshot(workspace)
+    report = evaluate(before)['quota_report']
+    assert report['complete'] and [row['actual'] for row in report['rows']] == [3, 3]
+    assert generate(before, 5, feasibility_only=True)['status'] == 'candidate_feasible'
+
+    updated = entries()
+    if change == 'move':
+        updated[0].update(first_day='2026-10-04', last_day='2026-10-06')
+    else:
+        updated.pop(0)
+    h.configure('date_sets', {'name': dates['name'], 'entries': updated}, dates['id'], dates['revision'])
+    after = h.snapshot(workspace)
+    assert after['fingerprint'] != before['fingerprint']
+    assert after['input_manifest']['components']['mandatory_inputs'] != before['input_manifest']['components']['mandatory_inputs']
+    unresolved(after)
+    refused = generate(after, 5, feasibility_only=True)
+    assert refused['status'] == 'invalid_inputs'
+    assert {issue['code'] for issue in refused['issues']} == {'QUOTA_PAIR_UNRESOLVED'}
+
+
 def test_live_snapshot_requires_matching_decision_and_undo_removes_it(h):
     dates = h.configure('date_sets', {'name': 'Paired dates', 'entries': entries()})['record']
     leave = selected(h)
@@ -233,4 +267,6 @@ def test_live_snapshot_requires_matching_decision_and_undo_removes_it(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.RequestRecord, pending['id']).status = 'approved'
     h.command('approver', 'request.undo', {'reason': 'Synthetic undo'}, decision['id'], decision['revision'])
-    unresolved(h.snapshot(workspace))
+    undone = h.snapshot(workspace)
+    assert undone['fingerprint'] != data['fingerprint']
+    unresolved(undone)

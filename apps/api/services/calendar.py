@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from apps.api import models as m
-from apps.api.auth import department_person, require_role
+from apps.api.auth import department_person, require_permission
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import workspace_shifts, project_series_shifts
@@ -31,15 +31,14 @@ def _calendar_scope(
     read must perform the same access and bounded-read checks before it can return
     304, while avoiding the session and leave projection that dominates large reads.
     """
-    require_role(
-        actor, "staff", "admin", "coordinator", "approver", "auditor", "programme_lead")
+    require_permission(actor, "calendar.read")
     require(0 <= (end - start).days <= 31 and start < date.max,
             "CALENDAR_RANGE", "Choose a period of 1–31 days")
     if start == end:
         end += timedelta(days=1)
     require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE',
             'Choose a supported consultation mode')
-    team = actor.permits("admin", "coordinator", "approver", "auditor", "programme_lead")
+    team = actor.permits(*PERMISSIONS["schedule.read_team"])
     restricted = led_programmes(db, actor) is not None
     if not team:
         require(

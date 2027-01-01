@@ -958,13 +958,41 @@ def test_absence_report_serializer_uses_leave_display_for_reporter_decider_and_t
     if mode == 'details':
         base['document_reference'] = 'Private document ref'
     assert item['details'] == {**base, **expected}
-    # A third person outside the team (auditor) cannot open someone else's request at all, as on dev.
-    h.get('auditor', '/api/requests/all?id=' + request['id'], status=404)
+    for result in (h.get('auditor', '/api/requests/all?id=' + request['id'])['item'],
+                   *h.get('auditor', '/api/requests')['requests']):
+        assert result['id'] == request['id']
+        assert result['details'].get('absence_reason') == expected.get('absence_reason')
+        assert note not in str(result) and 'Private document ref' not in str(result)
     approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approved'},
         request['id'], request['revision'])['record']
     assert approved['details'].get('absence_reason') == expected.get('absence_reason')
     assert ('note' in approved['details']) is (mode == 'details')
     assert 'Private health explanation' not in str(item) and 'Private health explanation' not in str(approved)
+
+
+def test_legacy_absence_reason_is_private_on_auditor_reads_and_receipt_projections(h):
+    from apps.api.auth import Actor
+    from apps.api.services.availability import project_absence_receipt
+
+    pub, shifts = issued(h)
+    leave_display(h, 'details')
+    report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence',
+        'note': 'Private note', 'document_reference': 'Private document'})['record']
+    person = h.seed['people'][0]
+    ident = identity(h, 'linked_audit', ['auditor'], person)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.RequestRecord, report['id'])
+        row.private_reason = 'Private legacy reason'
+        row.details = {**row.details, 'reporter_category': None}
+    actor = Actor(ident, h.seed['department_id'], h.seed['organisation_id'], 'Reader', frozenset({'auditor'}), person, 'test')
+    result = {'record': copy.deepcopy(report)}
+    with transaction(h.app.state.engine) as db:
+        project_absence_receipt(db, actor, 'request.decide', result)
+    for item in (result['record'], h.get('linked_audit', '/api/requests/all?id=' + report['id'])['item'],
+                 h.get('auditor', '/api/requests')['requests'][0]):
+        assert item['details']['absence_reason'] == 'other' and 'Private' not in str(item)
+    assert h.get('approver', '/api/requests')['requests'][0]['details']['absence_reason'] == 'Private legacy reason'
 
 
 def test_absence_report_serializer_uses_planning_roles_and_legacy_other_fallback():

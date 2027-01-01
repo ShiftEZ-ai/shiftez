@@ -692,11 +692,21 @@ def authorize_receipt(db, actor, receipt):
             authorize_command_context(actor, value, checked)
     if kind == "bulk.apply":
         rotations, requests, legacy_requests, legacy_patterns = [], [], [], []
+        cancellations = set()
         items = (receipt.result.get('items') or ()) if receipt.result.get('items') == receipt.result.get('rows') else (
             bulk_result_rows(receipt.result))
         for item in items:
             for reply in item.get("results", []):
                 value = reply.get("authorization_command")
+                if (value or {}).get("kind") == "job.cancel" or "job" in reply:
+                    # job.cancel is the only bulk job command, including before per-item manifests.
+                    if value:
+                        authorize_command_context(actor, value, checked)
+                    ident = (reply.get("job") or {}).get("id")
+                    require(isinstance(ident, str) and ident and item.get("target_id", ident) == ident, "FORBIDDEN",
+                            "This historical cancellation is unverified", 403)
+                    cancellations.add(ident)
+                    continue
                 if not value:
                     if 'pattern' in reply:
                         legacy_patterns.append((item.get('target_id'), reply))
@@ -711,6 +721,8 @@ def authorize_receipt(db, actor, receipt):
                     requests.append((command.kind, reply))
                 else:
                     _authorize_result(db, actor, command.kind, reply, catalogue_kind=catalogue_kind)
+        if cancellations or any(value.get("kind") == "job.cancel" for value in manifest or ()):
+            jobs.authorize_cancellations(db, actor, cancellations)
         if rotations:
             from .services.training import rotation_records_access
             rotation_records_access(db, actor, rotations)
@@ -845,6 +857,8 @@ def announce_rights(db, actor, changes):
 
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
+    if kind == "job.cancel":
+        jobs.authorize_cancellations(db, actor, {(result.get("job") or {}).get("id")})
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         branding.require_editor(db, actor)

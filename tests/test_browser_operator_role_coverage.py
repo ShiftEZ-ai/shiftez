@@ -32,7 +32,7 @@ ROLE_PAGES = {
     'admin': set(PAGES) - {'console'},
     'coordinator': set('home schedule requests people programmes insights rules configuration access system inbox'.split()),
     'approver': set('home schedule requests people insights rules access system inbox'.split()),
-    'credentialer': set('home people system inbox'.split()),
+    'credentialer': set('home schedule requests people system inbox'.split()),
     'staff': set('home schedule requests people insights inbox'.split()),
     'operator': set('home inbox configuration access system console'.split()),
     'installation_admin': set('home inbox configuration access'.split()),
@@ -111,7 +111,9 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                 if key == 'schedule' and role not in {'admin', 'coordinator'}:
                     for action in ('New rota', 'Add session', 'Auto-schedule', 'Publish…', 'Submit for review…'):
                         expect(page.get_by_role('button', name=action, exact=True)).to_have_count(0)
-                if key == 'requests' and role in {'auditor', 'programme_lead'}:
+                if key == 'requests' and role == 'auditor':
+                    expect(page.get_by_text('All requests in this department · Read-only audit access')).to_be_visible()
+                if key == 'requests' and role in {'auditor', 'programme_lead', 'credentialer'}:
                     for action in ('New request', 'Record leave', 'Approve', 'Decline'):
                         expect(page.get_by_role('button', name=action, exact=True)).to_have_count(0)
                 if key == 'people' and role in {'credentialer', 'programme_lead'}:

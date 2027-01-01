@@ -9,11 +9,11 @@ from apps.api.db import transaction
 from .test_bulk import preview
 
 
-def jobs(h, statuses):
+def jobs(h, statuses, kind='feasibility'):
     workspace = h.workspace()
     with transaction(h.app.state.engine, write=True) as db:
         rows = [m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
-            requested_by=h.seed['identities']['coordinator'], kind='feasibility', status=status,
+            requested_by=h.seed['identities']['coordinator'], kind=kind, status=status,
             input_fingerprint='frozen', input_snapshot={}) for status in statuses]
         db.add_all(rows)
         db.flush()
@@ -55,9 +55,32 @@ def test_bulk_job_cancel_rolls_back_if_a_check_has_finished(h):
     assert states(h, ids) == before
 
 
-@pytest.mark.parametrize('role', ['staff', 'approver', 'credentialer'])
+@pytest.mark.parametrize('role', ['staff', 'credentialer'])
 def test_bulk_job_cancel_keeps_single_job_permissions(h, role):
     ids = jobs(h, ['queued'])
     before = states(h, ids)
     assert h.command(role, 'bulk.apply', body(ids), status=403)['error']['code'] == 'FORBIDDEN'
     assert states(h, ids) == before
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_approver_can_cancel_feasibility_but_not_other_jobs(h):
+    feasibility = jobs(h, ['queued', 'running'])
+    result = h.command('approver', 'bulk.apply', body(feasibility), key=str(uuid.uuid4()))
+    assert result['counts']['changed'] == 2
+    assert states(h, feasibility) == dict.fromkeys(feasibility, 'cancelled')
+
+    for kind in ('generation', 'validation', 'catalogue_proof'):
+        other = jobs(h, ['queued'], kind=kind)
+        assert h.command('approver', 'bulk.apply', body(other), status=403)['error']['code'] == 'FORBIDDEN'
+        assert states(h, other) == {other[0]: 'queued'}
+
+
+def test_approver_cannot_cancel_a_private_draft_check(h):
+    from .test_planning_groups_drafts import private
+
+    workspace = private(h)
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility'},
+                    revision=workspace['revision'])['job']
+    h.command('approver', 'job.cancel', {'reason': 'Stop check'}, job['id'], job['revision'], status=404)
+    assert states(h, [job['id']]) == {job['id']: 'queued'}

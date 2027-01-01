@@ -12,7 +12,7 @@ from sqlalchemy import text
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
 from apps.api.services.leave_disclosure import disclose_leave, leave_display_mode, leave_wording, overlap_labels
-from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL
+from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL, ROLE_NAMES, TEAM_READER_ROLES
 from packages.domain.time import aware, now as clock_now
 from .governance_support import identity
 from .test_planner_why import why
@@ -381,6 +381,18 @@ def test_weekly_unavailability_follows_display_wording(h, mode):
 
 
 @BOTH
+def test_lead_with_audit_reads_notes_only_inside_their_programme(h):
+    from .test_leave_types import request_leave
+
+    lead(h, roles=['auditor'])
+    trainee = request_leave(h, private_reason=NOTE)['record']
+    other = request_leave(h, role='coordinator', person_id=h.seed['people'][2])['record']
+    for rows in (h.get('lead', '/api/requests')['requests'], h.get('lead', '/api/requests/all')['items'],
+                 [h.get('lead', '/api/requests/all?id=' + r['id'])['item'] for r in (trainee, other)]):
+        assert {r['id']: r.get('private_reason') for r in rows} == {trainee['id']: NOTE, other['id']: None}
+
+
+@BOTH
 def test_a_programme_lead_decides_leave_requests_with_the_kind_and_the_note(h):
     from .test_leave_balances import configure
     from .test_leave_types import request_leave
@@ -417,9 +429,11 @@ def test_one_place_chooses_the_level_for_every_role(mode):
     def level(*roles, **options):
         actor = SimpleNamespace(person_id='reader', support_grant_id=None, permits=lambda *asked: bool(set(asked) & set(roles)))
         return leave_display_mode(department, actor, options.pop('person', 'other'), **options)
-    for role in ('admin', 'coordinator', 'approver', 'auditor'):
-        assert level(role) == level(role, 'programme_lead') == level(role, deciding=True) == mode
-    assert level('programme_lead') == level('programme_lead', 'staff') == level('staff') == level('credentialer') == 'none'
+    for role in ROLE_NAMES:
+        expected = mode if role in TEAM_READER_ROLES and role != 'programme_lead' else 'none'
+        assert level(role) == level(role, 'programme_lead') == expected
+        assert level(role, deciding=True) == (mode if role in TEAM_READER_ROLES else 'none')
+    assert level('programme_lead', 'staff') == 'none'
     assert level('programme_lead', deciding=True) == mode and level('staff', deciding=True) == 'none'
     for role in ('programme_lead', 'staff', 'coordinator'):
         assert level(role, person='reader') == 'type' and level(role, person='reader', absence_report=True) == 'details'

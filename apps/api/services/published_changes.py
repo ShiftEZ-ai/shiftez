@@ -2452,19 +2452,18 @@ def save_report_settings(db, actor, command):
             'payload': {'document_required': previous, 'reason': value.reason}}}
 
 
-def own_absence_summary(row, actor):
+def own_absence_summary(row, actor, disclosed):
     if row.kind != 'absence_report' or not actor.person_id or row.person_id != actor.person_id:
         return {}
     details = row.details or {}
     assignment_id = (details.get('replace_action') or {}).get('assignment_id')
     if not assignment_id:
         return {}
-    from .leave_disclosure import canonical_absence_category, leave_wording
-    wording = leave_wording(None, actor, row, own=True)
+    from .leave_disclosure import canonical_absence_category
     category = details.get('reporter_category')
     return s.OwnAbsenceReportSummary(assignment_id=assignment_id, created_at=row.created_at,
         absence_category=canonical_absence_category(category),
-        note=wording.get('note')).model_dump(mode='json', exclude_none=True)
+        note=disclosed.get('note')).model_dump(mode='json', exclude_none=True)
 
 
 def create_absence_report(db, actor, command):

@@ -181,6 +181,19 @@ def confirm_withdrawal(page, h, record, action, explanation, feedback):
     return toast.get_by_role('button', name='Undo', exact=True)
 
 
+@pytest.mark.parametrize("role", ["credentialer", "auditor"])
+def test_read_only_subject_has_no_withdraw_action(browser, live_server, h, role):
+    request = leave(h)
+    identity(h, "reader", [role], h.seed["people"][0])
+    context, page = sign_in(browser, live_server, "reader", route="requests?open=" + request["id"])
+    try:
+        panel = page.locator(".request-panel")
+        expect(panel.locator(".request-history")).to_be_visible()
+        expect(panel.get_by_role("button", name="Withdraw request", exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_staff_withdraw_and_undo_a_waiting_request(browser, live_server, h):
     request = leave(h)
     context, page = sign_in(browser, live_server, 'staff', route='requests?open=' + request['id'])

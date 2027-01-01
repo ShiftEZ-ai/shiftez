@@ -81,7 +81,7 @@ def test_schedule_events_are_a_separate_viewer_layer_for_every_permitted_role(h,
         db.flush()
         for model, key in ((m.EventType, 'event_type_id'), (m.Event, 'event_id'), (m.EventOccurrence, 'id')):
             db.get(model, foreign[key]).department_id = department.id
-    allowed = role in {'admin', 'coordinator', 'approver', 'programme_lead', 'auditor', 'staff'}
+    allowed = role in s.PERMISSIONS['schedule.read']
     for endpoint in ('days', 'sessions'):
         response = h.client(role).get(f'/api/schedule/{endpoint}?start=2026-10-01&end=2026-11-01')
         assert response.status_code == (200 if allowed else 403), response.text
@@ -89,7 +89,7 @@ def test_schedule_events_are_a_separate_viewer_layer_for_every_permitted_role(h,
             continue
         body = response.json()
         expected = {everyone['id']: True, own['id']: True}
-        if role != 'staff':
+        if role in s.TEAM_READER_ROLES:
             expected[outside['id']] = False
         assert {row['id']: row['in_audience'] for row in body['events']} == expected
         listed = h.get(role, '/api/events/occurrences?starts_on=2026-10-01&ends_on=2026-11-01')['occurrences']
@@ -435,11 +435,29 @@ def test_ranges_and_roles(h):
     days(h, start="2026-01-01", end="2027-02-05")  # 400 days
     assert sessions(h, start="2026-10-01", end="2027-01-02", status=422)["error"]["code"] == "VALUE_INVALID"
     sessions(h, start="2026-10-01", end="2027-01-01")  # 92 days
-    for role in ("credentialer", "operator"):
-        days(h, role, status=403)
-        sessions(h, role, status=403)
-    for role in ("approver", "auditor", "admin"):
-        days(h, role)
+    for role in s.ROLE_NAMES:
+        if role not in h.seed["identities"]:
+            identity(h, role, [role])
+        status = 403 if role in {"operator", s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE} else 200
+        days(h, role, status=status)
+        sessions(h, role, status=status)
+
+
+def test_credentialer_only_reads_own_published_duties(h):
+    published_rota(h)
+    draft = h.shift(h.workspace("Private draft"))["workspace"]
+    person = h.seed["people"][1]
+    identity(h, "linked-credentialer", ["credentialer"], person=person)
+    assert not sessions(h, "credentialer")["shifts"]
+    path = "/api/schedule/sessions?start=2026-10-01&end=2026-11-01&include_colleagues=true"
+    result = h.get("linked-credentialer", path)
+    shift, = result["shifts"]
+    assert [p["person_id"] for p in shift["participants"]] == [person]
+    assert not result["coverage"] and draft["id"] not in str(days(h, "linked-credentialer"))
+    h.get("linked-credentialer", "/api/workspaces/" + draft["id"], status=403)
+    calendar = "/api/calendar?start=2026-10-01&end=2026-11-01"
+    h.get("credentialer", calendar, status=403)
+    h.get("linked-credentialer", calendar + "&person_id=" + person, status=403)
 
 
 def test_unchanged_windows_answer_304_and_a_new_publication_changes_the_tag(h):

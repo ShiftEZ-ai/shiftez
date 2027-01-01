@@ -61,18 +61,61 @@ def test_staff_see_their_own_requests_of_every_kind(h):
     assert everything(h, "approver")["total"] == 6
 
 
-@pytest.mark.parametrize("role", ["credentialer", "operator"])
-def test_other_roles_have_no_requests_list(h, role):
-    h.get(role, "/api/requests/all", status=403)
+def test_operator_has_no_requests_list(h):
+    h.get("operator", "/api/requests/all", status=403)
+
+
+@pytest.mark.parametrize("role", ["credentialer", "auditor"])
+@pytest.mark.parametrize("approved", [False, True])
+def test_read_only_subject_cannot_withdraw_leave_without_a_writer_role(both, role, approved):
+    h = both
+    person = h.seed["people"][0]
+    identity(h, "reader", [role], person)
+    identity(h, "writer", [role, "staff"], person)
+    row = leave(h)
+    if approved:
+        row = h.command("approver", "request.decide", {"decision": "approve", "reason": "Covered"},
+                        row["id"], row["revision"])["record"]
+        for who, allowed in (("reader", False), ("writer", True)):
+            assert everything(h, who, id=row["id"])["item"]["can_withdraw_approved_leave"] is allowed
+    args = ("request.decide", {"decision": "withdraw", "reason": "Plans changed"}, row["id"], row["revision"])
+    assert h.command("reader", *args, status=403)["error"]["code"] == "FORBIDDEN"
+    assert h.command("writer", *args)["record"]["status"] == "withdrawn"
+
+
+def test_linked_credentialer_reads_only_own_requests(both):
+    h = both
+    person, other = h.seed["people"][:2]
+    identity(h, "linked_credentialer", ["credentialer"], person=person)
+    row = leave(h)
+    foreign = leave(h, "coordinator", other)
+    listed = everything(h, "linked_credentialer")
+    assert [item["id"] for item in listed["items"]] == [row["id"]]
+    assert listed["items"][0]["private_reason"] == "Family matter"
+    assert everything(h, "linked_credentialer", id=row["id"])["item"]["id"] == row["id"]
+    assert [r["id"] for r in h.get("linked_credentialer", "/api/requests")["requests"]] == [row["id"]]
+    h.get("linked_credentialer", "/api/requests/all?id=" + foreign["id"], status=404)
+    assert everything(h, "credentialer")["total"] == 0
 
 
 @pytest.mark.parametrize("role", ["auditor", "programme_lead"])
-def test_fact_readers_do_not_gain_access_to_private_requests(h, role):
+def test_auditor_reads_redacted_department_requests(both, role):
+    h = both
     if role == "programme_lead":
         identity(h, role, [role])
     row = leave(h)
-    assert everything(h, role)["items"] == []
-    h.get(role, "/api/requests/all?id=" + row["id"], status=404)
+    response = everything(h, role)
+    if role == "auditor":
+        item = next(item for item in response["items"] if item["id"] == row["id"])
+        assert not item["can_decide"] and response["counts"]["to_decide"] == 0
+        assert "Family matter" not in json.dumps(response)
+        assert "Family matter" not in json.dumps(h.get(role, "/api/requests"))
+        detail = everything(h, role, id=row["id"])
+        assert detail["item"]["id"] == row["id"] and "private_reason" not in detail["item"]
+        assert "Family matter" not in json.dumps(detail)
+    else:
+        assert response["items"] == []
+        h.get(role, "/api/requests/all?id=" + row["id"], status=404)
 
 
 def test_waiting_first_filters_and_paging(both):

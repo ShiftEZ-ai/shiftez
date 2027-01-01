@@ -68,7 +68,7 @@ def test_undated_schedule_and_home_only_offer_actionable_drafts(browser, live_se
             else:
                 expect(page.locator('.home-rota')).to_have_count(0)
 
-            if role in ('credentialer', 'operator', 'installation_admin', 'billing'):
+            if role in ('operator', 'installation_admin', 'billing'):
                 expect(page.locator('#department-nav [data-route=schedule]')).to_have_count(0)
                 page.evaluate("location.hash='schedule'")
                 expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
@@ -88,7 +88,11 @@ def test_undated_schedule_and_home_only_offer_actionable_drafts(browser, live_se
                 assert edit == (['none'] if planner else None)
                 expect(page.locator('.topbar h1')).to_have_text('Schedule')
                 session = page.locator(f'#schedule-view :is(.pchip,.pg-chip,.ag-item)[data-person~="{h.seed["people"][0]}"]')
-                expect(session.first).to_be_visible()
+                if role == 'credentialer':
+                    expect(page.locator('#schedule-view[data-view-key=unlinked] .unlinked-empty')).to_be_visible()
+                    expect(session).to_have_count(0)
+                else:
+                    expect(session.first).to_be_visible()
                 expect(page.locator(f'#schedule-view :is(.pchip,.pg-chip,.ag-item)[data-person~="{h.seed["people"][1]}"]')).to_have_count(0)
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
         finally:

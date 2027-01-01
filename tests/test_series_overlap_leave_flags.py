@@ -43,9 +43,12 @@ def test_schedule_leave_flags_obey_display_setting_for_every_role(h, mode):
     setting(h, mode)
     identity(h, 'programme_lead', ['programme_lead'])
     for role in ROLE_NAMES:
-        allowed = role == 'staff' or role in PERMISSIONS['schedule.read_team']
+        allowed = role in PERMISSIONS['schedule.read']
         body = h.get(role, PATH, status=200 if allowed else 403)
         if not allowed:
+            continue
+        if role == 'credentialer':
+            assert body['shifts'] == [] and NOTE not in json.dumps(body)
             continue
         flags = body['shifts'][0]['double_booking_conflicts']
         assert {row['person_id'] for row in flags} == ({own} if role == 'staff' else {own, other})

@@ -144,7 +144,7 @@ HEAD_ROLES = {
     'issues.resolve': ('coordinator',),
     'job.add_time': ('coordinator',),
     'job.attach': ('coordinator',),
-    'job.cancel': ('coordinator', 'operator'),
+    'job.cancel': ('coordinator', 'approver', 'operator'),
     'job.continue': ('coordinator',),
     'job.create': ('coordinator',),
     'job.dismiss': ('coordinator',),

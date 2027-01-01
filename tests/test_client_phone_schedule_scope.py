@@ -186,6 +186,11 @@ def test_phone_schedule_scope_defaults_to_own_duties_for_every_role_and_preserve
     }
     team_roles = planner_roles | {'admin', 'admin+staff'}
 
+    # A credentialer has a personal Schedule but cannot opt into department duties through a direct link.
+    for view in ('phoneLinkedDefault', 'phoneLinkedEveryone', 'phoneLinkedTarget', 'desktopDefault'):
+        scope = got['credentialer'][view]['scope']
+        assert scope['ownOnly'] and not scope['showingEveryone'] and not scope['canTogglePublishedScope'], view
+
     for label in schedule_linked_roles:
         case = got[label]
         # 1. Default phone Schedule: own published duties for EVERY linked role, badges hidden, duty footer unit.

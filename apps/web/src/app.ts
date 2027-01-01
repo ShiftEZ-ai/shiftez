@@ -1035,7 +1035,7 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
     // An edited draft shows on the Home of who reads drafts, or the audit log (Recent changes). What anyone else's Home shows of a rota
     // is what was issued: the server names that `publication` (live.py command_changes; tests/test_staff_live_changes.py).
     liveFor:{workspace:['planning.read',CAPABILITY.AUDIT_READ]}},
-  schedule:{title:'Schedule',holds:()=>[['schedule.read_team'],...(sourcePublication?[[CAPABILITY.PUBLICATIONS_READ_TEAM]]:[]),...(showsDraft||holdsChanges()?[['planning.read']]:[]),...(showsDraft?[['planning.draft']]:[])],roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],
+  schedule:{title:'Schedule',holds:()=>[['schedule.read_team'],...(sourcePublication?[[CAPABILITY.PUBLICATIONS_READ_TEAM]]:[]),...(showsDraft||holdsChanges()?[['planning.read']]:[]),...(showsDraft?[['planning.draft']]:[])],roles:['schedule.read'],
     live:['workspace','publication','availability','people','rules','catalogue','requests','swaps','settings'],
     // The Planner follows its own rota (and the one beside it); the Fix list and published views follow every rota.
     liveIds:()=>workspaceId&&!schedSubPage()?{
@@ -1051,7 +1051,7 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
       :!!q.get('rota')&&canReadPhoneRota()?!schedSubPage(parts)&&(!q.get('edit')||q.get('edit')===q.get('rota'))
       :!!phoneRota&&q.get('edit')===phoneRota&&canReadPhoneRota()?true
       :!schedSubPage(parts)&&(q.get('edit')||'none')==='none'},
-  requests:{title:'Requests',holds:()=>[[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],['planning.read']],roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],phone:()=>true,live:['requests','swaps','availability','rules']},  // person facts change as rules; an auditor reads approvals, never other people's requests
+  requests:{title:'Requests',holds:()=>[[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],['planning.read'],[CAPABILITY.AUDITOR],[CAPABILITY.STAFF],[CAPABILITY.CREDENTIALER]],roles:['requests.read'],phone:()=>true,live:['requests','swaps','availability','rules']},
   // A phone opens People as Where is everyone (owner, v2 defaults: the phone agenda) for whoever reads the timeline;
   // its other layouts stay on the desktop. Staff's contact directory (no lists held) opens there too: finding a colleague.
   people:{title:'People',holds:()=>[[CAPABILITY.CATALOGUE_READ],['schedule.read_team'],[CAPABILITY.PROGRAMME_LEAD]],roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:()=>true,  // maintenance: every role gets the staff contact directory on a phone
@@ -5618,6 +5618,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today&&String(x.in_force_until)>String(x.starts_on)).map(x=>String(x.id)):[];
   if(pubHooks)loadChanges(changePubs,()=>void redraw());
   const scope=scheduleScope(w?.id||'');
+  const nextDuty=!me!.person_id||!scope.ownOnly||!may('calendar.read')?undefined:async()=>{
+    const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;
+    const on=toLocal(next.start,zone()).slice(0,10);
+    return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};};
   const changeChip=pubHooks&&!scope.hidePlanningBadges?changesChip(changePubs,pubHooks,w?.id):null;  // L11: not for the amendment on screen (its badge says its state)
 
   // ---- Top bar: the editable draft (or the page title), its status and its actions ----
@@ -6030,8 +6034,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const pShowAll=()=>{if(tabs){const was=tabs.view;wb!.showAll(tabs.store);if(tabs.view===was)void redraw();return;}
         schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;weekView.onlyOpen=false;weekView.onlyIssues=false;void redraw();};
       const pMine={mine:scope.ownOnly,onShowEveryone:scope.canTogglePublishedScope&&!scope.showingEveryone?()=>{staffAllDuties=true;void redraw();}:mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
-        nextDuty:!me!.person_id||!scope.ownOnly?undefined:async()=>{const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
-          return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};}};
+        nextDuty};
       const pAbout=pickedPeople(schedSearch,schedFilters,schedConditions);
       const pByText=!pSeeksPeople&&!pAbout.length&&searchText?fieldMatcher(searchText,normalSearch(schedSearch)):null;
       const pHooks:WeekHooks={fixedHeld:sessionsHeld(draftData),sessionsHeld:pEditing&&sessionsHeld(draftData),open:undefined,kept:false,name:displayName,code:shortCode,
@@ -6415,8 +6418,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   };
   const mine={mine:scope.ownOnly,
     onShowEveryone:scope.canTogglePublishedScope&&!scope.showingEveryone?()=>showPublishedScope(true):mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
-    nextDuty:!me!.person_id||!scope.ownOnly?undefined:async()=>{const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
-      return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};}};
+    nextDuty};
   const editing=draft&&!reading;
   const weekHooks:WeekHooks=draftData?{fixedHeld:sessionsHeld(draftData),sessionsHeld:editing&&sessionsHeld(draftData),open:reading||w?.archived_at?readOnly:undefined,kept:reading,name:displayName,code:shortCode,details:s=>{if(s.context)readOnly(s);else if(!openSession(s))sessionDock(s,weekHooks.sessionActions?.(s));},view:readOnly,dnd,proposal,editable:editing,fresh,selected,onSelect:updateSelectionBar,refresh,
     live:()=>heldDraft(draftData),lock:editing?(s,on)=>setLocked(heldDraft(draftData),[s],on):undefined,
@@ -7163,6 +7165,7 @@ function missingMembersAction(entry:Row):HTMLButtonElement|null{
   return button('Add members',()=>openProgrammeMemberships(entry),'',{class:'link-button'});
 }
 async function academicBand(days:string[]):Promise<HTMLElement[]>{
+  if(!may('calendar.read'))return [];
   const revision=String(me?.organisation.input_revision??'');if(revision!==academicRevision){academicCache.clear();academicRevision=revision;}
   const start=days[0],end=addDays(days.at(-1)!,1),key=`${me?.identity_id}|${start}|${end}`;
   if(!academicCache.has(key))academicCache.set(key,get<CalendarResponse>(`/api/calendar?start=${start}&end=${end}`).then(r=>r.programme_calendar||[],()=>{academicCache.delete(key);return [];}));

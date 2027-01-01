@@ -651,17 +651,21 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
 # ---- 7. Every role ----
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(browser, live_server, h, role):
-    if role not in ('credentialer', 'operator', 'installation_admin', 'billing'):
+    if role not in ('operator', 'installation_admin', 'billing'):
         _, draft = october(h)
+    if role == 'credentialer':
+        identity(h, 'linked-credentialer', [role], person=h.seed['people'][0])
     if role not in h.seed['identities']:
         identity(h, role, [role])
     for viewport, scheme in (({'width': 1440, 'height': 1000}, 'light'), ({'width': 390, 'height': 844}, 'dark')):
-        context, page = sign_in(browser, live_server, role, viewport)
+        context, page = sign_in(browser, live_server, 'linked-credentialer' if role == 'credentialer' else role, viewport)
         errors = watch(page)
+        if role == 'credentialer':
+            page.on('request', lambda r, seen=errors: seen.append(r.url) if '/api/calendar?' in r.url else None)
         try:
             page.emulate_media(color_scheme=scheme)
             nav = page.locator('#department-nav [data-route=schedule]')
-            if role in ('credentialer', 'operator', 'installation_admin', 'billing'):
+            if role in ('operator', 'installation_admin', 'billing'):
                 expect(nav).to_have_count(0)
                 page.evaluate("() => {location.hash = 'schedule'}")
                 expect(page.get_by_role('heading', name='Restricted page')).to_be_visible()
@@ -675,17 +679,21 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
             expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             assert draft['id'] not in hash_of(page), (role, viewport, hash_of(page))
-            if role == 'staff':
+            if role in {'staff', 'credentialer'}:
                 expect(page.get_by_text('Mid-October draft')).to_have_count(0)
             for route, name in (('schedule/week/2026-10-12', 'Week'), ('schedule/year/2026-10-12', 'Year'), ('schedule/people/2026-10-12', 'People')):
                 show(page, route)
                 expect_schedule_view(page, name)
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
+                if role == 'credentialer' and name == 'Week':
+                    chips = '#schedule-view :is(.pchip,.pg-chip,.ag-item)'
+                    expect(page.locator(f'{chips}[data-person~="{h.seed["people"][0]}"]').first).to_be_visible()
+                    expect(page.get_by_role('button', name='Show everyone', exact=True)).to_have_count(0)
             expect(nav).to_have_attribute('aria-current', 'page')
             # Only coordinators change a draft; every other role reads it.
             drafts = role in ('coordinator', 'admin')
             expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(1 if drafts else 0)
-            if role == 'staff':
+            if role in {'staff', 'credentialer'}:
                 expect(page.locator('.topbar h1')).to_have_text('Schedule')
                 expect(page.get_by_text('Mid-October draft')).to_have_count(0)
                 assert draft['id'] not in hash_of(page), (role, viewport, hash_of(page))

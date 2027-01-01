@@ -35,9 +35,13 @@ if(!N.prototype.replaceWith){
 
 def test_shared_unlinked_empty_component_and_collection_gate(client_modules):
     """unlinkedEmpty produces one consistent panel+empty-state structure, and unlinkedCollectionBlocked blocks only
-    unlinked staff accounts lacking team schedule/request read access."""
+    unlinked personal readers lacking team schedule/request read access."""
     cases = [
         ('unlinked_staff', ['staff'], None, True),
+        ('unlinked_credentialer', ['credentialer'], None, True),
+        ('linked_credentialer', ['credentialer'], 'p1', False),
+        ('credentialer_with_team_access', ['credentialer', 'approver'], None, False),
+        ('unlinked_operator', ['operator'], None, False),
         ('unlinked_staff_credentialer', ['staff', 'credentialer'], None, True),
         ('unlinked_staff_operator', ['staff', 'operator'], None, True),
         ('linked_staff', ['staff'], 'p1', False),
@@ -257,6 +261,7 @@ console.log(JSON.stringify({
   unlinkedDesktop:await mountRequests(['staff'],null,false),
   unlinkedPhone:await mountRequests(['staff'],null,true),
   unlinkedFilteredLink:await mountRequests(['staff'],null,false,'type=swap'),
+  unlinkedCredentialer:await mountRequests(['credentialer'],null,false),
   unlinkedStaffCredentialer:await mountRequests(['staff','credentialer'],null,false),
   linkedStaff:await mountRequests(['staff'],'p1',false),
   unlinkedCoordinator:await mountRequests(['coordinator'],null,false),
@@ -270,7 +275,7 @@ console.log(JSON.stringify({
 process.exit(0);
 """,
     )
-    for key in ('unlinkedDesktop', 'unlinkedPhone', 'unlinkedFilteredLink', 'unlinkedStaffCredentialer'):
+    for key in ('unlinkedDesktop', 'unlinkedPhone', 'unlinkedFilteredLink', 'unlinkedCredentialer', 'unlinkedStaffCredentialer'):
         row = got[key]
         assert row['cardCount'] == 1, (key, row)
         assert row['tag'] == 'section', (key, row)
@@ -412,6 +417,7 @@ const runSchedule=async(roles,person_id,phone,viewMode='week',initialWorkspace='
 console.log(JSON.stringify({
   expected:terms.UNLINKED_STAFF,
   helperShape,
+  unlinkedCredentialer:await runSchedule(['credentialer'],null,false,'week'),
   unlinkedWeekDesktop:await runSchedule(['staff'],null,false,'week'),
   unlinkedYearDesktop:await runSchedule(['staff'],null,false,'year'),
   unlinkedWeekPhone:await runSchedule(['staff'],null,true,'week'),
@@ -432,7 +438,7 @@ process.exit(0);
         'text': got['expected']['text'],
     }, got['helperShape']
 
-    for key in ('unlinkedWeekDesktop', 'unlinkedYearDesktop', 'unlinkedWeekPhone', 'unlinkedWithStaleDraft'):
+    for key in ('unlinkedCredentialer', 'unlinkedWeekDesktop', 'unlinkedYearDesktop', 'unlinkedWeekPhone', 'unlinkedWithStaleDraft'):
         row = got[key]
         assert row['handoff'] is False and row['enteredCollection'] == 0, (key, row)
         assert row['toolbarCalls'] == 0 and row['readViewsCalls'] == 0 and row['hasPlannerToolbar'] == 0, (key, row)

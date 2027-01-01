@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 
 from apps.api.main import create_app
 from apps.worker.main import process_one
-from .test_browser import route_fetch, browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, navigate, sign_in, wait_held  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
 from .test_browser_rule_checks import adds_label, no_new_label
 from .test_catalogue_checked_activation import rest_line_proposal
@@ -162,6 +162,62 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     assert decisions[-1]['payload'] == {'check_job_ids': [job['id']]}
     assert policy(h, proposal['id'])['status'] == 'active'
     assert h.detail(workspace)['shifts'] == before
+
+
+@pytest.mark.todays_rules
+@pytest.mark.parametrize('action', ['stop', 'close', 'close_before_reply'])
+def test_approver_stops_a_queued_review_check_without_changing_the_rule(browser, live_server, h, action):
+    flag(h)
+    workspace = h.shift(h.workspace('Check only'))['workspace']
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'duties_per_week', 'lines': [line({'max': {'value': 5, 'level': 'mandatory'}})],
+        'on': True, 'reason': 'Synthetic check'})['record']
+    context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'rules/duties_per_week')
+        page.locator('.rc-waiting').get_by_role('button', name='Review and approve', exact=True).click()
+        panel = page.locator('.rc-line-panel')
+        stop = panel.get_by_role('button', name='Stop', exact=True)
+        expect(panel.locator('.rc-effect')).to_contain_text('Not checked')
+        expect(stop).not_to_be_visible()
+        held = []
+
+        def hold_create(route):
+            if route.request.post_data_json['kind'] == 'job.create':
+                held.append((route, route_fetch(route)))
+            else:
+                route.continue_()
+
+        if action == 'close_before_reply':
+            page.route('**/api/commands', hold_create)
+        panel.get_by_role('button', name='Check', exact=True).click()
+        if action == 'close_before_reply':
+            wait_held(page, held)
+            expect(stop).not_to_be_visible()
+        else:
+            expect(stop).to_be_visible()
+        [job] = [j for j in h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+                 if j['kind'] == 'feasibility']
+        assert job['status'] == 'queued'
+        with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'bulk.apply') as cancelled:
+            if action == 'stop':
+                stop.click()
+            else:
+                page.keyboard.press('Escape')
+                expect(panel).not_to_be_visible()
+                if held:
+                    route, response = held.pop()
+                    route.fulfill(response=response)
+        assert cancelled.value.ok, cancelled.value.text()
+        if action != 'stop':
+            assert cancelled.value.request.post_data_json['payload']['items'] == [
+                {'target_id': job['id'], 'payload': {'only_if_queued': True}}]
+        expect(stop).not_to_be_visible()
+        assert h.get('approver', '/api/jobs/' + job['id'])['job']['status'] == 'cancelled'
+        assert policy(h, proposal['id'])['status'] == 'proposed'
+    finally:
+        context.close()
 
 
 @pytest.mark.todays_rules

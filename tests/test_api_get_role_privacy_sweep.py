@@ -47,6 +47,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 PUB_ALL = PUB_TEAM | {"staff"}
 STAFF_IMP = roles("coordinator", "credentialer")
 COORD_APPROVER = roles("coordinator", "approver")
+PAGE_READERS = SCHEDULE | {"credentialer"}
 TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
 FEEDBACK_READERS = AUDITOR | OPERATOR | {"staff"}
 
@@ -271,10 +272,10 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/pulse": GetSpec(ALL),
     "/api/reference-imports": GetSpec(COORD),
     "/api/reports/{publication_id}": GetSpec(PUB_ALL, object_scoped=True),
-    "/api/requests": GetSpec(roles("admin", "coordinator", "approver", "programme_lead", "staff")),
+    "/api/requests": GetSpec(PAGE_READERS),
     "/api/requests/all": GetSpec(
-        TEAM_STAFF,
-        role_statuses={"auditor": 404, "programme_lead": 404},
+        PAGE_READERS,
+        role_statuses={"credentialer": 404, "programme_lead": 404},
         object_scoped=True,
     ),
     "/api/requests/overtime-eligibility": GetSpec(roles("staff", "coordinator"), params={"starts_on": START, "ends_on": END}, object_scoped=True),
@@ -292,9 +293,9 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/rules/catalogue/{catalogue_id}/detail": GetSpec(RULE_READ),
     "/api/rules/catalogue/{catalogue_id}/history": GetSpec(RULE_READ),
     "/api/rules/duty-staffing-proposals": GetSpec(APPROVER),
-    "/api/schedule/days": GetSpec(SCHEDULE, params=PERIOD),
+    "/api/schedule/days": GetSpec(PAGE_READERS, params=PERIOD),
     "/api/schedule/overlaps": GetSpec(roles("coordinator", "approver", "programme_lead", "auditor"), params={"starts_on": START, "ends_on": END}),
-    "/api/schedule/sessions": GetSpec(SCHEDULE, params=PERIOD),
+    "/api/schedule/sessions": GetSpec(PAGE_READERS, params=PERIOD),
     "/api/scheduling-facts/{fact_id}": GetSpec(
         roles("admin", "coordinator", "approver", "auditor", "staff"),
         denied_status=404,

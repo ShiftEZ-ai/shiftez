@@ -46,7 +46,7 @@ def test_every_duty_reader_receives_dated_rank_without_contacts(pg, role):
     pub = h.publish(w)['publication_id']
     for path in ('/api/schedule/sessions?start=2026-10-04&end=2026-10-06', f'/api/publications/{pub}'):
         response = h.client('rank_' + role).get(path)
-        allowed = bool(effective_roles([role]) & ({'staff', *PERMISSIONS['schedule.read_team']} if 'schedule/sessions' in path
+        allowed = bool(effective_roles([role]) & (set(PERMISSIONS['schedule.read']) if 'schedule/sessions' in path
                           else {'staff', *PERMISSIONS['publications.read_team']}))
         assert response.status_code == (200 if allowed else 403)
         if not allowed:

@@ -267,6 +267,10 @@ People, Programmes, Insights, Rules, Configuration, Access & approvals, System; 
 name and tooltip, the same number the Inbox says: `unreadCount`). One page
 per subject; a page that merged several old ones uses tabs, each tab with the roles of the page it replaced, and the open
 tab lives in the address (`#system/audit`). Old addresses redirect through one alias map (`apps/web/src/routes.ts`).
+The shared `schedule.read` and `requests.read` permissions govern both desktop and phone routes.
+Credentialers have read-only access to their linked person's published duties and requests.
+Without a person link those lists are empty. Auditors see all requests in the department where their grant
+is active. The page states that scope and is read-only, with private leave reasons withheld.
 Home is everyone's landing page (the approved coordinator and staff Home mockups; `home.ts`), never a wall of tiles: main column
 and a 340px side column (one column on phones; with Today on the page the side cards go below it under 1160px of page width, so the day keeps its room). **Needs you** is one ranked list (server priority order): a tone count pill,
 a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. **Today** follows it (`home_today.ts`;
@@ -369,9 +373,8 @@ and a desktop window narrowed below it gets the same rule at once.
 
 - **On a phone:** Home (the employee Home: next duties, my requests, and only the requests waiting for your decision under
   Needs you), the Schedule (your own and colleagues’ published duties; no drafts or planning), Requests (ask, view, withdraw; Approve /
-  Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. People with
-  other roles get exactly these too, with or without a person link: every role gets
-  Requests, the Schedule (read-only), the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
+  Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. Each
+  account keeps its desktop read permissions for Requests, Schedule, the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
   route a card with its steps stacked) and the staff contact directory (People); operator editing stays on the
   desktop (planner editing, People & roles, Role history, self-approval, delegation, Rules, all of Configuration…). An
   unlinked account sees there what it would see on a desktop, never "Best on a desktop". One place decides: each page's

@@ -225,7 +225,8 @@ def _fingerprint_and_scope(db, actor, command, day):
             source = scoped(db, m.DateSet, command.target_id, actor)
             rows['date_set_revision'] = source.revision
         with shared_scope(db, actor):
-            checks_drafts = command.kind != 'catalogue.create' or _uses_new_set(db, actor, day)
+            creates_set = command.kind in ('catalogue.create', date_sets.COPY_NEXT_YEAR)
+            checks_drafts = not creates_set or _uses_new_set(db, actor, day)
             if checks_drafts:
                 require_permission(actor, 'planning.read')
                 rows.update(_fingerprint_rows(db, actor, day, linked=True))
@@ -353,7 +354,10 @@ def preview_dates(db, actor, command):
         return redact_validation(db, actor, check)
 
     with shared_scope(db, actor):
-        _, before = _preview_source(db, actor, command)
+        _, source = _preview_source(db, actor, command)
+        # A copy reads the original but adds a new ID. The original stays on both sides.
+        copying = command.kind == date_sets.COPY_NEXT_YEAR
+        before = None if copying else source
         captured_at = m.now()
         day = operational_day(db, actor, now=captured_at)
         proposal = (date_sets.command(db, actor, command, preview_only=True) if command.kind in date_sets.EDIT_SCHEMAS
@@ -362,6 +366,8 @@ def preview_dates(db, actor, command):
         token, checks_drafts = _preview_token(db, actor, command, day)
         output = {'preview': True, 'committed': False, 'contract': 'catalogue-impact-v1',
                   'source_fingerprint': token, 'before': before, 'proposed': proposed, 'scope_starts_on': day.isoformat()}
+        if copying:
+            output['copy_source'] = {'id': source['id'], 'revision': source['revision'], 'year': command.payload['year']}
         if not checks_drafts:
             return {**output, 'workspace_count': 0, 'session_count': 0, 'partial': False,
                     'inventory_only': True, 'impacts': [], 'scope': 'New date set in this department.',
@@ -607,6 +613,8 @@ def evaluate_preview(prepared, *, project_validation=None):
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
+            # Visible totals group issues, but these lists compare distinct outcomes, excluding re-citations.
+            **({"introduced_count": len(introduced), "resolved_count": len(resolved)} if project_validation else {}),
             "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
             **({"proposed_validation": proposed, "before_quota_report": previous.get("quota_report")}
                if project_validation else {}),

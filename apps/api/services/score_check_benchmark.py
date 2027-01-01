@@ -569,13 +569,13 @@ def _visible_results(db, actor, starts_on=None, ends_on=None, *, result_id=None,
         references = []
         for row in rows:
             sides = [*row.report.get('rotas', []), *(row.report.get('frontend') or {}).get('sides', [])]
-            references.append(set(row.workspace_ids or ()) | {side.get('workspace_id') for side in sides})
+            references.append(set(row.workspace_ids or ()) | {side['workspace_id'] for side in sides if side.get('workspace_id')})
         ids = set().union(*references)
         visible = set(db.scalars(select(m.Workspace.id).where(
             m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(ids),
-            m.Workspace.id.in_(visible_ids(actor.identity_id, actor.permits('coordinator'))))))
+            m.Workspace.id.in_(visible_ids(actor.identity_id, actor.permits('coordinator')))))) if ids else set()
         for row, required in zip(rows, references, strict=True):
-            if required and required <= visible:
+            if required <= visible:
                 found.append(row)
                 if len(found) == limit:
                     return found

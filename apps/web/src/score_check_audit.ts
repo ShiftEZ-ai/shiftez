@@ -62,8 +62,15 @@ function grid(headings:string[],rows:HTMLElement[],empty:string){
     el('tbody',{},rows.length?rows:el('tr',{},el('td',{colspan:headings.length},empty)))));
 }
 const cell=(...values:Child[])=>el('td',{},values);
-const filters=(name:string,title:string,items:string[])=>el('fieldset',{class:'bma-filter '+name,'aria-label':title},
-  items.map((label,i)=>el('label',{},el('input',{type:'radio',name:'audit-'+name,checked:i===0}),label)));
+const filters=(name:string,title:string,items:string[])=>{
+  const box=el('fieldset',{class:'bma-filter '+name,'aria-label':title},
+    items.map((label,i)=>{
+      const input=el('input',{type:'radio',name:'audit-'+name,checked:i===0});
+      input.addEventListener('change',()=>{const root=box.closest('.bma');if(root)root.setAttribute('data-'+name,String(i));});
+      return el('label',{},input,label);
+    }));
+  return box;
+};
 const levels=(name:string)=>filters(name,'Filter '+name,['All',level(true),level(false)]);
 const finding=(f:Finding,side?:string)=>el('div',{class:'bma-finding '+severity(f.mandatory)},
   line(status(severity(f.mandatory),level(f.mandatory)),el('strong',{},[f.rule_number,f.rule_name].filter(Boolean).join(' ')),
@@ -124,7 +131,13 @@ export function scheduleAudit(b:Report){
         days.get(x.date)!.push(x);
       }
       return el('section',{},el('h3',{},labels[i]),s.sessions_truncated?muted('Schedule truncated · some sessions are omitted'):null,truncated(s),
-        days.size?[...days.keys()].sort().map(date=>el('div',{class:'bma-day'},el('h4',{},formatDay(date)),days.get(date)!.map(x=>sessionRow(x,s)))):
+        days.size?[...days.keys()].sort().map(date=>{
+          const list=days.get(date)!;
+          const must=list.some(x=>(x.mandatory_count??0)>0),gap=list.some(x=>(x.open_places??0)>0);
+          const issue=must||gap||list.some(x=>(x.advisory_count??0)>0);
+          return el('div',{class:['bma-day',issue?'issue':'',must?'mandatory':'',gap?'open':''].filter(Boolean).join(' ')},
+            el('h4',{},formatDay(date)),list.map(x=>sessionRow(x,s)));
+        }):
           muted(s.schedule_sessions?'No sessions':'Session details unavailable for this assessment'));
     })));
 }

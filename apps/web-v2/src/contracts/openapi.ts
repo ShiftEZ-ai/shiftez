@@ -182,7 +182,7 @@ export type HomeRotaList = { "has_more": boolean; "limit": number; "offset": num
 export type HomeRotaRow = { "base_publication_id"?: string | null; "ends_on": string; "health": { [key: string]: unknown; }; "id": string; "name": string; "outdated": boolean; "proposal"?: HomeProposal | null; "starts_on": string; "status": string; };
 export type IdentifierInput = { "identifier": string; };
 export type IdentifierResponse = { "method": "password" | "institutional"; };
-export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic"; "location_id"?: string | null; "matched": CheckSuggested; "source_id": string; };
+export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic" | "location"; "location_id"?: string | null; "location_required"?: boolean; "matched": CheckSuggested; "source_id": string; };
 export type ImportMatches = { "has_more": boolean; "import_id": string; "items": Array<ImportMatch>; "limit": number; "offset": number; "revision": number; "total": number; };
 export type InputChangeActor = { "display_name"?: string | null; "id": string; };
 export type InstantInterval = { "end": string; "start": string; };
@@ -1231,6 +1231,9 @@ export interface ApiPaths {
   };
   "/api/score-imports/providers": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+  };
+  "/api/score-imports/template.xlsx": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/score-imports/{import_id}": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

@@ -17,6 +17,15 @@ header>strong{display:block;margin:1rem 0;padding:.8rem 1rem;background:var(--ac
 article{padding:1rem;border:1px solid var(--line);border-radius:var(--r-lg)}
 article b{font-size:2.5rem;line-height:1.1}
 progress{display:block;width:100%;height:.5rem;accent-color:var(--warn)}
+.bma-filter.sessions:has(label:nth-child(2) input:checked) ~ .bma-sides :is(.bma-session,.bma-day):not(.issue),
+.bma-filter.sessions:has(label:nth-child(3) input:checked) ~ .bma-sides :is(.bma-session,.bma-day):not(.mandatory),
+.bma-filter.sessions:has(label:nth-child(4) input:checked) ~ .bma-sides :is(.bma-session,.bma-day):not(.open),
+.bma-filter.sides:has(label:nth-child(2) input:checked) ~ .bma-sides>section:last-child,
+.bma-filter.sides:has(label:nth-child(3) input:checked) ~ .bma-sides>section:first-child,
+.bma-filter.rules:has(label:nth-child(2) input:checked) ~ .bma-scroll tr.warn,
+.bma-filter.rules:has(label:nth-child(3) input:checked) ~ .bma-scroll tr.must,
+.bma-filter.findings:has(label:nth-child(2) input:checked) ~ section .bma-finding.warn,
+.bma-filter.findings:has(label:nth-child(3) input:checked) ~ section .bma-finding.must{display:none}
 @media print{
  body{font-size:10pt;print-color-adjust:exact}
  main{padding:0;max-width:none}

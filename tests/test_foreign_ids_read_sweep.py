@@ -106,6 +106,8 @@ QUERY = {
     ("/api/schedule/overlaps", "base_publication_id"): "publication_id",
     ("/api/schedule/overlaps", "replaces_publication_id"): "publication_id",
     ("/api/schedule/sessions", "exclude"): "publication_id",
+    ("/api/score-imports/template.xlsx", "workspace_id"): "workspace_id",
+    ("/api/score-imports/template.xlsx", "publication_id"): "publication_id",
     ("/api/schedule/sessions", "session_id"): "shift_id",
     ("/api/schedule/sessions", "filter"): ("location_id", filtered("location_ids")),
     ("/api/schedule/days", "filter"): ("service_id", filtered("service_ids")),
@@ -182,7 +184,7 @@ REQUIRED = {**dict.fromkeys(("/api/calendar", "/api/timeline", "/api/people/{per
                              "/api/date-sets/resolved"), PERIOD),
             "/api/workspaces/{workspace_id}/parts": {**PERIOD, "part": "shifts"},
             "/api/requests/overtime-eligibility": WINDOW, "/api/events": {"once": "true"},
-            "/api/schedule/overlaps": WINDOW, "/api/time/resolve": {"local": START + "T12:00"},
+            "/api/schedule/overlaps": WINDOW, "/api/score-imports/template.xlsx": WINDOW, "/api/time/resolve": {"local": START + "T12:00"},
             "/api/workspaces/{workspace_id}/compare": {"other_id": "{other_workspace_id}"}}
 # Kinds that seed_security_world() gives no id for, read from the department's own rows.
 ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "bulk_job_id": m.BulkJob, "service_id": m.Service, "location_id": m.Location,

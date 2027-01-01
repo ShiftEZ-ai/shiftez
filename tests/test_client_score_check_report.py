@@ -89,6 +89,25 @@ def test_template_url_encodes_optional_context(client_modules):
         '/api/score-imports/template.xlsx?starts_on=2026-12-01&ends_on=2027-01-01&workspace_id=a%26b&publication_id=p%2Fq')
 
 
+def test_audit_styles_load_once_before_the_page_and_its_export_are_ready(client_modules):
+    from .test_client_read_recovery import run as run_dom
+
+    run_dom(client_modules, """
+const links=[];
+document.head={append:link=>links.push(link)};
+const {scoreCheckCode}=await mod('page_code.js');
+assert.equal(links.length,0);
+const pending=scoreCheckCode.load();
+await mod('score_check.js');
+assert.equal(scoreCheckCode.now(),null);
+assert.equal(links[0].rel,'stylesheet');
+assert.equal(links[0].href,new URL('score_check_audit.css',base).href);
+links[0].dispatchEvent(new Event('load'));
+assert.equal((await pending).scoreCheckPage,(await scoreCheckCode.load()).scoreCheckPage);
+assert.equal(links.length,1);
+""")
+
+
 def test_location_is_match_only_and_an_independently_located_clinic_confirms_directly(client_modules):
     from .test_client_read_recovery import run as run_dom
 

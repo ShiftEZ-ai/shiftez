@@ -825,6 +825,15 @@ def test_saved_routes_require_every_draft_to_be_visible(h):
         assert h.get(role, '/api/benchmarks?limit=1')['benchmarks'] == [visible]
         assert h.get(role, '/api/benchmark?workspace=' + shared['id']) == visible['frontend']
 
+    # Some older rows only retain references in one of the two report projections.
+    for projection in ('rotas', 'frontend'):
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.BenchmarkResult, hidden['id'])
+            row.workspace_ids = []
+            row.report = {'id': hidden['id'], projection: hidden[projection]}
+        assert h.get('auditor', detail, status=404)['error']['code'] == 'NOT_FOUND'
+        assert h.get('auditor', '/api/benchmarks?limit=1')['benchmarks'] == [visible]
+
 
 def test_double_booking_links_both_duties_and_preserves_message_for_restricted_readers(h):
     source = imported(h)
@@ -844,13 +853,21 @@ def test_double_booking_links_both_duties_and_preserves_message_for_restricted_r
 
 def test_restricted_wording_distinguishes_duties_from_leave(h):
     from apps.api.services.leave_disclosure import with_leave_wording
+    from packages.domain.finding_causes import APPROVED_LEAVE_SENTENCE, DUTIES_DURING_APPROVED_LEAVE
 
     conflict = {'code': 'TIME_OVERLAP', 'message': 'First and second overlap',
                 'detail': {'overlap': {'other_shift_id': 'other', 'availability_id': None}}}
     leave = {'code': 'UNAVAILABLE', 'message': 'Approved leave'}
     away = {'code': 'TIME_OVERLAP', 'message': 'Approved leave', 'detail': {'overlap': {'availability_id': 'a'}}}
+    rotation = {'code': 'EXTERNAL_ROTATION', 'message': 'Away on rotation', 'availability_id': 'r'}
+    leave_cause = {'sentence': APPROVED_LEAVE_SENTENCE, 'classification': DUTIES_DURING_APPROVED_LEAVE,
+                   'leave_shift_ids': ['s1'], 'finding_keys': ['UNAVAILABLE|s1']}
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).leave_reason_display = 'none'
         db.flush()
-        shown = with_leave_wording(db, actor(h, 'auditor'), [conflict, leave, away])
-    assert [row['message'] for row in shown] == [conflict['message'], 'On leave or away', 'On leave or away']
+        shown = with_leave_wording(db, actor(h, 'auditor'), [conflict, leave, away, rotation, leave_cause])
+    assert [row['message'] for row in shown[:4]] == [
+        conflict['message'], 'On leave or away', 'On leave or away', rotation['message']]
+    assert shown[4]['sentence'] == 'Duties while on leave or away'
+    assert 'classification' not in shown[4] and 'leave_shift_ids' not in shown[4]
+    assert leave['message'] == away['message'] == 'Approved leave'

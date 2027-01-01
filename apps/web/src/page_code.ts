@@ -3,7 +3,7 @@
  *  code, which runs only once it is here; an action elsewhere uses `opens` or waits for load(). */
 import {lazy} from './lazy.js';
 import {sheetCode} from './openers.js';
-import {scheduleStyles} from './wb_switch.js';
+import {loadStyle,scheduleStyles} from './wb_switch.js';
 import type {Context} from './forms.js';
 import type {Undone} from './api.js';
 
@@ -147,7 +147,7 @@ export const nameOnce=plannerCode.on('nameOnce');
 export const ofTeam=plannerCode.on('ofTeam');
 export const timelineItems=plannerCode.on('timelineItems');
 /** Score Check is a Schedule sub-route, but it is not part of the Planner's first-load graph. */
-export const scoreCheckCode=lazy(()=>import('./score_check.js'));
+export const scoreCheckCode=lazy(async()=>{const [page]=await Promise.all([import('./score_check.js'),loadStyle('score_check_audit.css')]);return page;});
 export const scoreCheckPage=scoreCheckCode.here('scoreCheckPage');
 export const issuesPage=plannerCode.here('issuesPage');
 export const reviewPanel=plannerCode.on('reviewPanel');

@@ -7,6 +7,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_facts.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
   departmentDateTime,announce,departmentToday,syncSectionHeadActions,type Child,type Choice} from './dom.js';
+import {skeleton} from './loading.js';
 import {lazy} from './lazy.js';
 import {firstOfNext,periodLabel,monthLabel,sideLabels,assessment,coverage,readiness,solverBadge,rulesAudit,scheduleAudit,findingsAudit,fairnessAudit,gapsAudit,provenance} from './score_check_audit.js';
 export {periodLabel,sideName,verdict} from './score_check_audit.js';
@@ -113,17 +114,17 @@ function historyButton(h:ScoreCheckHooks){
   return button('Past assessments',()=>dockPanel({key:'benchmark-history',title:'Past assessments',build:({body,close})=>{
     const list=el('div',{'aria-live':'polite'});body.append(list);
     const load=async()=>{
-      list.textContent='Loading…';
+      list.replaceChildren(skeleton('lines','Loading past assessments…'));
       try{
         const {benchmarks}=await api.readBenchmarks();
-        if(!list.isConnected)return;
+        if(!alive(list))return;
         list.replaceChildren(...benchmarks.map(r=>el('section',{class:'bm-history-row'},
           el('strong',{},periodLabel(r.starts_on,r.ends_on)),el('div',{class:'bm-meta'},departmentDateTime(r.created_at)),
           r.frontend?.sides.length?el('div',{class:'actions'},
             button('Open',()=>{close();h.go('compare',{result:r.id});},'secondary small'),exportButton(h,r.frontend,'Export HTML')):
             note('This assessment has no saved scorecard.','info'))));
         if(!benchmarks.length)list.append(empty('No saved assessments',''));
-      }catch(e){if(list.isConnected&&!sessionChanged(e))list.replaceChildren(readFailed('past assessments',e,load));}
+      }catch(e){if(alive(list)&&!sessionChanged(e))list.replaceChildren(readFailed('past assessments',e,load));}
     };
     void load();
   }}),'ghost small');
@@ -451,9 +452,9 @@ async function comparePage(target:HTMLElement,h:ScoreCheckHooks){
     const mid=el('th',{scope:heading?'col':'row',class:'mid'},label);
     return el('tr',{class:cls},values.length===2?[values[0],mid,values[1]]:[mid,...values]);
   };
-  const duel=el('section',{class:'bm-duel','aria-label':labels.join(' compared with ')},
+  const duel=el('section',{class:'bm-duel'+(b.sides.length>2?' bm-duel-many':''),'aria-label':labels.join(' compared with ')},
     el('span',{id:'bm-pick-note',class:'sr-only'},editable?'Rota to submit':'Rota'),
-    el('table',{},el('thead',{},row('Measure',b.sides.map((s,i)=>el('th',{scope:'col'},pick(i,s))),'',true)),
+    el('table',{},el('thead',{},row('Measure',b.sides.map((s,i)=>el('th',{scope:'col',class:saved||!ours?'bm-duel-plain':''},pick(i,s))),'',true)),
       el('tbody',{},row('Schedule score / 100',b.sides.map(scoreCell),'bm-score-row'),
         ROW_KEYS.map(k=>row(k.label,b.sides.map((s,i)=>cell(k,s,i)))))));
   const sideHeads=():Child[]=>labels.map(label=>el('th',{scope:'col',class:'num'},label));

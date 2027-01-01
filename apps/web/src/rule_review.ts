@@ -137,21 +137,23 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
       if(loading)refreshPending=true;
       return load();
     };
-    const load=():Promise<void>=>{
+    const load=(opening=false):Promise<void>=>{
       if(!active())return Promise.resolve();
       if(loading)return loading;
       stopPoll();
+      // A draft can only match jobs queued here. Don't let Refresh join a render with no reads.
+      if(opening&&unsaved&&!factFamily&&!unsavedJobs.size&&!trials.size)return readChecks(true);
       loading=readChecks().finally(()=>{
         loading=undefined;
         if(refreshPending){refreshPending=false;return load();}
       });
       return loading;
     };
-    const readChecks=async()=>{
+    const readChecks=async(freshDraft=false)=>{
       try{
         // Publish only a complete batch. Other reads can still finish after Promise.all rejects.
         const nextResults=new Map<string,Row>(),trialResults=new Map<string,Row>();
-        await Promise.all(work.map(async w=>{
+        if(!freshDraft)await Promise.all(work.map(async w=>{
           const page=await get('/api/jobs?workspace_id='+w.id),jobs:Row[]=page.jobs;
           if(!active())return;
           const latest=unsaved?jobs.find(j=>j.id===unsavedJobs.get(w.id)):jobs.find(j=>j.kind==='feasibility'&&j.checked_rules?.length===lines.length&&j.checked_rules.every((c:Row)=>ids.has(c.policy_id)&&!c.temporary_change));
@@ -319,7 +321,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
           }));}
           actions.append(button('Refresh checks',load));checkControls.append(actions);
         }
-        await load();
+        await load(true);
       }catch(error){
         if(!sessionChanged(error)&&generation===sessionKey())status.replaceChildren((error as Error).message,button('Retry rota list',loadWorkspaces,'secondary small'));
       }

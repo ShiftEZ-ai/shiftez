@@ -21558,6 +21558,40 @@
         "title": "DutyTiming",
         "type": "object"
       },
+      "MandatoryCompensation": {
+        "additionalProperties": false,
+        "description": "Explicitly designate regular placements in this scope as mandatory at the contractual overtime rate.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "participation": {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "title": "Participation",
+            "type": "string"
+          },
+          "overtime_rate_bps": {
+            "description": "Total rate in basis points of ordinary pay, including base pay",
+            "exclusiveMinimum": 0,
+            "maximum": 2147483647,
+            "title": "Overtime Rate Bps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "participation",
+          "overtime_rate_bps"
+        ],
+        "title": "MandatoryCompensation",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -22069,6 +22103,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/TeamLead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "mandatory_compensation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MandatoryCompensation"
               },
               {
                 "type": "null"

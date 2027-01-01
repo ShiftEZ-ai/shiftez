@@ -419,3 +419,380 @@ def test_ranked_goals_reuses_snapshot_flag_without_mutating_snapshot(monkeypatch
     data2 = {'policies': other_policies, '_has_ranked_turns': (policies, False)}
     assert ranked_turns.ranked_goals(data2) == []
     assert len(called) == 1
+
+
+def _fill_fast_vs_ref(h, monkeypatch, actor, inp):
+    """Run fill_options with shift-scoped fast paths enabled vs disabled (unfiltered reference)."""
+    staffing._STAFFING_INDEX_CACHE.clear()
+    with transaction(h.app.state.engine, write=False) as db:
+        fast_res = _strip_volatile(staffing.fill_options(db, actor, inp))
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+        mp.setattr(staffing, '_staffing_index_key', lambda *a, **kw: (None, None))
+        mp.setattr(staffing, '_shift_policy_scope', lambda *a, **kw: None)
+        mp.setattr(staffing, '_prepare_incremental_balance_goals', lambda *a, **kw: None)
+        with transaction(h.app.state.engine, write=False) as db:
+            ref_res = _strip_volatile(staffing.fill_options(db, actor, inp))
+    return fast_res, ref_res
+
+
+def _check_people_fast_vs_ref(monkeypatch, source, shift, replaced, candidates, **kwargs):
+    """Run check_people with shift-scoped fast paths enabled vs disabled (unfiltered reference)."""
+    fast_rows, _ = staffing.check_people(source, shift, replaced, candidates, **kwargs)
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_shift_policy_scope', lambda *a, **kw: None)
+        mp.setattr(staffing, '_prepare_incremental_balance_goals', lambda *a, **kw: None)
+        ref_rows, _ = staffing.check_people(source, shift, replaced, candidates, **kwargs)
+    return fast_rows, ref_rows
+
+
+def test_fast_ineligible_preserves_mandatory_min_rest_with_external_commitment(h, monkeypatch):
+    """P0-1 regression: unqualified candidate with mine==[] and a nearby external_commitment must
+    still receive mandatory MIN_REST alongside NOT_ELIGIBLE (Hard Invariant #1)."""
+    ws, plain_id, _, _, _, _, ineligible_a = _seed_multi_clinic_draft(h)
+    ext_pid = ineligible_a[5]
+    # Shift plain_id is 2027-05-05 08:00-12:00 UTC; place external_commitment ending 3h earlier.
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = db.get(m.Department, h.seed['department_id'])
+        db.add(m.Availability(
+            person_id=ext_pid, department_id=dept.id, kind='external_commitment',
+            start=datetime(2027, 5, 5, 1, 0, tzinfo=UTC),
+            end=datetime(2027, 5, 5, 5, 0, tzinfo=UTC),
+            private_reason='', recorded_by=h.seed['identities']['coordinator'],
+        ))
+        org = db.get(m.Organisation, dept.organisation_id)
+        org.input_revision += 1
+        org.availability_revision += 1
+
+    inp = s.FillOptionsInput(workspace_id=ws['id'], expected_revision=ws['revision'], shift_id=plain_id)
+    fast_res, ref_res = _fill_fast_vs_ref(h, monkeypatch, _actor(h), inp)
+    assert fast_res == ref_res
+
+    cand = next(r for r in fast_res['candidates'] if r['person_id'] == ext_pid)
+    codes = {(f['code'], f['severity']) for f in cand['findings']}
+    assert ('ELIGIBILITY_MISSING', 'error') in codes
+    assert ('MIN_REST', 'error') in codes
+
+
+def test_concurrent_team_lead_requirement_parity_over_max_preexisting_and_supervision(h, monkeypatch):
+    """P0-2 regression: mandatory team_lead_requirement(count_scope='concurrent_duties') keeps
+    overlapping peer shifts across over-max handover, pre-existing LEAD_GAP, and supervision_plan."""
+    srv_a = h.seed['services'][0]
+    srv_other = h.configure('services', {'name': 'Synthetic Clinic ConcOther', 'starts_on': '2020-01-01'})['record']['id']
+    loc_a = h.seed['locations'][0]
+    loc_b = h.seed['locations'][1]
+
+    plain_type = h.configure('assignment_types', {
+        'name': 'Synthetic concurrent plain',
+        'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]},
+    })['record']['id']
+    sup_type = h.configure('assignment_types', {
+        'name': 'Synthetic concurrent supervised',
+        'starts_on': '2020-01-01',
+        'definition': {
+            'requirements': [{'minimum': 1, 'maximum': 4}],
+            'supervision': {
+                'trainee_category_ids': [h.seed['trainee_category']],
+                'capability_id': h.seed['supervisor_capability'],
+                'trainees_per_supervisor': 2,
+                'require_pairing': True,
+            },
+        },
+    })['record']['id']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = db.get(m.Department, h.seed['department_id'])
+        base_cat = db.scalar(select(m.Membership.category_id).where(m.Membership.person_id == h.seed['people'][0]))
+        extra = [m.Person(organisation_id=dept.organisation_id, display_name=f'Conc Staff {i:02d}') for i in range(6)]
+        db.add_all(extra)
+        db.flush()
+        db.add_all(m.Membership(person_id=p.id, category_id=base_cat, department_id=dept.id,
+                                starts_on=date(2020, 1, 1)) for p in extra)
+        people = list(h.seed['people']) + [p.id for p in extra]
+        existing_elig = set(db.execute(select(m.Eligibility.person_id, m.Eligibility.service_id).where(
+            m.Eligibility.department_id == dept.id, m.Eligibility.withdrawn.is_(False))))
+        db.add_all(m.Eligibility(person_id=p, service_id=srv_a, department_id=dept.id, starts_on=date(2020, 1, 1))
+                   for p in people if (p, srv_a) not in existing_elig)
+        sup_pid, trainee_pid = people[0], people[1]
+        lead_peer_pid, cand_lead_pid, healthy_pid = people[2], people[3], people[4]
+        db.add(m.CapabilityGrant(person_id=sup_pid, capability_id=h.seed['supervisor_capability'],
+                                 department_id=dept.id, granted_by=h.seed['identities']['admin'],
+                                 evidence='Synthetic supervisor', starts_on=date(2020, 1, 1)))
+        db.add(m.Membership(person_id=trainee_pid, category_id=h.seed['trainee_category'],
+                            department_id=dept.id, starts_on=date(2020, 1, 1)))
+        org = db.get(m.Organisation, dept.organisation_id)
+        org.input_revision += 1
+
+    # Unrelated shape rule on srv_other forces cross_session_covered_rules=True while shift-local scope runs.
+    h.policy({'kind': 'duty_alternation', 'alternation_unit': 'day'}, {'service_id': srv_other}, severity='advisory')
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = db.get(m.Department, h.seed['department_id'])
+        org = db.get(m.Organisation, dept.organisation_id)
+        db.add(m.Policy(
+            id=str(uuid4()), department_id=dept.id, name='Concurrent team lead requirement',
+            kind='team_lead_requirement', status='active', owner='Synthetic policy owner',
+            source='Constructed synthetic fixture',
+            created_by=h.seed['identities']['coordinator'], approved_by=h.seed['identities']['approver'],
+            starts_on=date(2020, 1, 1),
+            definition={
+                'rule': {'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 1,
+                         'continuity': 'continuous', 'count_scope': 'concurrent_duties'},
+                'scope': {'service_id': srv_a},
+                'severity': 'mandatory',
+                'exception_allowed': False,
+            },
+        ))
+        org.input_revision += 1
+
+    first = date(2027, 6, 1)
+    w = h.workspace('Concurrent lead parity', first.isoformat(), (first + timedelta(days=7)).isoformat())
+    with transaction(h.app.state.engine, write=True) as db:
+        plain_typ = db.get(m.AssignmentType, plain_type)
+        sup_typ = db.get(m.AssignmentType, sup_type)
+        plain_snap, sup_snap = record(plain_typ), record(sup_typ)
+
+        # Day 1: over-max concurrent lead on handover (s_conc has lead_peer_pid as lead; s1 hands over team_lead=True)
+        d1_s, d1_e = datetime(2027, 6, 2, 8, 0, tzinfo=UTC), datetime(2027, 6, 2, 12, 0, tzinfo=UTC)
+        s1_over = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                          type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                          location_id=loc_a, start=d1_s, end=d1_e, attributes={})
+        s1_conc = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                          type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                          location_id=loc_b, start=d1_s, end=d1_e, attributes={})
+        # Day 2: pre-existing concurrent LEAD_GAP (neither shift has a lead yet)
+        d2_s, d2_e = datetime(2027, 6, 3, 8, 0, tzinfo=UTC), datetime(2027, 6, 3, 12, 0, tzinfo=UTC)
+        s2_gap = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                         type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                         location_id=loc_a, start=d2_s, end=d2_e, attributes={})
+        s2_peer = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                          type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                          location_id=loc_b, start=d2_s, end=d2_e, attributes={})
+        # Day 3: supervised s3_sup with supervisor, overlapping s3_conc that ALREADY satisfies concurrent lead
+        d3_s, d3_e = datetime(2027, 6, 4, 8, 0, tzinfo=UTC), datetime(2027, 6, 4, 12, 0, tzinfo=UTC)
+        s3_sup = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=sup_typ.id,
+                         type_revision=sup_typ.revision, type_snapshot=sup_snap,
+                         location_id=loc_a, start=d3_s, end=d3_e, attributes={})
+        s3_conc = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                          type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                          location_id=loc_b, start=d3_s, end=d3_e, attributes={})
+
+        db.add_all([s1_over, s1_conc, s2_gap, s2_peer, s3_sup, s3_conc])
+        db.flush()
+        for sh in (s1_over, s1_conc, s2_gap, s2_peer, s3_sup, s3_conc):
+            db.add(m.ShiftService(shift_id=sh.id, service_id=srv_a))
+        db.add(m.Assignment(shift_id=s1_conc.id, person_id=lead_peer_pid, start=d1_s, end=d1_e,
+                            participation='staff', team_lead=True))
+        db.add(m.Assignment(shift_id=s3_sup.id, person_id=sup_pid, start=d3_s, end=d3_e,
+                            participation='supervisor'))
+        db.add(m.Assignment(shift_id=s3_conc.id, person_id=lead_peer_pid, start=d3_s, end=d3_e,
+                            participation='staff', team_lead=True))
+        ws_row = db.get(m.Workspace, w['id'])
+        ws_row.revision += 1
+        ws_row.content_revision += 1
+        ids = (s1_over.id, s2_gap.id, s3_sup.id)
+
+    ws_latest = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    actor = _actor(h)
+    s1_over_id, s2_gap_id, s3_sup_id = ids
+
+    # (a) Published handover with holds={'team_lead': True}: must block on over-max concurrent LEAD_GAP
+    with transaction(h.app.state.engine, write=False) as db:
+        ws_db = db.get(m.Workspace, ws_latest['id'])
+        source, shift_over, _, _ = staffing._fill_options_scope(
+            db, ws_db, s.FillOptionsInput(workspace_id=ws_latest['id'],
+                                          expected_revision=ws_latest['revision'], shift_id=s1_over_id))
+    fast_over, ref_over = _check_people_fast_vs_ref(
+        monkeypatch, source, shift_over, None, [cand_lead_pid],
+        own_role=True, holds={'team_lead': True, 'trainee_ids': []},
+    )
+    assert fast_over == ref_over
+    assert fast_over[0]['status'] == 'blocked'
+    assert fast_over[0]['fills'] is False
+    assert any(f['code'] == 'LEAD_GAP' and f['severity'] == 'error'
+               and 'more team leads than allowed' in f['message']
+               for f in fast_over[0]['findings'])
+
+    # (b) Pre-existing concurrent LEAD_GAP: healthy non-lead candidate must stay ok, not falsely blocked
+    inp_gap = s.FillOptionsInput(workspace_id=ws_latest['id'], expected_revision=ws_latest['revision'], shift_id=s2_gap_id)
+    fast_gap, ref_gap = _fill_fast_vs_ref(h, monkeypatch, actor, inp_gap)
+    assert fast_gap == ref_gap
+    row_gap = next(r for r in fast_gap['candidates'] if r['person_id'] == healthy_pid)
+    assert row_gap['status'] == 'ok' and row_gap['fills'] is True and row_gap['findings'] == []
+
+    # (c) Supervised shift where overlapping s3_conc satisfies concurrent lead: trainee must be ok, fills=True
+    inp_sup = s.FillOptionsInput(workspace_id=ws_latest['id'], expected_revision=ws_latest['revision'], shift_id=s3_sup_id)
+    fast_sup, ref_sup = _fill_fast_vs_ref(h, monkeypatch, actor, inp_sup)
+    assert fast_sup == ref_sup
+    row_sup = next(r for r in fast_sup['candidates'] if r['person_id'] == trainee_pid)
+    assert row_sup['status'] == 'ok' and row_sup['fills'] is True
+
+
+def test_resource_capacity_overlap_parity_plain_and_supervision(h, monkeypatch):
+    """P0-2 regression: overlapping shifts exceeding location capacity=1 must keep peer shifts so
+    baseline/trial stay symmetric on plain shifts and supervision_plan surfaces SESSION_FINDINGS_REMAIN."""
+    srv_a = h.seed['services'][0]
+    srv_other = h.configure('services', {'name': 'Synthetic Clinic CapOther', 'starts_on': '2020-01-01'})['record']['id']
+    with transaction(h.app.state.engine, write=False) as db:
+        loc_type_id = db.get(m.Location, h.seed['locations'][0]).location_type_id
+    tight_loc = h.configure('locations', {
+        'name': 'Synthetic Single-Room Cap1', 'location_type_id': loc_type_id,
+        'capacity': 1, 'starts_on': '2020-01-01',
+    })['record']['id']
+
+    plain_type = h.configure('assignment_types', {
+        'name': 'Synthetic cap plain',
+        'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]},
+    })['record']['id']
+    sup_type = h.configure('assignment_types', {
+        'name': 'Synthetic cap supervised',
+        'starts_on': '2020-01-01',
+        'definition': {
+            'requirements': [{'minimum': 1, 'maximum': 4}],
+            'supervision': {
+                'trainee_category_ids': [h.seed['trainee_category']],
+                'capability_id': h.seed['supervisor_capability'],
+                'trainees_per_supervisor': 2,
+                'require_pairing': True,
+            },
+        },
+    })['record']['id']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = db.get(m.Department, h.seed['department_id'])
+        base_cat = db.scalar(select(m.Membership.category_id).where(m.Membership.person_id == h.seed['people'][0]))
+        extra = [m.Person(organisation_id=dept.organisation_id, display_name=f'Cap Staff {i:02d}') for i in range(4)]
+        db.add_all(extra)
+        db.flush()
+        db.add_all(m.Membership(person_id=p.id, category_id=base_cat, department_id=dept.id,
+                                starts_on=date(2020, 1, 1)) for p in extra)
+        people = list(h.seed['people']) + [p.id for p in extra]
+        existing_elig = set(db.execute(select(m.Eligibility.person_id, m.Eligibility.service_id).where(
+            m.Eligibility.department_id == dept.id, m.Eligibility.withdrawn.is_(False))))
+        db.add_all(m.Eligibility(person_id=p, service_id=srv_a, department_id=dept.id, starts_on=date(2020, 1, 1))
+                   for p in people if (p, srv_a) not in existing_elig)
+        sup_pid, trainee_pid, healthy_pid = people[0], people[1], people[2]
+        db.add(m.CapabilityGrant(person_id=sup_pid, capability_id=h.seed['supervisor_capability'],
+                                 department_id=dept.id, granted_by=h.seed['identities']['admin'],
+                                 evidence='Synthetic supervisor', starts_on=date(2020, 1, 1)))
+        db.add(m.Membership(person_id=trainee_pid, category_id=h.seed['trainee_category'],
+                            department_id=dept.id, starts_on=date(2020, 1, 1)))
+        org = db.get(m.Organisation, dept.organisation_id)
+        org.input_revision += 1
+
+    h.policy({'kind': 'duty_alternation', 'alternation_unit': 'day'}, {'service_id': srv_other}, severity='advisory')
+
+    first = date(2027, 7, 1)
+    w = h.workspace('Resource capacity parity', first.isoformat(), (first + timedelta(days=7)).isoformat())
+    with transaction(h.app.state.engine, write=True) as db:
+        plain_typ = db.get(m.AssignmentType, plain_type)
+        sup_typ = db.get(m.AssignmentType, sup_type)
+        plain_snap, sup_snap = record(plain_typ), record(sup_typ)
+
+        # Day 1: two overlapping plain shifts at capacity=1 location
+        d1_s, d1_e = datetime(2027, 7, 2, 8, 0, tzinfo=UTC), datetime(2027, 7, 2, 12, 0, tzinfo=UTC)
+        p1 = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                     type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                     location_id=tight_loc, start=d1_s, end=d1_e, attributes={})
+        p2 = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                     type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                     location_id=tight_loc, start=d1_s, end=d1_e, attributes={})
+        # Day 2: overlapping supervised shift + peer shift at capacity=1 location
+        d2_s, d2_e = datetime(2027, 7, 3, 8, 0, tzinfo=UTC), datetime(2027, 7, 3, 12, 0, tzinfo=UTC)
+        s1 = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=sup_typ.id,
+                     type_revision=sup_typ.revision, type_snapshot=sup_snap,
+                     location_id=tight_loc, start=d2_s, end=d2_e, attributes={})
+        s2 = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                     type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                     location_id=tight_loc, start=d2_s, end=d2_e, attributes={})
+        db.add_all([p1, p2, s1, s2])
+        db.flush()
+        for sh in (p1, p2, s1, s2):
+            db.add(m.ShiftService(shift_id=sh.id, service_id=srv_a))
+        db.add(m.Assignment(shift_id=s1.id, person_id=sup_pid, start=d2_s, end=d2_e, participation='supervisor'))
+        ws_row = db.get(m.Workspace, w['id'])
+        ws_row.revision += 1
+        ws_row.content_revision += 1
+        p1_id, s1_id = p1.id, s1.id
+
+    ws_latest = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    actor = _actor(h)
+
+    # (a) Plain shift: pre-existing RESOURCE_CAPACITY must NOT cause a false blocker on healthy candidate
+    fast_p, ref_p = _fill_fast_vs_ref(h, monkeypatch, actor, s.FillOptionsInput(
+        workspace_id=ws_latest['id'], expected_revision=ws_latest['revision'], shift_id=p1_id))
+    assert fast_p == ref_p
+    row_p = next(r for r in fast_p['candidates'] if r['person_id'] == healthy_pid)
+    assert row_p['status'] == 'ok' and row_p['fills'] is True and row_p['findings'] == []
+
+    # (b) Supervised shift: remaining RESOURCE_CAPACITY must produce status=warn, fills=False, SESSION_FINDINGS_REMAIN
+    fast_s, ref_s = _fill_fast_vs_ref(h, monkeypatch, actor, s.FillOptionsInput(
+        workspace_id=ws_latest['id'], expected_revision=ws_latest['revision'], shift_id=s1_id))
+    assert fast_s == ref_s
+    row_s = next(r for r in fast_s['candidates'] if r['person_id'] == trainee_pid)
+    assert row_s['status'] == 'warn' and row_s['fills'] is False
+    assert any(f['code'] == 'SESSION_FINDINGS_REMAIN' for f in row_s['findings'])
+
+
+def test_together_apart_day_level_parity_no_false_work_apart(h, monkeypatch):
+    """P0-2 regression: together_apart(level='day') across overlapping shifts must not trigger a
+    false WORK_APART warning on an unrelated candidate via can_single_pass."""
+    srv_a = h.seed['services'][0]
+    loc_a = h.seed['locations'][0]
+    loc_b = h.seed['locations'][1]
+    plain_type = h.configure('assignment_types', {
+        'name': 'Synthetic apart plain',
+        'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]},
+    })['record']['id']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = db.get(m.Department, h.seed['department_id'])
+        base_cat = db.scalar(select(m.Membership.category_id).where(m.Membership.person_id == h.seed['people'][0]))
+        extra = [m.Person(organisation_id=dept.organisation_id, display_name=f'Apart Staff {i:02d}') for i in range(4)]
+        db.add_all(extra)
+        db.flush()
+        db.add_all(m.Membership(person_id=p.id, category_id=base_cat, department_id=dept.id,
+                                starts_on=date(2020, 1, 1)) for p in extra)
+        people = list(h.seed['people']) + [p.id for p in extra]
+        existing_elig = set(db.execute(select(m.Eligibility.person_id, m.Eligibility.service_id).where(
+            m.Eligibility.department_id == dept.id, m.Eligibility.withdrawn.is_(False))))
+        db.add_all(m.Eligibility(person_id=p, service_id=srv_a, department_id=dept.id, starts_on=date(2020, 1, 1))
+                   for p in people if (p, srv_a) not in existing_elig)
+        p_a, p_b, p_unrelated = people[0], people[1], people[2]
+        org = db.get(m.Organisation, dept.organisation_id)
+        org.input_revision += 1
+
+    h.policy({'kind': 'together_apart', 'mode': 'apart', 'level': 'day', 'person_ids': [p_a, p_b]},
+             severity='advisory')
+
+    first = date(2027, 8, 1)
+    w = h.workspace('Together apart parity', first.isoformat(), (first + timedelta(days=7)).isoformat())
+    with transaction(h.app.state.engine, write=True) as db:
+        plain_typ = db.get(m.AssignmentType, plain_type)
+        plain_snap = record(plain_typ)
+        d_s, d_e = datetime(2027, 8, 2, 8, 0, tzinfo=UTC), datetime(2027, 8, 2, 12, 0, tzinfo=UTC)
+        s1 = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                     type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                     location_id=loc_a, start=d_s, end=d_e, attributes={})
+        s2 = m.Shift(id=str(uuid4()), workspace_id=w['id'], assignment_type_id=plain_typ.id,
+                     type_revision=plain_typ.revision, type_snapshot=plain_snap,
+                     location_id=loc_b, start=d_s, end=d_e, attributes={})
+        db.add_all([s1, s2])
+        db.flush()
+        for sh in (s1, s2):
+            db.add(m.ShiftService(shift_id=sh.id, service_id=srv_a))
+        db.add(m.Assignment(shift_id=s1.id, person_id=p_a, start=d_s, end=d_e, participation='staff'))
+        db.add(m.Assignment(shift_id=s2.id, person_id=p_b, start=d_s, end=d_e, participation='staff'))
+        ws_row = db.get(m.Workspace, w['id'])
+        ws_row.revision += 1
+        ws_row.content_revision += 1
+        s1_id = s1.id
+
+    ws_latest = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    fast_res, ref_res = _fill_fast_vs_ref(h, monkeypatch, _actor(h), s.FillOptionsInput(
+        workspace_id=ws_latest['id'], expected_revision=ws_latest['revision'], shift_id=s1_id))
+    assert fast_res == ref_res
+    row = next(r for r in fast_res['candidates'] if r['person_id'] == p_unrelated)
+    assert row['status'] == 'ok' and row['findings'] == []

@@ -1437,7 +1437,8 @@ def people_index(source):
     cross_session_cover = any(
         p['status'] == 'active' and p['definition']['rule'].get('aggregation') in {'service', 'service_group'}
         for p in rules)
-    cross_session_covered_rules = cross_session_cover or any(
+    has_concurrent_lead = bool(fast.get('_has_concurrent_lead'))
+    cross_session_covered_rules = cross_session_cover or has_concurrent_lead or any(
         p['status'] == 'active' and (
             p['definition']['rule']['kind'] in (SHAPE_KINDS | {'spread_evenly', 'supervision_continuity', 'handover_overlap'})
             or (p['definition']['rule']['kind'] == 'allocation_preference'
@@ -1492,7 +1493,8 @@ def people_index(source):
     has_global_alloc_rules = any(
         p['status'] == 'active' and (
             (p['definition']['rule']['kind'] == 'allocation_preference'
-             and p['definition']['rule'].get('strict_weekly_group') is not None)
+             and (p['definition']['rule'].get('session_priority')
+                  or p['definition']['rule'].get('strict_weekly_group') is not None))
             or p['definition']['rule'].get('aim') == 'least_used_lead'
         )
         for p in fast['_counted_policies']
@@ -1505,6 +1507,7 @@ def people_index(source):
             'has_ranked_turns': has_ranked_turns,
             'has_quota_targets': has_quota_targets,
             'cross_session_cover': cross_session_cover,
+            'has_concurrent_lead': has_concurrent_lead,
             'cross_session_covered_rules': cross_session_covered_rules,
             'has_weekly_spread': has_weekly_spread,
             'has_sup_continuity': has_sup_continuity,
@@ -1689,6 +1692,62 @@ def _kept_near_shift_ids(index, shift, participants):
     return out
 
 
+def _shift_has_resource_capacity_overlap(index, shift):
+    """True when overlapping live sessions can exceed captured or live location/parent capacity on `shift`."""
+    sid = shift['id']
+    cache = index.setdefault('_resource_cap_overlap_cache', {})
+    in_index = sid in index['by_id']
+    if in_index and sid in cache:
+        return cache[sid]
+    from packages.domain.validation import capacity_ancestor_ids, capacity_limit
+    fast = index['fast']
+    near = _near_shift_ids(index, shift)
+    peers = [index['by_id'][nid] for nid in near if nid != sid and nid in index['by_id']]
+    result = False
+    if peers:
+        captured_ancestors = capacity_ancestor_ids(fast, shift)
+        if captured_ancestors:
+            peer_ancestors = [set(capacity_ancestor_ids(fast, row)) for row in peers]
+            for rid in captured_ancestors:
+                limit = capacity_limit(fast, rid)
+                if limit is not None and 1 + sum(rid in anc for anc in peer_ancestors) > limit:
+                    result = True
+                    break
+        if not result and (current_cap := fast.get('_current_place_capacity')):
+            duties_cap = current_cap.get('duties') or {}
+            limits_cap = current_cap.get('limits') or {}
+            live_ancestors = duties_cap.get(sid, {}).get('resources', ())
+            if live_ancestors:
+                peer_live = [set(duties_cap.get(row['id'], {}).get('resources', ())) for row in peers]
+                for rid in live_ancestors:
+                    if (rid in limits_cap and limits_cap[rid] is not None
+                            and 1 + sum(rid in anc for anc in peer_live) > limits_cap[rid]):
+                        result = True
+                        break
+    if in_index:
+        cache[sid] = result
+    return result
+
+
+def _shift_can_narrow_near(index, shift, policy_scope):
+    """Single guard for narrowing overlapping peer shifts (`near`) to participants' overlapping shifts."""
+    if policy_scope is not None:
+        return (
+            not policy_scope.shift_has_resource_capacity
+            and not policy_scope.shift_has_cross_session_cover
+            and not policy_scope.shift_has_handover
+            and not policy_scope.shift_has_weekly_spread
+            and not policy_scope.shift_has_concurrent_lead
+            and not policy_scope.shift_has_global_alloc
+            and not policy_scope.shift_has_cross_person_shapes
+            and not policy_scope.shift_has_wishes
+        )
+    return (
+        not index.get('cross_session_covered_rules')
+        and not _shift_has_resource_capacity_overlap(index, shift)
+    )
+
+
 _SHIFT_ONLY_SESSION_KINDS = frozenset({
     'maximum_participants', 'team_lead_requirement', 'supervision_limit',
     'staffing_combinations', 'allocation_overtime',
@@ -1702,11 +1761,12 @@ class _ShiftPolicyScope:
     __slots__ = (
         'fast', 'shift', 'zone', 'session_matching', 'handover_matching',
         'workload_matching', 'workload_other', 'partial_always', 'full_extra',
-        'shape_other', 'quota_policies', 'goal_policies', 'team_lead_other',
+        'shape_other', 'quota_policies', 'goal_policies',
         'shift_has_handover', 'shift_has_cross_person_shapes',
         'shift_has_cross_session_cover', 'shift_has_weekly_spread',
-        'shift_has_global_alloc', 'shift_has_sup_continuity',
-        '_bundles', '_shift_workload_cache', '_shift_shape_cache', '_shift_lead_cache',
+        'shift_has_concurrent_lead', 'shift_has_resource_capacity',
+        'shift_has_global_alloc', 'shift_has_sup_continuity', 'shift_has_wishes',
+        '_bundles', '_shift_workload_cache', '_shift_shape_cache',
     )
 
     def __init__(self, index, shift):
@@ -1734,8 +1794,11 @@ class _ShiftPolicyScope:
             scope = policy['definition']['scope']
             if session_matches(fast, scope, target_shift):
                 return True
-            cscope = policy.get('_count_scope')
-            return cscope is not None and cscope is not scope and session_matches(fast, cscope, target_shift)
+            for key in ('_count_scope', '_counted_scope'):
+                cscope = policy.get(key)
+                if cscope is not None and cscope is not scope and session_matches(fast, cscope, target_shift):
+                    return True
+            return False
 
         def _handover_matches(policy):
             rule = policy['definition']['rule']
@@ -1748,7 +1811,6 @@ class _ShiftPolicyScope:
             return True
 
         session_matching = []
-        team_lead_other = []
         handover_matching = []
         workload_matching = []
         workload_other = []
@@ -1757,6 +1819,7 @@ class _ShiftPolicyScope:
         shape_other = []
         quota_policies = []
         goal_policies = []
+        has_concurrent_lead = False
         has_cross_person_shapes = False
         has_sup_continuity_for_shift = False
 
@@ -1773,12 +1836,13 @@ class _ShiftPolicyScope:
             elif kind in _SHIFT_ONLY_SESSION_KINDS:
                 if _matches(policy, shift, start, end, shift_dept):
                     session_matching.append((idx, policy))
-                elif kind == 'team_lead_requirement':
-                    team_lead_other.append((idx, policy))
+                    if kind == 'team_lead_requirement' and rule.get('count_scope', 'duty') == 'concurrent_duties':
+                        has_concurrent_lead = True
             elif kind == 'spread_evenly' and rule.get('within', 'session') == 'session':
                 if _matches(policy, shift, start, end, shift_dept):
                     session_matching.append((idx, policy))
             elif (kind == 'allocation_preference'
+                  and not rule.get('session_priority')
                   and rule.get('strict_weekly_group') is None
                   and rule.get('aim') != 'least_used_lead'):
                 if _matches(policy, shift, start, end, shift_dept):
@@ -1829,7 +1893,6 @@ class _ShiftPolicyScope:
                 partial_always.append((idx, policy))
 
         self.session_matching = tuple(session_matching)
-        self.team_lead_other = tuple(team_lead_other)
         self.handover_matching = tuple(handover_matching)
         self.workload_matching = tuple(workload_matching)
         self.workload_other = tuple(workload_other)
@@ -1842,12 +1905,14 @@ class _ShiftPolicyScope:
         self.shift_has_cross_person_shapes = has_cross_person_shapes
         self.shift_has_cross_session_cover = bool(index.get('cross_session_cover'))
         self.shift_has_weekly_spread = bool(index.get('has_weekly_spread'))
+        self.shift_has_concurrent_lead = has_concurrent_lead
+        self.shift_has_resource_capacity = _shift_has_resource_capacity_overlap(index, shift)
         self.shift_has_global_alloc = bool(index.get('has_global_alloc_rules'))
         self.shift_has_sup_continuity = has_sup_continuity_for_shift
+        self.shift_has_wishes = bool(fast.get('wishes'))
         self._bundles = {}
         self._shift_workload_cache = {}
         self._shift_shape_cache = {}
-        self._shift_lead_cache = {}
 
     def _extra_workload_for_shifts(self, extra_shifts):
         if not extra_shifts or not self.workload_other:
@@ -1874,36 +1939,12 @@ class _ShiftPolicyScope:
                     if session_matches(fast, scope, row):
                         found.append(pos)
                         continue
-                    cscope = policy.get('_count_scope')
-                    if cscope is not None and cscope is not scope and session_matches(fast, cscope, row):
-                        found.append(pos)
+                    for key in ('_count_scope', '_counted_scope'):
+                        cscope = policy.get(key)
+                        if cscope is not None and cscope is not scope and session_matches(fast, cscope, row):
+                            found.append(pos)
+                            break
                 hits = self._shift_workload_cache[sid] = tuple(found)
-            if hits:
-                matched.update(hits)
-        return tuple(sorted(matched))
-
-    def _extra_leads_for_shifts(self, focus_extra_shifts):
-        if not focus_extra_shifts or not self.team_lead_other:
-            return ()
-        from packages.domain.time import aware
-        from packages.domain.validation import session_matches, type_department, within_dates
-
-        fast = self.fast
-        zone = self.zone
-        matched = set()
-        for row in focus_extra_shifts:
-            sid = row['id']
-            hits = self._shift_lead_cache.get(sid)
-            if hits is None:
-                a, b = aware(row['start']), aware(row['end'])
-                dept = type_department(fast, row)
-                found = []
-                for pos, (_, policy) in enumerate(self.team_lead_other):
-                    if (policy.get('department_id') in (None, dept)
-                            and within_dates(policy, a, b, zone)
-                            and session_matches(fast, policy['definition']['scope'], row)):
-                        found.append(pos)
-                hits = self._shift_lead_cache[sid] = tuple(found)
             if hits:
                 matched.update(hits)
         return tuple(sorted(matched))
@@ -1934,15 +1975,13 @@ class _ShiftPolicyScope:
                 matched.update(hits)
         return tuple(sorted(matched))
 
-    def bundle(self, *, partial=False, extra_shifts=(), focus_extra_shifts=(),
-               include_quotas=False, include_goals=False):
+    def bundle(self, *, partial=False, extra_shifts=(), include_quotas=False, include_goals=False):
         from packages.domain.ranked_turns import asks_for_ranked_turns
         from packages.domain.validation import policy_group_tiers
 
         extra_w = self._extra_workload_for_shifts(extra_shifts)
         extra_s = () if partial else self._extra_shapes_for_shifts(extra_shifts)
-        extra_l = () if partial else self._extra_leads_for_shifts(focus_extra_shifts)
-        key = (partial, include_quotas, include_goals, extra_w, extra_s, extra_l)
+        key = (partial, include_quotas, include_goals, extra_w, extra_s)
         cached = self._bundles.get(key)
         if cached is not None:
             return cached
@@ -1958,8 +1997,6 @@ class _ShiftPolicyScope:
             items.extend(self.full_extra)
             if extra_s:
                 items.extend(self.shape_other[pos] for pos in extra_s)
-            if extra_l:
-                items.extend(self.team_lead_other[pos] for pos in extra_l)
             if include_quotas:
                 items.extend(self.quota_policies)
             if include_goals:
@@ -1977,12 +2014,12 @@ class _ShiftPolicyScope:
         return result
 
 
-    def snapshot(self, base_data, *, partial=False, extra_shifts=(), focus_extra_shifts=(),
+    def snapshot(self, base_data, *, partial=False, extra_shifts=(),
                  include_quotas=False, include_goals=False, focus_ids=None):
         """Return an ephemeral EvaluationSnapshot (or dict) with filtered policies and valid fact_token."""
         from packages.domain.conditions import EvaluationSnapshot
         sub_pols, sub_counted, sub_tiers, sub_ranked = self.bundle(
-            partial=partial, extra_shifts=extra_shifts, focus_extra_shifts=focus_extra_shifts,
+            partial=partial, extra_shifts=extra_shifts,
             include_quotas=include_quotas, include_goals=include_goals)
         eff_focus = tuple(focus_ids) if focus_ids is not None else tuple(base_data.get('focus_ids') or ())
         skip_ws = bool(base_data.get('_skip_workload_spread'))
@@ -2024,13 +2061,7 @@ def pairing_check(index, data, shift, participants, people, *, policy_scope=None
     if 'supervision_boundary_inputs' not in index:
         index['supervision_boundary_inputs'] = data.get('_trial_boundary_inputs') or coverage_boundary_inputs(data)
     replaced_shift = dict(shift, participants=participants)
-    narrow_pairing = (
-        not index.get('cross_session_covered_rules')
-        or (policy_scope is not None
-            and not policy_scope.shift_has_cross_session_cover
-            and not policy_scope.shift_has_handover
-            and not policy_scope.shift_has_weekly_spread)
-    )
+    narrow_pairing = _shift_can_narrow_near(index, shift, policy_scope)
     extra_shifts = []
     if narrow_pairing and shift['id'] in index['by_id']:
         keep_ids = _kept_near_shift_ids(index, shift, participants)
@@ -2655,15 +2686,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     cache = index.setdefault('supervision_session_cache', {})
     trial_cache = index.setdefault('replacement_trial_cache', {})
     can_inc = not index.get('cross_session_cover', False)
-    shift_local_safe = (
-        not index.get('cross_session_covered_rules', True)
-        or (policy_scope is not None
-            and not policy_scope.shift_has_cross_session_cover
-            and not policy_scope.shift_has_weekly_spread
-            and not policy_scope.shift_has_handover
-            and not policy_scope.shift_has_cross_person_shapes
-            and not policy_scope.shift_has_global_alloc)
-    )
+    shift_local_safe = _shift_can_narrow_near(index, shift, policy_scope)
     use_reduced = (quota_scope is not None and shift_local_safe
                    and (not index.get('balance_goals', False) or incremental_balance is not None)
                    and resolution_keys is None)
@@ -3044,6 +3067,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     led, trainees = depends_on(shift['participants'], replaced) if asks else (False, [])
     start, end = aware(shift['start']), aware(shift['end'])
     policy_scope = _shift_policy_scope(index, shift)
+    narrow_near = _shift_can_narrow_near(index, shift, policy_scope)
     lead_data = (policy_scope.snapshot(index['fast'], partial=True)[0]
                  if policy_scope is not None else index['fast'])
     if '_leadership_policies' not in lead_data:
@@ -3371,13 +3395,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             # Keep the replaced seat in the baseline so a lost lead or other session safety
             # fact is visible; candidate trials remain scoped to the candidate's own duties.
             baseline_participants = [dict(row) for row in shift['participants']]
-            use_narrow_base = (
-                not index.get('cross_session_covered_rules')
-                or (policy_scope is not None
-                    and not policy_scope.shift_has_cross_session_cover
-                    and not policy_scope.shift_has_handover
-                    and not policy_scope.shift_has_weekly_spread)
-            )
+            use_narrow_base = strict_session_safety and narrow_near
             baseline_ids = ((_kept_near_shift_ids(index, shift, baseline_participants)
                              if use_narrow_base else near) | {shift['id']})
             baseline_shifts = _select_live_shifts(
@@ -3765,7 +3783,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         and any(p['definition']['rule']['starts_on'] <= quota_hi and quota_lo < p['definition']['rule']['ends_on']
                 for p in index['fast']['_quota_policies']))
     kept_near_base = (_kept_near_shift_ids(index, shift, kept)
-                      if not index.get('cross_session_covered_rules') else near)
+                      if strict_session_safety and narrow_near else near)
     quota_skip_ctx = None
 
     def _init_quota_skip_ctx(seed_pid):
@@ -3924,6 +3942,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             and not policy_scope.shift_has_cross_session_cover
             and not policy_scope.shift_has_handover
             and not policy_scope.shift_has_weekly_spread
+            and not policy_scope.shift_has_global_alloc
             and not _series_def(shift).get('usual_assignees_fixed')
             and not definition.get('extra_cover')
             and not slot.get('segments') and not slot.get('overtime')
@@ -3956,10 +3975,11 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
 
     def _fast_ineligible_findings(pid, candidate_seat):
         """Exact `NOT_ELIGIBLE` finding for an unqualified candidate with no duties, absences,
-        restrictions, trainee status, or tight capacity/workload caps; returns None to fall back."""
+        external commitments, restrictions, trainee status, or tight capacity/workload caps;
+        returns None to fall back."""
         from packages.domain.validation import (
             INELIGIBLE_DUTY_MESSAGE, applicable_restriction_intervals, not_eligible_message,
-            qualification_evidence_state, remediation_type_for, required_programme_names,
+            person_rows, qualification_evidence_state, remediation_type_for, required_programme_names,
         )
         fast = index['fast']
         q_failures = qualification_failures(fast, pid, shift, definition, start, end)
@@ -3968,6 +3988,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         if definition.get('supervision') and is_trainee(fast, definition['supervision'], candidate_seat, start, end, shift):
             return None
         if rotation_blocks(fast, pid, start, end) or not available_for_coverage(fast, pid, start, end):
+            return None
+        if any(row.get('kind') == 'external_commitment' for row in person_rows(fast, 'availability', pid)):
             return None
         if any((named is None or pid in named)
                and next(iter(applicable_restriction_intervals(fast, p, pid, shift, start, end)), None) is not None
@@ -4098,13 +4120,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
         after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]
         own = {d[0]['id'] for d in mine}
-        use_narrow_keep = strict_session_safety and (
-            not index.get('cross_session_covered_rules')
-            or (policy_scope is not None
-                and not policy_scope.shift_has_cross_session_cover
-                and not policy_scope.shift_has_handover
-                and not policy_scope.shift_has_weekly_spread)
-        )
+        use_narrow_keep = strict_session_safety and narrow_near
         seat_near = (kept_near_base if seats is kept
                      else _kept_near_shift_ids(index, shift, seats) if use_narrow_keep else near)
         keep = _select_live_shifts(index, (seat_near if use_narrow_keep else near) | own | {shift['id']})
@@ -4151,14 +4167,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         can_single_pass = (
             strict_session_safety
             and (not index['balance_goals'] or inc_balance is not None)
-            and (not index.get('cross_session_covered_rules')
-                 or (policy_scope is not None
-                     and not policy_scope.shift_has_cross_session_cover
-                     and not policy_scope.shift_has_weekly_spread
-                     and not policy_scope.shift_has_global_alloc
-                     and ((not before and not after)
-                          or (not policy_scope.shift_has_handover
-                              and not policy_scope.shift_has_sup_continuity))))
+            and narrow_near
+            and ((not before and not after)
+                 or policy_scope is None
+                 or not policy_scope.shift_has_sup_continuity)
         )
         if can_single_pass:
             from packages.domain.conditions import EvaluationSnapshot
@@ -4387,8 +4399,12 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 return [], slot
             if split_out and any(f['severity'] == 'warning' for f in split_out[1]):
                 outgoing_has_warning = True
-        combined_cover = (strict_session_safety and not index.get('cross_session_covered_rules')
-                          and (not index['balance_goals'] or _can_use_incremental_balance()))
+        combined_cover = (
+            strict_session_safety
+            and narrow_near
+            and (not index['balance_goals'] or _can_use_incremental_balance())
+            and (policy_scope is None or not policy_scope.shift_has_sup_continuity)
+        )
         loads = {pid: load(pid) for pid in named}
         fallback = []
         ordered = sorted(named, key=lambda pid: best_order_key(loads[pid][1], loads[pid][2], pid, shift['id']))

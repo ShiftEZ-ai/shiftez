@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -38,32 +39,33 @@ def test_webhook_url_rejects_dns_rebinding_answer_set(monkeypatch):
 
 
 def test_webhook_ping_is_ephemeral_and_does_not_invent_subscription_fk(monkeypatch):
-    endpoint = SimpleNamespace(id="endpoint-1", department_id="department-1", organisation_id="org-1")
     actor = SimpleNamespace(department_id="department-1", organisation_id="org-1", identity_id="identity-1")
+    endpoint = SimpleNamespace(id="endpoint-1", revision=1, state="active")
+    sent, committed = [], []
+    db = SimpleNamespace(scalar=lambda _q: endpoint, add=committed.append)
 
-    class FakeDb:
-        def __init__(self):
-            self.added = []
+    def retry(_bound, record):
+        record(SimpleNamespace(scalar=db.scalar, add=lambda _row: None))
+        return record(db)
 
-        def scalar(self, _query):
-            return endpoint
-
-        def add(self, row):
-            self.added.append(row)
-
-    db = FakeDb()
-    seen = {}
-
-    def post(_db, delivery, _settings):
-        seen["delivery"] = delivery
+    def post(_endpoint, _versions, _settings, key, payload):
+        sent.append((key, payload))
         return 204, "delivered", 1
 
-    monkeypatch.setattr(webhooks, "post_delivery", post)
-    result = webhooks.ping(db, actor, endpoint.id, object())
-
+    monkeypatch.setattr(webhooks, "transaction", lambda _engine: nullcontext(db))
+    monkeypatch.setattr(webhooks, "organisation_engine", lambda engine, _org: engine)
+    monkeypatch.setattr(webhooks, "active_versions", lambda *_args: {})
+    monkeypatch.setattr(webhooks, "send", post)
+    monkeypatch.setattr(webhooks, "retry_write", retry)
+    result = webhooks.ping(object(), lambda _db: actor, endpoint.id, object())
     assert result == {"status": "delivered", "http_status": 204}
-    assert not hasattr(seen["delivery"], "subscription_id")
-    assert any(row.action == "webhook.endpoint.ping" for row in db.added)
+    assert len(sent) == 1 and sent[0][0].startswith("ping:endpoint-1:")
+    assert sent[0][1]["type"] == "webhook.test" and "subscription_id" not in sent[0][1]
+    assert [row.action for row in committed] == ["webhook.endpoint.ping"]
+    endpoint.state = "disabled"
+    with pytest.raises(Problem, match="disabled"):
+        webhooks.ping(object(), lambda _db: actor, endpoint.id, object())
+    assert len(sent) == 1
 
 
 def test_webhook_public_projection_drops_internal_fields_and_projects_nested_values():

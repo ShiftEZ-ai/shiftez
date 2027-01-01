@@ -1,91 +1,173 @@
-"""Webhook fan-out and bounded delivery worker."""
+"""Tenant-scoped fan-out, durable claims and fenced webhook receipts."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import logging
-import time
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from apps.api import models as m
 from apps.api.db import organisation_engine, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.services import webhooks
+from apps.api.services.organisation_pause import not_paused
 from apps.api.settings import Settings
+from packages.domain.time import aware
 
 log = logging.getLogger("rota.worker.webhooks")
+Event, Sub, Endpoint = m.Outbox, m.WebhookSubscription, m.WebhookEndpoint
+Delivery, Attempt, Catalog = m.WebhookDelivery, m.WebhookAttempt, m.PublicEventCatalog
+MAX_ATTEMPTS = 8
+# Start all claims immediately. A queued HTTP task could outlive its claim.
+MAX_INFLIGHT = 4
 
 
 def _organisations(engine):
+    if bound := engine.get_execution_options().get("rota_organisation_id"):
+        return [bound]
     with transaction(engine) as db:
-        # Webhook tables use organisation RLS, so they cannot be queried until a tenant
-        # context exists. Discover the tenant ids from the platform-owned organisation
-        # table, then bind each pass below before touching webhook rows.
-        return list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
+        return list(db.scalars(select(m.Organisation.id).where(
+            m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)))
+
+
+def _eligible(db, *columns):
+    return (select(*columns).select_from(Sub)
+        .join(m.Department, and_(m.Department.id == Sub.department_id, m.Department.organisation_id == Sub.organisation_id))
+        .join(Endpoint, and_(Endpoint.id == Sub.endpoint_id, Endpoint.organisation_id == Sub.organisation_id,
+                             Endpoint.department_id == Sub.department_id))
+        .join(Event, and_(Event.department_id == Sub.department_id, Event.kind == Sub.event_type))
+        .join(Catalog, and_(Catalog.event_type == Sub.event_type, Catalog.version == Sub.catalog_version))
+        .where(Sub.organisation_id == db.info["rota_organisation_id"], not_paused(Sub.department_id),
+               Sub.state == "active", Endpoint.state == "active", Catalog.status == "active",
+               Event.created_at >= Sub.created_at, Event.state.in_(("available_in_app", "sent"))))
+
+
+def _current(db):
+    return _eligible(db, Delivery, Endpoint, Catalog.schema_json, Event.kind, Event.created_at,
+                     Sub.catalog_version).join(Delivery, and_(
+        Delivery.event_id == Event.id, Delivery.subscription_id == Sub.id, Delivery.endpoint_id == Endpoint.id,
+        Delivery.department_id == Sub.department_id, Delivery.organisation_id == Sub.organisation_id,
+        Delivery.payload["version"].as_integer() == Sub.catalog_version))
+
+
+def _payload(event_id, kind, created_at, version, data, schema):
+    return {"id": event_id, "type": kind, "version": version, "occurred_at": aware(created_at).isoformat(),
+            "data": webhooks._project_public_data(data, schema)}
+
+
+def _queue(db, limit):
+    missing = ~select(Delivery.id).where(Delivery.event_id == Event.id, Delivery.subscription_id == Sub.id).exists()
+    rows = _eligible(db, Event, Sub, Catalog.schema_json).where(missing).order_by(
+        Event.created_at, Event.id, Sub.id).limit(limit)
+    batch = []
+    for event, sub, schema in db.execute(rows):
+        payload = _payload(event.id, event.kind, event.created_at, sub.catalog_version, event.payload, schema)
+        batch.append(dict(organisation_id=sub.organisation_id, department_id=sub.department_id,
+                          endpoint_id=sub.endpoint_id, subscription_id=sub.id, event_id=event.id,
+                          delivery_key=f"{event.id}:{sub.id}", payload=payload))
+    if batch:
+        insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+        db.execute(insert(Delivery).on_conflict_do_nothing(index_elements=["event_id", "subscription_id"]), batch)
+
+
+def _claim(db, limit):
+    limit = min(limit, MAX_INFLIGHT)
+    _queue(db, limit)
+    now = m.now()
+    due = select(Delivery).where(
+        Delivery.organisation_id == db.info["rota_organisation_id"], not_paused(Delivery.department_id),
+        Delivery.state.in_(("queued", "retry")), Delivery.next_attempt_at <= now,
+    ).order_by(Delivery.next_attempt_at, Delivery.id).limit(limit).with_for_update(skip_locked=True)
+    claims = {}
+    for row in db.scalars(due):
+        # A worker can disappear after sending. Charge that attempt even without a receipt.
+        if row.state == "retry" and row.attempts >= MAX_ATTEMPTS:
+            row.state, row.last_error = "dlq", "unconfirmed"
+            continue
+        row.attempts += 1
+        row.revision += 1
+        row.state, row.next_attempt_at = "retry", now + timedelta(seconds=webhooks.DELIVERY_TIMEOUT * 3)
+        db.add(Attempt(organisation_id=row.organisation_id, department_id=row.department_id,
+                       delivery_id=row.id, attempt=row.attempts, outcome="unconfirmed"))
+        claims[row.id] = row.revision
+    return claims
+
+
+def _prepare(db, claims):
+    rows = db.execute(_current(db).where(Delivery.id.in_(claims), Delivery.state == "retry")).all()
+    versions = webhooks.active_versions(db, [item[1] for item in rows])
+    requests = {}
+    for row, endpoint, schema, kind, created, version in rows:
+        if row.revision == claims[row.id]:
+            payload = _payload(row.event_id, kind, created, version, row.payload.get("data"), schema)
+            requests[row.id] = endpoint, versions.get(endpoint.id, ()), row.delivery_key, payload, aware(row.next_attempt_at)
+    return requests
+
+
+def _send(request, settings):
+    endpoint, versions, key, payload, until = request
+    if m.now() + timedelta(seconds=webhooks.DELIVERY_TIMEOUT) >= until:
+        return None, "expired", 0
+    try:
+        return webhooks.send(endpoint, versions, settings, key, payload)
+    except Exception as exc:
+        log.warning("webhook_delivery_failed", extra={"delivery_id": key, "error_code": type(exc).__name__})
+        return None, "rejected" if isinstance(exc, Problem) else "retryable", 0
+
+
+def _finish(db, claims, results):
+    rows = select(Delivery, Attempt).join(Attempt, and_(
+        Attempt.delivery_id == Delivery.id, Attempt.attempt == Delivery.attempts,
+        Attempt.organisation_id == Delivery.organisation_id, Attempt.department_id == Delivery.department_id,
+    )).where(Delivery.organisation_id == db.info["rota_organisation_id"], Delivery.id.in_(claims),
+             Delivery.state == "retry", Attempt.outcome == "unconfirmed").with_for_update()
+    touched = set()
+    for row, attempt in db.execute(rows):
+        if row.revision != claims[row.id]:
+            continue
+        status, outcome, duration = results.get(row.id, (None, "disabled", 0))
+        attempt.status, attempt.outcome, attempt.duration_ms = status, outcome, duration
+        row.last_status, row.last_error = status, None if outcome == "delivered" else outcome
+        if outcome == "delivered":
+            row.state, row.delivered_at = "delivered", m.now()
+        elif outcome in ("retryable", "expired") and row.attempts < MAX_ATTEMPTS:
+            row.next_attempt_at = m.now() + timedelta(seconds=2 ** row.attempts)
+        else:
+            row.state = "dlq"
+        touched.add(row.department_id)
+    return touched
 
 
 def _pass(bound, settings, limit):
-    def run(db):
-        now = m.now()
-        events = list(db.scalars(select(m.Outbox).where(
-            m.Outbox.department_id.in_(select(m.Department.id).where(
-                m.Department.organisation_id == db.info.get("rota_organisation_id"))),
-            m.Outbox.state.in_(("available_in_app", "sent"))
-        ).order_by(m.Outbox.created_at).limit(limit)))
-        for event in events:
-            webhooks.queue_for_event(db, event)
-        deliveries = list(db.scalars(select(m.WebhookDelivery).where(
-            m.WebhookDelivery.state.in_(("queued", "retry")), m.WebhookDelivery.next_attempt_at <= now,
-            m.WebhookDelivery.department_id.in_(select(m.Department.id).where(
-                m.Department.organisation_id == db.info.get("rota_organisation_id")))
-        ).order_by(m.WebhookDelivery.created_at).limit(limit).with_for_update(skip_locked=True)))
-        touched = set()
-        for delivery in deliveries:
-            delivery.attempts += 1
-            started = time.monotonic()
-            try:
-                status, outcome, duration = webhooks.post_delivery(db, delivery, settings)
-                delivery.last_status = status
-                delivery.last_error = None if outcome == "delivered" else outcome
-                db.add(m.WebhookAttempt(organisation_id=delivery.organisation_id, department_id=delivery.department_id,
-                    delivery_id=delivery.id, attempt=delivery.attempts, status=status, outcome=outcome,
-                    duration_ms=duration or round((time.monotonic() - started) * 1000)))
-                if outcome == "delivered":
-                    delivery.state, delivery.delivered_at = "delivered", m.now()
-                elif outcome == "retryable" and delivery.attempts < webhooks.MAX_ATTEMPTS:
-                    delivery.state, delivery.next_attempt_at = "retry", m.now() + timedelta(seconds=min(3600, 2 ** delivery.attempts))
-                else:
-                    delivery.state = "dlq"
-                touched.add(delivery.department_id)
-            except Exception as exc:
-                delivery.last_error = type(exc).__name__
-                db.add(m.WebhookAttempt(organisation_id=delivery.organisation_id, department_id=delivery.department_id,
-                    delivery_id=delivery.id, attempt=delivery.attempts, status=None, outcome="error",
-                    duration_ms=round((time.monotonic() - started) * 1000)))
-                terminal = isinstance(exc, Problem)
-                delivery.state = "dlq" if terminal or delivery.attempts >= webhooks.MAX_ATTEMPTS else "retry"
-                if delivery.state == "retry":
-                    delivery.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** delivery.attempts))
-                log.warning("webhook_delivery_failed", extra={"delivery_id": delivery.id, "error_code": delivery.last_error,
-                                                               "attempts": delivery.attempts})
-        return touched
-    return retry_write(bound, run)
+    claims = retry_write(bound, lambda db: _claim(db, limit))
+    if not claims:
+        return set()
+    with transaction(bound) as db:
+        requests = _prepare(db, claims)
+    with ThreadPoolExecutor(max_workers=len(claims)) as pool:
+        results = dict(zip(requests, pool.map(lambda req: _send(req, settings), requests.values()), strict=True))
+    return retry_write(bound, lambda db: _finish(db, claims, results))
 
 
 def dispatch_pending(engine, settings=None, limit=None):
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
-    limit = limit or settings.worker_batch_size
+    limit = settings.worker_batch_size if limit is None else limit
+    if limit <= 0:
+        return set()
     departments = set()
     for organisation_id in _organisations(engine):
-        bound = organisation_engine(engine, organisation_id)
-        departments |= _pass(bound, settings, limit)
+        departments |= _pass(organisation_engine(engine, organisation_id), settings, limit)
     return departments
 
 
 def replay(db, actor, delivery_id, correlation_id=""):
-    row = db.scalar(select(m.WebhookDelivery).where(m.WebhookDelivery.id == delivery_id,
-        m.WebhookDelivery.department_id == actor.department_id,
-        m.WebhookDelivery.organisation_id == actor.organisation_id))
-    if row is None:
+    result = db.execute(_current(db).where(Delivery.id == delivery_id, Delivery.state == "dlq",
+        Delivery.department_id == actor.department_id, Delivery.organisation_id == actor.organisation_id
+    ).with_for_update(of=Delivery)).first()
+    if result is None:
         return False
+    row = result[0]
     row.state, row.next_attempt_at, row.last_error = "queued", m.now(), None
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
                         action="webhook.delivery.replay", target_id=row.id,

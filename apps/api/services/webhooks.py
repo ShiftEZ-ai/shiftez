@@ -9,17 +9,16 @@ import math
 import secrets
 import time
 from datetime import UTC, timedelta
-from types import SimpleNamespace
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 
 from apps.api import models as m, oidc
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
+from apps.api.db import organisation_engine, retry_write, transaction
 from apps.api.errors import require
 
 log = logging.getLogger("rota.webhooks")
-MAX_ATTEMPTS = 8
 DELIVERY_TIMEOUT = 8.0
 MAX_BODY = 512 * 1024
 
@@ -31,21 +30,28 @@ def validate_url(url: str) -> str:
     return url
 
 
-def _secret(settings, endpoint: m.WebhookEndpoint, version: m.WebhookSecretVersion) -> str:
-    return decrypt_secret(version.secret_ciphertext, f"webhook:{endpoint.id}:{version.revision}", settings)
-
-
-def _active_secret(db, endpoint: m.WebhookEndpoint, settings):
+def active_versions(db, endpoints):
+    """Read at most the current and grace key per endpoint in one tenant-bound query."""
+    version = m.WebhookSecretVersion
     now = m.now()
-    rows = list(db.scalars(select(m.WebhookSecretVersion).where(
-        m.WebhookSecretVersion.endpoint_id == endpoint.id,
-        m.WebhookSecretVersion.department_id == endpoint.department_id,
-        m.WebhookSecretVersion.organisation_id == endpoint.organisation_id,
-        m.WebhookSecretVersion.retired_at.is_(None),
-        m.WebhookSecretVersion.active_from <= now,
-        (m.WebhookSecretVersion.grace_until.is_(None) | (m.WebhookSecretVersion.grace_until >= now)),
-    ).order_by(m.WebhookSecretVersion.revision.desc()).limit(2)))
-    return [(row, _secret(settings, endpoint, row)) for row in rows]
+    rank = func.row_number().over(partition_by=version.endpoint_id, order_by=version.revision.desc())
+    active = select(version.id, rank.label("position")).where(
+        version.organisation_id == db.info["rota_organisation_id"],
+        tuple_(version.endpoint_id, version.department_id).in_([(e.id, e.department_id) for e in endpoints]),
+        version.retired_at.is_(None), version.active_from <= now,
+        version.grace_until.is_(None) | (version.grace_until >= now),
+    ).subquery()
+    groups = {}
+    for row in db.scalars(select(version).join(active, active.c.id == version.id).where(
+            active.c.position <= 2).order_by(active.c.position)):
+        groups.setdefault(row.endpoint_id, []).append(row)
+    return groups
+
+
+def send(endpoint, versions, settings, key, payload):
+    require(versions, "WEBHOOK_SECRET_MISSING", "Webhook endpoint has no active secret", 503)
+    keys = [decrypt_secret(v.secret_ciphertext, f"webhook:{endpoint.id}:{v.revision}", settings) for v in versions]
+    return post_delivery(endpoint.url, key, payload, keys)
 
 
 def _view(db, endpoint):
@@ -63,7 +69,7 @@ def list_endpoints(db, actor):
 
 
 def create_endpoint(db, actor, value, settings, correlation_id=""):
-    validate_url(value.url)
+    oidc._parse_public_endpoint(value.url, hostname_only=False)
     secret = value.secret or secrets.token_urlsafe(32)
     endpoint = m.WebhookEndpoint(organisation_id=actor.organisation_id, department_id=actor.department_id,
                                  name=value.name, url=value.url)
@@ -84,7 +90,7 @@ def rotate_secret(db, actor, endpoint_id, settings, grace_seconds=86400, correla
         m.WebhookEndpoint.department_id == actor.department_id,
         m.WebhookEndpoint.organisation_id == actor.organisation_id))
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
-    validate_url(endpoint.url)
+    oidc._parse_public_endpoint(endpoint.url, hostname_only=False)
     secret = new_secret or secrets.token_urlsafe(32)
     require(32 <= len(secret) <= 512, "INVALID_SECRET", "Webhook secrets must be 32 to 512 characters", 422)
     revision = (db.scalar(select(func.max(m.WebhookSecretVersion.revision)).where(
@@ -106,7 +112,7 @@ def update_endpoint(db, actor, endpoint_id, value, settings, correlation_id=""):
     endpoint = db.scalar(select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
         m.WebhookEndpoint.department_id == actor.department_id, m.WebhookEndpoint.organisation_id == actor.organisation_id))
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
-    validate_url(value.url)
+    oidc._parse_public_endpoint(value.url, hostname_only=False)
     endpoint.name, endpoint.url, endpoint.revision = value.name, value.url, endpoint.revision + 1
     if value.secret:
         rotate_secret(db, actor, endpoint.id, settings, correlation_id=correlation_id, new_secret=value.secret)
@@ -159,17 +165,22 @@ def subscribe(db, actor, endpoint_id, value, correlation_id=""):
     endpoint = db.scalar(select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
         m.WebhookEndpoint.department_id == actor.department_id, m.WebhookEndpoint.organisation_id == actor.organisation_id))
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
+    require(endpoint.state == "active", "WEBHOOK_DISABLED", "Webhook endpoint is disabled", 409)
     catalog = db.scalar(select(m.PublicEventCatalog).where(
         m.PublicEventCatalog.event_type == value.event_type, m.PublicEventCatalog.version == value.catalog_version,
         m.PublicEventCatalog.status == "active"))
     require(catalog is not None, "EVENT_NOT_PUBLIC", "Event type is not in the public event catalog", 422)
     row = db.scalar(select(m.WebhookSubscription).where(m.WebhookSubscription.endpoint_id == endpoint.id,
+        m.WebhookSubscription.organisation_id == actor.organisation_id, m.WebhookSubscription.department_id == actor.department_id,
         m.WebhookSubscription.event_type == value.event_type))
     if row is None:
         row = m.WebhookSubscription(organisation_id=actor.organisation_id, department_id=actor.department_id,
                                    endpoint_id=endpoint.id, event_type=value.event_type, catalog_version=value.catalog_version)
         db.add(row)
     else:
+        if row.state != "active" or row.catalog_version != value.catalog_version:
+            # This row identifies the current subscription period. Audit retains earlier periods.
+            row.created_at = m.now()
         row.catalog_version, row.state = value.catalog_version, "active"
         row.revision += 1
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="webhook.subscription.save",
@@ -211,59 +222,21 @@ def _project_public_data(value, schema):
     return {} if result is omitted else result
 
 
-def queue_for_event(db, event: m.Outbox):
-    """Fan out one outbox event exactly once to matching active subscriptions."""
-    organisation_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == event.department_id))
-    if organisation_id is None:
-        return 0
-    subscriptions = list(db.execute(select(m.WebhookSubscription, m.PublicEventCatalog.schema_json).join(
-        m.WebhookEndpoint, m.WebhookEndpoint.id == m.WebhookSubscription.endpoint_id).join(
-        m.PublicEventCatalog, (m.PublicEventCatalog.event_type == m.WebhookSubscription.event_type)
-        & (m.PublicEventCatalog.version == m.WebhookSubscription.catalog_version)).where(
-        m.WebhookSubscription.department_id == event.department_id, m.WebhookSubscription.state == "active",
-        m.WebhookSubscription.organisation_id == organisation_id,
-        m.WebhookEndpoint.department_id == event.department_id, m.WebhookEndpoint.organisation_id == organisation_id,
-        m.WebhookEndpoint.state == "active", m.WebhookSubscription.event_type == event.kind,
-        m.PublicEventCatalog.status.in_(("active", "retired")))))
-    if not subscriptions:
-        return 0
-    made = 0
-    for sub, schema in subscriptions:
-        key = f"{event.id}:{sub.id}"
-        if db.scalar(select(m.WebhookDelivery.id).where(m.WebhookDelivery.delivery_key == key)):
-            continue
-        endpoint = db.get(m.WebhookEndpoint, sub.endpoint_id)
-        payload = {"id": event.id, "type": event.kind, "version": sub.catalog_version,
-                   "occurred_at": event.created_at.astimezone(UTC).isoformat(),
-                   "data": _project_public_data(event.payload, schema)}
-        db.add(m.WebhookDelivery(organisation_id=endpoint.organisation_id, department_id=event.department_id,
-            endpoint_id=endpoint.id, subscription_id=sub.id, event_id=event.id, delivery_key=key,
-            payload=payload, next_attempt_at=m.now()))
-        made += 1
-    return made
-
-
 def sign_payload(secret: str, timestamp: int, payload: dict) -> str:
     body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
     digest = hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
     return f"v1={digest}"
 
 
-def post_delivery(db, delivery: m.WebhookDelivery, settings):
-    endpoint = db.get(m.WebhookEndpoint, delivery.endpoint_id)
-    require(endpoint is not None and endpoint.department_id == delivery.department_id
-            and endpoint.organisation_id == delivery.organisation_id and endpoint.state == "active",
-            "WEBHOOK_DISABLED", "Webhook endpoint is disabled", 409)
-    parsed = oidc._parse_public_endpoint(endpoint.url, hostname_only=False)
+def post_delivery(url, key, payload, keys):
+    parsed = oidc._parse_public_endpoint(url, hostname_only=False)
     addresses = oidc._resolve_public(parsed)
     timestamp = int(time.time())
-    payload_bytes = json.dumps(delivery.payload, separators=(",", ":"), sort_keys=True).encode()
-    secrets_for_signing = _active_secret(db, endpoint, settings)
-    require(secrets_for_signing, "WEBHOOK_SECRET_MISSING", "Webhook endpoint has no active secret", 503)
-    signatures = ",".join(sign_payload(secret, timestamp, delivery.payload) for _, secret in secrets_for_signing)
-    target = httpx.URL(endpoint.url)
+    payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    signatures = ",".join(sign_payload(secret, timestamp, payload) for secret in keys)
+    target = httpx.URL(url)
     headers = {"Content-Type": "application/json", "User-Agent": "ShiftEZ-Webhooks/1", "X-ShiftEZ-Timestamp": str(timestamp),
-               "X-ShiftEZ-Signature": signatures, "X-ShiftEZ-Delivery": delivery.delivery_key,
+               "X-ShiftEZ-Signature": signatures, "X-ShiftEZ-Delivery": key,
                "Host": target.netloc.decode("ascii")}
     started = time.monotonic()
     with httpx.Client(follow_redirects=False, trust_env=False, timeout=DELIVERY_TIMEOUT) as client:
@@ -286,27 +259,31 @@ def post_delivery(db, delivery: m.WebhookDelivery, settings):
     return last.status_code, "retryable" if last.status_code >= 500 else "rejected", round((time.monotonic() - started) * 1000)
 
 
-def ping(db, actor, endpoint_id, settings, correlation_id=""):
-    endpoint = db.scalar(select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
-        m.WebhookEndpoint.department_id == actor.department_id, m.WebhookEndpoint.organisation_id == actor.organisation_id))
-    require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
-    delivery = SimpleNamespace(organisation_id=actor.organisation_id, department_id=actor.department_id,
-        endpoint_id=endpoint.id, delivery_key=f"ping:{endpoint.id}:{m.uid()}",
-        payload={"id": "ping", "type": "webhook.test", "version": 1,
-        "occurred_at": m.now().astimezone(UTC).isoformat(), "data": {"test": True}})
-    # Test ping is not retained as a normal event delivery and never changes retry state.
+def ping(engine, authorise, endpoint_id, settings, correlation_id=""):
+    with transaction(engine) as db:
+        actor = authorise(db)
+        query = select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
+            m.WebhookEndpoint.department_id == actor.department_id,
+            m.WebhookEndpoint.organisation_id == actor.organisation_id)
+        endpoint = db.scalar(query)
+        require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
+        require(endpoint.state == "active", "WEBHOOK_DISABLED", "Webhook endpoint is disabled", 409)
+        versions = active_versions(db, [endpoint]).get(endpoint.id, ())
+    payload = {"id": "ping", "type": "webhook.test", "version": 1,
+               "occurred_at": m.now().astimezone(UTC).isoformat(), "data": {"test": True}}
     try:
-        status, outcome, _ = post_delivery(db, delivery, settings)
+        status, outcome, _ = send(endpoint, versions, settings, f"ping:{endpoint.id}:{m.uid()}", payload)
     except Exception as exc:
-        endpoint.last_ping_at, endpoint.last_ping_ok = m.now(), False
+        status, outcome = None, type(exc).__name__
+
+    def record(db):
+        current = db.scalar(query)
+        if current is not None and current.revision == endpoint.revision:
+            current.last_ping_at, current.last_ping_ok = m.now(), outcome == "delivered"
         db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
                             action="webhook.endpoint.ping", target_id=endpoint.id,
-                            reason="Webhook endpoint ping failed", detail={"error_code": type(exc).__name__},
+                            reason="Webhook endpoint ping completed", detail={"http_status": status, "outcome": outcome},
                             correlation_id=correlation_id or m.uid()))
-        return {"status": "failed", "http_status": None}
-    endpoint.last_ping_at, endpoint.last_ping_ok = m.now(), outcome == "delivered"
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                        action="webhook.endpoint.ping", target_id=endpoint.id,
-                        reason="Webhook endpoint ping completed",
-                        detail={"http_status": status, "outcome": outcome}, correlation_id=correlation_id or m.uid()))
-    return {"status": "delivered" if outcome == "delivered" else "failed", "http_status": status}
+        return {"status": "delivered" if outcome == "delivered" else "failed", "http_status": status}
+
+    return retry_write(organisation_engine(engine, actor.organisation_id), record)

@@ -5478,16 +5478,22 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "admin", "coordinator", "auditor")
             return webhooks.list_endpoints(db, actor)
 
-    def webhook_writer(request):
+    def webhook_writer(request, url=None):
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
         admit_before_writer(request, csrf=True)
 
+        if url:
+            from .services import webhooks
+            with transaction(engine) as db:
+                require_role(actor_for(request, db, write=True), "admin", "coordinator")
+            webhooks.validate_url(url)
+
     @app.post("/api/webhooks/endpoints")
     def create_webhook_endpoint(value: s.WebhookEndpointInput, request: Request):
         from .services import webhooks
-        webhook_writer(request)
+        webhook_writer(request, value.url)
         def create(db):
             actor = actor_for(request, db, write=True)
             require_role(actor, "admin", "coordinator")
@@ -5497,7 +5503,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.put("/api/webhooks/endpoints/{endpoint_id}")
     def update_webhook_endpoint(endpoint_id: s.ID, value: s.WebhookEndpointInput, request: Request):
         from .services import webhooks
-        webhook_writer(request)
+        webhook_writer(request, value.url)
         def update(db):
             actor = actor_for(request, db, write=True)
             require_role(actor, "admin", "coordinator")
@@ -5556,11 +5562,11 @@ def create_app(settings: Settings | None = None, engine=None):
     def ping_webhook_endpoint(endpoint_id: s.ID, request: Request):
         from .services import webhooks
         webhook_writer(request)
-        def ping(db):
+        def authorise(db):
             actor = actor_for(request, db, write=True)
             require_role(actor, "admin", "coordinator")
-            return webhooks.ping(db, actor, endpoint_id, settings, request.state.correlation_id)
-        return retry_write(engine, ping)
+            return actor
+        return webhooks.ping(engine, authorise, endpoint_id, settings, request.state.correlation_id)
 
     @app.post("/api/webhooks/deliveries/{delivery_id}/replay")
     def replay_webhook_delivery(delivery_id: s.ID, request: Request):

@@ -70,8 +70,24 @@ export function lineEdits(lines:{cells:string[];row?:SheetRow}[],columns:{field:
  *  added as a new record also holds the values it is created with. */
 type LeaveFinding={duplicate?:boolean;problem?:string;retraction?:{token:string;date:string|null};
   overlaps?:{type:string;starts_on:string;ends_on:string}[]};
-type FileTable={sheet:string;sheets:string[];header:string[];rows:{number:number;cells:Record<number,string>;problems:Record<number,string>}[];
+export type FileTable={sheet:string;sheets:string[];header:string[];rows:{number:number;cells:Record<number,string>;problems:Record<number,string>;
+  types?:Record<number,'number'|'date'|'toggle'>}[];
   date_columns:number[];findings?:string[];codes?:{code:string;days:number}[]};
+export function readFile(file:File,sheet?:string,column?:string){
+  return uploadTable('/api/bulk/leave-file',file,sheet,column);
+}
+function uploadTable(path:string,file:File,sheet?:string,column?:string){
+  const formData=new FormData();formData.set('file',file);
+  if(sheet)formData.set('sheet',sheet);
+  if(column!==undefined)formData.set('person_column',column);
+  return request<FileTable>(path,{method:'POST',body:formData,question:true});
+}
+// Excel can strip leading zeroes or convert an identifier to a day. Only use a typed cell for its intended field.
+function fileProblem(row:FileTable['rows'][number]|undefined,col:number,field:SheetField){
+  const type=row?.types?.[col];
+  return row?.problems[col]||(type&&type!==field.kind
+    ?'Excel changed the cell type. Format as Text and re-enter the original value, including any leading zeros.':'');
+}
 type Line={cells:string[];text:string;found:SheetRow[];bad:string[];values?:Record<string,unknown>;leave?:LeaveFinding;number?:number;skip?:boolean};
 type LeaveTypeChoice={id:string;name:string;short_code:string};
 export const LEAVE_IMPORT_NOTE='This only adds leave. Leave that is not in the file stays as it is.';
@@ -94,28 +110,29 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
   text:(row:SheetRow,key:string)=>string;title:(row:SheetRow)=>string;differs:(row:SheetRow,key:string,value:unknown)=>boolean;
   /** `clashes`: how many lines were left out because they give one record different values. */stage:(edits:Edit[],clashes:number)=>void;
   /** A type whose pasted lines may also be added as new records (no fields to change: only that). */add?:AddRows}){
-  const intro=o.add?.leaveFile?`Copy columns from Excel or a CSV, or choose a file, including the header row. Nothing is saved yet. ${LEAVE_IMPORT_NOTE}`
-    :'Copy columns from Excel or a CSV, including the header row. Nothing is saved yet.';
+  const intro=`Paste columns for ${o.noun[1]} or choose an XLSX, CSV or TSV file with headings. Nothing is saved yet.`;
   formDialog('Paste from Excel',intro,form=>{
     const pasted=area('Pasted','',5);pasted.input.placeholder='Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026';
     const mapping=el('div',{class:'span-2 sheet-paste-map'}),summary=el('p',{class:'matrix-summary span-2',role:'status','aria-live':'polite'}),problems=el('div',{class:'span-2 table-scroll'});
     // Change rows (match each line to a record and stage its new values) or Add rows (each line a new record).
     let adding=!o.fields.length&&!!o.add;
     const mode=o.add&&o.fields.length?select('Mode',[{value:'change',label:'Change rows'},{value:'add',label:'Add rows'}],'change'):null;
-    const file=o.add?.leaveFile?field('Choose a file','file','',{accept:'.csv,.tsv,.xlsx'}):null;
+    const file=field('Choose a file','file','',{accept:'.csv,.tsv,.xlsx'});
+    const leaveNote=el('p',{class:'muted span-2',hidden:!adding||!o.add?.leaveFile},LEAVE_IMPORT_NOTE);
     const fileStatus=el('div',{class:'span-2'}),fileError=el('p',{class:'field-error',role:'alert'});
     let source:File|null=null,table:FileTable|null=null,uploading=false,uploadId=0;
     let grid=false,gridTable:FileTable|null=null,personColumn='';
     const mappedCodes=new Map<string,string>();
     const leaveTypes=o.add?.leaveFile?.types||[];
     const included=new Map<number,string>();
-    if(file){file.wrap.hidden=!adding;fileError.id=`${file.input.id}-error`;file.input.setAttribute('aria-describedby',fileError.id);file.wrap.append(fileError);}
+    fileError.id=`${file.input.id}-error`;file.input.setAttribute('aria-describedby',fileError.id);file.wrap.append(fileError);
     const clearing=check('Blank cells clear the value',false);clearing.wrap.hidden=true;
     clearing.input.addEventListener('change',()=>{reviewPage=0;drawResult();});
     const memory=el('div',{class:'span-2',role:'status'}),session=sessionKey();
     memory.hidden=true;
-    form.append(...(mode?[mode.wrap]:[]),pasted.wrap,...(file?[file.wrap,fileStatus]:[]),mapping,memory,clearing.wrap,summary,problems);
-    const fieldsNow=()=>adding?(source?o.add!.fields.filter(f=>f.key!=='kind')
+    form.append(...(mode?[mode.wrap]:[]),pasted.wrap,file.wrap,fileStatus,...(o.add?.leaveFile?[leaveNote]:[]),mapping,memory,clearing.wrap,summary,problems);
+    const leaveUpload=()=>!!(source&&adding&&o.add?.leaveFile);
+    const fieldsNow=()=>adding?(leaveUpload()?o.add!.fields.filter(f=>f.key!=='kind')
       .map(f=>f.key==='leave_type_id'?{...f,required:true}:f):o.add!.fields):o.fields;
     const named=()=>adding?o.add!.named:undefined;
     let by=new Map(fieldsNow().map(f=>[f.key,f]));
@@ -123,17 +140,19 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     const every=new Map<string,string>();
     let rows:SheetRow[]|null=null,header:string[]=[],data:string[][]=[],goes:string[]=[],uses:Use[]=[],lines:Line[]=[],showMatched=false;
     let visibleRows:number=BULK_LIMITS.sample_rows,visibleCodes:number=BULK_LIMITS.sample_rows,reviewPage=0;
-    mode?.input.addEventListener('change',()=>{adding=mode.input.value==='add';if(file)file.wrap.hidden=!adding;
-      if(!adding)clearFile();by=new Map(fieldsNow().map(f=>[f.key,f]));header=[];every.clear();forget();void analyse();});
+    mode?.input.addEventListener('change',()=>{adding=mode.input.value==='add';leaveNote.hidden=!adding;
+      clearFile();forget();void analyse();});
     // A record chosen for an ambiguous line holds only while that line reads the same and the record is still one of its
     // candidates; a new mapping clears every choice.
     const picked=new Map<number,{cells:string;id:string}>();
     const choice=(l:Line,i:number)=>{const p=picked.get(i);return p&&p.cells===JSON.stringify(l.cells)?l.found.find(r=>r.id===p.id):undefined;};
     const guessField=(h:string)=>{const k=fold(h),hit=(f:SheetField)=>[f.label,f.key.replace(/^\w+\.|_/g,' '),...(f.lastDay?['last day','until']:[]),
-      ...(source&&f.key==='start'?['from','start date']:[]),...(source&&f.key==='end'?['end','end date']:[]),
-      ...(source&&f.key==='leave_type_id'?['leave type','type']:[]),
+      ...(leaveUpload()&&f.key==='start'?['from','start date']:[]),...(leaveUpload()&&f.key==='end'?['end','end date']:[]),
+      ...(leaveUpload()&&f.key==='leave_type_id'?['leave type','type']:[]),
       ...(f.key===named()?['name','display name','staff number','short code']:[])].map(fold);
-      return (fieldsNow().find(f=>hit(f).includes(k))||fieldsNow().find(f=>k.length>2&&hit(f).some(x=>x.startsWith(k))))?.key||'';};
+      const exact=fieldsNow().filter(f=>hit(f).includes(k));
+      const matches=exact.length?exact:fieldsNow().filter(f=>k.length>2&&hit(f).some(x=>x.startsWith(k)));
+      return source&&!leaveUpload()&&matches.length>1?'':matches[0]?.key||'';};
     // Keys (what finds the row) by default: related and read-only fields and choices (a clinic); other fields are values.
     // A line added as a new record has no keys: every column is a value.
     const guessUse=(key:string):Use=>{const f=by.get(key);return !f?'':adding?'value':!f.editable||f.related||f.kind==='select'?'match':'value';};
@@ -144,25 +163,24 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     const proposed=(l:Line,i:number)=>{const n=named();if(l.skip||l.bad.length||!l.values)return null;if(!n)return l.values;
       const r=l.found.length===1?l.found[0]:choice(l,i);return r?{...l.values,[n]:r.id}:null;};
     const records=()=>lines.flatMap((l,i)=>{const value=proposed(l,i),token=l.leave?.retraction?.token;
-      if(!value||source&&(!l.leave||l.leave.duplicate||token&&included.get(i)!==token))return [];
+      if(!value||leaveUpload()&&(!l.leave||l.leave.duplicate||token&&included.get(i)!==token))return [];
       return [{value,token}];});
     // Stage waits for the paste to be read: while lines are being matched (or typing has not settled) they are stale.
     const reads=latestReading(pasted.input);let reading=false;
+    const currentRead=(mine:number)=>session===sessionKey()&&reads.current(mine);
     const hold=()=>{reading=true;memory.hidden=true;const b=submit();if(b)b.disabled=true;};
     // Results of an earlier text (its lines and their choice lists) are gone once the text changes or its reading fails:
     // Stage can only ever take the lines of the text now pasted (a choice still holds for a line that reads the same).
     const forget=()=>{lines=[];problems.replaceChildren();const b=submit();if(b){b.disabled=true;b.textContent=adding?'Review 0 new rows':'Stage 0 changes';}};
     function clearFile(){source=null;table=null;gridTable=null;grid=false;mappedCodes.clear();uploading=false;uploadId++;
-      included.clear();fileStatus.replaceChildren();fileError.textContent='';
-      if(file)file.input.value='';}
-    function readFile(file:File,sheet?:string,column?:string){
-      const formData=new FormData();formData.set('file',file);
-      if(sheet)formData.set('sheet',sheet);
-      if(column!==undefined)formData.set('person_column',column);
-      return request<FileTable>('/api/bulk/leave-file',{method:'POST',body:formData,question:true});
-    }
+      included.clear();fileStatus.replaceChildren();fileError.textContent='';mapping.replaceChildren();memory.replaceChildren();
+      header=[];data=[];goes=[];uses=[];layout=undefined;every.clear();
+      file.input.value='';clearing.input.checked=false;clearing.wrap.hidden=true;picked.clear();}
     async function loadFile(sheet?:string){
-      if(!source)return;
+      if(!source||session!==sessionKey())return;
+      window.clearTimeout(timer);picked.clear();every.clear();mappedCodes.clear();
+      if(leaveUpload())every.set('private_reason','Leave spreadsheet import');
+      clearing.input.checked=false;clearing.wrap.hidden=true;memory.replaceChildren();data=[];
       const mine=++uploadId;reads.start();hold();forget();mapping.replaceChildren();table=null;header=[];included.clear();
       showMatched=false;visibleRows=BULK_LIMITS.sample_rows;visibleCodes=BULK_LIMITS.sample_rows;
       grid=false;gridTable=null;
@@ -170,12 +188,23 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       try{
         const limit=SCORE_CHECK_LIMITS.file_bytes;
         if(source.size>limit)throw new Error(`The file must be at most ${limit/1024/1024} MiB.`);
-        const read=await asUtf8(source);if(mine!==uploadId)return;source=read.file;
-        const reply=await readFile(source,sheet);
-        if(mine!==uploadId)return;
+        const read=await asUtf8(source);if(mine!==uploadId||session!==sessionKey()||!form.isConnected)return;source=read.file;
+        const query=new URLSearchParams({collection:o.scope.collection,mode:adding?'add':'change'});
+        const reply=await (leaveUpload()?readFile(source,sheet):uploadTable('/api/bulk/sheet-file?'+query,source,sheet));
+        if(mine!==uploadId||session!==sessionKey()||!form.isConnected)return;
         table=reply;uploading=false;
         const worksheet=reply.sheets.length>1?select('Worksheet',reply.sheets.map(name=>({value:name,label:name})),reply.sheet):null;
         worksheet?.input.addEventListener('change',()=>void loadFile(worksheet.input.value));
+        if(!leaveUpload()){
+          // Keep the picker (and keyboard focus) across successful and refused worksheet changes.
+          if(!sheet)fileStatus.replaceChildren(read.shown,...(worksheet?[worksheet.wrap]:[]));
+          if(!reply.sheet){summary.replaceChildren('Choose a worksheet.');return;}
+          const headings=reply.header.map(fold);
+          if(headings.includes('')||new Set(headings).size!==headings.length){
+            table=null;
+            fileError.textContent='Give each column a distinct heading.';summary.replaceChildren();return;}
+          void analyse();return;
+        }
         grid=reply.date_columns.filter(col=>col>0).length*2>reply.header.length-1&&reply.date_columns.length>0;
         const layout=select('Rows are',[{value:'rows',label:'One leave per row'},
           {value:'grid',label:'One person per row, a column for each day'}],grid?'grid':'rows');
@@ -198,7 +227,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       void loadGrid();
     }
     async function loadGrid(){
-      if(!source||!table)return;
+      if(!source||!table||session!==sessionKey())return;
       const mine=++uploadId;reads.start();hold();forget();gridTable=null;
       uploading=false;picked.clear();included.clear();fileError.textContent='';
       drawGridMapping();
@@ -222,16 +251,18 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
         drawGridMapping();void analyse();
       }catch(e){if(mine!==uploadId||sessionChanged(e))return;uploading=false;fileError.textContent=(e as Error).message;summary.replaceChildren();}
     }
-    file?.input.addEventListener('change',()=>{const selected=file.input.files?.[0];if(!selected)return;
-      window.clearTimeout(timer);source=selected;pasted.input.value='';mappedCodes.clear();every.clear();every.set('private_reason','Leave spreadsheet import');
-      fileStatus.replaceChildren(el('p',{class:'muted'},source.name));void loadFile();});
+    file.input.addEventListener('change',()=>{
+      const selected=file.input.files?.[0];
+      if(!selected){clearFile();forget();void analyse();return;}
+      source=selected;pasted.input.value='';fileStatus.replaceChildren();void loadFile();
+    });
     let layout:Awaited<ReturnType<typeof pasteLayout>>,saved:Partial<Record<MappingScope,MappingView>>={},unavailable=false,extraCells=false,edited=false;
     async function readMapping(headings:string[],mine:number){
       const next=await pasteLayout(o.scope,adding,fieldsNow(),headings,fold,o.identity,named());
-      if(!next||!reads.current(mine))return;
+      if(!next||!currentRead(mine))return;
       requireSession(session);
       const views=await o.scope.read(next.table_key);
-      if(!reads.current(mine))return;
+      if(!currentRead(mine))return;
       requireSession(session);
       const suggestions=next.suggestions(views);
       return suggestions?{layout:next,...suggestions}:{unavailable:true};
@@ -239,7 +270,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     function showMemory(refocus?:MappingScope){
       let focus:HTMLButtonElement|undefined;
       memory.hidden=true;
-      if(source||reading||!data.length)return;
+      if(leaveUpload()||reading||!data.length)return;
       if(unavailable){memory.replaceChildren('Saved columns unavailable. Check each column.');memory.hidden=false;return;}
       if(!layout)return;
       const current=layout;
@@ -299,7 +330,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       memory.replaceChildren(...actions);memory.hidden=!actions.length;focus?.focus();
     }
     async function analyse(){
-      if(uploading)return;
+      if(uploading||session!==sessionKey()||source&&!table?.sheet)return;
       by=new Map(fieldsNow().map(f=>[f.key,f]));
       if(grid&&!gridTable)return;
       const active=grid?gridTable:table;
@@ -314,14 +345,14 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
         if(!edited){goes=headings.map(guessField);uses=goes.map(guessUse);}
         picked.clear();reviewPage=0;
         layout=undefined;saved={};unavailable=false;memory.hidden=true;memory.replaceChildren();
-        if(!source&&!extra&&headings.length){
+        if(!leaveUpload()&&!extra&&headings.length){
           // Commit the heading identity only once this reading wins. An edit while waiting starts a new lookup.
           if(changedHeadings){header=[];mapping.replaceChildren();}
           hold();forget();summary.replaceChildren('Checking saved columns…');
           let result;
           try{result=await readMapping(headings,mine);}
           catch(e){if(sessionChanged(e))return;result={unavailable:true};}
-          if(!reads.current(mine))return;
+          if(!currentRead(mine))return;
           if(result&&'layout' in result){
             layout=result.layout;saved=result.saved;
             if(result.proposal&&!edited)({goes,uses}=result.proposal);
@@ -331,6 +362,12 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       header=headings;data=body;extraCells=extra;
       if(grid)goes=[named()||'','leave_type_id','start','end'];
       else if(fresh)drawMapping();
+      if(source&&!leaveUpload()&&!goes.some(Boolean)){
+        reading=false;forget();memory.hidden=true;summary.replaceChildren('Choose the fields for these columns.');return;}
+      if(source&&!leaveUpload()){
+        const duplicate=fieldsNow().find(f=>goes.indexOf(f.key)!==goes.lastIndexOf(f.key));
+        if(duplicate){reading=false;forget();memory.hidden=true;summary.replaceChildren(`Map only one column to ${duplicate.label}.`);return;}
+      }
       if(adding)return addLines(mine);
       const keys=goes.map((k,c)=>uses[c]==='match'?c:-1).filter(c=>c>=0);
       // Names, staff numbers and codes go to the server's one name matcher (one call per such column: each pasted
@@ -338,62 +375,71 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       const matchCols=o.resolve?keys.filter(c=>o.identity?.(goes[c])):[],other=keys.filter(c=>!matchCols.includes(c));
       const said:Map<string,string[]>[]=[];
       if(rows&&matchCols.length){summary.replaceChildren('Matching names…');hold();
-        try{for(const c of matchCols){const vals=[...new Set(data.map(r=>(r[c]||'').trim()).filter(Boolean))];const all:{line:string;ids:string[]}[]=[];
+        try{for(const c of matchCols){const vals=[...new Set(data.map((r,i)=>fileProblem(table?.rows[i],c,by.get(goes[c])!)?'':(r[c]||'').trim()).filter(Boolean))];const all:{line:string;ids:string[]}[]=[];
           const chunks=Math.ceil(vals.length/500);
-          for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.resolve!(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
+          for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.resolve!(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!currentRead(mine))return;}
           said.push(new Map(all.map(m=>[m.line,m.ids] as [string,string[]])));}}
-        catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
+        catch(e){if(sessionChanged(e))return;if(currentRead(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
       // Only the latest reading of the text now pasted may enable Stage.
-      if(!reads.current(mine))return;
+      if(!currentRead(mine))return;
       const index=new Map<string,SheetRow[]>(),byId=new Map((rows||[]).map(r=>[r.id,r]));
       if(matchCols.length&&o.resolveRows){try{
         const ids=[...new Set(said.flatMap(x=>[...x.values()].flat()))].filter(id=>!byId.has(id));
-        for(let i=0;i<ids.length;i+=500){const found=await o.resolveRows(ids.slice(i,i+500));for(const row of found)byId.set(row.id,row);if(!reads.current(mine))return;}
-      }catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
+        for(let i=0;i<ids.length;i+=500){const found=await o.resolveRows(ids.slice(i,i+500));for(const row of found)byId.set(row.id,row);if(!currentRead(mine))return;}
+      }catch(e){if(sessionChanged(e))return;if(currentRead(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
       reading=false;
       const keyOf=(cols:number[],cell:(c:number)=>string)=>cols.map(c=>fold(cell(c))).join('\u0001');
       if(rows&&other.length&&!matchCols.length)for(const r of rows){const k=keyOf(other,c=>o.text(r,goes[c]));index.set(k,[...(index.get(k)||[]),r]);}
-      lines=data.map(cells=>{const bad=goes.flatMap((key,c)=>uses[c]==='value'&&cells[c]?.trim()&&!readValue(by.get(key)!,cells[c])?[`${by.get(key)!.label}: “${cells[c]||''}” ${unreadWhy(by.get(key)!,cells[c]||'')}`]:[]);
+      lines=data.map((cells,i)=>{
+        const fileRow=table?.rows[i],bad=goes.flatMap((key,c)=>{
+          if(!key)return [];
+          const f=by.get(key)!,raw=cells[c]||'',problem=fileProblem(fileRow,c,f);
+          if(problem)return [`${f.label}: ${problem}`];
+          if(fileRow&&uses[c]==='match'&&!raw.trim())return [`${f.label}: required to match a row`];
+          return uses[c]==='value'&&raw.trim()&&!readValue(f,raw)?[`${f.label}: “${raw}” ${unreadWhy(f,raw)}`]:[];
+        });
         let found:SheetRow[]=[];
         if(matchCols.length){const sets=matchCols.map((c,n)=>new Set(said[n]?.get((cells[c]||'').trim())||[]));
           found=[...sets[0]].filter(id=>sets.every(x=>x.has(id))).map(id=>byId.get(id)).filter((r):r is SheetRow=>!!r)
             .filter(r=>keyOf(other,c=>o.text(r,goes[c]))===keyOf(other,c=>cells[c]||''));}
         else if(other.length)found=index.get(keyOf(other,c=>cells[c]||''))||[];
-        return {cells,text:keys.map(c=>cells[c]||'').join(' · '),found,bad};});
+        return {cells,number:fileRow?.number,text:keys.map(c=>cells[c]||'').join(' · '),found,bad};});
       // A line that now reads differently, or no longer offers the chosen record, drops its choice.
       for(const i of [...picked.keys()])if(!lines[i]||!choice(lines[i],i))picked.delete(i);
       drawResult();}
     /** Add rows: each line's values read as the fields read them, its person by the server's name matcher. */
     async function addLines(mine:number){
       const n=named(),c=n?goes.indexOf(n):-1;let said=new Map<string,string[]>();
-      const name=(cells:string[])=>c>=0?(cells[c]||'').trim():source&&n?(every.get(n)||'').trim():'';
-      if((source||c>=0)&&o.add!.resolve){const vals=[...new Set(data.map(name).filter(Boolean))];
+      const name=(cells:string[])=>c>=0?(cells[c]||'').trim():leaveUpload()&&n?(every.get(n)||'').trim():'';
+      if((leaveUpload()||c>=0)&&o.add!.resolve){
+        const vals=[...new Set(data.map((cells,i)=>c>=0&&fileProblem((grid?gridTable:table)?.rows[i],c,by.get(goes[c])!)?'':name(cells)).filter(Boolean))];
         if(vals.length){summary.replaceChildren('Matching names…');hold();
-          try{const all:{line:string;ids:string[]}[]=[];const chunks=Math.ceil(vals.length/500);for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.add!.resolve(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
+          try{const all:{line:string;ids:string[]}[]=[];const chunks=Math.ceil(vals.length/500);for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.add!.resolve(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!currentRead(mine))return;}
             said=new Map(all.map(m=>[m.line,m.ids] as [string,string[]]));}
-          catch(e){if(sessionChanged(e))return;if(reads.current(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}}
-      if(!reads.current(mine))return;
+          catch(e){if(sessionChanged(e))return;if(currentRead(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}}
+      if(!currentRead(mine))return;
       reading=false;
       const labels=new Map(by.get(n||'')?.choices?.map(x=>[x.value,x.label]));
-      lines=data.map((cells,i)=>{const values:Record<string,unknown>=source?{kind:'recorded_leave'}:{},bad:string[]=[];
+      lines=data.map((cells,i)=>{const values:Record<string,unknown>=leaveUpload()?{kind:'recorded_leave'}:{},bad:string[]=[];
         const fileRow=(grid?gridTable:table)?.rows[i];
         const code=grid?(cells[1]||''):'';
         const text=grid?[name(cells),code,`${formatDate(cells[2],'UTC')} – ${formatDate(cells[3],'UTC')}`].join(' · '):name(cells)||cells.join(' · ');
         if(grid&&mappedCodes.get(code)===NOT_LEAVE)return {cells,text,found:[],bad,skip:true,number:fileRow?.number};
-        if(c>=0&&fileRow?.problems[c])bad.push(fileRow.problems[c]);
-        for(const f of fieldsNow()){if(f.key===n)continue;const col=goes.indexOf(f.key),raw=grid&&f.key==='leave_type_id'?(mappedCodes.get(code)||''):
+        for(const f of fieldsNow()){const col=goes.indexOf(f.key),raw=grid&&f.key==='leave_type_id'?(mappedCodes.get(code)||''):
           col>=0?cells[col]||'':every.get(f.key)||'';
-          if(col>=0&&fileRow?.problems[col]){bad.push(`${f.label}: ${fileRow.problems[col]}`);continue;}
+          const problem=col>=0&&fileProblem(fileRow,col,f);
+          if(problem){bad.push(`${f.label}: ${problem}`);continue;}
+          if(f.key===n)continue;
           const v=readValue(f,raw);
-          if(!v)bad.push(grid&&f.key==='leave_type_id'?'Code not matched.':source&&f.key==='leave_type_id'&&raw.trim()?
+          if(!v)bad.push(grid&&f.key==='leave_type_id'?'Code not matched.':leaveUpload()&&f.key==='leave_type_id'&&raw.trim()?
             'No leave type named like this.':`${f.label}: ${raw.trim()?`“${raw}” ${unreadWhy(f,raw)}`:'required'}`);
           // A blank optional value is left to the record's own default.
           else if(v.value!==null)values[f.key]=v.value;}
-        if(source&&values.start&&values.end&&String(values.start)>=String(values.end))bad.push('Until must be on or after From.');
+        if(leaveUpload()&&values.start&&values.end&&String(values.start)>=String(values.end))bad.push('Until must be on or after From.');
         const found=(said.get(name(cells))||[]).map(id=>({id,revision:0,title:labels.get(id)||id}));
         return {cells,text,found,bad,values,number:fileRow?.number};});
       for(const i of [...picked.keys()])if(!lines[i]||!choice(lines[i],i))picked.delete(i);
-      if(source){
+      if(leaveUpload()){
         const candidates=lines.flatMap((l,i)=>{const value=proposed(l,i);return value?[{line:l,value}]:[];});
         if(candidates.length){
           hold();summary.replaceChildren('Checking existing leave…');
@@ -406,7 +452,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
               // A day of leave is a whole day: the server resolves every one, also where a clock change moves midnight.
               const {instants}=await request<TimeResolveBatchResult>('/api/time/resolve',{method:'POST',question:true,
                 body:JSON.stringify({locals:batch,whole_day:true})});
-              if(!reads.current(mine))return;
+              if(!currentRead(mine))return;
               batch.forEach((day,index)=>{const at=instants[index];if(at)byLocal.set(day,at);});
             }
             candidates.forEach(({value})=>{value.start=byLocal.get(local(value.start));value.end=byLocal.get(local(value.end));});
@@ -416,10 +462,10 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
             for(let i=0;i<candidates.length;i+=leaveChunk){const batch=candidates.slice(i,i+leaveChunk);
               const found=await request<LeaveFinding[]>('/api/bulk/leave-file/check',{method:'POST',question:true,
                 body:JSON.stringify(batch.map(({value:{person_id,leave_type_id,start,end}})=>({person_id,leave_type_id,start,end})))});
-              checked.push(...found);summary.replaceChildren(`Checking ${Math.min(i+batch.length,candidates.length).toLocaleString()} / ${candidates.length.toLocaleString()}…`);if(!reads.current(mine))return;}
-            if(!reads.current(mine))return;
+              checked.push(...found);summary.replaceChildren(`Checking ${Math.min(i+batch.length,candidates.length).toLocaleString()} / ${candidates.length.toLocaleString()}…`);if(!currentRead(mine))return;}
+            if(!currentRead(mine))return;
             checked.forEach((finding,i)=>{const {line,value}=candidates[i];line.values=value;line.leave=finding;if(finding.problem)line.bad.push(finding.problem);});
-          }catch(e){if(sessionChanged(e)||!reads.current(mine))return;reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));return;}
+          }catch(e){if(sessionChanged(e)||!currentRead(mine))return;reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));return;}
         }
         reading=false;
       }
@@ -454,7 +500,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       if(!header.length)return mapping.replaceChildren();
       const fieldChoices:Choice[]=[{value:'',label:'Not used'},...fieldsNow().map(f=>({value:f.key,label:f.label,group:f.related?'Related (read-only)':'Fields',hint:f.editable?'':'read-only'}))];
       // Add rows: one value for every line for each required field no column gives.
-      const unmapped=adding?fieldsNow().filter(f=>(f.required||source&&f.key===named())&&(source||f.key!==named())&&!goes.includes(f.key)):[];
+      const unmapped=adding?fieldsNow().filter(f=>(f.required||leaveUpload()&&f.key===named())&&(leaveUpload()||f.key!==named())&&!goes.includes(f.key)):[];
       const forEvery=unmapped.map(everyField);
       mapping.replaceChildren(el('div',{class:'dt-pop-label'},'Columns'),el('div',{class:'table-scroll'},el('table',{class:'plain-table'},
         el('thead',{},el('tr',{},el('th',{scope:'col'},source?'File column':'Pasted column'),el('th',{scope:'col'},'Goes to'),...(adding?[]:[el('th',{scope:'col'},'Used for')]))),
@@ -475,10 +521,11 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       if(!goes.some((_,c)=>uses[c]==='match')){summary.replaceChildren('Choose at least one column that matches rows (e.g. staff number).');return problems.replaceChildren();}
       if(!rows){summary.replaceChildren('Reading the records…');return problems.replaceChildren();}
       clearing.wrap.hidden=!blanks&&!clearing.input.checked;
-      const matched=lines.filter((l,i)=>!l.bad.length&&!clashes.has(i)&&(l.found.length===1||!!choice(l,i))),missing=lines.filter(l=>!l.found.length),many=lines.filter(l=>l.found.length>1);
+      const matched=lines.filter((l,i)=>!l.bad.length&&!clashes.has(i)&&(l.found.length===1||!!choice(l,i))),missing=lines.filter(l=>!l.bad.length&&!l.found.length),many=lines.filter(l=>!l.bad.length&&l.found.length>1),bad=lines.filter(l=>l.bad.length);
       const copy=button('Copy not found',async()=>{try{await navigator.clipboard.writeText(missing.map(l=>l.cells.join('\t')).join('\n'));notify(`${plural(missing.length,'line')} copied.`);}catch{notify('Copying is blocked here; select the lines below and copy them.','error');}},'',{class:'link-button'});
       const show=button(showMatched?'Hide matched':'Show matched',()=>{showMatched=!showMatched;reviewPage=0;drawResult();},'',{class:'link-button','aria-pressed':String(showMatched)});
       summary.replaceChildren(el('b',{},String(matched.length)),` ${matched.length===1?'row':'rows'} matched · `,el('b',{},String(missing.length)),' not found · ',el('b',{},String(many.length)),` ${many.length===1?'matches':'match'} more than one record · dates read as day/month/year`,
+        ...(bad.length?[' · ',el('b',{},String(bad.length)),' not read']:[]),
         ...(cleared?[' · ',el('b',{},String(cleared)),` ${cleared===1?'value':'values'} will be cleared`]:[]),
         ...(clashes.size?[' · ',el('b',{},String(clashes.size)),' lines give one record different values']:[]),
         ...(matched.length?[' · ',show]:[]),...(missing.length?[' · ',copy]:[]));
@@ -487,7 +534,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       reviewPage=Math.max(0,Math.min(reviewPage,pages-1));
       const reviewRows=listed.slice(reviewPage*100,(reviewPage+1)*100);
       const reviewPager=listed.length>100?el('div',{class:'dt-pager'},button('Previous',()=>{reviewPage=Math.max(0,reviewPage-1);drawResult();},'secondary small',{disabled:reviewPage===0,why:'First review page'}),el('span',{class:'muted',role:'status'},`Page ${reviewPage+1} of ${pages}`),button('Next',()=>{reviewPage=Math.min(pages-1,reviewPage+1);drawResult();},'secondary small',{disabled:reviewPage>=pages-1,why:'Last review page'})):null;
-      problems.replaceChildren(...(listed.length?[el('table',{class:'plain-table sheet-paste-lines','aria-label':'Pasted lines to check'},el('thead',{},el('tr',{},el('th',{scope:'col'},'Pasted row'),el('th',{scope:'col'},'Status'),el('th',{scope:'col'},'Details'))),el('tbody',{},...reviewRows.map(({l,i})=>{
+      problems.replaceChildren(...(listed.length?[el('table',{class:'plain-table sheet-paste-lines','aria-label':source?'File rows to check':'Pasted lines to check'},el('thead',{},el('tr',{},el('th',{scope:'col'},source?'File row':'Pasted row'),el('th',{scope:'col'},'Status'),el('th',{scope:'col'},'Details'))),el('tbody',{},...reviewRows.map(({l,i})=>{
         const row=l.found.length===1?l.found[0]:choice(l,i);
         let state:HTMLElement,why:Node|string;
         if(l.bad.length){state=el('span',{class:'matrix-cell own'},'Not read');why=l.bad.join(' · ');}
@@ -497,7 +544,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
           which.input.addEventListener('change',()=>{const r=l.found.find(x=>x.id===which.input.value);if(r){picked.set(i,{cells:JSON.stringify(l.cells),id:r.id});reviewPage=0;drawResult();}});why=which.wrap;}
         else if(clashes.has(i)){state=el('span',{class:'matrix-cell own'},'Same record');why=`${o.title(row!)} · ${clashes.get(i)}`;}
         else{state=el('span',{class:'matrix-cell has'},'Matched');why=o.title(row!);}
-        return el('tr',{},el('td',{class:'mono'},l.text||l.cells.join(' · ')),el('td',{},state),el('td',{class:'muted'},why));}))),...(reviewPager?[reviewPager]:[])]:[]));}
+        return el('tr',{},el('td',{class:'mono'},source?`${l.number} · ${l.text}`:l.text||l.cells.join(' · ')),el('td',{},state),el('td',{class:'muted'},why));}))),...(reviewPager?[reviewPager]:[])]:[]));}
     /** Add rows: how many lines are new records, which are not read, and which name no person or several (choose one). */
     function showReviewCount(){
       const n=reading?0:records().length,b=submit();if(b){b.textContent=`Review ${plural(n,'new row')}`;b.disabled=!n;}
@@ -506,10 +553,10 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     function drawAdded(){
       const n=showReviewCount();
       showMemory();
-      if(!data.length){summary.replaceChildren(source?(header.length?'This worksheet has no leave rows.':''):
+      if(!data.length){summary.replaceChildren(source?(header.length?'This worksheet has no rows.':''):
         header.length?'Add the rows under the header row.':'Paste the cells here, with the header row first.');return problems.replaceChildren();}
       const who=named()?by.get(named()!):undefined;
-      if(who&&!goes.includes(who.key)&&(!source||!every.get(who.key)?.trim())){summary.replaceChildren(`Choose the column that names the ${who.label.toLowerCase()}.`);return problems.replaceChildren();}
+      if(who&&!goes.includes(who.key)&&(!leaveUpload()||!every.get(who.key)?.trim())){summary.replaceChildren(`Choose the column that names the ${who.label.toLowerCase()}.`);return problems.replaceChildren();}
       const missingField=source&&fieldsNow().find(f=>f.required&&!goes.includes(f.key)&&!every.get(f.key)?.trim());
       if(missingField){summary.replaceChildren(`Choose the column for ${missingField.label.toLowerCase()}, or give one value for every row.`);return problems.replaceChildren();}
       const bad=lines.filter(l=>l.bad.length);
@@ -530,7 +577,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
         ...(matched.length?[' · ',show]:[]));
       const more=source&&shown.length<listed.length?button('Show more rows',()=>{visibleRows+=BULK_LIMITS.sample_rows;drawAdded();},'',{class:'link-button'}):null;
       problems.replaceChildren(...(shown.length?[el('table',{class:'plain-table sheet-paste-lines','aria-label':source?'File rows to check':'Pasted lines to check'},
-        ...(source?[el('thead',{},el('tr',{},...['File row','Person','Status','Details'].map(label=>el('th',{scope:'col'},label))))]:[]),
+        ...(source?[el('thead',{},el('tr',{},...['File row',who?.label||'Values','Status','Details'].map(label=>el('th',{scope:'col'},label))))]:[]),
         el('tbody',{},...shown.map(({l,i})=>{
         const row=l.found.length===1?l.found[0]:choice(l,i);let state:HTMLElement,why:Node|string;
         const overlaps=l.leave?.overlaps?.length?el('ul',{},...l.leave.overlaps.map(leave=>el('li',{},`${leave.type} · ${leave.starts_on} to ${leave.ends_on}`))):null;
@@ -541,7 +588,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
           const which=select(`Which ${who.label.toLowerCase()} for ${l.text}`,l.found.map(r=>({value:r.id,label:String(r.title)})),'',false,'Skip this line');which.wrap.querySelector('label')!.classList.add('sr-only');
           which.input.addEventListener('change',()=>{const r=l.found.find(x=>x.id===which.input.value);
             if(r)picked.set(i,{cells:JSON.stringify(l.cells),id:r.id});else picked.delete(i);
-            if(source)void analyse();else drawResult();});why=which.wrap;}
+            if(leaveUpload())void analyse();else drawResult();});why=which.wrap;}
         else if(l.leave?.duplicate){state=el('span',{class:'role-chip import-same'},'Already there');why='Same leave type and days.';}
         else if(l.leave?.retraction){const {token,date}=l.leave.retraction;
           state=el('span',{class:'role-chip import-same'},'Retracted before');
@@ -556,14 +603,14 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
           el('td',{},state),el('td',{class:'muted'},why));})))]:[]),...(more?[more]:[]));}
     let timer=0;
     // A new paste invalidates any reading still in flight at once (its reply is for the old text and is dropped).
-    pasted.input.addEventListener('input',()=>{if(source){clearFile();header=[];every.clear();}
+    pasted.input.addEventListener('input',()=>{if(source)clearFile();
       reads.start();hold();forget();window.clearTimeout(timer);timer=window.setTimeout(analyse,150);});
     // The records of the current filter are read once, for matching (the paste may name any of them, not only those shown).
     o.candidates().then(r=>{rows=r;void analyse();},e=>{summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));});
     queueMicrotask(drawResult);
-    return async()=>{if(reading)throw new Error('Still reading the pasted lines; try again in a moment.');
+    return async()=>{requireSession(session);if(reading)throw new Error('Still reading the pasted lines; try again in a moment.');
       if(adding){const r=records();if(!r.length)throw new Error('Nothing to add: no line is ready.');
-        const retractions=source?Object.fromEntries(r.flatMap(({token},index)=>token?[[index,token]]:[])):undefined;
+        const retractions=leaveUpload()?Object.fromEntries(r.flatMap(({token},index)=>token?[[index,token]]:[])):undefined;
         await o.add!.create(r.map(({value})=>value),retractions);return;}
       const {edits:e,clashes}=changes();if(!e.length)throw new Error('Nothing to stage: no matched row has a new value.');o.stage(e,clashes.size);announce(`${plural(e.length,'change')} staged · not saved yet.`);};
   },!o.fields.length&&o.add?'Review 0 new rows':'Stage 0 changes');

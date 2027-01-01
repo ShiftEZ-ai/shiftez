@@ -10001,6 +10001,7 @@ export const BULK_ITEM_KINDS = ["membership.withdraw", "membership.restore", "el
 export type BulkItemKind = typeof BULK_ITEM_KINDS[number];
 export const TAG_LIMITS = {"length": 24, "per_person": 30} as const;
 export const MAX_APPROVALS_REQUIRED = 3;
+export const BULK_EDIT_ACTIONS = ["edit", "update", "update_dates", "propose"] as const;
 export const BULK_LIMITS = {"paste_columns": 256, "payload_bytes": 4194304, "resolve_candidates": 100000, "sample_rows": 100, "max_items_ceiling": 50000, "page_size_max": 5000} as const;
 export const REASON_LIMITS = {"min": 3, "max": 500} as const;
 export const BULK_DEFAULTS = {"bulk_max_items": 10000, "bulk_direct_max": 50, "bulk_staged_days": 14, "rate_bulk_preview_per_minute": 30, "bulk_resolve_max": 50000, "bulk_page_size": 200, "bulk_chunk_size": 250, "bulk_async_threshold": 1000} as const;

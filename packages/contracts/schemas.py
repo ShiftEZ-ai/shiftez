@@ -14721,6 +14721,7 @@ BULK_REVERSE_KINDS = {
 }
 BULK_ITEM_KINDS: tuple[str, ...] = tuple(BULK_REVERSE_KINDS)
 BulkItemKind = Literal[tuple(BULK_ITEM_KINDS)]
+BULK_EDIT_ACTIONS = ('edit', 'update', 'update_dates', 'propose')
 BULK_LIMITS = {'paste_columns': PASTE_COLUMN_LIMIT, 'payload_bytes': 4 * 1024 * 1024, 'resolve_candidates': BULK_RESOLVE_MAX,
                'sample_rows': 100, 'max_items_ceiling': BULK_MAX_ITEMS, 'page_size_max': 5_000}
 

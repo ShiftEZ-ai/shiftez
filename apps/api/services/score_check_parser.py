@@ -67,6 +67,8 @@ class PreparedScoreCheckFile:
     sha256: str
     sheets: dict[str, dict[tuple[int, int], str]] = field(repr=False)
     unparsed: list[dict] = field(default_factory=list, repr=False)
+    cell_types: dict[tuple[str, int, int], str] = field(default_factory=dict, repr=False)
+    unsupported: set[str] = field(default_factory=set, repr=False)
     stored: int = field(default=0, repr=False)
     chars: int = field(default=0, repr=False)
 
@@ -153,7 +155,7 @@ def _part_path(target):
     return result
 
 
-def _xlsx(data, prepared, *, times=True):
+def _xlsx(data, prepared, *, times=True, flat=False):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -204,9 +206,10 @@ def _xlsx(data, prepared, *, times=True):
         read, cell_count, sheet_names = set(), 0, set()
         for sheet in workbook.findall('./{*}sheets/{*}sheet'):
             name = sheet.get('name', '')
-            if not name or len(name) > 100 or '!' in name or name in sheet_names:
+            key = name.strip().casefold() if flat else name
+            if not key or len(name) > 100 or '!' in name or key in sheet_names:
                 raise ScoreCheckParseError('Workbook sheet names must be unique and unambiguous')
-            sheet_names.add(name)
+            sheet_names.add(key)
             rel_id = next((v for k, v in sheet.attrib.items() if k.endswith('}id')), None)
             if rel_id not in targets:
                 raise ScoreCheckParseError('The workbook is missing a worksheet')
@@ -217,6 +220,11 @@ def _xlsx(data, prepared, *, times=True):
                 continue
             prepared.sheets[name] = {}
             worksheet = _xml(archive, targets[rel_id])
+            if flat and (worksheet.find('./{*}mergeCells/{*}mergeCell') is not None or any(
+                    item.get('hidden', '0') not in ('0', 'false')
+                    for path in ('./{*}cols/{*}col', './{*}sheetData/{*}row') for item in worksheet.iterfind(path))):
+                prepared.unsupported.add(name)
+                continue
             cells = worksheet.findall('./{*}sheetData/{*}row/{*}c')
             cell_count += len(cells)
             if cell_count > MAX_WORKBOOK_CELLS:
@@ -227,6 +235,7 @@ def _xlsx(data, prepared, *, times=True):
                 kind = cell.get('t', '')
                 raw = cell.findtext('./{*}v', '')
                 reason = ''
+                cell_type = None
                 if cell.find('./{*}f') is not None:
                     raw = '=' + cell.findtext('./{*}f', '')
                     reason = 'Formula cells are not evaluated; replace with a value'
@@ -242,6 +251,8 @@ def _xlsx(data, prepared, *, times=True):
                     raw = ''.join(t.text or '' for t in cell.findall('./{*}is//{*}t'))
                 elif kind == 'e':
                     reason = 'Workbook cell contains an error'
+                    if flat and not raw.strip():
+                        raw = '#ERROR'
                 elif raw and kind in ('', 'n'):
                     style = int(cell.get('s', '0'))
                     if style in date_styles or style in time_styles:
@@ -249,7 +260,10 @@ def _xlsx(data, prepared, *, times=True):
                             number = float(raw)
                             if not math.isfinite(number) or number < 0:
                                 raise ValueError
+                            if flat and (style not in date_styles or not number.is_integer()):
+                                raise ValueError
                             if style in date_styles:
+                                cell_type = 'date'
                                 if epoch is None and int(number) == 60:
                                     raise ValueError  # Excel's fictional 1900-02-29.
                                 base = epoch or (date(1899, 12, 31) if number < 60 else date(1899, 12, 30))
@@ -265,7 +279,18 @@ def _xlsx(data, prepared, *, times=True):
                                 raise ValueError
                         except (ValueError, OverflowError):
                             reason = 'Unsupported spreadsheet date or time value'
+                    elif flat:
+                        cell_type = 'number'
+                elif flat and kind == 'b' and raw in ('0', '1'):
+                    cell_type = 'toggle'
+                elif flat and kind == 'd' and raw:
+                    cell_type = 'date'
+                elif raw and flat and kind != 'str':
+                    reason = 'Use text or a whole day.'
+
                 _store(prepared, name, row, col, raw, reason)
+                if flat and cell_type and not reason and raw.strip():
+                    prepared.cell_types[name, row, col] = cell_type
                 if raw:
                     cell_reasons[row, col] = reason
             for merged in worksheet.findall('./{*}mergeCells/{*}mergeCell'):
@@ -291,13 +316,14 @@ def _xlsx(data, prepared, *, times=True):
                             _store(prepared, name, row, col, value, reason)
 
 
-def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True):
+def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True,
+                             flat: bool = False):
     """Keep bounded source values and exact references for deterministic/AI validation.
 
     `times`: whether a workbook cell with a date and a time keeps its time.
     The score check wants the time: a duty has a start and an end.
     The leave import wants the day: leave is entered by whole days, and other programs write a day as its midnight.
-    Staff and session imports take CSV text and the sheet takes pasted text, so neither comes through here.
+    `flat`: retain Excel cell types for checking against the operator’s chosen fields in the bulk editor.
     """
     if not data:
         raise EmptySpreadsheet('Files must contain data and be at most 10 MiB')
@@ -310,7 +336,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     extension = PurePath(filename).suffix.casefold()
     if extension == '.xlsx':
         try:
-            _xlsx(data, prepared, times=times)
+            _xlsx(data, prepared, times=times, flat=flat)
         except (ValueError, OverflowError, TypeError, zipfile.BadZipFile) as exc:
             if isinstance(exc, ScoreCheckParseError):
                 raise
@@ -325,17 +351,24 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
                 delimiter = dialect.delimiter
             except csv.Error:
                 delimiter = '\t' if extension == '.tsv' else max(',;\t', key=text.count)
+            if flat and extension == '.tsv':
+                delimiter = '\t'
+            width = None
             prepared.sheets['CSV'] = {}
             for row, values in enumerate(csv.reader(io.StringIO(text, newline=''), delimiter=delimiter, strict=True), 1):
                 if row > MAX_ROWS or len(values) > MAX_COLUMNS:
                     raise ScoreCheckParseError('The spreadsheet has too many rows or columns')
+                if flat and any(value.strip() for value in values):
+                    if width is not None and len(values) != width:
+                        raise ScoreCheckParseError(f'Row {row} has a different number of columns from the header.')
+                    width = len(values)
                 for col, value in enumerate(values, 1):
                     _store(prepared, 'CSV', row, col, value)
         except (UnicodeDecodeError, csv.Error) as exc:
             raise ScoreCheckParseError('This CSV could not be read. In Excel, save the sheet as “CSV UTF-8” and choose it again.') from exc
     else:
         raise ScoreCheckParseError('Deterministic extraction supports CSV, TSV and XLSX files')
-    if not any(prepared.sheets.values()):
+    if not any(prepared.sheets.values()) and not prepared.unsupported:
         raise EmptySpreadsheet('The spreadsheet contains no populated cells')
     return prepared
 
@@ -345,6 +378,9 @@ def spreadsheet_table(prepared, sheet):
     rows = {}
     for (row, column), value in prepared.sheets[sheet].items():
         rows.setdefault(row, {'number': row, 'cells': {}, 'problems': {}})['cells'][column - 1] = value
+    for (name, row, column), kind in prepared.cell_types.items():
+        if name == sheet:
+            rows[row].setdefault('types', {})[column - 1] = kind
     for problem in prepared.unparsed:
         name, cell = problem['cell_ref'].rsplit('!', 1)
         if name == sheet:
@@ -352,7 +388,7 @@ def spreadsheet_table(prepared, sheet):
             rows[row]['cells'].pop(column - 1)
             rows[row]['problems'][column - 1] = problem['reason']
     first = rows.pop(min(rows)) if rows else None
-    if first is None or not first['cells']:
+    if first is None or not first['cells'] or first.get('types'):
         return [], []
     columns = first['cells'].keys() | first['problems'].keys()
     header = [first['cells'].get(col, '') for col in range(max(columns) + 1)]

@@ -1275,8 +1275,13 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Choose a file** in Paste from Excel reads a flat XLSX, CSV or TSV table for the selected record type and
+    mode. For several visible worksheets, choose one before mapping. Use unique headings and unmerged, visible
+    rows and columns. The review identifies file rows and unreadable cells. Excel numbers, dates and switches
+    must fit their mapped field. Enter identifiers as Text to preserve leading zeros. Changing mode clears the file.
+    Files and cell contents are never saved as mappings. Stage and Review work as for pasted columns.
   - **Remember columns** in Paste from Excel saves a personal mapping for the current department, roles, record type
-    and mode. Matching clipboard headings in any order bring back editable suggestions with Update saved columns and
+    and mode. Matching clipboard or file headings in any order bring back editable suggestions with Update saved columns and
     Forget columns. Coordinators and admins can separately share, update or remove a department suggestion with a
     second press. It is offered to colleagues with the same roles and fields. Personal mappings take precedence.
     Missing, repeated or changed headings and changed fields require a fresh mapping. Department suggestions keep

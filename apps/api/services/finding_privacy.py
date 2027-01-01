@@ -197,12 +197,6 @@ def seed_policy_cache(target, policies):
         store[pid] = meta
         if source_pid and source_pid != pid:
             store.setdefault(source_pid, meta)
-        definition = meta[2]
-        rule = definition.get("rule") if isinstance(definition, dict) else None
-        if isinstance(rule, dict):
-            for line in _seq(rule.get("lines")):
-                if isinstance(line, dict) and (lid := _str(line.get("id"))):
-                    store.setdefault(lid, meta)
     return store
 
 

@@ -1403,7 +1403,7 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
         key = hashlib.sha256(
             pickle.dumps((bool(validation), value, shifts, accepted, compact), protocol=pickle.HIGHEST_PROTOCOL)
         ).hexdigest()
-        if key not in cache:
+        if cache.get(key) is None:
             cache[key] = pickle.dumps(rota_summary(validation, shifts, accepted_issues, compact=compact),
                                       protocol=pickle.HIGHEST_PROTOCOL)
         result = pickle.loads(cache[key])

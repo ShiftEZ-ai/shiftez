@@ -263,29 +263,26 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
     if not (entries and all(isinstance(row, m.DepartmentContent) for _, row, _ in entries)):
         advance = (update(m.Department).where(m.Department.id == actor.department_id)
                    .values(catalogue_revision=m.Department.catalogue_revision + 1)
-                   .execution_options(autoflush=False, synchronize_session=False))
+                   .execution_options(autoflush=False))
         if RULE_PROVENANCE_WRITER and (snapshot_extra or {}).get("approval_transition") is True:
             written = db.execute(advance.returning(m.Department.catalogue_revision)).scalar_one()
         else:
             db.execute(advance)
-        from sqlalchemy.orm.attributes import set_committed_value
-        dept_row = (db.info.get('_preparation_parents') or {}).get(actor.department_id)
-        if not isinstance(dept_row, m.Department) or inspect(dept_row).session is not db:
-            dept_row = db.identity_map.get((m.Department, (actor.department_id,), None))
-        if dept_row is not None and dept_row not in db.dirty and 'catalogue_revision' in dept_row.__dict__:
-            next_cat = written if written is not None else dept_row.catalogue_revision + 1
-            set_committed_value(dept_row, 'catalogue_revision', next_cat)
         dept_cache = db.info.get('_tx_dept_revisions')
         if dept_cache:
-            tx = db.get_transaction()
-            for cache_key, rows in list(dept_cache.items()):
-                if cache_key[0] is tx:
-                    dept_cache[cache_key] = tuple(
-                        (did, rev, written if written is not None else cat + 1) if did == actor.department_id else (did, rev, cat)
-                        for did, rev, cat in rows
-                    )
-                else:
-                    dept_cache.pop(cache_key, None)
+            if db.in_nested_transaction():
+                dept_cache.clear()
+            else:
+                tx = db.get_transaction()
+                nested = db.get_nested_transaction()
+                for cache_key, rows in list(dept_cache.items()):
+                    if cache_key[0] is tx and cache_key[1] is nested:
+                        dept_cache[cache_key] = tuple(
+                            (did, rev, written if written is not None else cat + 1) if did == actor.department_id else (did, rev, cat)
+                            for did, rev, cat in rows
+                        )
+                    else:
+                        dept_cache.pop(cache_key, None)
     if written is not None:
         # An approval's place in the department's order of writes: the counter this write advanced (writes to a
         # department take turns on it, whatever the clock says) and its position in the write (policies

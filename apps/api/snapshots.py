@@ -1929,11 +1929,16 @@ def currency_hint(db, workspace, *, mandatory_rules=True):
 
 def _org_department_revisions(db, organisation_id):
     """Per-transaction cache of (id, revision, catalogue_revision) for all departments in an organisation."""
-    pending_dept = any(isinstance(obj, m.Department) for obj in (*db.new, *db.dirty, *db.deleted))
+    pending_dept = (
+        db.in_nested_transaction()
+        or any(isinstance(obj, m.Department) for obj in (*db.new, *db.dirty, *db.deleted))
+    )
     tx = db.get_transaction()
+    nested = db.get_nested_transaction()
     cache = db.info.get('_tx_dept_revisions')
-    if not pending_dept and cache is not None and (tx, organisation_id) in cache:
-        return cache[(tx, organisation_id)]
+    cache_key = (tx, nested, organisation_id)
+    if not pending_dept and cache is not None and cache_key in cache:
+        return cache[cache_key]
     # Load Department ORM rows in one query so subsequent db.get(m.Department, id) calls hit the identity map.
     departments = list(db.scalars(
         select(m.Department)
@@ -1945,7 +1950,7 @@ def _org_department_revisions(db, organisation_id):
         parents[dept.id] = dept
     rows = tuple((dept.id, dept.revision, dept.catalogue_revision) for dept in departments)
     if not pending_dept:
-        db.info.setdefault('_tx_dept_revisions', {})[(tx, organisation_id)] = rows
+        db.info.setdefault('_tx_dept_revisions', {})[cache_key] = rows
     return rows
 
 

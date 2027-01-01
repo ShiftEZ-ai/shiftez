@@ -444,6 +444,20 @@ class _BoundedSummaryCache:
     def _global_key(self, key):
         return (self._scope, key)
 
+    def get(self, key, default=None):
+        if key in self._local:
+            return self._local[key]
+        if self._scope is None:
+            return default
+        gkey = self._global_key(key)
+        with _PROCESS_SUMMARY_CACHE_LOCK:
+            if gkey not in _PROCESS_SUMMARY_CACHE:
+                return default
+            value = _PROCESS_SUMMARY_CACHE[gkey]
+            _PROCESS_SUMMARY_CACHE.move_to_end(gkey)
+        self._local[key] = value
+        return value
+
     def __contains__(self, key):
         if key in self._local:
             return True
@@ -451,16 +465,24 @@ class _BoundedSummaryCache:
             return False
         gkey = self._global_key(key)
         with _PROCESS_SUMMARY_CACHE_LOCK:
-            return gkey in _PROCESS_SUMMARY_CACHE
+            if gkey not in _PROCESS_SUMMARY_CACHE:
+                return False
+            value = _PROCESS_SUMMARY_CACHE[gkey]
+            _PROCESS_SUMMARY_CACHE.move_to_end(gkey)
+        self._local[key] = value
+        return True
 
     def __getitem__(self, key):
         if key in self._local:
             return self._local[key]
+        if self._scope is None:
+            raise KeyError(key)
         gkey = self._global_key(key)
         with _PROCESS_SUMMARY_CACHE_LOCK:
             value = _PROCESS_SUMMARY_CACHE[gkey]
             _PROCESS_SUMMARY_CACHE.move_to_end(gkey)
-            return value
+        self._local[key] = value
+        return value
 
     def __setitem__(self, key, value):
         self._local[key] = value
@@ -2440,8 +2462,10 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         dept_revs = snapshots._org_department_revisions(db, org_row.id)
         ref_key = (
             actor.department_id, actor.organisation_id, org_row.revision, org_row.input_revision,
-            dept_revs, value.assignment_type_id, value.location_id, tuple(value.service_ids),
-            value.start, tuple((p.person_id, p.supervisor_person_id, p.person_id in previous) for p in value.participants),
+            dept_revs, workspace.id, workspace.revision, value.assignment_type_id, value.location_id,
+            tuple(value.service_ids), value.start,
+            tuple((p.person_id, p.supervisor_person_id, p.person_id in previous,
+                   getattr(previous.get(p.person_id), 'supervisor_person_id', None)) for p in value.participants),
         )
         cached_refs = preparation['inputs'].get('write_refs')
         if preparation['replay'] and cached_refs is not None and cached_refs[0] == ref_key:

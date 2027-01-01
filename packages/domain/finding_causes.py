@@ -1162,6 +1162,7 @@ class FindingCauses:
         from .duty_runs import rest_tail_days
         from .handover import handover_groups
         from .quotas import applicable_policies
+        from packages.contracts.schemas import WEEKEND_DAYS_DEFAULT, WEEKEND_START_DEFAULT
         from .validation import (
             SetupPolicies,
             _effective_type_definition_view,
@@ -1178,7 +1179,9 @@ class FindingCauses:
             qualified_supervisor,
             requirement_window,
             rest_required_hours,
+            rotation_excluded_service_ids,
             rotation_leave_findings,
+            rotation_service_ids,
             shortest_rest_hours,
             supervision_commitments,
             within_dates,
@@ -1378,7 +1381,9 @@ class FindingCauses:
         has_complex_blocking = False
         has_mandatory_balance_goals = False
         has_allocation_order = False
+        has_concurrent_lead = False
         has_concurrent_lead_with_order = False
+        has_mandatory_spread_evenly = False
         has_mandatory_weekly_spread = False
         has_mandatory_sup_continuity = False
         max_rest_travel_hours = 0.0
@@ -1392,9 +1397,11 @@ class FindingCauses:
         has_rest_after_duty_run = False
         max_run_window_days = 0
         has_day_pairing_limit = False
+        max_day_pairing_weeks = 0
         mandatory_quota_max = []
         mandatory_max_participants = []
         service_max_participants = []
+        service_group_cover_policies = []
         complex_session_policies = []
         trigger_cover_policies = []
         trigger_person_ids = set()
@@ -1435,18 +1442,23 @@ class FindingCauses:
                 elif rule.get('when_person_ids'):
                     trigger_cover_policies.append(pol)
                     trigger_person_ids.update(rule['when_person_ids'])
+                if rule.get('aggregation') == 'service_group':
+                    service_group_cover_policies.append(pol)
             elif kind == 'maximum_participants':
                 mandatory_max_participants.append(pol)
                 if rule.get('aggregation', 'assignment') == 'service':
                     service_max_participants.append(pol)
             elif kind == 'team_lead_requirement':
                 mandatory_lead_policies.append(pol)
-                if rule.get('selection_order') and rule.get('count_scope') == 'concurrent_duties':
-                    has_concurrent_lead_with_order = True
+                if rule.get('count_scope') == 'concurrent_duties':
+                    has_concurrent_lead = True
+                    if rule.get('selection_order'):
+                        has_concurrent_lead_with_order = True
             elif kind == 'supervision_limit':
                 # Enforced only on supervised shifts with trainees (checked per shift/person in _needs_session_check).
                 continue
             elif kind == 'spread_evenly':
+                has_mandatory_spread_evenly = True
                 if rule.get('within') in {'calendar_week', 'week', 'rota'}:
                     has_mandatory_weekly_spread = True
             elif kind == 'supervision_continuity':
@@ -1485,12 +1497,9 @@ class FindingCauses:
             elif kind == 'max_consecutive_weekends':
                 cap = int(rule['maximum'])
                 min_max_consec_weekends = cap if min_max_consec_weekends is None else min(min_max_consec_weekends, cap)
-                ws_day = rule.get('weekend_start')
-                wd_len = rule.get('weekend_days')
-                if ws_day is not None and wd_len is not None:
-                    weekend_policy_weekdays.update((int(ws_day) + off) % 7 for off in range(int(wd_len)))
-                else:
-                    weekend_policy_weekdays.update((data.get('department') or {}).get('weekend_days') or (5, 6))
+                ws_day = rule.get('weekend_start', WEEKEND_START_DEFAULT)
+                wd_len = rule.get('weekend_days', WEEKEND_DAYS_DEFAULT)
+                weekend_policy_weekdays.update((int(ws_day) + off) % 7 for off in range(int(wd_len)))
             elif kind == 'max_consecutive_duty_days':
                 cap = int(rule['maximum'])
                 min_max_consec_duty_days = cap if min_max_consec_duty_days is None else min(min_max_consec_duty_days, cap)
@@ -1501,11 +1510,17 @@ class FindingCauses:
                     max_run_window_days = win_d
             elif kind == 'day_pairing_limit':
                 has_day_pairing_limit = True
+                win_w = int(rule.get('window_weeks', 1))
+                if win_w > max_day_pairing_weeks:
+                    max_day_pairing_weeks = win_w
             else:
                 has_complex_blocking = True
 
         max_part_setup = SetupPolicies(fast, mandatory_max_participants) if mandatory_max_participants else None
         service_max_setup = SetupPolicies(fast, service_max_participants) if service_max_participants else None
+        service_group_cover_setup = (
+            SetupPolicies(fast, service_group_cover_policies) if service_group_cover_policies else None
+        )
         complex_session_setup = SetupPolicies(fast, complex_session_policies) if complex_session_policies else None
         trigger_cover_setup = SetupPolicies(fast, trigger_cover_policies) if trigger_cover_policies else None
         lead_setup = SetupPolicies(fast, mandatory_lead_policies) if mandatory_lead_policies else None
@@ -1595,6 +1610,7 @@ class FindingCauses:
                 if kind == 'staffing_combinations':
                     continue
                 if (kind == 'minimum_cover' and not has_open_extra
+                        and rule.get('aggregation') != 'service_group'
                         and not rule.get('selection_order') and not rule.get('when_person_ids')
                         and not rule.get('when_conditions') and rule.get('companion_count') != 'supervisor'):
                     continue
@@ -1852,12 +1868,18 @@ class FindingCauses:
                         return True
             if complex_session_setup is not None and complex_session_setup(shift):
                 return True
+            if service_group_cover_setup is not None and service_group_cover_setup(shift):
+                if pid is None or pid in external_commitment_people:
+                    return True
+                start, end = live_times[sid]
+                if any(a < end and start < b for _, _, a, b in duties.get(pid, ())):
+                    return True
             if trigger_cover_setup is not None and (pid is None or pid in trigger_person_ids):
                 for tpol in trigger_cover_setup(shift):
                     if pid is None or pid in (tpol['definition']['rule'].get('when_person_ids') or ()):
                         return True
             has_lead = bool(definition.get('lead')) or bool(lead_setup is not None and lead_setup(shift))
-            if has_lead and (has_concurrent_lead_with_order or any(p.get('team_lead') for p in participants)):
+            if has_lead and (has_concurrent_lead or any(p.get('team_lead') for p in participants)):
                 return True
             supervision = definition.get('supervision')
             if supervision:
@@ -2019,6 +2041,7 @@ class FindingCauses:
         def _equiv_key(shift, definition, pid, start, end, state):
             """Exact symmetry key for zero-duty candidates indistinguishable to canonical evaluate()."""
             if (state['has_trial_quotas'] or has_mandatory_balance_goals
+                    or has_mandatory_spread_evenly
                     or has_mandatory_sup_continuity or has_concurrent_lead_with_order
                     or pid in external_commitment_people or pid in state['person_specific_ids']
                     or baseline_by_person.get(pid) or person_rows(fast, 'availability', pid)
@@ -2038,21 +2061,29 @@ class FindingCauses:
             person = fast_dict['people'].get(pid) or {}
             return (
                 shift['id'],
-                frozenset((r['category_id'], _clip(r)) for r in person_rows(fast, 'memberships', pid)
+                frozenset((r.get('department_id'), r['category_id'], bool(r.get('withdrawn', False)), _clip(r))
+                          for r in person_rows(fast, 'memberships', pid)
                           if within_dates(r, start, end, zone_name)),
-                frozenset((r['capability_id'], _clip(r)) for r in person_rows(fast, 'grants', pid)
-                          if r.get('active', True) and within_dates(r, start, end, zone_name)),
-                frozenset((r['service_id'], _clip(r)) for r in person_rows(fast, 'eligibilities', pid)
-                          if r.get('active', True) and within_dates(r, start, end, zone_name)),
-                frozenset((r.get('programme_id'), r.get('cohort_id'), _clip(r))
+                frozenset((r['capability_id'], r.get('department_id'), r.get('service_id'), _clip(r))
+                          for r in person_rows(fast, 'grants', pid)
+                          if not r.get('revoked') and within_dates(r, start, end, zone_name)),
+                frozenset((r.get('service_id'), frozenset(r.get('scope_service_ids') or ()),
+                           r.get('duty_mode', 'any'), bool(r.get('withdrawn', False)), _clip(r))
+                          for r in person_rows(fast, 'eligibilities', pid)
+                          if within_dates(r, start, end, zone_name)),
+                frozenset((r.get('department_id'), r.get('programme_id'), r.get('cohort_id'),
+                           bool(r.get('withdrawn', False)), _clip(r))
                           for r in person_rows(fast, 'programme_memberships', pid)
                           if within_dates(r, start, end, zone_name)),
-                frozenset((r.get('rotation_type_id'), r.get('service_id'), r.get('cohort_id'),
-                           r.get('department_available', True), _clip(r))
+                frozenset((r.get('department_id'), r.get('rotation_type_id'), r.get('service_id'),
+                           frozenset(rotation_service_ids(r)), frozenset(rotation_excluded_service_ids(r)),
+                           r.get('cohort_id'), bool(r.get('department_available', True)), _clip(r))
                           for r in person_rows(fast, 'rotations', pid)
                           if within_dates(r, start, end, zone_name)),
+                person.get('department_id'),
                 frozenset(person.get('tags') or ()),
                 bool(person.get('active', True)),
+                person.get('inactive_from'),
             )
 
         def _check_candidate(shift, pid):
@@ -2263,18 +2294,39 @@ class FindingCauses:
             if can_reuse_retained and service_max_participants
             else frozenset()
         )
-        changed_person_services = (
-            {
-                pid: {
-                    row['service_id']
-                    for row in person_rows(fast, 'eligibilities', pid)
-                    if row.get('active', True)
-                }
-                for pid in changed_people
-            }
-            if can_reuse_retained and changed_people
-            else {}
-        )
+        rot_service_grants_by_type = defaultdict(set)
+        if can_reuse_retained and changed_people:
+            for grant in fast_dict.get('rotation_type_service_grants') or ():
+                if grant.get('rotation_type_id') and grant.get('service_id'):
+                    rot_service_grants_by_type[grant['rotation_type_id']].add(grant['service_id'])
+
+        changed_person_legacy_services = {}
+        changed_person_composite_services = {}
+        if can_reuse_retained and changed_people:
+            for pid in changed_people:
+                legacy = set()
+                composites = set()
+                for row in person_rows(fast, 'eligibilities', pid):
+                    if row.get('withdrawn'):
+                        continue
+                    scope_sids = row.get('scope_service_ids')
+                    if scope_sids:
+                        composites.add(frozenset(scope_sids))
+                    elif row.get('service_id'):
+                        legacy.add(row['service_id'])
+                if rot_service_grants_by_type:
+                    for rot in person_rows(fast, 'rotations', pid):
+                        if rot.get('department_available', True):
+                            legacy.update(rot_service_grants_by_type.get(rot.get('rotation_type_id'), ()))
+                changed_person_legacy_services[pid] = legacy
+                changed_person_composite_services[pid] = composites
+
+        def _person_may_match_services(pid, s_services):
+            if not s_services:
+                return True
+            if s_services in changed_person_composite_services[pid]:
+                return True
+            return s_services <= changed_person_legacy_services[pid]
 
         changed_handover_dates = set()
         edit_days = set()
@@ -2303,10 +2355,82 @@ class FindingCauses:
             local_reach_days = max(local_reach_days, math.ceil(max_rest_travel_hours / 24.0) + 2)
         if has_forbidden_transition:
             local_reach_days = max(local_reach_days, 2)
-        if min_max_consec_days is not None or min_max_consec_duty_days is not None:
-            local_reach_days = max(local_reach_days, 1)
         if has_rest_after_duty_run:
             local_reach_days = max(local_reach_days, max_run_window_days)
+        if max_day_pairing_weeks > 0:
+            local_reach_days = max(local_reach_days, max_day_pairing_weeks * 7 + 7)
+
+        consec_day_reach_cache = {}
+        consec_weekend_reach_cache = {}
+
+        def _consec_day_affected_spans(pid):
+            """Contiguous day chains of `pid`'s duties ∪ `edit_days` touching `edit_days`, expanded by ±1 day."""
+            cached = consec_day_reach_cache.get(pid)
+            if cached is not None:
+                return cached
+            occupied = set(edit_days)
+            for _, _, a, b in duties.get(pid, ()):
+                d_cur = a.astimezone(zone).date()
+                d_end = (b - timedelta(microseconds=1)).astimezone(zone).date()
+                while d_cur <= d_end:
+                    occupied.add(d_cur)
+                    d_cur += timedelta(days=1)
+            ordered = sorted(occupied)
+            spans = []
+            idx = 0
+            total = len(ordered)
+            while idx < total:
+                lo = hi = ordered[idx]
+                touches_edit = lo in edit_days
+                idx += 1
+                while idx < total and ordered[idx] <= hi + timedelta(days=1):
+                    hi = ordered[idx]
+                    if hi in edit_days:
+                        touches_edit = True
+                    idx += 1
+                if touches_edit:
+                    spans.append((lo - timedelta(days=1), hi + timedelta(days=1)))
+            result = tuple(spans)
+            consec_day_reach_cache[pid] = result
+            return result
+
+        def _consec_weekend_affected_spans(pid):
+            """Contiguous weekend chains of `pid`'s duties ∪ `edit_days` touching weekend `edit_days`."""
+            cached = consec_weekend_reach_cache.get(pid)
+            if cached is not None:
+                return cached
+            wk_edit_days = {d for d in edit_days if d.weekday() in weekend_policy_weekdays}
+            if not wk_edit_days:
+                consec_weekend_reach_cache[pid] = ()
+                return ()
+            occupied = set(wk_edit_days)
+            for _, _, a, b in duties.get(pid, ()):
+                d_cur = a.astimezone(zone).date()
+                d_end = (b - timedelta(microseconds=1)).astimezone(zone).date()
+                while d_cur <= d_end:
+                    if d_cur.weekday() in weekend_policy_weekdays:
+                        occupied.add(d_cur)
+                    d_cur += timedelta(days=1)
+            ordered = sorted(occupied)
+            # Any two consecutive weekends are <= 14 days apart regardless of weekend_start/weekend_days.
+            step = timedelta(days=14)
+            spans = []
+            idx = 0
+            total = len(ordered)
+            while idx < total:
+                lo = hi = ordered[idx]
+                touches_edit = lo in wk_edit_days
+                idx += 1
+                while idx < total and ordered[idx] <= hi + step:
+                    hi = ordered[idx]
+                    if hi in wk_edit_days:
+                        touches_edit = True
+                    idx += 1
+                if touches_edit:
+                    spans.append((lo - step, hi + step))
+            result = tuple(spans)
+            consec_weekend_reach_cache[pid] = result
+            return result
 
         def _edit_cannot_affect_person_on_shift(pid, shift):
             """Sound proof that edits in `partial` cannot change `pid`'s blocking status on `shift`."""
@@ -2322,13 +2446,19 @@ class FindingCauses:
             e_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
             if s_day <= edit_max_day + timedelta(days=local_reach_days) and e_day >= edit_min_day - timedelta(days=local_reach_days):
                 return False
+            if min_max_consec_days is not None or min_max_consec_duty_days is not None:
+                for span_lo, span_hi in _consec_day_affected_spans(pid):
+                    if s_day <= span_hi and e_day >= span_lo:
+                        return False
             if min_max_consec_weekends is not None:
                 touches_weekend = any(
                     (s_day + timedelta(days=off)).weekday() in weekend_policy_weekdays
                     for off in range((e_day - s_day).days + 1)
                 )
-                if touches_weekend and s_day <= edit_max_day + timedelta(days=10) and e_day >= edit_min_day - timedelta(days=10):
-                    return False
+                if touches_weekend:
+                    for span_lo, span_hi in _consec_weekend_affected_spans(pid):
+                        if s_day <= span_hi and e_day >= span_lo:
+                            return False
             mine = duties.get(pid, ())
             if max_duties_bounds:
                 for (window, window_days), cap in max_duties_bounds.items():
@@ -2405,10 +2535,10 @@ class FindingCauses:
                         and (pol is None or pol['definition']['rule'].get('aggregation') != 'service_group')
                         and _peers_clean_for_reuse((sid,))):
                     shift = self.shifts[sid]
-                    s_services = shift.get('service_ids') or ()
+                    s_services = frozenset(shift.get('service_ids') or ())
                     if not changed_people or (
                         s_services and not any(
-                            all(svc in changed_person_services[pid] for svc in s_services)
+                            _person_may_match_services(pid, s_services)
                             for pid in changed_people
                         )
                     ) or all(_edit_cannot_affect_person_on_shift(pid, shift) for pid in changed_people):

@@ -61,29 +61,9 @@ def _live_group_resolver(db, workspace, data, versions, *, prepared=None):
 def default_rota_id(db, workspace):
     key = workspace.department_id, workspace.starts_on, workspace.ends_on
     cache = db.info.setdefault('default_rotas', {})
-    if key in cache:
-        return cache[key]
-    preparation = db.info.get('_planning_preparation')
-    prep_key = None
-    if preparation is not None:
-        from apps.api import snapshots as _snapshots
-        actor = db.info.get('workspace_actor')
-        if actor is not None:
-            _snapshots._org_department_revisions(db, actor.organisation_id)
-        dept = db.get(m.Department, workspace.department_id)
-        org = db.get(m.Organisation, dept.organisation_id) if dept is not None else None
-        if dept is not None and org is not None:
-            prep_key = (key, dept.revision, dept.catalogue_revision, org.revision, org.input_revision,
-                        workspace.id, workspace.revision, workspace.status, workspace.archived_at)
-            cached = preparation['inputs'].get('default_rota_id')
-            if preparation['replay'] and cached is not None and cached[0] == prep_key:
-                cache[key] = cached[1]
-                return cached[1]
-    value = _default_rota_id(db, workspace)
-    cache[key] = value
-    if prep_key is not None and not preparation['replay']:
-        preparation['inputs']['default_rota_id'] = (prep_key, value)
-    return value
+    if key not in cache:
+        cache[key] = _default_rota_id(db, workspace)
+    return cache[key]
 
 
 def _default_rota_id(db, workspace):

@@ -7,10 +7,13 @@ import {command,get} from './api.js';
 import {kindLabel} from './config_kinds.js';
 import {accountParts,billingRows,checkoutArrived,detailsForm,invoiceSettingsForm,lastDay,onlinePaymentForm} from './billing_account.js';
 import {digits,money} from './money.js';
-import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingAccount,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type InvoiceSettingsReply,type PlanTerms} from './generated.js';
+import {PERMISSIONS,PLAN_COUNT_LIMITS,PLAN_FIELD_LIMITS,PLAN_LIMITS,PLAN_QUOTA_LIMITS,type BillingAccount,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type InvoiceSettingsReply,type PlanTerms} from './generated.js';
 
 type Limit=keyof typeof PLAN_LIMITS;
 const LIMITS=Object.keys(PLAN_LIMITS) as Limit[];
+type Quota=keyof typeof PLAN_QUOTA_LIMITS;
+const QUOTAS=Object.keys(PLAN_QUOTA_LIMITS) as Quota[];
+const JOB_QUOTAS='Job quotas',NO_LIMIT='No limit';
 /** A trial this close to its end is a warning. */
 const WARN_DAYS=7,DAY=86_400_000;
 const EVERY={month:'a month',year:'a year'} as const;
@@ -24,7 +27,18 @@ export function priceWords(t:PlanTerms):string{
 }
 /** What a period costs with this many active people. */
 export const priceFor=(t:PlanTerms,people:number)=>t.price_minor+(t.person_price_minor||0)*people;
-const limitWords=(t:PlanTerms,key:Limit)=>t.limits?.[key]==null?'No limit':t.limits[key].toLocaleString();
+const limitWords=(t:PlanTerms,key:Limit|Quota)=>t.limits?.[key]==null?NO_LIMIT:t.limits[key].toLocaleString();
+/** An agreement keeps its own terms, even when the catalogue still lists the same plan ID. */
+function quotaFacts(t:PlanTerms):[string,string][]{
+  return QUOTAS.some(k=>t.limits?.[k]!=null)
+    ?QUOTAS.map(k=>[PLAN_QUOTA_LIMITS[k],limitWords(t,k)])
+    :[[JOB_QUOTAS,NO_LIMIT]];
+}
+function planName(plan:BillingPlan,...marks:Child[]){
+  return el('span',{class:'plan-name'},el('strong',{},plan.name),...marks,
+    plan.description?el('span',{class:'muted'},plan.description):null,
+    ...quotaFacts(plan).map(([label,value])=>el('span',{class:'muted'},label,' ',el('strong',{},value))));
+}
 const daysTo=(day:string,today:string)=>Math.round((Date.parse(day)-Date.parse(today))/DAY);
 
 type BillingTone='ok'|'info'|'err'|'neutral'|'warn';
@@ -88,6 +102,7 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
       :[['Price',priceWords(plan)],[`With ${plural(b.usage.people.used,'active person','active people')}`,`${cost} per full ${plan.interval} before tax`],['Starts','Today']];
     if(!trial&&previous&&previous.plan_id!==plan.id&&(previous.terms.price_minor||previous.terms.person_price_minor))
       facts.push(['Invoice','The invoice credits any charges for unused days on your previous plan. Its total may be a credit.']);
+    facts.push(...quotaFacts(plan));
     const summary=ruleFacts(facts);summary.classList.add('span-2');
     confirmAction(trial?`Try ${plan.name}`:`Choose ${plan.name}`,trial?'Nothing is charged, and the trial never becomes a paid plan by itself.':'You agree to this price for the organisation.',async reason=>{
       await command('billing.plan.choose',{trial,subscription_revision:b.subscription?.revision??null,reason},plan.id,plan.revision);
@@ -134,10 +149,12 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
     if(b.status==='trial'&&row)facts.push(['Trial ends',formatDate(row.trial_ends_on!)]);
     if(live&&row&&terms)facts.push([`This ${terms.interval}, with ${plural(b.usage.people.used,'active person','active people')}`,money(priceFor(terms,b.usage.people.used),terms.currency)],
       ['Current period',factLine([`${formatDate(row.period_starts_on!)} to ${formatDate(lastDay(row.period_ends_on!))}`])]);
+    if(terms)facts.push(...quotaFacts(terms));
     const rows=b.plans.map(p=>{
       const same=!!row&&row.plan_id===p.id,on=same&&(b.status==='trial'||live);
       const tries=(p.trial_days||0)>0&&(b.trial_available||b.status==='trial'&&!same);
-      return [el('span',{class:'plan-name'},el('strong',{},p.name),on?badge('Current','draft'):null,p.description?el('span',{class:'muted'},p.description):null),
+      const different=on&&terms&&QUOTAS.some(k=>(terms.limits?.[k]??null)!==(p.limits?.[k]??null));
+      return [planName(p,on?badge('Current','draft'):null,different?badge('Quotas differ','info'):null),
         priceWords(p),...LIMITS.map(k=>limitWords(p,k)),
         el('div',{class:'actions'},tries?opensForm(button('Start trial',()=>choose(p,true),'small',{'aria-label':`Start a trial of ${p.name}`})):null,
           same&&live?null:opensForm(button('Choose',()=>choose(p,false),'small',{'aria-label':`Choose ${p.name}`})))];});
@@ -162,7 +179,7 @@ export async function plansPage(target:HTMLElement,current:()=>boolean){
   function draw(){
     count.textContent=plural(plans.length,'plan');
     body.replaceChildren(plans.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),'Trial',''],plans.map(p=>[
-      el('span',{class:'plan-name'},el('strong',{},p.name),p.available?null:badge('Not offered','neutral'),p.description?el('span',{class:'muted'},p.description):null),
+      planName(p,p.available?null:badge('Not offered','neutral')),
       priceWords(p),...LIMITS.map(k=>limitWords(p,k)),p.trial_days?plural(p.trial_days,'day'):'None',
       el('div',{class:'actions'},formButton('Edit',()=>edit(p),'small',{'aria-label':`Edit ${p.name}`}))]))
       :empty('No plans yet','Until an organisation has a plan, nothing is limited.',null,'layers'),
@@ -176,18 +193,24 @@ export async function plansPage(target:HTMLElement,current:()=>boolean){
       const interval=select('Billed',[{value:'month',label:'Every month'},{value:'year',label:'Every year'}],p?.interval||'month');
       const amount=(label:string,minor?:number)=>field(label,'number',p?shown(minor,p.currency):'0',{required:true,min:0,step:'any'});
       const price=amount('Price',p?.price_minor),person=amount('Price for each active person',p?.person_price_minor);
-      const limits=LIMITS.map(k=>field(`Most ${PLAN_LIMITS[k].toLowerCase()}`,'number',p?.limits?.[k]??'',{min:1,step:1,placeholder:'No limit'}));
+      const countField=(key:Limit|Quota,label:string)=>{
+        const initial=String(p?.limits?.[key]??'');
+        return {key,initial,...field(label,'number',initial,{...PLAN_COUNT_LIMITS,step:1,placeholder:NO_LIMIT})};
+      };
+      const limits=LIMITS.map(k=>countField(k,`Most ${PLAN_LIMITS[k].toLowerCase()}`));
+      const quotas=QUOTAS.map(k=>countField(k,PLAN_QUOTA_LIMITS[k]));
       const trial=field('Trial days','number',p?.trial_days||0,{required:true,min:0,max:PLAN_FIELD_LIMITS.trial_days,step:1}),offered=check('Offer to organisations',p?.available??false),reason=area('Reason','',2);
       reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-      form.append(name.wrap,about.wrap,currency.wrap,interval.wrap,price.wrap,person.wrap,...limits.map(l=>l.wrap),trial.wrap,offered.wrap,reason.wrap);
+      form.append(name.wrap,about.wrap,currency.wrap,interval.wrap,price.wrap,person.wrap,...limits.map(l=>l.wrap),
+        el('fieldset',{class:'form-section'},el('legend',{},JOB_QUOTAS),el('div',{class:'form-grid'},...quotas.map(q=>q.wrap))),
+        trial.wrap,offered.wrap,reason.wrap);
       return async()=>{
         const unit=10**digits(currency.input.value),minor=(input:HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement)=>Math.round(Number(input.value)*unit);
-        // Saving replaces all limits, including quotas this form doesn't edit.
+        // Saving replaces all limits. Keep omitted and unknown keys distinct from an explicit clear.
         const nextLimits={...p?.limits};
-        LIMITS.forEach((key,i)=>{
-          const raw=limits[i].input.value;
-          if(!p||raw!==String(p.limits?.[key]??''))nextLimits[key]=raw===''?null:Number(raw);
-        });
+        for(const {key,initial,input} of [...limits,...quotas]){
+          if(input.value!==initial||(!p&&key in PLAN_LIMITS))nextLimits[key]=input.value===''?null:Number(input.value);
+        }
         const value:BillingPlanInput={name:name.input.value,description:about.input.value,currency:currency.input.value,interval:interval.input.value as 'month'|'year',
           price_minor:minor(price.input),person_price_minor:minor(person.input),trial_days:Number(trial.input.value),limits:nextLimits,
           available:(offered.input as HTMLInputElement).checked,reason:reason.input.value.trim()};

@@ -189,12 +189,29 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
 
 @pytest.mark.parametrize('failure', [PurgeIncomplete('synthetic identity'), IntegrityError(
     'synthetic query', {'identity': 'private'}, ValueError('synthetic driver details'))])
-def test_closure_rolls_back_and_blocks_when_deletion_fails(h, branding_editor, monkeypatch, cleared, failure):
-    delete_rows = Mock(side_effect=failure)
-    monkeypatch.setattr(organisation_closure, '_delete_owned_rows', delete_rows)
-    detail = _assert_blocked_purge(h, h.client('admin'), {'confirmation': True, 'reason': 'Synthetic failure test'})
-    delete_rows.assert_called_once()
-    assert detail == {'reason': 'purge_rolled_back'}
+def test_closure_rolls_back_and_blocks_when_deletion_fails(isolated_closure, monkeypatch, cleared, failure):
+    # Use an eligible tenant so this reaches the DELETE path even with protected-row preflight.
+    engine, actor = isolated_closure
+    org = actor.organisation_id
+    delete_rows = organisation_closure._delete_owned_rows
+    attempts = []
+
+    def fail(db, organisation_id, owned):
+        attempts.append(delete_rows(db, organisation_id, owned))
+        raise failure
+
+    monkeypatch.setattr(organisation_closure, '_delete_owned_rows', fail)
+    assert not purge_one(engine, organisation_id=org)
+    assert not purge_one(engine, organisation_id=org)
+    assert attempts == [{'organisation_settings': 1}]
+    with transaction(organisation_engine(engine, org)) as db:
+        closure = db.scalar(organisation_closure._closure(org))
+        assert db.scalars(select(m.OrganisationClosureEvent.detail).where(
+            m.OrganisationClosureEvent.organisation_id == org,
+            m.OrganisationClosureEvent.action == 'blocked')).one() == {'reason': 'purge_rolled_back'}
+        assert db.get(m.Organisation, org).closed_at is None
+        assert closure.state == 'blocked' and closure.purged_at is None
+        assert db.scalar(select(m.OrganisationSettings).filter_by(organisation_id=org)).values == {'example': 'initial'}
 
 
 def _assert_blocked_purge(h, client, request):

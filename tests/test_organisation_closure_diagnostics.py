@@ -118,6 +118,7 @@ def test_failed_commit_never_reports_completion_or_blocks_an_uncertain_result(
     monkeypatch.setattr(closure, '_cleared', lambda *_: True)
     monkeypatch.setattr(closure, '_fence', lambda *_: None)
     monkeypatch.setattr(closure, '_snapshot', lambda *_: ({}, artifact))
+    monkeypatch.setattr(closure, 'purge_plan', lambda *_: SimpleNamespace(owned={}, protected={}))
     monkeypatch.setattr(closure, '_scope', lambda *_: {})
     monkeypatch.setattr(closure, '_tenant_tables', lambda *_: ())
     if state is None:

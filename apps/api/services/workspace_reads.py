@@ -987,6 +987,13 @@ def store_check(_mapper, connection, workspace):
     if assignment_reply or (preparation and preparation.get('kind') == 'shift.update'):
         if not projection_changed:
             return  # The intermediate flush still holds the same display evidence.
+    if (not projection_changed and preparation and preparation.get('kind') in {'publication.change', 'publication.change.undo'}
+            and state.persistent and state.attrs.revision.history.has_changes() and state.attrs.content_revision.history.has_changes()
+            and workspace.id in preparation.get('validation_baselines', {})
+            and preparation.get('checks') and preparation.get('next_check') == len(preparation['checks']) - 1):
+        # changed() flushes both revisions before revalidate() consumes the final prepared check.
+        # Dismissing an ended change only bumps revision and has no replacement check.
+        return
     check = workspace.__dict__.get('validation', ...)
     if check is ...:
         workspace_table = m.Workspace.__table__

@@ -14,7 +14,7 @@ from apps.api.services import jobs, planning, reviews, supervisor_options, swaps
 from apps.worker.main import CHECK_KINDS, deliver_notifications, process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
-from .governance_support import identity, route, transition
+from .governance_support import assert_neutral_offer_error, identity, route, swap_refusal, transition
 from .test_be18_command_latency import worker_up
 from .test_bulk_selection import actor as coordinator
 from .test_h1_template_conflicts import approved_leave
@@ -737,7 +737,8 @@ def test_neighboring_unmodified_day_still_blocks_a_swap_for_rest(h, boundary):
         refused = h.command("staff", "swap.offer", {"publication_id": pid, "assignment_id": first,
             "recipient_person_id": h.seed["people"][1], "expires_at": (m.now()+timedelta(days=1)).isoformat(),
             "reason": "Propose duties that leave too little rest"}, status=422)
-        assert refused["error"]["code"] == "SWAP_INELIGIBLE"
+        assert_neutral_offer_error(refused["error"])
+        findings = swap_refusal(h, pid, first, h.seed["people"][1])["findings"]
     else:
         row = transition(h, offered(h, pid, first), "counteroffer", "staff_two",
                          {"assignment_id": second, "reason": "Offer the return duty"})["swap"]
@@ -746,7 +747,8 @@ def test_neighboring_unmodified_day_still_blocks_a_swap_for_rest(h, boundary):
         h.policy({"kind": "min_rest", "hours": 24})
         refused = transition(h, row, "prepare", "coordinator", status=422)
         assert refused["error"]["code"] == "SWAP_INVALID"
-    assert any(f["code"] == "MIN_REST" for f in refused["error"]["details"]["findings"])
+        findings = refused["error"]["details"]["findings"]
+    assert any(f["code"] == "MIN_REST" for f in findings)
     assert h.get("coordinator", "/api/publications/" + pid)["snapshot"] == source
     assert len(h.get("coordinator", "/api/workspaces")["workspaces"]) == 2
 

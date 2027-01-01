@@ -117,7 +117,7 @@ TABLES = {
     "approvals": Table(WORKSPACE),
     "assignment_types": Table(DEPARTMENT, "definition"),
     "assignments": Table(via("shift_id", "shifts"), "segments"),
-    "audit_events": Table(DEPARTMENT, "detail"),
+    "audit_events": Table(DEPARTMENT, "detail before_summary after_summary"),
     "auth_configuration": Table(platform("Installation sign-in settings"), "data previous"),
     "auth_login_events": Table(platform("Sign-in audit")),
     "availability": Table(DEPARTMENT),
@@ -127,7 +127,7 @@ TABLES = {
     "billing_details": Table(DIRECT),
     "billing_invoices": Table(DIRECT, "lines taxes seller buyer"),
     "billing_payments": Table(DIRECT),
-    "payment_webhook_events": Table(DIRECT, "payload"),
+    "payment_webhook_events": Table(DIRECT),
     "billing_plans": Table(platform("Plans every organisation can choose from"), "limits"),
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
@@ -162,6 +162,8 @@ TABLES = {
     "feedback_reports": Table(DEPARTMENT,
         "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot"),
     "identities": Table(platform("Sign-in identities")),
+    "hierarchical_settings": Table(DIRECT, "value"),
+    "installation_settings": Table(platform("Installation-wide setting defaults"), "value"),
     "import_batches": Table(DEPARTMENT, "rows"),
     "import_sources": Table(DEPARTMENT, "made_by extraction result content"),
     "integration_credentials": Table(DEPARTMENT, "token_ciphertext"),
@@ -426,6 +428,7 @@ CACHES = {
     "api/snapshots:_PREVIEW_EDIT_BASE_CACHE": scoped("workspaces"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
+    "api/services/swaps:_ELIGIBILITY_BASE_CACHE": scoped("publications"),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
              "_published_limit_notices_due "

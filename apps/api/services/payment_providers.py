@@ -1,11 +1,11 @@
-"""The companies that take card payments, each behind the same two calls.
+"""Payment provider adapters for hosted checkout and verified payment lookups.
 
 `open_page` asks for a payment page and `look_up` asks what became of it. Card details are typed on the provider's own
 page and never reach this server. To add a provider: write its class, add it to PROVIDERS and to PAYMENT_PROVIDERS in
 the contract.
 """
 from dataclasses import dataclass
-from typing import Protocol
+import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -37,35 +37,6 @@ class Received:
     reference: str
     amount_minor: int
     currency: str
-    customer_id: str | None = None
-    subscription_id: str | None = None
-
-
-@dataclass(frozen=True)
-class AuthoritativeStatus:
-    """Provider state fetched after an event, never inferred from the callback alone."""
-    reference: str
-    status: str
-    amount_minor: int | None = None
-    currency: str | None = None
-    customer_id: str | None = None
-    subscription_id: str | None = None
-    # These values come from the provider response, never from the callback body. The
-    # webhook reconciler matches them to the tenant-bound local checkout before money moves.
-    organisation_id: str | None = None
-    checkout_reference: str | None = None
-    refund_reference: str | None = None
-    # Moyasar reports this as the cumulative amount refunded for the payment.
-    refunded_minor: int | None = None
-
-
-class PaymentProviderAdapter(Protocol):
-    def authoritative_status(self, payload: dict) -> AuthoritativeStatus:
-        """Fetch and return the provider's current state for a received event."""
-
-
-# Short name for integrations that register adapters without depending on the concrete provider.
-ProviderAdapter = PaymentProviderAdapter
 
 
 @dataclass(frozen=True)
@@ -81,6 +52,7 @@ def unavailable():
 class Moyasar:
     """https://docs.moyasar.com: hosted invoices, with amounts in the currency's smallest unit."""
     BASE = 'https://api.moyasar.com/v1'
+    REFERENCE = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
     PAID = frozenset({'paid', 'captured'})
     # Not 'failed': a refused card may be followed by another try on the same page.
     CLOSED = frozenset({'paid', 'refunded', 'canceled', 'expired', 'voided'})
@@ -125,39 +97,13 @@ class Moyasar:
             raise unavailable()
         return Outcome(payments, data.get('status') in self.CLOSED)
 
-    def authoritative_status(self, payload: dict) -> AuthoritativeStatus:
-        """Fetch a payment named by a webhook event before any local transition."""
-        body = payload.get('data') if isinstance(payload.get('data'), dict) else payload
-        reference = body.get('id') if isinstance(body, dict) else None
-        if not isinstance(reference, str) or not reference or len(reference) > 160:
+    def payment(self, reference: str, invoice: str) -> tuple[dict, dict]:
+        if not all(isinstance(key, str) and self.REFERENCE.fullmatch(key) for key in (reference, invoice)):
             raise unavailable()
         data = self._call('GET', f'/payments/{reference}')
-        if data.get('id') != reference:
+        if data.get('id') != reference or data.get('invoice_id') != invoice:
             raise unavailable()
-        try:
-            amount, currency, status = int(data['amount']), str(data['currency']), str(data['status'])
-        except (KeyError, TypeError, ValueError):
-            raise unavailable() from None
-        refunded = data.get('refunded')
-        if refunded is not None:
-            try:
-                refunded = int(refunded)
-            except (TypeError, ValueError):
-                raise unavailable() from None
-        source = data.get('source') if isinstance(data.get('source'), dict) else {}
-        metadata = data.get('metadata') if isinstance(data.get('metadata'), dict) else {}
-        invoice = data.get('invoice') if isinstance(data.get('invoice'), dict) else {}
-        organisation_id = (data.get('organisation_id') or data.get('organisationId')
-                           or metadata.get('organisation_id') or metadata.get('organisationId'))
-        checkout_reference = (data.get('invoice_id') or data.get('invoiceId') or invoice.get('id')
-                              or metadata.get('invoice_id') or metadata.get('invoiceId'))
-        refund = data.get('refund') if isinstance(data.get('refund'), dict) else {}
-        refund_reference = (data.get('refund_id') or data.get('refundId') or refund.get('id')
-                            or metadata.get('refund_id') or metadata.get('refundId'))
-        return AuthoritativeStatus(reference, status, amount, currency,
-                                   data.get('customer_id') or source.get('customer_id'),
-                                   data.get('subscription_id'), organisation_id, checkout_reference,
-                                   refund_reference, refunded)
+        return data, self._call('GET', f'/invoices/{invoice}')
 
 
 PROVIDERS = {'moyasar': Moyasar}

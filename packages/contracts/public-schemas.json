@@ -37522,6 +37522,18 @@
         ],
         "default": null,
         "title": "Manifest State"
+      },
+      "page_token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Page Token"
       }
     },
     "required": [
@@ -88738,6 +88750,18 @@
             "title": "Action",
             "type": "string"
           },
+          "target_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Type"
+          },
           "target_id": {
             "anyOf": [
               {
@@ -88749,6 +88773,35 @@
               }
             ],
             "title": "Target Id"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "denied",
+                  "failure"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outcome"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
           },
           "reason": {
             "title": "Reason",
@@ -114804,6 +114857,19 @@
             "title": "Date",
             "type": "string"
           },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
+          },
           "file_ref": {
             "maxLength": 300,
             "minLength": 1,
@@ -114877,6 +114943,44 @@
             "default": false,
             "title": "Overtime",
             "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
           }
         },
         "required": [
@@ -115130,6 +115234,30 @@
             ],
             "default": null,
             "title": "Ends On"
+          },
+          "seed_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Seed Basis"
+          },
+          "seed_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Seed Fingerprint"
           }
         },
         "required": [
@@ -115139,6 +115267,68 @@
           "confidence"
         ],
         "title": "RotaExtractionFile",
+        "type": "object"
+      },
+      "RotaExtractionLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "as_written": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "As Written",
+            "type": "string"
+          },
+          "file_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "File Ref",
+            "type": "string"
+          },
+          "cell_refs": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 250000,
+            "minItems": 1,
+            "title": "Cell Refs",
+            "type": "array"
+          },
+          "suggested_location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Suggested Location Id"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "as_written",
+          "file_ref",
+          "cell_refs",
+          "confidence",
+          "reason"
+        ],
+        "title": "RotaExtractionLocation",
         "type": "object"
       },
       "RotaExtractionPerson": {
@@ -115201,6 +115391,121 @@
           "reason"
         ],
         "title": "RotaExtractionPerson",
+        "type": "object"
+      },
+      "RotaExtractionSession": {
+        "additionalProperties": false,
+        "properties": {
+          "file_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "File Ref",
+            "type": "string"
+          },
+          "cell_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Cell Ref",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "duty_code": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Duty Code",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
+          },
+          "state": {
+            "default": "scheduled",
+            "enum": [
+              "scheduled",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_ref",
+          "cell_ref",
+          "session_id",
+          "date",
+          "duty_code"
+        ],
+        "title": "RotaExtractionSession",
         "type": "object"
       },
       "RotaExtractionUnparsed": {
@@ -115298,6 +115603,31 @@
         "maxItems": 10000,
         "title": "Clinics",
         "type": "array"
+      },
+      "locations": {
+        "items": {
+          "$ref": "#/$defs/RotaExtractionLocation"
+        },
+        "maxItems": 10000,
+        "title": "Locations",
+        "type": "array"
+      },
+      "sessions": {
+        "items": {
+          "$ref": "#/$defs/RotaExtractionSession"
+        },
+        "maxItems": 50000,
+        "title": "Sessions",
+        "type": "array"
+      },
+      "coverage_basis": {
+        "default": "assignments_only",
+        "enum": [
+          "assignments_only",
+          "complete_sessions"
+        ],
+        "title": "Coverage Basis",
+        "type": "string"
       },
       "assignments": {
         "items": {
@@ -115568,19 +115898,41 @@
   },
   "ScoreCheckGapDecisionInput": {
     "$defs": {
-      "RotaExtractionAssignment": {
+      "ScoreCheckCellReading": {
         "additionalProperties": false,
         "properties": {
           "person": {
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Person",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Person"
           },
           "date": {
             "format": "date",
             "title": "Date",
             "type": "string"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
           },
           "file_ref": {
             "maxLength": 300,
@@ -115655,16 +116007,62 @@
             "default": false,
             "title": "Overtime",
             "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
+          },
+          "state": {
+            "default": "scheduled",
+            "enum": [
+              "scheduled",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
           }
         },
         "required": [
-          "person",
           "date",
           "file_ref",
           "cell_ref",
           "duty_code"
         ],
-        "title": "RotaExtractionAssignment",
+        "title": "ScoreCheckCellReading",
         "type": "object"
       },
       "ScoreCheckGapAddPerson": {
@@ -115766,7 +116164,7 @@
             "$ref": "#/$defs/ScoreCheckGapAddService"
           },
           {
-            "$ref": "#/$defs/RotaExtractionAssignment"
+            "$ref": "#/$defs/ScoreCheckCellReading"
           },
           {
             "type": "null"
@@ -115921,6 +116319,11 @@
       "ScoreCheckGap": {
         "additionalProperties": false,
         "properties": {
+          "location_required": {
+            "default": true,
+            "title": "Location Required",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -115940,6 +116343,7 @@
               "person",
               "duty_code",
               "clinic",
+              "location",
               "coverage",
               "cell"
             ],
@@ -116635,6 +117039,26 @@
             ],
             "default": null,
             "title": "Fairness Unit"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -116710,6 +117134,114 @@
           "counts"
         ],
         "title": "BenchmarkFairness",
+        "type": "object"
+      },
+      "BenchmarkFindingDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "title": "Rule Name",
+            "type": "string"
+          },
+          "rule_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Number"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "session_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Label"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "person_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rule_name",
+          "mandatory",
+          "severity",
+          "code",
+          "message"
+        ],
+        "title": "BenchmarkFindingDetail",
         "type": "object"
       },
       "BenchmarkGap": {
@@ -116800,6 +117332,79 @@
         "title": "BenchmarkPart",
         "type": "object"
       },
+      "BenchmarkProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evaluated At"
+          },
+          "baseline_publication_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Publication Id"
+          },
+          "common_inputs_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Common Inputs Fingerprint"
+          },
+          "workspace_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Workspace Fingerprints",
+            "type": "array"
+          },
+          "input_manifest_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Input Manifest Tokens",
+            "type": "array"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
+          "assessment_basis": {
+            "title": "Assessment Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assessment_basis"
+        ],
+        "title": "BenchmarkProvenance",
+        "type": "object"
+      },
       "BenchmarkRule": {
         "additionalProperties": false,
         "properties": {
@@ -116834,6 +117439,21 @@
             },
             "title": "Counts",
             "type": "array"
+          },
+          "lost_points": {
+            "description": "Score losses in the same order as sides",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Lost Points",
+            "type": "array"
           }
         },
         "required": [
@@ -116844,6 +117464,105 @@
           "counts"
         ],
         "title": "BenchmarkRule",
+        "type": "object"
+      },
+      "BenchmarkSession": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "duty_type": {
+            "title": "Duty Type",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "cancelled": {
+            "default": false,
+            "title": "Cancelled",
+            "type": "boolean"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "open_places": {
+            "default": 0,
+            "title": "Open Places",
+            "type": "integer"
+          },
+          "mandatory_count": {
+            "default": 0,
+            "title": "Mandatory Count",
+            "type": "integer"
+          },
+          "advisory_count": {
+            "default": 0,
+            "title": "Advisory Count",
+            "type": "integer"
+          },
+          "finding_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Finding Indices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "date",
+          "start",
+          "end",
+          "label",
+          "duty_type"
+        ],
+        "title": "BenchmarkSession",
         "type": "object"
       },
       "BenchmarkSide": {
@@ -117002,6 +117721,54 @@
             "default": "",
             "title": "Stability Detail",
             "type": "string"
+          },
+          "solver_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkSolverEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "score_review_lines": {
+            "items": {
+              "$ref": "#/$defs/ScoreReviewLine"
+            },
+            "title": "Score Review Lines",
+            "type": "array"
+          },
+          "finding_details": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkFindingDetail"
+            },
+            "title": "Finding Details",
+            "type": "array"
+          },
+          "findings_total": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Findings Total",
+            "type": "integer"
+          },
+          "findings_truncated": {
+            "default": false,
+            "title": "Findings Truncated",
+            "type": "boolean"
+          },
+          "schedule_sessions": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkSession"
+            },
+            "title": "Schedule Sessions",
+            "type": "array"
+          },
+          "sessions_truncated": {
+            "default": false,
+            "title": "Sessions Truncated",
+            "type": "boolean"
           }
         },
         "required": [
@@ -117025,6 +117792,109 @@
           "parts"
         ],
         "title": "BenchmarkSide",
+        "type": "object"
+      },
+      "BenchmarkSolverEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "enum": [
+              "manual",
+              "auto",
+              "planner"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "weighted_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weighted Status"
+          },
+          "is_optimal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Is Optimal"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Reason"
+          },
+          "algorithm_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Algorithm Version"
+          },
+          "toolchain_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Toolchain Fingerprint"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Job Id"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "BenchmarkSolverEvidence",
         "type": "object"
       },
       "ScheduleScore": {
@@ -117279,6 +118149,54 @@
               }
             ],
             "default": null
+          },
+          "solver_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkSolverEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "score_review_lines": {
+            "items": {
+              "$ref": "#/$defs/ScoreReviewLine"
+            },
+            "title": "Score Review Lines",
+            "type": "array"
+          },
+          "finding_details": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkFindingDetail"
+            },
+            "title": "Finding Details",
+            "type": "array"
+          },
+          "findings_total": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Findings Total",
+            "type": "integer"
+          },
+          "findings_truncated": {
+            "default": false,
+            "title": "Findings Truncated",
+            "type": "boolean"
+          },
+          "schedule_sessions": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkSession"
+            },
+            "title": "Schedule Sessions",
+            "type": "array"
+          },
+          "sessions_truncated": {
+            "default": false,
+            "title": "Sessions Truncated",
+            "type": "boolean"
           }
         },
         "required": [
@@ -117431,6 +118349,170 @@
           "source"
         ],
         "title": "ScoreCheckTime",
+        "type": "object"
+      },
+      "ScoreReviewLine": {
+        "additionalProperties": false,
+        "description": "One advisory line, including zero-loss lines so the review can explain the whole catalogue.",
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "restriction",
+              "max_hours",
+              "max_duties",
+              "min_rest",
+              "handover_overlap",
+              "forbidden_transition",
+              "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
+              "max_consecutive_weekends",
+              "travel_buffer",
+              "block_quota",
+              "minimum_cover",
+              "maximum_participants",
+              "supervision_limit",
+              "spread_evenly",
+              "supervision_continuity",
+              "team_lead_requirement",
+              "absence_closure",
+              "allocation_preference",
+              "allocation_overtime",
+              "run_length",
+              "days_off_run",
+              "weekend_shape",
+              "shift_succession",
+              "together_apart",
+              "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
+              "balance_goal",
+              "staffing_combinations"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "critical"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "off",
+                "type": "string"
+              }
+            ],
+            "title": "Level"
+          },
+          "weight": {
+            "minimum": 0,
+            "title": "Weight",
+            "type": "number"
+          },
+          "lost_points": {
+            "minimum": 0,
+            "title": "Lost Points",
+            "type": "number"
+          },
+          "lost_share": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Lost Share",
+            "type": "number"
+          },
+          "session_count": {
+            "minimum": 0,
+            "title": "Session Count",
+            "type": "integer"
+          },
+          "people_count": {
+            "minimum": 0,
+            "title": "People Count",
+            "type": "integer"
+          },
+          "component": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rules",
+                  "fairness",
+                  "preferences"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Component"
+          }
+        },
+        "required": [
+          "rule_id",
+          "name",
+          "kind",
+          "level",
+          "weight",
+          "lost_points",
+          "lost_share",
+          "session_count",
+          "people_count"
+        ],
+        "title": "ScoreReviewLine",
         "type": "object"
       }
     },
@@ -118065,6 +119147,15 @@
               }
             ],
             "title": "Error"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
           }
         },
         "required": [
@@ -118165,6 +119256,15 @@
         },
         "title": "Groups",
         "type": "array"
+      },
+      "coverage_basis": {
+        "default": "assignments_only",
+        "enum": [
+          "assignments_only",
+          "complete_sessions"
+        ],
+        "title": "Coverage Basis",
+        "type": "string"
       }
     },
     "required": [
@@ -118184,6 +119284,11 @@
       "CheckItem": {
         "additionalProperties": false,
         "properties": {
+          "location_required": {
+            "default": true,
+            "title": "Location Required",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -118203,6 +119308,7 @@
               "person",
               "duty_code",
               "clinic",
+              "location",
               "session",
               "cell"
             ],
@@ -118325,6 +119431,15 @@
       "ReadingContext": {
         "additionalProperties": false,
         "properties": {
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
           "file_ref": {
             "maxLength": 300,
             "minLength": 1,
@@ -118412,6 +119527,11 @@
     },
     "additionalProperties": false,
     "properties": {
+      "location_required": {
+        "default": true,
+        "title": "Location Required",
+        "type": "boolean"
+      },
       "id": {
         "title": "Id",
         "type": "string"
@@ -118420,7 +119540,8 @@
         "enum": [
           "person",
           "duty_code",
-          "clinic"
+          "clinic",
+          "location"
         ],
         "title": "Kind",
         "type": "string"
@@ -118515,6 +119636,11 @@
       "ImportMatch": {
         "additionalProperties": false,
         "properties": {
+          "location_required": {
+            "default": true,
+            "title": "Location Required",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -118523,7 +119649,8 @@
             "enum": [
               "person",
               "duty_code",
-              "clinic"
+              "clinic",
+              "location"
             ],
             "title": "Kind",
             "type": "string"
@@ -118709,6 +119836,114 @@
         "title": "BenchmarkFairness",
         "type": "object"
       },
+      "BenchmarkFindingDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "title": "Rule Name",
+            "type": "string"
+          },
+          "rule_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Number"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "session_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Label"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "person_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rule_name",
+          "mandatory",
+          "severity",
+          "code",
+          "message"
+        ],
+        "title": "BenchmarkFindingDetail",
+        "type": "object"
+      },
       "BenchmarkGap": {
         "additionalProperties": false,
         "properties": {
@@ -118797,6 +120032,79 @@
         "title": "BenchmarkPart",
         "type": "object"
       },
+      "BenchmarkProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evaluated At"
+          },
+          "baseline_publication_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Publication Id"
+          },
+          "common_inputs_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Common Inputs Fingerprint"
+          },
+          "workspace_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Workspace Fingerprints",
+            "type": "array"
+          },
+          "input_manifest_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Input Manifest Tokens",
+            "type": "array"
+          },
+          "coverage_basis": {
+            "default": "assignments_only",
+            "enum": [
+              "assignments_only",
+              "complete_sessions"
+            ],
+            "title": "Coverage Basis",
+            "type": "string"
+          },
+          "assessment_basis": {
+            "title": "Assessment Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assessment_basis"
+        ],
+        "title": "BenchmarkProvenance",
+        "type": "object"
+      },
       "BenchmarkRule": {
         "additionalProperties": false,
         "properties": {
@@ -118831,6 +120139,21 @@
             },
             "title": "Counts",
             "type": "array"
+          },
+          "lost_points": {
+            "description": "Score losses in the same order as sides",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Lost Points",
+            "type": "array"
           }
         },
         "required": [
@@ -118841,6 +120164,105 @@
           "counts"
         ],
         "title": "BenchmarkRule",
+        "type": "object"
+      },
+      "BenchmarkSession": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "duty_type": {
+            "title": "Duty Type",
+            "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "cancelled": {
+            "default": false,
+            "title": "Cancelled",
+            "type": "boolean"
+          },
+          "people": {
+            "items": {
+              "type": "string"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "open_places": {
+            "default": 0,
+            "title": "Open Places",
+            "type": "integer"
+          },
+          "mandatory_count": {
+            "default": 0,
+            "title": "Mandatory Count",
+            "type": "integer"
+          },
+          "advisory_count": {
+            "default": 0,
+            "title": "Advisory Count",
+            "type": "integer"
+          },
+          "finding_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Finding Indices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "date",
+          "start",
+          "end",
+          "label",
+          "duty_type"
+        ],
+        "title": "BenchmarkSession",
         "type": "object"
       },
       "BenchmarkSide": {
@@ -118999,6 +120421,54 @@
             "default": "",
             "title": "Stability Detail",
             "type": "string"
+          },
+          "solver_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BenchmarkSolverEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "score_review_lines": {
+            "items": {
+              "$ref": "#/$defs/ScoreReviewLine"
+            },
+            "title": "Score Review Lines",
+            "type": "array"
+          },
+          "finding_details": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkFindingDetail"
+            },
+            "title": "Finding Details",
+            "type": "array"
+          },
+          "findings_total": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Findings Total",
+            "type": "integer"
+          },
+          "findings_truncated": {
+            "default": false,
+            "title": "Findings Truncated",
+            "type": "boolean"
+          },
+          "schedule_sessions": {
+            "items": {
+              "$ref": "#/$defs/BenchmarkSession"
+            },
+            "title": "Schedule Sessions",
+            "type": "array"
+          },
+          "sessions_truncated": {
+            "default": false,
+            "title": "Sessions Truncated",
+            "type": "boolean"
           }
         },
         "required": [
@@ -119022,6 +120492,273 @@
           "parts"
         ],
         "title": "BenchmarkSide",
+        "type": "object"
+      },
+      "BenchmarkSolverEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "enum": [
+              "manual",
+              "auto",
+              "planner"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "weighted_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weighted Status"
+          },
+          "is_optimal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Is Optimal"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Reason"
+          },
+          "algorithm_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Algorithm Version"
+          },
+          "toolchain_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Toolchain Fingerprint"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Job Id"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "BenchmarkSolverEvidence",
+        "type": "object"
+      },
+      "ScoreReviewLine": {
+        "additionalProperties": false,
+        "description": "One advisory line, including zero-loss lines so the review can explain the whole catalogue.",
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "restriction",
+              "max_hours",
+              "max_duties",
+              "min_rest",
+              "handover_overlap",
+              "forbidden_transition",
+              "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
+              "max_consecutive_weekends",
+              "travel_buffer",
+              "block_quota",
+              "minimum_cover",
+              "maximum_participants",
+              "supervision_limit",
+              "spread_evenly",
+              "supervision_continuity",
+              "team_lead_requirement",
+              "absence_closure",
+              "allocation_preference",
+              "allocation_overtime",
+              "run_length",
+              "days_off_run",
+              "weekend_shape",
+              "shift_succession",
+              "together_apart",
+              "duty_alternation",
+              "weekday_rotation",
+              "slot_fairness",
+              "day_pairing_limit",
+              "balance_goal",
+              "staffing_combinations"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "critical"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "off",
+                "type": "string"
+              }
+            ],
+            "title": "Level"
+          },
+          "weight": {
+            "minimum": 0,
+            "title": "Weight",
+            "type": "number"
+          },
+          "lost_points": {
+            "minimum": 0,
+            "title": "Lost Points",
+            "type": "number"
+          },
+          "lost_share": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Lost Share",
+            "type": "number"
+          },
+          "session_count": {
+            "minimum": 0,
+            "title": "Session Count",
+            "type": "integer"
+          },
+          "people_count": {
+            "minimum": 0,
+            "title": "People Count",
+            "type": "integer"
+          },
+          "component": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rules",
+                  "fairness",
+                  "preferences"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Component"
+          }
+        },
+        "required": [
+          "rule_id",
+          "name",
+          "kind",
+          "level",
+          "weight",
+          "lost_points",
+          "lost_share",
+          "session_count",
+          "people_count"
+        ],
+        "title": "ScoreReviewLine",
         "type": "object"
       }
     },
@@ -119096,6 +120833,26 @@
         ],
         "default": null,
         "title": "Fairness Unit"
+      },
+      "coverage_basis": {
+        "default": "assignments_only",
+        "enum": [
+          "assignments_only",
+          "complete_sessions"
+        ],
+        "title": "Coverage Basis",
+        "type": "string"
+      },
+      "provenance": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BenchmarkProvenance"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
@@ -119501,7 +121258,7 @@
           "reading": {
             "anyOf": [
               {
-                "$ref": "#/$defs/RotaExtractionAssignment"
+                "$ref": "#/$defs/ScoreCheckCellReading"
               },
               {
                 "type": "null"
@@ -119516,19 +121273,41 @@
         "title": "ImportDecisionInput",
         "type": "object"
       },
-      "RotaExtractionAssignment": {
+      "ScoreCheckCellReading": {
         "additionalProperties": false,
         "properties": {
           "person": {
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Person",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Person"
           },
           "date": {
             "format": "date",
             "title": "Date",
             "type": "string"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End Date"
           },
           "file_ref": {
             "maxLength": 300,
@@ -119603,16 +121382,62 @@
             "default": false,
             "title": "Overtime",
             "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Location"
+          },
+          "services": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Services",
+            "type": "array"
+          },
+          "state": {
+            "default": "scheduled",
+            "enum": [
+              "scheduled",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
           }
         },
         "required": [
-          "person",
           "date",
           "file_ref",
           "cell_ref",
           "duty_code"
         ],
-        "title": "RotaExtractionAssignment",
+        "title": "ScoreCheckCellReading",
         "type": "object"
       }
     },
@@ -131391,6 +133216,18 @@
       "has_more": {
         "title": "Has More",
         "type": "boolean"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Cursor"
       }
     },
     "required": [
@@ -131717,6 +133554,179 @@
       "members"
     ],
     "title": "OrganisationMembers",
+    "type": "object"
+  },
+  "HierarchicalSettingInput": {
+    "additionalProperties": false,
+    "description": "A validated value at one node of the system configuration hierarchy.",
+    "properties": {
+      "scope_type": {
+        "enum": [
+          "system",
+          "organisation",
+          "site",
+          "location",
+          "department",
+          "team",
+          "user"
+        ],
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "const": "system",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Scope Id"
+      },
+      "setting_key": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "^[a-z][a-z0-9_.-]*$",
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {},
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Value"
+      },
+      "state": {
+        "default": "override",
+        "enum": [
+          "inherit",
+          "override",
+          "locked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "compliance_floor_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Compliance Floor Id"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "scope_type",
+      "setting_key",
+      "reason"
+    ],
+    "title": "HierarchicalSettingInput",
+    "type": "object"
+  },
+  "EffectiveHierarchicalSetting": {
+    "additionalProperties": false,
+    "description": "A resolved value plus the source and compliance-floor provenance.",
+    "properties": {
+      "setting_key": {
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {},
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Value"
+      },
+      "state": {
+        "default": "inherit",
+        "enum": [
+          "inherit",
+          "override",
+          "locked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "scope_type": {
+        "default": "system",
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "default": "system",
+        "title": "Scope Id",
+        "type": "string"
+      },
+      "inherited_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inherited From"
+      },
+      "locked_by": {
+        "anyOf": [
+          {
+            "maxLength": 120,
+            "pattern": "^[a-z]+:[^:]{1,100}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Locked By"
+      },
+      "overridden_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overridden At"
+      }
+    },
+    "required": [
+      "setting_key"
+    ],
+    "title": "EffectiveHierarchicalSetting",
     "type": "object"
   },
   "FeatureFlagUpdate": {
@@ -133085,6 +135095,48 @@
             ],
             "default": null,
             "title": "Departments"
+          },
+          "solver_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Solver Jobs"
+          },
+          "ai_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ai Jobs"
+          },
+          "api_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Api Jobs"
           }
         },
         "title": "PlanLimitValues",
@@ -133196,6 +135248,48 @@
             ],
             "default": null,
             "title": "Departments"
+          },
+          "solver_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Solver Jobs"
+          },
+          "ai_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ai Jobs"
+          },
+          "api_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Api Jobs"
           }
         },
         "title": "PlanLimitValues",
@@ -133388,6 +135482,48 @@
             ],
             "default": null,
             "title": "Departments"
+          },
+          "solver_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Solver Jobs"
+          },
+          "ai_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ai Jobs"
+          },
+          "api_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Api Jobs"
           }
         },
         "title": "PlanLimitValues",
@@ -133555,6 +135691,48 @@
             ],
             "default": null,
             "title": "Departments"
+          },
+          "solver_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Solver Jobs"
+          },
+          "ai_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ai Jobs"
+          },
+          "api_jobs": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Api Jobs"
           }
         },
         "title": "PlanLimitValues",
@@ -133811,6 +135989,169 @@
       "plans"
     ],
     "title": "BillingOverview",
+    "type": "object"
+  },
+  "UsageMetric": {
+    "additionalProperties": false,
+    "properties": {
+      "measured": {
+        "title": "Measured",
+        "type": "integer"
+      },
+      "missing": {
+        "title": "Missing",
+        "type": "integer"
+      },
+      "estimated": {
+        "title": "Estimated",
+        "type": "integer"
+      },
+      "total": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Total"
+      },
+      "estimated_total": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Estimated Total"
+      }
+    },
+    "required": [
+      "measured",
+      "missing",
+      "estimated",
+      "total",
+      "estimated_total"
+    ],
+    "title": "UsageMetric",
+    "type": "object"
+  },
+  "OrganisationUsage": {
+    "$defs": {
+      "UsageMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "measured": {
+            "title": "Measured",
+            "type": "integer"
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "integer"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "integer"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "estimated_total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Total"
+          }
+        },
+        "required": [
+          "measured",
+          "missing",
+          "estimated",
+          "total",
+          "estimated_total"
+        ],
+        "title": "UsageMetric",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "jobs": {
+        "title": "Jobs",
+        "type": "integer"
+      },
+      "by_kind_status": {
+        "additionalProperties": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "title": "By Kind Status",
+        "type": "object"
+      },
+      "retries": {
+        "title": "Retries",
+        "type": "integer"
+      },
+      "queue_seconds": {
+        "$ref": "#/$defs/UsageMetric"
+      },
+      "preparation_seconds": {
+        "$ref": "#/$defs/UsageMetric"
+      },
+      "search_seconds": {
+        "$ref": "#/$defs/UsageMetric"
+      },
+      "period": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Period",
+        "type": "object"
+      },
+      "pagination": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "title": "Pagination",
+        "type": "object"
+      }
+    },
+    "required": [
+      "jobs",
+      "by_kind_status",
+      "retries",
+      "queue_seconds",
+      "preparation_seconds",
+      "search_seconds",
+      "period",
+      "pagination"
+    ],
+    "title": "OrganisationUsage",
     "type": "object"
   },
   "BillingDetailsInput": {
@@ -134678,7 +137019,8 @@
         "anyOf": [
           {
             "maxLength": 300,
-            "minLength": 8,
+            "minLength": 16,
+            "pattern": "^[!-~]+$",
             "type": "string"
           },
           {

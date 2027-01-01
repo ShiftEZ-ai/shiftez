@@ -1,6 +1,6 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
-import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
+import type {DisplayTimezoneChange,BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
 import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
@@ -1205,13 +1205,13 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     if(!allowed()||!receipt||!workspace||workspace.id!==payload.workspace_id
       ||expected_revision===undefined||workspace.revision!==expected_revision+1)return;
     release();
-    rememberUndo(kind,payload,receipt.result);
+    rememberUndo(kind,payload,receipt.result,target_id);
     return announceSave(kind,payload,receipt.result,true,target_id,key);
   }));
   /** Found stored by its receipt after it ended in doubt: the page learns of it as of any save. */
   const confirm=(reply:unknown,spent=true)=>{
     const saved=kind==='bulk.apply'?bulkSessionOutcomes(reply as T,payload,false):reply;
-    if(spent)release();rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);
+    if(spent)release();rememberUndo(kind,payload,saved,target_id);announceSave(kind,payload,saved,true,target_id,key);
   };
   // Bound to a revision that has moved on, the same command can only be this save again: it keeps its key, and the server
   // answers it with the receipt. Any other may be meant once more, so its key is spent (foundMeanwhile tells its open form).
@@ -1252,7 +1252,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       finally{clearTimeout(timer);}
     }
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
-    if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
+    if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result,target_id);}
   catch(caught) {if(own)endedUnsaved(key);sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
@@ -1365,7 +1365,11 @@ export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {delet
 /** Undo of a record there is only one of, named by its revision alone: its previous values, saved again. */
 const savedAgain=(kind:string,said:string,x:any):Undo=>{const {id:_id,revision:_revision,...before}=x?.previous||{};
   return {said,undo:x?.previous?[{kind,payload:{...before,reason:'Undo'},expected_revision:x.record.revision}]:[]};};
-const UNDO:Record<string,(payload:any,result:any)=>Undo>={
+const UNDO:Record<string,(payload:any,result:any,target?:string)=>Undo>={
+  // The target is the department, but the revision belongs to the requested setting.
+  'settings.override':(_,x:DisplayTimezoneChange,target)=>({said:'Display timezone saved',
+    undo:target&&x?.previous?.undo_of&&x.setting?.revision
+      ?back('settings.override',x.previous,{id:target,revision:x.setting.revision}):[]}),
   'billing.subscription.end':(_,x)=>({said:'The plan is set to end',undo:back('billing.subscription.resume',{reason:'Undo'},x?.subscription)}),
   'billing.subscription.resume':(_,x)=>({said:'The plan continues',undo:back('billing.subscription.end',{reason:'Undo'},x?.subscription)}),
   // The first save has nothing to go back to. An issued invoice keeps what it said either way.
@@ -1559,10 +1563,10 @@ const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.lengt
   undoTimer=window.setTimeout(()=>{if(undoBatch.length&&!holding)window.dispatchEvent(new CustomEvent('undo-unclaimed',{detail:undoBatch.at(-1)!.said}));},undoBatch.at(-1)!.now?0:1200);};
 /** Names the change just saved, for the message that offers its Undo: call it as the save's reply is read. */
 export function nameSaved(said:string){const u=undoBatch.at(-1);if(u&&!undoing)undoBatch[undoBatch.length-1]={...u,said};}
-function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown){
+function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown,target?:string){
   // Arranging one's own tabs follows a save by itself: it never takes that save's Undo away.
   if(undoing||automatic(kind,payload)||kind==='table_view.set_tabs')return;
-  const u=UNDO[kind]?.(payload,result);
+  const u=UNDO[kind]?.(payload,result,target);
   // Anything that cannot be put back ends the batch: Undo never skips over a later change.
   if(!u?.undo.length){undoBatch=[];window.clearTimeout(undoTimer);return;}
   undoBatch.push(u);unclaimed();
@@ -1718,7 +1722,8 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
     try{for(const c of steps){
       active=c;
       requireSession(generation);handed++;
-      const r:any=await command(c.kind,c.payload,c.target_id??undefined,(c.target_id&&seen.get(c.target_id))||c.expected_revision||undefined);done.push({kind:c.kind,result:r});
+      const carried=c.kind!=='settings.override'&&c.target_id&&seen.get(c.target_id);
+      const r:any=await command(c.kind,c.payload,c.target_id??undefined,carried||c.expected_revision||undefined);done.push({kind:c.kind,result:r});
       if(c.kind==='bulk.apply'&&c.payload?.undo_of){
         const pending=r?.items?.[0]?.results?.[0];
         if(awaitingApproval([pending]).length){done.push({kind:'policy.'+pending.approval.action,result:pending});break;}

@@ -68,10 +68,11 @@ def test_calendar_toggles_follow_current_search_rows_and_account(client_modules)
     got = run(client_modules, r"""
 const {dataTable, setTableAccount, openTableState} = await mod('table_view.js');
 const {el} = await mod('dom.js');
+globalThis.fetch=async()=>json({views:[],defaults:{}});
 setTableAccount('one','dept');
 const rows = [{id:'a',site:'East'},{id:'b',site:'West'}];
 const list = dataTable({
-  id:'week', toolbar:false, noun:['row','rows'], rows, rowId:r=>r.id,
+  id:'week', noun:['row','rows'], rows, rowId:r=>r.id,
   columns:[{key:'site',label:'Site',facet:r=>r.site,text:r=>r.site,cell:r=>r.site}],
   defaults:{layout:'calendar',group:'site'},
   calendar:items=>el('div',{class:'week'},items.map(r=>r.id).join(',')),
@@ -82,7 +83,8 @@ const grids = () => list.root.querySelectorAll('.week').map(n=>n.textContent);
 const stale = toggle();
 list.parts.search.onInput('West');  // Typed, before the toolbar applies its pending search.
 stale.click();
-const searched = [list.ids(), grids(), !stale.isConnected];
+const searched = [list.ids(), grids(), !stale.isConnected,
+  document.activeElement===list.root.querySelector('input[type="search"]')];
 openTableState('week',{filters:{site:['East']}});
 toggle().click();
 const filtered = [list.ids(), grids()];
@@ -98,9 +100,71 @@ toggle().click();
 console.log(JSON.stringify({searched, filtered, replaced, refreshed, switched:[list.ids(),grids()]}));
 """)
     assert got == {
-        'searched': [['b'], ['b'], True],
+        'searched': [['b'], ['b'], True, True],
         'filtered': [[], []],
         'replaced': [['replacement'], ['replacement']],
         'refreshed': [['new'], ['new']],
         'switched': [['new'], ['new']],
     }
+
+
+def test_calendar_releases_nested_width_observers_even_before_the_first_frame(client_modules):
+    got = run(client_modules, r"""
+import assert from 'node:assert/strict';
+const frames = [], watched = new Set();
+let report;
+globalThis.requestAnimationFrame = fn=>frames.push(fn);
+globalThis.ResizeObserver = class {
+  constructor(cb){report=cb;}
+  observe(n){watched.add(n);}
+  unobserve(n){watched.delete(n);}
+};
+const {dataTable} = await mod('table_view.js');
+const {el} = await mod('dom.js');
+const {trackWidths} = await mod('table_menu.js');
+const flush = () => {while(frames.length)frames.shift()(0);};
+const list = dataTable({
+  id:'weeks', toolbar:false, noun:['row','rows'], rows:['East','West'], rowId:r=>r,
+  columns:[{key:'site',label:'Site',facet:r=>r,cell:r=>r}],
+  defaults:{layout:'calendar',group:'site'},
+  calendar:()=>{
+    const row = el('tr',{},el('th',{},el('span',{class:'dt-resize'})));
+    trackWidths(row);
+    return el('div',{},el('table',{},el('thead',{},row)));
+  },
+});
+document.body.append(list.root);
+const heads = () => list.root.querySelectorAll('th');
+const observed = () => [...watched].filter(n=>n.tagName==='TH');
+const deliver = (th,width) => report([{target:th,contentRect:{width,height:24}}]);
+const value = th => th.querySelector('.dt-resize').getAttribute('aria-valuenow');
+const [original] = heads();
+list.setFilter('site',['West']);  // Replaces the first grids before any size report.
+deliver(original,90);
+flush();
+assert.equal(value(original),null);
+assert.equal(observed().length,1);
+assert(watched.has(heads()[0]));
+list.setFilter('site',[]);
+flush();
+const [east,west] = heads(), toggle = list.root.querySelector('.dt-group-toggle');
+deliver(east,100);
+flush();
+deliver(east,130);  // Already queued when the grid leaves.
+toggle.click();
+assert(!watched.has(east) && watched.has(west));
+for(let i=0;i<4;i++){toggle.click();toggle.click();}
+toggle.click();
+deliver(east,140);
+deliver(west,150);
+flush();
+assert(document.activeElement===toggle && heads()[1]===west);
+assert.equal(observed().length,2);
+assert(heads().every(n=>watched.has(n)));
+list.setFilter('site',['East']);
+list.setFilter('site',['West']);
+flush();
+assert(watched.has(heads()[0]));
+console.log(JSON.stringify({old:value(east),sibling:value(west),remaining:observed().length}));
+""")
+    assert got == {'old': '100', 'sibling': '150', 'remaining': 1}

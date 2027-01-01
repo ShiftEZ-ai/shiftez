@@ -8,7 +8,7 @@ import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {bulkSelection,canChange,recentlyChanged,forgetChanged,lastUndo,actOn,bulkContext,type BulkAction} from './bulk.js';
 import {showTheir} from './bulk_children.js';
 import {registry} from './bulk.js';
-import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,sized,sizeColumn} from './table_menu.js';
+import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,untrackWidths,sized,sizeColumn} from './table_menu.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
@@ -2036,10 +2036,13 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(!head.isConnected||account!==tableAccount||views.get(stateId)!==listState)return;
         if(spec.calendar!==cal||deferredRefresh||busy()||bar.searchPending()||unsettled().length||spec.loading?.()||collapsed!==v.collapsed||
           state()!==drawnState||source.length!==spec.rows.length||source.some((r,i)=>spec.rows[i]!==r)){
-          redrawGroup(k,open);return;}
+          redrawGroup(k,open);
+          // A pending search may remove the very heading that had keyboard focus.
+          if(document.activeElement===document.body&&bar.search?.isConnected)bar.search.focus({preventScroll:true});
+          return;}
         setGroupOpen(k,open);collapsed=v.collapsed;keepView();
         if(open){grid=cal(items);head.after(grid);}
-        else if(grid){grid.remove();dropOffPage(grid);grid=null;}
+        else if(grid){grid.remove();untrackWidths(grid);dropOffPage(grid);grid=null;}
         fitLater(root);closeOrphanPopover();
         head.querySelector<HTMLElement>('.dt-group-toggle')!.focus({preventScroll:true});};
       const head=el('div',{class:'dt-card-group'},...groupHead(k,items,name,closed,k,toggle));
@@ -2126,7 +2129,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     body.setAttribute('aria-busy',String(searched||!!pendingRead));  // a search answered by a later redraw is busy until then
     if(searched&&body.firstElementChild){bar.sync();return;}
     const {layout,groupKey}=layoutNow();
-    if(spec.calendar)body.classList.toggle('dt-calendar-groups',layout==='calendar'&&!!groupKey);
+    if(spec.calendar){
+      if(body.classList.contains('dt-calendar-groups'))untrackWidths(body);
+      body.classList.toggle('dt-calendar-groups',layout==='calendar'&&!!groupKey);}
     const rows=matches(),per=size(),pages=Math.max(1,Math.ceil(rows.length/per));v.page=Math.min(v.page,pages-1);
     // A changed result set starts at the top. Selection, expansion, wrapping and data refresh keep the reader's place.
     const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then,v.preset||'']),keepTop=!resetScroll&&scope===v.scroll?.scope;

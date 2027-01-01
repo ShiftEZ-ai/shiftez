@@ -3571,6 +3571,17 @@ export function select(label: string, choices: Choice[], value = '', required = 
   const open=choices.filter(c=>!c.disabled);
   if(required&&!value&&autoSelectSingle&&open.length===1)value=open[0].value;
   if(required&&!value&&!choices.some(c=>c.value===''))input.append(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
+  appendChoices(input,choices,value);
+  if(value)input.value=value;
+  return {wrap:el('div',{class:'field'},el('label',{for:id},label),input),input};
+}
+/** A complete set of native choices for repeated fields. Each field supplies its own placeholder and selection. */
+export function choiceTemplate(choices:Choice[]){
+  const options=document.createDocumentFragment();
+  appendChoices(options,distinct(choices),'');
+  return options;
+}
+function appendChoices(input:HTMLSelectElement|DocumentFragment,choices:Choice[],value:string){
   const groups=new Map<string,HTMLElement>();
   for(const c of choices){
     // A group with a configured place (a person's rank) is carried on the option, never a section: one flat list.
@@ -3581,8 +3592,6 @@ export function select(label: string, choices: Choice[], value = '', required = 
     if(!groups.has(c.group)){const g=el('optgroup',{label:c.group});groups.set(c.group,g);input.append(g);}
     groups.get(c.group)!.append(option);
   }
-  if(value)input.value=value;
-  return {wrap:el('div',{class:'field'},el('label',{for:id},label),input),input};
 }
 /** A duration as typed: "15 min", "45 s", "1 h 5 min", "90 sec"; a bare number is minutes (one unit for every time
  *  field). Seconds, or NaN when it is not a duration. */

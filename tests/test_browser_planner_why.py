@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, reads_settled, sign_in, pick_view, open_rota, navigate, view_settings, choose_radio, choose_layout, close_popover  # noqa: F401
 from .test_browser_loading import hold_frames
-from .test_planner_why import why
+from .test_planner_why import why, why_snapshot
 from .rules_support import rule_row
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
@@ -314,7 +314,7 @@ def test_why_shows_incomplete_quota_comparison_on_the_affected_session(browser, 
     w, _, _ = rota(h)
     source = h.snapshot(w)
     source['quota_context'] = {**source['quota_context'], 'complete': False}
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
     context, page = sign_in(browser, live_server, 'coordinator')
 
     def incomplete_why(route):

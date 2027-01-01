@@ -455,6 +455,9 @@ def test_credentialer_only_reads_own_published_duties(h):
     assert [p["person_id"] for p in shift["participants"]] == [person]
     assert not result["coverage"] and draft["id"] not in str(days(h, "linked-credentialer"))
     h.get("linked-credentialer", "/api/workspaces/" + draft["id"], status=403)
+    calendar = "/api/calendar?start=2026-10-01&end=2026-11-01"
+    h.get("credentialer", calendar, status=403)
+    h.get("linked-credentialer", calendar + "&person_id=" + person, status=403)
 
 
 def test_unchanged_windows_answer_304_and_a_new_publication_changes_the_tag(h):

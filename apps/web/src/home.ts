@@ -172,7 +172,8 @@ const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(la
 /** Which of Home's shared cards this reader gets. */
 function homeParts(ctx:Context,phone:boolean){
   const can=(...keys:string[])=>!phone&&ctx.permits(...keys);
-  return {team:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR),
+  return {calendar:grants(ctx.me.roles,'calendar.read'),
+    team:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR),
     planner:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD),
     // A coordinator's phone keeps Today (a short list) and Away today: who covers what now (B6, D10).
     showToday:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD)||phone&&ctx.permits(CAPABILITY.COORDINATOR)};
@@ -187,8 +188,8 @@ const weekPaths=(ctx:Context,today:string,from:number)=>[from,from+1].map(n=>{co
 /** The reads this reader's Home starts with, most important first. None needs the shared lists, so app.ts asks for them
  *  beside those at start-up (api.ts readPageAhead). */
 export function homeReads(ctx:Context,phone:boolean,allowed:(page:string)=>boolean):string[]{
-  const today=departmentToday(),{team,planner,showToday}=homeParts(ctx,phone),person=ctx.me.person_id,wide=!team&&!phone&&!phoneQuery.matches;
-  const duties=!person||!allowed('schedule')?[]:wide?[upcomingPaths(person,today)[0],...weekPaths(ctx,today,0),'/api/publications']:upcomingPaths(person,today);
+  const today=departmentToday(),{team,planner,showToday,calendar}=homeParts(ctx,phone),person=ctx.me.person_id,wide=!team&&!phone&&!phoneQuery.matches;
+  const duties=!person||!calendar||!allowed('schedule')?[]:wide?[upcomingPaths(person,today)[0],...weekPaths(ctx,today,0),'/api/publications']:upcomingPaths(person,today);
   return ['/api/home',...duties,...planner?[rotasPath(today)]:[],
     ...showToday?[todayPath(today),awayPath(today)]:[],NOTICES_PATH];
 }
@@ -205,7 +206,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     .then(d=>d,(e:Error)=>e);
   const today=departmentToday();
   const phone=hooks.phone;
-  const {team,planner,showToday}=homeParts(ctx,phone);
+  const {team,planner,showToday,calendar}=homeParts(ctx,phone);
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
   const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(formButton('New rota',()=>workspaceForm(ctx),'primary'),'plus')
@@ -229,7 +230,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(phone)main.append(offerRow());
   // A staff desktop has the room for the weeks ahead, across the page; a phone keeps to the next duties (DESIGN.md Phone scope).
   const wide=!team&&!phone&&!phoneQuery.matches;
-  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team,today,wide):null,weeks=wide&&duties?duties.list:null;
+  const duties=me.person_id&&calendar&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team,today,wide):null,weeks=wide&&duties?duties.list:null;
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,

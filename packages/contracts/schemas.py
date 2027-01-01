@@ -163,6 +163,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     # Rules readers may list, inspect capabilities, and explain department rules.
     'rules.read': ('admin', 'coordinator', 'approver', 'auditor', 'programme_lead'),
     "schedule.read_team": TEAM_READER_ROLES,
+    "calendar.read": (*TEAM_READER_ROLES, "staff"),
     **dict.fromkeys(("schedule.read", "requests.read"), (*TEAM_READER_ROLES, "staff", "credentialer")),
     "fairness.read_team": TEAM_READER_ROLES,
     "publications.read_team": ("coordinator", "approver", "auditor"),

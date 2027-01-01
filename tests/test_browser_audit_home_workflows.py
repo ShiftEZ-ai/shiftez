@@ -71,6 +71,8 @@ def test_home_linked_person_roles_only_offer_available_actions(browser, live_ser
         identity(h, username, bindings, person)
         context, page = sign_in(browser, live_server, username, viewport)
         try:
+            calendar_reads = []
+            page.on('request', lambda r: calendar_reads.append(r.url) if '/api/calendar?' in r.url else None)
             page.evaluate("theme => localStorage.setItem('rota.prefs', JSON.stringify({theme}))", theme)
             page.reload()
             expect_loaded(page, 'home')
@@ -80,6 +82,7 @@ def test_home_linked_person_roles_only_offer_available_actions(browser, live_ser
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             # Subscription supports every linked active identity independently of the Schedule permission.
             expect(page.get_by_role('button', name='Add to calendar', exact=True)).to_be_visible()
+            assert bool(calendar_reads) == calendar, (username, calendar_reads)
             if creates:
                 action.click()
                 expect(page.get_by_role('dialog', name='New request')).to_be_visible()

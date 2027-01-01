@@ -660,6 +660,8 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
     for viewport, scheme in (({'width': 1440, 'height': 1000}, 'light'), ({'width': 390, 'height': 844}, 'dark')):
         context, page = sign_in(browser, live_server, 'linked-credentialer' if role == 'credentialer' else role, viewport)
         errors = watch(page)
+        if role == 'credentialer':
+            page.on('request', lambda r: errors.append(r.url) if '/api/calendar?' in r.url else None)
         try:
             page.emulate_media(color_scheme=scheme)
             nav = page.locator('#department-nav [data-route=schedule]')
@@ -683,6 +685,10 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
                 show(page, route)
                 expect_schedule_view(page, name)
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
+                if role == 'credentialer' and name == 'Week':
+                    chips = '#schedule-view :is(.pchip,.pg-chip,.ag-item)'
+                    expect(page.locator(f'{chips}[data-person~="{h.seed["people"][0]}"]').first).to_be_visible()
+                    expect(page.get_by_role('button', name='Show everyone', exact=True)).to_have_count(0)
             expect(nav).to_have_attribute('aria-current', 'page')
             # Only coordinators change a draft; every other role reads it.
             drafts = role in ('coordinator', 'admin')

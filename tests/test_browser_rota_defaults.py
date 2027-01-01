@@ -89,7 +89,8 @@ def test_undated_schedule_and_home_only_offer_actionable_drafts(browser, live_se
                 expect(page.locator('.topbar h1')).to_have_text('Schedule')
                 session = page.locator(f'#schedule-view :is(.pchip,.pg-chip,.ag-item)[data-person~="{h.seed["people"][0]}"]')
                 if role == 'credentialer':
-                    expect(session).to_have_count(0)  # No linked person.
+                    expect(page.locator('#schedule-view[data-view-key=unlinked] .unlinked-empty')).to_be_visible()
+                    expect(session).to_have_count(0)
                 else:
                     expect(session.first).to_be_visible()
                 expect(page.locator(f'#schedule-view :is(.pchip,.pg-chip,.ag-item)[data-person~="{h.seed["people"][1]}"]')).to_have_count(0)

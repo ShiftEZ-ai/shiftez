@@ -27,6 +27,7 @@ def test_permission_contract_and_generated_values_are_identical():
     assert set(s.ROLE_LABELS) == set(s.ROLE_NAMES)
     assert s.ROLE_LABELS["operator"] == "Developer"
     system_permissions = {
+        "calendar.read": (*s.TEAM_READER_ROLES, "staff"),
         "schedule.read": (*s.TEAM_READER_ROLES, "staff", "credentialer"),
         "requests.read": (*s.TEAM_READER_ROLES, "staff", "credentialer"),
         "job.cancel": ("coordinator", "approver", "operator"),

@@ -35,9 +35,13 @@ if(!N.prototype.replaceWith){
 
 def test_shared_unlinked_empty_component_and_collection_gate(client_modules):
     """unlinkedEmpty produces one consistent panel+empty-state structure, and unlinkedCollectionBlocked blocks only
-    unlinked staff accounts lacking team schedule/request read access."""
+    unlinked personal readers lacking team schedule/request read access."""
     cases = [
         ('unlinked_staff', ['staff'], None, True),
+        ('unlinked_credentialer', ['credentialer'], None, True),
+        ('linked_credentialer', ['credentialer'], 'p1', False),
+        ('credentialer_with_team_access', ['credentialer', 'approver'], None, False),
+        ('unlinked_operator', ['operator'], None, False),
         ('unlinked_staff_credentialer', ['staff', 'credentialer'], None, True),
         ('unlinked_staff_operator', ['staff', 'operator'], None, True),
         ('linked_staff', ['staff'], 'p1', False),

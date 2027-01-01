@@ -12,6 +12,7 @@ from apps.api import live
 from apps.api.main import create_app
 from apps.api.services import read_projection_warming
 from .clock_support import freeze_clock
+from .readiness_support import assert_readiness
 
 
 @pytest.mark.parametrize('h', ['sqlite', 'postgresql'], indirect=True)
@@ -65,11 +66,13 @@ def test_readiness_waits_for_warmup(h, monkeypatch):
             try:
                 await asyncio.wait_for(entered.wait(), 60)
                 assert not started.is_set()
-                assert (await client.get('/health/ready')).status_code == 503
+                warming = await client.get('/health/ready')
+                assert warming.status_code == 503
+                assert warming.json() == {'status': 'unavailable', 'dependencies': {'process': {'status': 'warming'}}}
                 assert (await client.get('/health/live')).status_code == 200
                 release.set()
                 await asyncio.wait_for(started.wait(), 60)
-                assert (await client.get('/health/ready')).json() == {'status': 'ready'}
+                assert_readiness(await client.get('/health/ready'))
             finally:
                 release.set()
                 finish.set()
@@ -87,8 +90,7 @@ def test_failed_warmup_is_logged_then_serves_cold(h, monkeypatch, caplog):
     cookies = h.client('coordinator').cookies
     with TestClient(h.app, base_url=h.settings.public_origin, cookies=cookies) as client:
         ready = client.get('/health/ready')
-        assert ready.status_code == 200
-        assert ready.json() == {'status': 'ready', 'warm': 'failed'}
+        assert_readiness(ready, cold=True)
         assert client.get('/health/live').status_code == 200
         assert client.get('/api/home').status_code == 200
     failures = [entry for entry in caplog.records if entry.message == 'api_process_warmup_failed']

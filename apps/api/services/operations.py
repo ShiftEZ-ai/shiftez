@@ -51,10 +51,16 @@ def worker_heartbeat_cutoff(db, now, max_age_seconds=None):
     return now - timedelta(seconds=max_age_seconds)
 
 
+def worker_last_seen(db):
+    """Only job workers record this indexed timestamp. Push-only passes do not count."""
+    last = db.scalar(select(func.max(m.WorkerHeartbeat.last_seen_at)))
+    return aware(last) if last is not None else None
+
+
 def worker_state(db, now):
     """Report job-worker liveness and explicit diagnostic health using the configured heartbeat freshness window."""
     cutoff = worker_heartbeat_cutoff(db, now)
-    last = db.scalar(select(func.max(m.WorkerHeartbeat.last_seen_at)))
+    last = worker_last_seen(db)
     if last is None:
         return {
             "worker_liveness": "never_seen",
@@ -63,7 +69,6 @@ def worker_state(db, now):
             "worker_last_seen_age_seconds": None,
             "workers_running": 0,
         }
-    last = last if last.tzinfo else last.replace(tzinfo=now.tzinfo)
     running = db.scalar(select(func.count()).select_from(m.WorkerHeartbeat).where(m.WorkerHeartbeat.last_seen_at >= cutoff))
     age_seconds = max(0, int((now - last).total_seconds()))
     if not running:

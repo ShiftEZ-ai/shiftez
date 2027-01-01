@@ -17,6 +17,7 @@ from packages.domain.time import local_midnight
 from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
+from .readiness_support import assert_readiness
 from .test_organisation_isolation import OTHER, create_sibling_department
 from .test_organisation_isolation import tenants  # noqa: F401 (the populated tenant harness)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
@@ -183,9 +184,9 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
                     'status': 'alive', 'version': main.__version__, 'release': main.__version__ + '+0123456',
                 }
             elif template == '/health/ready':
-                assert response.status_code == 200 and response.json() == {'status': 'ready'}
+                assert_readiness(response)
             elif template == '/health/service':
-                assert response.status_code == 503 and response.json() == {'status': 'unavailable'}
+                assert_readiness(response, service=True)
             elif template == '/auth/callback':
                 assert response.status_code == 303 and response.headers['location'] == '/?signin_error=expired'
                 assert not response.content and 'rota_session' not in response.cookies

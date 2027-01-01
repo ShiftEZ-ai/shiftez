@@ -248,13 +248,13 @@ def create_app(settings: Settings | None = None, engine=None):
     oidc_return_cookies = (("__Host-rota_oidc_return", "/"), ("rota_oidc_return", "/auth")) if secure else (
         ("rota_oidc_return", "/auth"),)
 
-    def schema_ready(db):
+    def database_probe(db):
         db.execute(text("SELECT 1"))
-        return accepts_schema(db)
 
     def warm_worker():
         with transaction(engine) as db:
-            if not schema_ready(db):
+            database_probe(db)
+            if not accepts_schema(db):
                 log.error("api_process_warmup_failed", extra={"error_code": "SCHEMA_UNAVAILABLE"})
                 return "failed"
         read_projection_warming.warm_process(engine)
@@ -607,18 +607,53 @@ def create_app(settings: Settings | None = None, engine=None):
             return JSONResponse(body, status_code=status_code)
 
         if app.state.process_warmed is None:
-            return answer({"status": "unavailable"}, 503)
+            return answer({"status": "unavailable", "dependencies": {"process": {"status": "warming"}}}, 503)
+
+        from .services import checkouts, email_settings
+        checks = {}
+        stage = "database"
         try:
             with transaction(engine) as db:
-                if not schema_ready(db):
-                    return answer({"status": "unavailable"}, 503)
-                if service:
-                    from .services.operations import worker_state
-                    if worker_state(db, m.now())["worker_liveness"] != "running":
-                        return answer({"status": "unavailable"}, 503)
-        except SQLAlchemyError:
-            return answer({"status": "unavailable"}, 503)
-        return answer({"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"})
+                database_probe(db)
+                checks[stage] = {"status": "ready"}
+                stage = "migrations"
+                if not accepts_schema(db):
+                    checks[stage] = {"status": "unavailable", "reason": "SCHEMA_NOT_CURRENT"}
+                    return answer({"status": "unavailable", "dependencies": checks}, 503)
+                checks[stage] = {"status": "ready"}
+
+                # Resolve both queues and their read privileges without scanning any tenant rows.
+                stage = "queue"
+                db.execute(select(m.Job.status).union_all(select(m.Outbox.state)).limit(0))
+                checks[stage] = {"status": "ready", "scope": "storage"}
+
+                stage = "worker"
+                last = service_operations.worker_last_seen(db)
+                fresh = last is not None and last >= service_operations.worker_heartbeat_cutoff(db, m.now())
+                checks[stage] = {"fresh": fresh, "optional": not service,
+                                 "status": "ready" if fresh else "unavailable" if service else "degraded",
+                                 "reason": None if fresh else "never_seen" if last is None else "stale"}
+
+                stage = "payment"
+                checks[stage] = {"status": checkouts.provider_status(db, settings),
+                                 "optional": True, "scope": "configuration"}
+                stage = "database"  # A transaction failure still fails the probe.
+        except (SQLAlchemyError, DatabaseReadTimeout, DatabaseWriteTimeout) as exc:
+            if getattr(exc, "connection_invalidated", False):
+                stage = "database"  # A disconnect during an optional check still loses the database.
+            optional = stage == "payment" or (stage == "worker" and not service)
+            checks[stage] = {"status": "degraded" if optional else "unavailable",
+                             "reason": stage.upper() + "_UNAVAILABLE", "optional": optional}
+            if not optional:
+                return answer({"status": "unavailable", "dependencies": checks}, 503)
+
+        checks["mail"] = {"status": email_settings.deployment_status(settings),
+                          "optional": True, "scope": "configuration"}
+        blocked = any(check["status"] == "unavailable" for check in checks.values())
+        body = {"status": "unavailable" if blocked else "ready", "dependencies": checks}
+        if not blocked and app.state.process_warmed == "failed":
+            body["warm"] = "failed"
+        return answer(body, 503 if blocked else 200)
 
     @app.get("/health/ready")
     async def ready():

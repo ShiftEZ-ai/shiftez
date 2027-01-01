@@ -67,6 +67,20 @@ def _usable(row, settings):
     return row is not None and (row.live or is_test_deployment(settings))
 
 
+def provider_status(db, settings):
+    """Only the enabled installation singleton. No checkout, tenant or provider request."""
+    provider = m.PaymentProviderSettings
+    row = db.execute(select(provider.provider, provider.live, provider.secret_ciphertext)
+                     .where(provider.enabled.is_(True))).one_or_none()
+    if row is None:
+        return 'disabled'
+    try:
+        usable = _usable(row, settings) and row.provider in PROVIDERS and bool(_key(row, settings))
+    except Problem:
+        return 'degraded'
+    return 'configured' if usable else 'degraded'
+
+
 def open_checkouts(db, organisation_id):
     """The pages the saved key can still be asked about: one opened with a test key is unknown to a live one."""
     provider = _provider(db)

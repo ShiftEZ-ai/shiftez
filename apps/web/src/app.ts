@@ -1988,6 +1988,11 @@ let unconfirmedSaid='';
 /** A refused save's words end (its dialog closed, another page, a later save): a save still unconfirmed is said again. */
 const endSaveRefusal=()=>{if(saveUnconfirmed&&ownUnconfirmedNow())return;
   saveError=ownUnconfirmedNow()?unconfirmedSaid:'';saveUnconfirmed=!!saveError;saveErrorIn=null;paintSave();};
+/** A check settles only the unconfirmed message. A later refusal can already be showing over it. */
+function clearUnconfirmedFooter(){
+  unconfirmedSaid='';
+  if(saveUnconfirmed){saveError='';saveUnconfirmed=false;paintSave();}
+}
 /** Asks for the receipts of the saves in doubt (api.ts settleUnconfirmed). One that is stored is announced there as any
  *  save, and the page reads again. True: nothing is in doubt any more, and the footer and the rota steps say so. */
 async function settleDoubts(onlyNew=false){
@@ -1995,7 +2000,7 @@ async function settleDoubts(onlyNew=false){
   if(session!==sessionKey())return false;
   if(unsaved&&!hasUnconfirmedSaving())notify('Your change was not saved. Make it again if you still need it.','warning');
   if(ownUnconfirmedNow())return false;
-  if(saveUnconfirmed){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+  clearUnconfirmedFooter();
   releaseSteps(true);settleRefusal();  // a found save's rota check may still be queued ('rota-saved')
   return true;
 }
@@ -2035,15 +2040,15 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     if(session!==sessionKey()||start!==bootAttempt)return;
     if(targets.length)for(const id of targets)clearUnconfirmedSave(id,since);
     else clearUnconfirmedSave(undefined,since);
-    if(!ownUnconfirmedNow(checkedRota)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+    if(!ownUnconfirmedNow(checkedRota))clearUnconfirmedFooter();
     settleRefusal();
     if(targets.length)await redraw;
     releaseSteps(false,explicitRota);
   }catch(e){
-    if(start!==bootAttempt)return;
+    if(session!==sessionKey()||start!==bootAttempt)return;
     if(unreadable){
       clearUnconfirmedSave(unreadable,since);
-      if(!ownUnconfirmedNow(unreadable)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+      if(!ownUnconfirmedNow(unreadable))clearUnconfirmedFooter();
       settleRefusal();releaseSteps(false,unreadable);return;
     }
     if(!sessionChanged(e))notify(couldntLoad('the rota',e),'error',undefined,e);

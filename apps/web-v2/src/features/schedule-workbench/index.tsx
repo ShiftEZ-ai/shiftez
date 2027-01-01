@@ -59,7 +59,7 @@ export default function ScheduleWorkbench({
   const [solverStatus, setSolverStatus] = useState<SolverStatus>();
   const [editSignal, setEditSignal] = useState(0);
   const [staleMessage, setStaleMessage] = useState<string>();
-  const phone = usePhoneViewport(data.session?.billingOnly);
+  const phone = usePhoneViewport();
   const snapshot = data.snapshot ?? emptySnapshot();
   const approval = query.get("approve");
   const setView = (view: ScheduleViewId) => {

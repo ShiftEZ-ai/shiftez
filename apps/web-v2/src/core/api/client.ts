@@ -26,7 +26,24 @@ export function switchSession(sessionId: string, orgId?: string) {
   options.onScopeReset?.()
 }
 function csrf() { return typeof document === 'undefined' ? '' : document.cookie.match(/(?:^|; )(?:__Host-rota_csrf|rota_csrf)=([^;]+)/)?.[1] ?? '' }
-function refusal(status: number, body: unknown): Refusal { const b = body && typeof body === 'object' ? body as Record<string, unknown> : {}; const nested = b.error && typeof b.error === 'object' ? b.error as Record<string, unknown> : b; return { code: typeof nested.code === 'string' ? nested.code : status === 409 ? 'STALE_REVISION' : 'HTTP_ERROR', message: typeof nested.message === 'string' ? nested.message : 'Request refused', fields: typeof nested.fields === 'object' && nested.fields ? nested.fields as Record<string, string> : undefined } }
+function refusal(status: number, body: unknown): Refusal {
+  const envelope = body && typeof body === 'object' ? body as Record<string, unknown> : {}
+  const error = envelope.error && typeof envelope.error === 'object' ? envelope.error as Record<string, unknown> : envelope
+  const fields: Record<string, string> = {}
+  if (error.fields && typeof error.fields === 'object') {
+    for (const [key, message] of Object.entries(error.fields)) if (typeof message === 'string') fields[key] = message
+  }
+  if (error.code === 'SCHEMA_INVALID' && Array.isArray(error.details)) {
+    for (const issue of error.details) {
+      if (typeof issue?.field === 'string' && typeof issue.message === 'string') fields[issue.field] = issue.message
+    }
+  }
+  return {
+    code: typeof error.code === 'string' ? error.code : status === 409 ? 'STALE_REVISION' : 'HTTP_ERROR',
+    message: typeof error.message === 'string' ? error.message : 'Request refused',
+    fields: Object.keys(fields).length ? fields : undefined,
+  }
+}
 async function decode(response: Response) { const text = await response.text(); try { return text ? JSON.parse(text) : undefined } catch { return text } }
 export async function request<T>(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers)

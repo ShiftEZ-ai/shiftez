@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { bootstrapSession, type Session } from '../../core/auth/session';
-import { routePath } from '../../routes/manifest';
+import { useContext, type ReactNode } from 'react';
+import { useSession, type Session } from '../../core/auth/session';
+import { customerBilling, systemPlans, resolveRoute } from '../../routes/manifest';
+import { ResolvedPath } from '../../routes/RouterProvider';
+import { CustomerBilling, SystemPlans } from './billing';
 import { CollectionPage } from '../../ui/shared/CollectionPage';
 import {
   AccessHistory,
@@ -37,8 +38,6 @@ export * from './system';
 
 export type Lane2Props = { path?: string; session?: Session };
 
-type SessionQueryResult = { data?: Session };
-
 const access: Record<string, (props: { session?: Session }) => ReactNode> = {
   '/access/people': AccessPeople,
   '/access/routes': AccessRoutes,
@@ -54,10 +53,6 @@ const system: Record<string, (props: { session?: Session }) => ReactNode> = {
   '/system/feedback': SystemFeedback,
   '/console/organisations': ConsoleOrganisations,
 };
-
-function initialRoutePath() {
-  return typeof window === 'undefined' ? '/configuration' : routePath();
-}
 
 function landing(path: string) {
   if (path === '/access') {
@@ -88,28 +83,17 @@ export function Lane2Route({
   path: pathProp,
   session: sessionProp,
 }: Lane2Props) {
-  const [address, setAddress] = useState(pathProp ?? initialRoutePath);
-  const sessionQuery = useQuery<SessionQueryResult['data']>({
-    queryKey: ['v2', 'session'],
-    queryFn: bootstrapSession,
-    enabled: !sessionProp,
-  });
-  const session = sessionProp ?? sessionQuery.data;
-  const descriptors = useConfigDescriptors(session?.orgId, session?.deptId);
+  const current = useSession();
+  const session = sessionProp ?? current.session;
+  const route = useContext(ResolvedPath);
+  const path = pathProp ?? route ?? '/configuration';
+  const resolved = resolveRoute(path, session ?? {});
+  const target = resolved.route?.path;
+  if (session?.billingOnly || target === customerBilling.path || target === systemPlans.path) {
+    if (!session || resolved.refusal) return <p role="alert">{resolved.refusal?.message}</p>;
+    return target === customerBilling.path ? <CustomerBilling session={session} /> : <SystemPlans session={session} />;
+  }
 
-  useEffect(() => {
-    if (pathProp) return;
-    const update = () => setAddress(routePath());
-    window.addEventListener('hashchange', update);
-    window.addEventListener('popstate', update);
-    update();
-    return () => {
-      window.removeEventListener('hashchange', update);
-      window.removeEventListener('popstate', update);
-    };
-  }, [pathProp]);
-
-  const path = pathProp ?? address;
   const Access = access[path];
   if (Access) return <Access session={session} />;
 
@@ -122,6 +106,11 @@ export function Lane2Route({
     return <ConfigurationHome session={session} />;
   }
 
+  return <ConfigurationSection path={path} session={session} />;
+}
+
+function ConfigurationSection({ path, session }: { path: string; session?: Session }) {
+  const descriptors = useConfigDescriptors(session?.orgId, session?.deptId);
   const descriptor: ConfigDescriptor =
     descriptors.data?.[descriptorForPath(path)?.kind ?? ''] ??
     descriptorForPath(path) ??

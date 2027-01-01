@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { customerBilling, systemPlans, resolveRoute, routePath } from '../../routes/manifest'
 import { ApiError, request } from '../../core/api/client'
 import { Button, Input, StatusBadge } from '../../ui/primitives'
 import { ArmedConfirm, Bdi } from '../../ui/clinical'
@@ -82,7 +83,8 @@ function SignIn() {
           remember_me: true,
         }),
       })
-      window.location.hash = '#/home'
+      const destination = resolveRoute(routePath())?.path
+      if (destination !== customerBilling.path && destination !== systemPlans.path) window.location.hash = '#/home'
       window.location.reload()
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 429)

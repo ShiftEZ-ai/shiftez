@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { App } from '../../App'
+import { normalizeSession } from '../../core/auth/session'
+import { Lane2Route } from './index'
+import { CAPABILITY, type BillingAccount, type BillingOverview, type Subscription } from '../../contracts/types'
+
+const plan = { id: 'p', revision: 4, name: 'Example', currency: 'USD', interval: 'month',
+  price_minor: 300, person_price_minor: 50, available: true, trial_days: 7 } as const
+const today = '2026-09-01'
+const overview: BillingOverview = {
+  status: 'none', subscription: null, plans: [plan], today, auto_schedule_runs: 3, trial_available: true,
+  usage: { people: { used: 4, limit: 10 }, departments: { used: 1, limit: null } },
+}
+const account: BillingAccount = {
+  organisation_name: 'Example org', balance_minor: 0, currency: null, checkout_open: false,
+  details: { id: 'buyer', revision: 3, name: 'Old name' }, invoices: [], payments: [], pay_online: null, today,
+}
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+function openBilling(data = overview, refused = false) {
+  window.history.replaceState(null, '', '/v2')
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+  const events = vi.fn()
+  vi.stubGlobal('EventSource', events)
+  const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    switch (input) {
+      case '/api/me': return Response.json({
+        identity_id: 'user', organisation: { id: 'org' }, department: { id: 'dept' },
+        roles: CAPABILITY['ui.billing'], permissions: ['billing.manage'],
+      }, { headers: { 'X-Session-Id': 'authenticated' } })
+      case '/api/billing': return Response.json(data)
+      case '/api/billing/account':
+        if (refused) {
+          refused = false
+          return Response.json({ error: { message: 'Account unavailable' } }, { status: 403 })
+        }
+        return Response.json(account)
+      case '/api/commands': return Response.json({ error: {
+        code: 'SCHEMA_INVALID', message: 'Review the highlighted fields',
+        details: [{ field: 'reason', message: 'Explain the change' }],
+      } }, { status: 422 })
+      default: throw new Error(String(input))
+    }
+  })
+  render(<App />)
+  return { requests, events }
+}
+
+it('isolates phone entry, keeps read refusals on the page and retries explicitly', async () => {
+  const { requests, events } = openBilling(overview, true)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Account unavailable')
+  expect(screen.queryByText('Example org')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Old name')).toBeVisible()
+  expect(events).not.toHaveBeenCalled()
+  expect(new Set(requests.mock.calls.map(([url]) => url))).toEqual(new Set(['/api/me', '/api/billing', '/api/billing/account']))
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const palette = within(screen.getByRole('listbox'))
+  expect(palette.getAllByRole('button')).toHaveLength(1)
+  expect(palette.getByRole('button')).toHaveTextContent('Plan & billing')
+})
+
+const current: Subscription = {
+  id: 'sub', revision: 7, plan_id: plan.id, terms: plan, started_on: today, period_starts_on: today,
+  period_ends_on: '2026-10-01', trial_ends_on: null, ends_on: null,
+}
+const active = { ...overview, subscription: current, status: 'active', trial_available: false } as const
+
+it.each([
+  ['Billing details', 'Save details', overview, 'billing.details.save', 'buyer', 3, { name: 'Old name', tax_number: '', address: '' }],
+  ['Choose Example', 'Choose plan', overview, 'billing.plan.choose', 'p', 4, { trial: false, subscription_revision: null }],
+  ['Start a trial of Example', 'Start trial', overview, 'billing.plan.choose', 'p', 4, { trial: true, subscription_revision: null }],
+  ['End plan', 'End plan', active, 'billing.subscription.end', 'sub', 7, {}],
+  ['Keep plan', 'Keep plan', { ...active, subscription: { ...current, ends_on: '2026-10-01' } }, 'billing.subscription.resume', 'sub', 7, {}],
+] as const)('confirms %s against the displayed revision and retains refused edits', async (action, confirm, data, kind, id, revision, payload) => {
+  const { requests } = openBilling(data)
+  fireEvent.click(await screen.findByRole('button', { name: action }))
+  const dialog = within(screen.getByRole('dialog'))
+  if (action === 'Choose Example') expect(dialog.getByText(/USD\s+5\.00/)).toBeVisible()
+  const reason = dialog.getByLabelText('Reason')
+  fireEvent.change(reason, { target: { value: 'Synthetic change' } })
+  fireEvent.click(dialog.getByRole('button', { name: confirm }))
+  expect(await dialog.findByText('Explain the change')).toBeVisible()
+  expect(reason).toHaveValue('Synthetic change')
+  expect(requests.mock.calls.filter(([url]) => url === '/api/commands')).toHaveLength(1)
+  const init = requests.mock.calls.find(([url]) => url === '/api/commands')![1]!
+  expect(new Headers(init.headers).get('X-Session-Id')).toBe('authenticated')
+  expect(new Headers(init.headers).get('Idempotency-Key')).toBeTruthy()
+  expect(JSON.parse(String(init.body))).toEqual({
+    kind, target_id: id, expected_revision: revision, payload: { ...payload, reason: 'Synthetic change' },
+  })
+})
+
+it('prevents blind resubmission after a stale revision and rereads both customer endpoints', async () => {
+  const { requests } = openBilling(active)
+  fireEvent.click(await screen.findByRole('button', { name: 'End plan' }))
+  const dialog = within(screen.getByRole('dialog'))
+  fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'End of term' } })
+  requests.mockResolvedValueOnce(Response.json({ error: { code: 'STALE_REVISION', message: 'Plan changed' } }, { status: 409 }))
+  fireEvent.click(dialog.getByRole('button', { name: 'End plan' }))
+  expect(await dialog.findByRole('alert')).toHaveTextContent('Plan changed')
+  expect(dialog.queryByRole('button', { name: 'End plan' })).toBeNull()
+  fireEvent.click(dialog.getByRole('button', { name: 'Reload billing' }))
+  expect(await screen.findByRole('button', { name: 'End plan' })).toBeVisible()
+  expect(requests.mock.calls.slice(-3).map(([path]) => path)).toEqual(['/api/commands', '/api/billing', '/api/billing/account'])
+})
+
+it('reads and submits seller settings only through the operator route', async () => {
+  const settings = { id: 'seller', revision: 2, name: 'Seller', tax_name: 'Tax', tax_rate_bp: 1200,
+    address: 'Office', number_prefix: 'INV-', tax_number: 'TEST', due_days: 14, bill_paused: false }
+  const network = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    if (url === '/api/billing/plans') return Response.json({ plans: [plan] })
+    if (url === '/api/billing/settings') return Response.json({ settings })
+    if (url === '/api/commands') return Response.json({ error: { message: 'Settings changed' } }, { status: 409 })
+    throw new Error(String(url))
+  })
+  const operator = normalizeSession({ roles: CAPABILITY['billing.plans'], permissions: ['billing.plans'] })
+  render(<QueryClientProvider client={new QueryClient()}>
+    <Lane2Route path="/configuration/billing-plans" session={operator} />
+  </QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Invoice settings' }))
+  fireEvent.change(screen.getByLabelText('Days to pay'), { target: { value: '20' } })
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'New terms' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Settings changed')
+  expect(network.mock.calls.map(([url]) => url)).toEqual(['/api/billing/plans', '/api/billing/settings', '/api/commands'])
+  const { id, revision, ...values } = settings
+  expect(JSON.parse(String(network.mock.calls[2][1]?.body))).toEqual({
+    kind: 'billing.settings.save', target_id: id, expected_revision: revision,
+    payload: { ...values, due_days: 20, reason: 'New terms' },
+  })
+})

@@ -202,6 +202,8 @@ def _rows(db, actor, *filters, limit=100, offset=0, scope=None):
                    and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                        and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
                                 and actor.person_id in {proposer, recipient}))},
+                **({"blocked_step": payload["blocked_step"]}
+                   if kind == "review" and payload.get("action") == "no_eligible_approver" else {}),
                 **({"policy_id": (payload or {}).get("policy_id"),
                     **({"policy_name": rule_policies[(payload or {}).get("policy_id")]}
                        if rule_policies[(payload or {}).get("policy_id")] else {})}

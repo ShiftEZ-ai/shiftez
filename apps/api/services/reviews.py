@@ -873,10 +873,17 @@ def decision_access(db, actor, workspace, progress, *, context=None):
         return {**result, 'decision_reason': exc.code}
 
 
-def viewer_progress(db, actor, workspace, *, stale_inputs=None, context=None):
+def viewer_progress(db, actor, workspace, *, stale_inputs=None, context=None, include_warning=False):
     meta = {}
     value = progress(db, workspace, stale_inputs=stale_inputs, _meta=meta)
     merged = {**meta, **(context or {})} if meta else context
+    # Only a live workspace read may include names. Command progress is saved in receipts.
+    if (include_warning and value['pending_step'] and not value['stale_inputs']
+            and _can_suggest(actor, workspace)):
+        warning = review_approver_warning(db, workspace, actor=actor, decisions_so_far=meta['decisions'],
+                                          progress_value=value)
+        if warning:
+            value['approval_warning'] = warning
     return {**value, **decision_access(db, actor, workspace, value, context=merged)}
 
 
@@ -930,14 +937,24 @@ def _suggest_reviewers(db, actor, held, excluded, role):
     return "Possible choices include " + ", ".join(names) + "."
 
 
-def review_approver_warning(db, workspace, *, actor=None, fresh=False, decisions_so_far=None):
+def _can_suggest(actor, workspace):
+    # Swap automation has coordinator powers but no sign-in. Its resubmission
+    # can be returned to the approver who triggered an automatic publication.
+    return (bool(getattr(actor, "session_id", None)) and actor.department_id == workspace.department_id
+            and actor.permits(*s.PERMISSIONS["planning.draft"]))
+
+
+def review_approver_warning(db, workspace, *, actor=None, fresh=False, decisions_so_far=None, progress_value=None):
     """Find the first step for which the remaining reviewers cannot cover all seats."""
     if (workspace.status != "submitted" or workspace.archived_at is not None
             or not workspace.review_snapshot):
         return None
     if decisions_so_far is None:
         decisions_so_far = decisions(db, workspace)
-    steps, pending = _step_progress(workspace, decisions_so_far)
+    if progress_value is None:
+        steps, pending = _step_progress(workspace, decisions_so_far)
+    else:
+        steps, pending = progress_value['steps'], progress_value['pending_step']
     if not pending:
         return None
     held = department_roles(db, workspace.department_id, effective=False)
@@ -987,7 +1004,7 @@ def review_approver_warning(db, workspace, *, actor=None, fresh=False, decisions
     message = (f"{problem} {which} ({step['label']}) right now. "
                f"An administrator can give another person the {s.ROLE_LABELS[role]} role.")
     suggestion = None
-    if actor and actor.department_id == department.id and actor.permits(*s.PERMISSIONS["planning.draft"]):
+    if _can_suggest(actor, workspace):
         excluded = parties | involved | context['used'] | assigned
         suggestion = _suggest_reviewers(db, actor, held, excluded, role)
     return s.ApprovalWarning(code="NO_ELIGIBLE_APPROVER", step_key=step['key'], role=role,

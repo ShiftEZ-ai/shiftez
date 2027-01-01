@@ -5212,7 +5212,7 @@ def reopen(db, actor, command):
     return result
 
 
-def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
+def lifecycle(db, actor, command, *, validation=None, shared_inputs=None, notify_reviewers=True):
     if command.kind == 'workspace.validate':
         workspace = validation_workspace(db, actor, command, check_revision=validation is None)
         if validation is None:
@@ -5332,7 +5332,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
-        approval_warning = on_reviewed(db, actor, workspace, value.reason, fresh=True)
+        approval_warning = on_reviewed(db, actor, workspace, value.reason, fresh=True,
+                                       notify_reviewers=notify_reviewers)
         # Submission can change preference reservations. Preserve the checked inputs when there are none.
         if data['wishes']:
             data = domain_snapshot(db, workspace)

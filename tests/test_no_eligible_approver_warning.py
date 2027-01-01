@@ -1,10 +1,12 @@
 """A submitted change cannot wait silently for someone who may never approve it."""
+from datetime import timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import reviews, swaps
 from apps.worker.main import deliver_notifications
 from .governance_support import identity, route, transition
 from .test_review_routes import delegation
@@ -88,9 +90,9 @@ def test_multistep_swap_later_step_unfillable_at_submission(h):
     assert deliver(h, prepared) == {}
 
 
-def test_advancement_warns_without_leaking_candidates_to_non_coordinator(h):
+def blocked_after_advancement(h):
     identity(h, "dual_lead", ["approver", "programme_lead"])
-    identity(h, "other_staff", ["staff"])
+    candidate = identity(h, "other_staff", ["staff"])
     route(h, [
         {"key": "clinical", "label": "Clinical review", "role": "approver"},
         {"key": "programme", "label": "Programme review", "role": "programme_lead"},
@@ -102,13 +104,42 @@ def test_advancement_warns_without_leaking_candidates_to_non_coordinator(h):
     assert "approval_warning" not in submitted
     approved = fast_lifecycle(h, submitted["workspace"], "approve", "dual_lead")
     assert approved["workspace"]["status"] == "submitted"
+    return workspace, candidate, approved
+
+
+def test_advancement_warns_without_leaking_candidates_to_non_coordinator(h):
+    workspace, candidate, approved = blocked_after_advancement(h)
     warning = approved["approval_warning"]
     assert warning["step_key"] == "programme" and warning["is_next_step"]
     assert "Nobody can take the next approval step (Programme review)" in warning["message"]
     assert "suggestion" not in warning and "other_staff" not in str(warning)
+    with transaction(h.app.state.engine, write=True) as db:
+        system = swaps.system_actor(db, h.seed["department_id"])
+        assert reviews.review_approver_warning(db, db.get(m.Workspace, workspace["id"]), actor=system) == warning
+        assert "other_staff" not in str(blocked_event(db, workspace).payload)
     notes = deliver(h, workspace)
     assert set(notes) == {h.seed["identities"][role] for role in ("coordinator", "admin")}
     assert all("Programme lead role" in message and "other_staff" not in message for message in notes.values())
+    notice, = h.get("coordinator", "/api/notifications?kind=review")["notifications"]
+    assert notice["link"] == {"workspace_id": workspace["id"], "blocked_step": "programme"}
+    path = "/api/workspaces/" + notice["link"]["workspace_id"]
+    response = h.client("coordinator").get(path)
+    assert response.status_code == 200
+    live = response.json()["review_progress"]["approval_warning"]
+    assert {key: value for key, value in live.items() if key != "suggestion"} == warning
+    assert "Fictional other_staff" in live["suggestion"]
+    assert "dual_lead" not in live["suggestion"]
+    assert h.get("admin", path + "?view=compact")["review_progress"]["approval_warning"] == live
+    for suffix in ("", "?view=compact"):
+        progress = h.get("dual_lead", path + suffix)["review_progress"]
+        assert "approval_warning" not in progress and "other_staff" not in str(progress)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=candidate, department_id=h.seed["department_id"],
+                             role="programme_lead", starts_on=m.now().date() - timedelta(days=1)))
+    resolved = h.client("coordinator").get(path, headers={"If-None-Match": response.headers["etag"]})
+    assert resolved.status_code == 200
+    assert "approval_warning" not in resolved.json()["review_progress"]
+    assert "approval_warning" not in h.get("admin", path + "?view=compact")["review_progress"]
 
 
 def test_delegation_cannot_turn_one_authority_into_two_approvals(h):

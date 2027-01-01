@@ -4,10 +4,12 @@ import type {ApprovalWarning} from './generated.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {SwapHistoryEvent} from './governance.js';
 
+export const reviewWarningText=(warning:ApprovalWarning)=>[warning.message,warning.suggestion].filter(Boolean).join(' ');
+
 /** A blocked review is still saved. Preserve Undo and keep the next action visible until dismissed. */
 export function notifyReview(warning:ApprovalWarning|undefined,saved:string,action?:Parameters<typeof notify>[2]){
   if(!warning)return notify(saved,'success',action);
-  const message=[saved.endsWith('.')?saved:saved+'.',warning.message,warning.suggestion].filter(Boolean).join(' ');
+  const message=(saved.endsWith('.')?saved:saved+'.')+' '+reviewWarningText(warning);
   return notify(message,'warning',action,undefined,undefined,{stay:true,undoOnWarning:true});
 }
 

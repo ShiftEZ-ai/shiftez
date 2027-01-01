@@ -1672,7 +1672,7 @@ def require_own_roles(db, workspace, data):
                         409, {'change_ids': [change['id']]})
 
 
-def on_reviewed(db, actor, workspace, reason, *, fresh=False):
+def on_reviewed(db, actor, workspace, reason, *, fresh=False, notify_reviewers=True):
     if workspace.status == 'draft':
         drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
@@ -1726,9 +1726,11 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
             supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
                              states=("queued", "retry", "available_in_app"))
             key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}:{len(decisions)}'
-            outbox(db, actor, key, 'review',
-                   {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
-                    'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            # A carried swap can skip a repeat invitation but still need a coordinator's help.
+            if notify_reviewers:
+                outbox(db, actor, key, 'review',
+                       {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
+                        'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
             if warning:
                 outbox(db, actor, key + ':blocked', 'review',
                        {'workspace_id': workspace.id, 'action': 'no_eligible_approver',

@@ -3,7 +3,7 @@ import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,lege
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
-import {calendarPeriod,filterShifts,touchesAnyDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,waitingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,coverageIndex,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesAnyDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,waitingWords,type StaffingTally,type PlanRange,heldCheck,findingsNow,coverageNow,coverageIndex,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
 import {scheduleFacts,type Trouble} from './schedule_facts.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {type Context} from './forms.js';
@@ -63,14 +63,25 @@ function isMoveTargetEligible(data:WorkspaceData,cover:ReturnType<typeof coverOf
     &&openForMove(data,cover,target)>0;
 }
 
+// Edits and optimistic saves replace the draft or its shifts. A pending check can also end in the same
+// revision, changing the effective rows without replacing the validation. Never keep a source or target decision.
+function moveCoverage(data:WorkspaceData){
+  const {workspace,shifts,participantsFiltered}=data,{id,revision,status}=workspace,check=heldCheck(workspace);
+  const n=shifts.length,rows=check.coverage.length,findings=check.findings.length;
+  return {cover:coverOf(data),current:(d:WorkspaceData)=>d===data&&d.workspace===workspace&&workspace.id===id&&workspace.revision===revision
+    &&workspace.status===status&&d.shifts===shifts&&shifts.length===n&&d.participantsFiltered===participantsFiltered
+    &&heldCheck(workspace)===check&&check.coverage.length===rows&&check.findings.length===findings};
+}
+
 /** Whether a dragged draft assignment can drop onto an open-place session target (mirrors planning.move guards). */
-export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetShiftId:string):boolean{
+export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetShiftId:string,hover?:{coverage?:ReturnType<typeof moveCoverage>}):boolean{
   if(!assignmentId||!targetShiftId)return false;
   const {source,seat}=moveSource(data,assignmentId);
   if(!source||!seat||source.locked||isClosed(source))return false;
   const target=data.shifts.find(s=>!s.context&&s.id===targetShiftId);
   if(!target)return false;
-  return isMoveTargetEligible(data,coverOf(data),source,seat,target);
+  if(hover&&!hover.coverage?.current(data))hover.coverage=moveCoverage(data);
+  return isMoveTargetEligible(data,hover?.coverage?.cover??coverOf(data),source,seat,target);
 }
 
 /** Why a drop on a cell with these sessions moves nobody ('' when it was put back where it came from). */

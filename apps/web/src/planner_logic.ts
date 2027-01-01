@@ -236,14 +236,17 @@ export const setCheckEnded=(ended:(rota:string)=>boolean)=>{endedCheck=ended;};
 /** Whether the new check of a rota ended without a result. */
 export const checkOver=(rota:unknown)=>endedCheck(String(rota));
 type Held={ended:boolean;old:ReadonlySet<string>;findings:Row[];coverage:Row[]};
-const heldChecks=new WeakMap<object,Held>(),NO_CHECK:Held={ended:false,old:new Set(),findings:[],coverage:[]};
+type CheckInputs={check:Held;rows?:Row[];findings?:Row[];stale?:string[];counted?:string[]};
+const heldChecks=new WeakMap<object,CheckInputs>(),NO_CHECK:Held={ended:false,old:new Set(),findings:[],coverage:[]};
 const placesOpen=(r:Row)=>r.places_open??Math.max(0,(r.required??Number(r.status==='gap'))-(r.available_eligible??0));
 /** The one rule for a session changed since the rota's last check. While the new check runs, nothing of the old result:
  *  no finding, and of its places only those still open after the change, where the server counted them anew
  *  (`counted_shift_ids`). When the check ended without an answer, what was wrong shows again, never what was fine. */
-function heldCheck(w:Checked):Held{
+export function heldCheck(w:Checked):Held{
   const v=w?.validation as Row|null|undefined;if(!v)return NO_CHECK;
-  const ids=(v.stale_shift_ids||[]) as unknown[],ended=!!ids.length&&checkOver(w!.id),kept=heldChecks.get(v);if(kept?.ended===ended)return kept;
+  const ids=(v.stale_shift_ids||[]) as unknown[],ended=!!ids.length&&checkOver(w!.id),kept=heldChecks.get(v);
+  if(kept?.check.ended===ended&&kept.rows===v.coverage&&kept.findings===v.findings
+    &&kept.stale===v.stale_shift_ids&&kept.counted===v.counted_shift_ids)return kept.check;
   const old=new Set(ids.map(String)),counted=new Set(((v.counted_shift_ids||[]) as unknown[]).map(String)),waits=(id:unknown)=>old.has(String(id));
   const without=(f:Row):Row[]=>{const shared=f.detail?.affected_shift_ids;if(f.shift_id&&waits(f.shift_id))return [];
     if(!Array.isArray(shared)||!shared.some(waits))return [f];
@@ -260,7 +263,7 @@ function heldCheck(w:Checked):Held{
       }
       return counted.has(String(r.shift_id))&&placesOpen(r)>0?[r]:[];
     }):rows};
-  heldChecks.set(v,is);return is;}
+  heldChecks.set(v,{check:is,rows:v.coverage,findings:v.findings,stale:v.stale_shift_ids,counted:v.counted_shift_ids});return is;}
 /** The sessions changed since the rota's last check, whose new check has not answered: they never look checked. Every
  *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),
  *  and marks these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */

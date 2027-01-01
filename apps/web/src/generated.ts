@@ -4351,6 +4351,11 @@ export type NamedInput = {
   "description"?: string;
 };
 
+export type NewOrganisationTimezone = {
+  "value": string;
+  "locked": boolean;
+};
+
 export type NotificationAudienceGroup = {
   "reason": "on_rota" | "coordinator" | "approver" | "has_wish";
   "count": number;
@@ -5500,7 +5505,7 @@ export type PlatformOrganisationChanged = {
 export type PlatformOrganisationCreate = {
   "id": string;
   "name": string;
-  "timezone": string;
+  "timezone"?: string;
   "week_start": number;
   "department_name": string;
   "first_admin": PlatformFirstAdmin;
@@ -5524,6 +5529,7 @@ export type PlatformOrganisationEvent = {
 
 export type PlatformOrganisationList = {
   "organisations": Array<PlatformOrganisation>;
+  "creation_timezone": NewOrganisationTimezone;
   "total": number;
   "next_cursor"?: string | null;
 };

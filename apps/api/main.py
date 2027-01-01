@@ -5907,9 +5907,12 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_organisation_list(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
                                    cursor: str | None = Query(None, max_length=1000),
                                    limit: int = Query(s.PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page'])):
-        from .services import platform_organisations
+        from .services import hierarchical_settings, platform_organisations
         with transaction(engine) as db:
-            return platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
+            page = platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
+        # The permission check and listing use the operator's tenant. Creation defaults never do.
+        with transaction(engine) as db:
+            return {**page, "creation_timezone": hierarchical_settings.new_organisation_timezone(db)}
 
     @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
     def platform_organisation(organisation_id: s.ID, request: Request):

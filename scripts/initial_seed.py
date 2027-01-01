@@ -16,7 +16,7 @@ import sys
 from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationInfo, model_validator
 from sqlalchemy import select
 from apps.api import models as m
 from apps.api import settings as deployment_settings
@@ -51,10 +51,19 @@ class Seed(s.Schema):
 
     @model_validator(mode="before")
     @classmethod
-    def initial_timezone(cls, value):
+    def initial_timezone(cls, value, info: ValidationInfo):
         institution = value.get("institution") if isinstance(value, dict) else None
-        if isinstance(institution, dict) and "timezone" not in institution:
-            # The bundle also runs in older images whose seed must supply this field.
+        if not isinstance(institution, dict):
+            return value
+        # Mounted kits run on predecessor images, including versions before installation settings.
+        if info.context and hasattr(m, "InstallationSetting"):
+            from apps.api.services import hierarchical_settings
+
+            resolve = getattr(hierarchical_settings, "new_organisation_timezone", None)
+            if resolve and ("timezone" not in institution or isinstance(institution["timezone"], str)):
+                zone = resolve(info.context["db"], institution.get("timezone"))
+                return {**value, "institution": {**institution, "timezone": zone.value}}
+        if "timezone" not in institution:
             default = getattr(deployment_settings, "new_department_timezone", None)
             if default is not None:
                 return {**value, "institution": {**institution, "timezone": default()}}
@@ -76,9 +85,6 @@ def load(engine, settings, version, reason):
     if type(version) is not int or version != 1:
         raise ValueError("Only the reviewed initial seed version 1 is supported")
     raw = (SEEDS / f"production-v{version}.json").read_bytes()
-    seed = Seed.model_validate_json(raw)
-    if seed.version != version or len({r.key for r in seed.catalogues}) != len(seed.catalogues):
-        raise ValueError("Seed version/record keys must be unambiguous")
     checksum = hashlib.sha256(raw).hexdigest()
     with transaction(engine, write=True) as db:
         require_current_schema(db)
@@ -89,6 +95,9 @@ def load(engine, settings, version, reason):
             return {"status": "already_applied", "department_id": applied.department_id, **applied.detail}
         if any(db.scalar(select(model.id).limit(1)) for model in (m.Organisation, m.Department, m.Identity, m.Person)):
             raise RuntimeError("Refusing initial seed on a nonempty installation; existing data was not changed")
+        seed = Seed.model_validate_json(raw, context={"db": db})
+        if seed.version != version or len({r.key for r in seed.catalogues}) != len(seed.catalogues):
+            raise ValueError("Seed version/record keys must be unambiguous")
         institution = seed.institution
         org = m.Organisation(name=institution.organisation_name, timezone=institution.timezone, week_start=institution.week_start)
         db.add(org)

@@ -13,10 +13,11 @@ from sqlalchemy import func, select, update
 
 from apps.api import models as m
 from apps.api.auth import digest
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.main import create_app
 from apps.api.services import auth_configuration, platform_organisations
+from apps.api.services.hierarchical_settings import upsert
 from apps.worker.main import oldest_queued_job
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -25,6 +26,7 @@ from .test_accounts import PASSWORD, anonymous, sign_in, token_of
 from .test_agent_oauth import enable, swap_token, tokens_for
 from .test_agent_transport import call
 from .test_billing_plans import PLAN, SELLER
+from .test_hierarchical_settings import set_installation_timezone
 from .test_monitor_events import EVENT, EVENTS, configure
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
@@ -87,6 +89,73 @@ def harbour(platform):
 
 def listed(h):
     return {row["id"]: row for row in h.get("operator", PATH)["organisations"]}
+
+
+@pytest.mark.unit
+def test_first_department_timezone_contract_preserves_valid_choices_and_accepts_omission():
+    request = value()
+    assert s.PlatformOrganisationCreate.model_validate(request).timezone == "Europe/Dublin"
+    del request["timezone"]
+    omitted = s.PlatformOrganisationCreate.model_validate(request)
+    assert omitted.timezone is None and omitted.model_dump() == request
+    for invalid in (None, "", "Unknown/Zone", "../UTC", 42):
+        with pytest.raises(ValueError, match="timezone"):
+            s.PlatformOrganisationCreate.model_validate({**request, "timezone": invalid})
+
+
+def test_creation_default_ignores_the_operators_tenant_and_uses_utc_without_configuration(platform, monkeypatch):
+    h, request = platform, value()
+    monkeypatch.delenv("ROTA_DEFAULT_TIMEZONE", raising=False)
+    org = h.seed["organisation_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, org)
+        upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+               setting_key="default_timezone", value="Pacific/Kiritimati", state="override")
+    assert h.get("operator", "/api/me")["organisation"]["timezone"] == "Etc/GMT-2"
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "UTC", "locked": False}
+    del request["timezone"]
+    assert post(h, body=request)["organisation"]["timezone"] == "UTC"
+    assert listed(h)[org]["timezone"] == "Etc/GMT-2"
+
+
+def test_creation_rechecks_the_lock_and_replays_the_original_result_after_reset(platform, monkeypatch):
+    h, request = platform, value()
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "Etc/GMT+11")
+    set_installation_timezone(h, "Pacific/Kiritimati")
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "Pacific/Kiritimati", "locked": False}
+    set_installation_timezone(h, "Pacific/Kiritimati", "locked")
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "Pacific/Kiritimati", "locked": True}
+    before = h.users.read_bytes()
+    assert refusal(h, body=request, status=409) == "SETTING_LOCKED"
+    assert h.users.read_bytes() == before and request["id"] not in listed(h)
+    del request["timezone"]
+    first = post(h, body=request)
+    assert first["organisation"]["timezone"] == "Pacific/Kiritimati"
+    set_installation_timezone(h, None, "inherit")
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "Etc/GMT+11", "locked": False}
+    set_installation_timezone(h, "UTC", "locked")
+    again = post(h, body=request)
+    assert again["organisation"] == first["organisation"] and again["one_time_link"] is None
+    assert listed(h)[request["id"]]["timezone"] == "Pacific/Kiritimati"
+
+
+def test_creation_refuses_invalid_installation_values_before_writing(platform, monkeypatch):
+    h, request = platform, value()
+    del request["timezone"]
+    before = h.users.read_bytes()
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "Invalid/Zone")
+    assert h.get("operator", PATH, status=422)["error"]["code"] == "SETTING_VALUE_INVALID"
+    assert refusal(h, body=request, status=422) == "SETTING_VALUE_INVALID"
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "UTC")
+    assert request["id"] not in listed(h) and h.users.read_bytes() == before
+
+
+def test_an_invalid_stored_default_cannot_be_masked_by_an_explicit_zone(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.InstallationSetting(setting_key="default_timezone", state="locked", value="Invalid/Zone"))
+    assert h.get("operator", PATH, status=422)["error"]["code"] == "SETTING_VALUE_INVALID"
+    assert refusal(h, body=value(), status=422) == "SETTING_VALUE_INVALID"
+    assert h.get("admin", PATH, status=403)["error"]["code"] == "FORBIDDEN"
 
 
 def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
@@ -172,7 +241,11 @@ def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
 
 def test_a_repeated_request_makes_one_organisation_and_no_second_link(platform):
     h, request = platform, value()
-    first, again = post(h, body=request), post(h, body=request)
+    set_installation_timezone(h, "Etc/GMT-11")
+    first = post(h, body=request)
+    assert first["organisation"]["timezone"] == request["timezone"]
+    set_installation_timezone(h, "UTC", "locked")
+    again = post(h, body=request)
     assert first["one_time_link"] and again["one_time_link"] is None
     assert again["organisation"] == first["organisation"]
     assert h.get("operator", PATH)["total"] == 2

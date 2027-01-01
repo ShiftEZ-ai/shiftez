@@ -3,7 +3,7 @@
  *  the administrator invited here (apps/api/services/platform_organisations.py). */
 import {
   alive,badge,button,check,confirmAction,el,emptyLine,field,formatDate,formatTime,formButton,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
-  roleForCapability,timeZoneChoices,unavailableNote,weekdayOptions,WEEKDAYS,type Child,
+  notYet,roleForCapability,timeZoneChoices,unavailableNote,weekdayOptions,WEEKDAYS,type Child,
 } from './dom.js';
 import {command,get,request,sessionChanged} from './api.js';
 import {accountParts,recordPayment} from './billing_account.js';
@@ -20,13 +20,14 @@ import {
 const PATH='/api/platform/organisations';
 const PAGE_SIZE=50;
 async function allOrganisations():Promise<PlatformOrganisationList>{
-  const organisations:PlatformOrganisation[]=[];let cursor:string|undefined;let total=0;
+  const organisations:PlatformOrganisation[]=[];let cursor:string|undefined;
+  let page:PlatformOrganisationList;
   do{
     const query=new URLSearchParams({limit:String(PAGE_SIZE)});if(cursor)query.set('cursor',cursor);
-    const page=await request<PlatformOrganisationList>(`${PATH}?${query}`,{method:'GET',cache:'no-store'});
-    organisations.push(...page.organisations);total=page.total;cursor=page.next_cursor||undefined;
+    page=await request<PlatformOrganisationList>(`${PATH}?${query}`,{method:'GET',cache:'no-store'});
+    organisations.push(...page.organisations);cursor=page.next_cursor||undefined;
   }while(cursor);
-  return {organisations,total,next_cursor:null};
+  return {...page,organisations};
 }
 /** `moved`: the browser now holds a session in another organisation, so the app starts afresh. */
 export interface PlatformHooks{zone:string;refresh:()=>Promise<unknown>|unknown;moved:()=>void}
@@ -44,13 +45,14 @@ const showLink=(changed:PlatformOrganisationChanged)=>{const admin=changed.organ
   linkDialog('Invitation link','the administrator',
     {one_time_link:changed.one_time_link||undefined,link:{expires_at:admin?.invite_expires_at||''}});};
 
-function newOrganisation(o:PlatformHooks,open:(row:PlatformOrganisation)=>void){
+function newOrganisation(o:PlatformHooks,open:(row:PlatformOrganisation)=>void,initial:PlatformOrganisationList['creation_timezone']){
   // Chosen once for this form: Create pressed again after a lost answer finds the organisation it already made.
   const id=crypto.randomUUID();
   formDialog('New organisation','It starts with one department and one administrator. You give the administrator a one-time link; they choose their own password.',form=>{
     const name=field('Organisation name','text','',{required:true,maxLength:160,autocomplete:'off'});
     const department=field('First department','text','',{required:true,maxLength:160,autocomplete:'off'});
-    const zone=select('Time zone',timeZoneChoices(o.zone),o.zone),week=select('Week starts on',weekdayOptions(),'0');
+    const zone=select('Time zone',timeZoneChoices(initial.value),initial.value),week=select('Week starts on',weekdayOptions(),'0');
+    if(initial.locked)notYet(zone.input,'Locked by the installation.',true).disabled=true;
     const admin=field('Administrator’s name','text','',{required:true,maxLength:160,autocomplete:'off'});
     const email=field('Administrator’s email','email','',{required:true,maxLength:254,autocomplete:'off'});
     const username=signInNameField(email.input),reason=area('Reason');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
@@ -133,6 +135,7 @@ export async function platformOrganisationsPage(target:HTMLElement,o:PlatformHoo
     {key:'created',label:'Created',sort:r=>r.created_at,cell:r=>day(r.created_at,o.zone)},
   ];
   target.append(dataTable<PlatformOrganisation>({id:'platform-organisations',noun:['organisation','organisations'],rows:list.organisations,rowId:r=>r.id,
-    columns,panel:true,onOpen:open,actions:[formButton('New organisation',()=>newOrganisation(o,open),'primary')]}).root,
+    columns,panel:true,onOpen:open,actions:[formButton('New organisation',()=>newOrganisation(o,open,list.creation_timezone),'primary',
+      {disabled:!list.creation_timezone,why:'Reload to get the installation time zone.'})]}).root,
     ...(list.total>list.organisations.length?[note(`Showing the first ${list.organisations.length} of ${list.total}.`,'info')]:[]));
 }

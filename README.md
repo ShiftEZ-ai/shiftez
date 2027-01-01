@@ -138,6 +138,7 @@ python scripts/manage.py init-institution \
 - `ROTA_SMTP_SENDER_ALLOWLIST` (optional) lists the addresses or domains, separated by commas, that departments may send as through the installation's own mail account or a private relay. Empty allows any.
 - `--output` must be a new file in an existing directory that only the user running the command can access. The setup link is written there, not emailed, and is valid for 72 hours.
 - `--timezone` (IANA name) and `--week-start` (`0` Monday to `6` Sunday, default `6`) are optional.
+- New organisations use the installation’s `default_timezone`. If it is absent or set to inherit, the fallback is `ROTA_DEFAULT_TIMEZONE`, then `UTC`. The console, bootstrap commands and initial seed accept a different IANA time zone unless the installation default is locked. Existing organisations keep their scheduling time zone, shared by all their departments.
 - The command applies pending migrations first, so it then needs the database role that owns the schema. It refuses an installation that already has an organisation.
 
 If the link expires before it is used, `python scripts/manage.py reissue-first-admin --reason "…" --output <new file>` writes a new one ([limits](DELIVERY.md#data-safety--backups)).

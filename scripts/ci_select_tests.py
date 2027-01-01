@@ -34,11 +34,11 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts import ci_test_history
+from scripts import ci_first_stage, ci_test_history
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
-    source_needs_postgres,
+    MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, item_names,
+    matrix, plan_shards, planned_tests, source_needs_postgres,
 )
 
 CODE = ("apps", "packages", "scripts", "tests")
@@ -111,6 +111,8 @@ FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
 # The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
 PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
 PR_FULL_WORKERS = 90  # Leave half of the organisation's runners for review-gate, release, and deploy.
+# Runner minutes of the first stage of a full pull request run, start-up included: CI_PR_FIRST_STAGE_MINUTES. 0 means none.
+FIRST_STAGE_MINUTES = 0
 DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
 MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
@@ -851,11 +853,31 @@ def write_summary(title, note):
             file.write(f"### {title}\n\n{note}\n")
 
 
+def check_complete(plan, selection, repository):
+    """Stop when the first stage lost or repeated a test. Each file is planned whole, or as each of its tests once."""
+    planned, found = planned_tests(plan), defaultdict(dict)
+    for (argument, depth), count in planned.items():
+        path, _, name = argument.partition("::")
+        name, _, part = name.partition("@")
+        number, slices = map(int, part.split("/")) if part else (1, 1)
+        if depth != "full" or count != 1 or number in found[path].setdefault((name, slices), set()):
+            raise SystemExit(f"::error::The plan does not run {argument} exactly once")
+        found[path][name, slices].add(number)
+    for path in selection:
+        names = Counter(name for name, _ in found[path])
+        complete = all(numbers == set(range(1, slices + 1)) for (_, slices), numbers in found[path].items())
+        if not complete or (names != {"": 1} and names != Counter(item_names(repository.text[path]) or ())):
+            raise SystemExit(f"::error::The plan does not run all of {path} exactly once")
+    if extra := found.keys() - set(selection):
+        raise SystemExit(f"::error::The plan runs files nobody selected: {sorted(extra)[:3]}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Select tests and write the CI shard plan.")
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
     parser.add_argument("--plan", type=Path, default=ROOT / "ci-plan.json")
     parser.add_argument("--changed", nargs="*", help="plan a pull request that changes these paths")
+    parser.add_argument("--failed-before", type=Path, help="a directory with lists of tests that failed earlier")
     parser.add_argument("--prepare-base", action="append", metavar="BRANCH", help="only make origin/BRANCH usable")
     options = parser.parse_args()
     if options.prepare_base:
@@ -937,8 +959,23 @@ def main():
         # Thousands of browser tests spend roughly 261s in collection before xdist starts.
         packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
     selection = without_empty_unit_layers(selection, repository)
+    # Only a pull request that runs the full suite has changed paths and no selection. The full-ci label reads none.
+    first, first_shards = {}, 0
+    if selected is None and changed:
+        minutes = setting("CI_PR_FIRST_STAGE_MINUTES", FIRST_STAGE_MINUTES, float, 0, 200)
+        first_shards, seconds = ci_first_stage.budget(minutes)
+        if first_shards:
+            first = ci_first_stage.choose(selection, changed, words(edited), ci_first_stage.read_failed(options.failed_before),
+                                          repository, history, words, seconds * cores)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
-                       read=repository.text.__getitem__)
+                       read=repository.text.__getitem__, first=first, first_workers=first_shards)
+    if plan["first"]:
+        check_complete(plan, selection, repository)
+        note = (f"First stage: {sum(planned_tests({**plan, 'tests': [], 'browser': []}).values())} tests or files in "
+                f"{len(plan['first'])} shards. The other {len(plan['tests'])} Python and {len(plan['browser'])} browser "
+                "shards start only after it passes.")
+        print(note)
+        write_summary("First stage", note)
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
     if draft:
@@ -1032,7 +1069,7 @@ def main():
         with open(output, "a", encoding="utf-8") as file:
             file.write(f"full_ci={json.dumps(selected is None)}\n")
             file.write(f"plan_sha256={hashlib.sha256(encoded).hexdigest()}\n")
-            for bucket in buckets:
+            for bucket in ("first", *buckets):
                 file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
 
 

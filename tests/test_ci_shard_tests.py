@@ -775,7 +775,7 @@ def test_a_shard_limit_that_makes_no_sense_falls_back_to_24_minutes(monkeypatch,
 
 def test_the_shard_limit_leaves_the_job_time_to_end_by_itself():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    for bucket in ("tests", "browser"):
+    for bucket in ("tests", "browser", "first"):
         # Five minutes to set up and to upload the records.
         assert ci_shard_tests.SHARD_LIMIT_SECONDS + ci_shard_tests.STOP_SECONDS <= (jobs[bucket]["timeout-minutes"] - 5) * 60
 

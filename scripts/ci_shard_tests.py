@@ -13,7 +13,7 @@ so that the job ends by itself: GitHub discards the log of a job that it has to 
 """
 import argparse
 import ast
-from collections import defaultdict, namedtuple
+from collections import Counter, defaultdict, namedtuple
 from contextlib import suppress
 import faulthandler
 from functools import partial
@@ -34,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MATRIX_LIMIT = 256  # GitHub rejects a matrix with more jobs.
 STARTUP_SECONDS = 60  # Baseline pytest collection and xdist startup on ubuntu-24.04.
 WEB_BLAST_STARTUP_SECONDS = 300  # Web-blast shards can spend about 261s collecting thousands of tests.
+FIRST_SHARD_SECONDS = 120  # The tests of a first-stage shard, per core: about 3 minutes with its start-up.
+FIRST_FILE_SECONDS = 3  # What each test file costs a first-stage shard: 0.75s on each of four cores. It opens hundreds.
 SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
@@ -779,15 +781,18 @@ def run_order(units):
     return [argument for unit in ordered for argument in unit["args"]]
 
 
-def split_file(path, record, seconds, limit, source):
-    """The file as one unit, or as units of whole test functions no longer than limit where that is possible."""
+def split_file(path, record, seconds, limit, source, first=()):
+    """The file as one unit, or as units of whole test functions no longer than limit where that is possible.
+
+    The tests named in first get a unit of their own, marked "first", so that few shards open the file. When only pytest
+    can list the file's tests, none do."""
     cases = record.get("cases", {})
     longest = max((value / cases.get(name, 1) for name, value in record.get("items", {}).items()), default=seconds)
     whole = [{"args": [path], "seconds": seconds, "longest": longest}]
-    if seconds <= limit:
+    if seconds <= limit and not first:
         return whole
     names = item_names(source)
-    if not names:
+    if not names or (seconds <= limit and not set(first) & set(names)):
         return whole
     known = {name: value for name, value in record.get("items", {}).items() if name in names}
     unknown = len(names) - len(known)
@@ -798,10 +803,15 @@ def split_file(path, record, seconds, limit, source):
         cost = known.get(name, default)
         slices = max(1, min(cases.get(name, 1), math.ceil(cost / limit)))
         items += [{"args": [f"{path}::{name}" + (f"@{number}/{slices}" if slices > 1 else "")], "seconds": cost / slices,
-                   "longest": cost / cases.get(name, 1)} for number in range(1, slices + 1)]
-    return [{"args": run_order(chunk), "seconds": sum(item["seconds"] for item in chunk),
-             "longest": max(item["longest"] for item in chunk)}
-            for chunk in pack(items, min(len(items), math.ceil(seconds / limit))) if chunk]
+                   "longest": cost / cases.get(name, 1), "first": name in first} for number in range(1, slices + 1)]
+    units = []
+    for early, most in ((True, max(limit, 2 * FIRST_SHARD_SECONDS)), (False, limit)):
+        part = [item for item in items if item["first"] is early]
+        total = sum(item["seconds"] for item in part) if first else seconds
+        for chunk in pack(part, min(len(part), max(1, math.ceil(total / most)))) if part else ():
+            units.append({"args": run_order(chunk), "seconds": sum(item["seconds"] for item in chunk),
+                          "longest": max(item["longest"] for item in chunk), **({"first": True} if early else {})})
+    return units
 
 
 def allocate(totals, count):
@@ -929,8 +939,13 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
     return shards
 
 
-def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None):
-    """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web)."""
+def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None, first=None, first_workers=0,
+                first_target=FIRST_SHARD_SECONDS):
+    """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web).
+
+    first maps files to the names of the tests that run before all others, or to None for the whole file. They move from
+    their bucket to plan["first"], whose shards say which bucket they came from. Every test stays in exactly one shard."""
+    first = first or {}
     read = read or getattr(needs, "_pg_read", None) or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
     pg_cache = getattr(needs, "_pg_cache", None) if read == getattr(needs, "_pg_read", None) else None
     if pg_cache is None:
@@ -974,7 +989,7 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
         else:
             if browser:
                 source = source_for_flags or ""
-            elif seconds > limit or not record:
+            elif seconds > limit or not record or first.get(path):
                 source = source_for_flags if source_for_flags is not None else (pg_cache["read"](path) or "")
             else:
                 source = ""
@@ -983,20 +998,38 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
                 if estimated:
                     record, seconds = estimated, estimated["seconds"]
             parsed_entry = pg_cache["parsed"].get(path) if seconds > limit else None
-            pieces = split_file(path, record, seconds, limit, parsed_entry["tree"] if parsed_entry is not None else source)
+            pieces = split_file(path, record, seconds, limit, parsed_entry["tree"] if parsed_entry is not None else source,
+                                first.get(path) or ())
+            if path in first and first[path] is None:
+                pieces = [{**piece, "first": True} for piece in pieces]
         units["browser" if browser else "tests"] += [{**piece, **flags} for piece in pieces]
+    early = {bucket: [{**unit, "seconds": unit["seconds"] + FIRST_FILE_SECONDS} for unit in units[bucket] if unit.get("first")]
+             for bucket in units}
+    units = {bucket: [unit for unit in units[bucket] if not unit.get("first")] for bucket in units}
     totals = [sum(max(unit["seconds"], 0.01) for unit in units[bucket]) for bucket in units]
     counts = allocate(totals, worker_count(sum(totals), max_workers, target, cores))
     spare, plan = max_workers - sum(counts), {}
     for bucket, count in zip(units, counts):
         plan[bucket] = shard_bucket(units[bucket], count, spare, target * cores)
         spare -= max(0, len(plan[bucket]) - count)
+    totals = [sum(max(unit["seconds"], 0.01) for unit in early[bucket]) for bucket in early]
+    counts = allocate(totals, worker_count(sum(totals), first_workers, first_target, cores))
+    plan["first"] = [{**shard, "bucket": bucket} for bucket, count in zip(early, counts)
+                     for shard in shard_bucket(early[bucket], count)]
     return plan
 
 
 def matrix(shards):
-    return [{"shard": number, "postgres": shard["postgres"], "needs_web": shard["web"]}
+    """The matrix of a job. A shard of the first stage also says whether it needs a browser."""
+    return [{"shard": number, "postgres": shard["postgres"], "needs_web": shard["web"],
+             **({"browser": shard["bucket"] == "browser"} if "bucket" in shard else {})}
             for number, shard in enumerate(shards, 1)]
+
+
+def planned_tests(plan):
+    """Every planned argument with its depth, as often as it is planned, over all three lists."""
+    return Counter((argument, depth) for shards in (plan["first"], plan["tests"], plan["browser"])
+                   for shard in shards for depth in ("full", "unit") for argument in shard[depth])
 
 
 def parse_slices(arguments):
@@ -1230,7 +1263,8 @@ def run_shard(plan, bucket, number, call=None):
         print(f"::error::{bucket} shard {number} is missing from ci-plan ({len(shards)} shards)", flush=True)
         return 2
     shard = shards[number - 1]
-    runs = commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR")))
+    kind = shard.get("bucket", bucket)  # The first stage mixes both kinds of shards.
+    runs = commands(shard, kind, bool(os.environ.get("CI_HISTORY_DIR")))
     if not runs:
         print(f"::error::{bucket} shard {number} has no planned tests", flush=True)
         return 2
@@ -1249,7 +1283,7 @@ def run_shard(plan, bucket, number, call=None):
         else:
             environment.pop("ROTA_POSTGRES_MARKER_CHANGED_FILES", None)
         # The variable gives way to --timeout in PYTEST_ADDOPTS, and to a value the caller has set.
-        environment["PYTEST_TIMEOUT"] = environment.get("PYTEST_TIMEOUT") or str(TEST_TIMEOUT_SECONDS[bucket])
+        environment["PYTEST_TIMEOUT"] = environment.get("PYTEST_TIMEOUT") or str(TEST_TIMEOUT_SECONDS[kind])
         print(f"{bucket} shard {number}/{len(shards)}: python {' '.join(arguments)}", slices or "", flush=True)
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
         if code is BENCHMARKS_ONLY:
@@ -1274,7 +1308,7 @@ def run_shard(plan, bucket, number, call=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run one shard of a CI plan.")
     parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--bucket", choices=sorted(MARKS), required=True)
+    parser.add_argument("--bucket", choices=sorted([*MARKS, "first"]), required=True)
     parser.add_argument("--shard", type=int, required=True)
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))  # So that the tests are stopped as well.

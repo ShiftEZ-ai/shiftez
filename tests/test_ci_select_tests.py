@@ -803,7 +803,9 @@ def planned(repository, seed):
                          "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME", "FULL_CI", "PR_DRAFT",
                          "CI_MAIN_MAX_WORKERS", "CI_MAIN_TARGET_SHARD_SECONDS"):
                 patch.delenv(name, raising=False)
-            for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
+            # tests/test_ci_first_stage.py checks the first stage. Here every test stays in its own bucket.
+            for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", "CI_PR_FIRST_STAGE_MINUTES": "0",
+                                **variables}.items():
                 patch.setenv(name, value)
             patch.setattr(os, "sched_getaffinity", lambda pid: range(4), raising=False)
             patch.setattr(ci_select_tests, "ROOT", root)
@@ -1778,7 +1780,7 @@ def test_blast_radius_variables_are_checked_only_for_a_web_change(
 def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_only_in_the_plan():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    for job in ("tests", "browser"):
+    for job in ("tests", "browser", "first"):
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
             "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
@@ -1834,6 +1836,7 @@ def test_postgres_service_images_use_gcr_mirror():
     assert postgres_jobs == {
         "tests": f"${{{{ matrix.postgres && '{expected}' || '' }}}}",
         "browser": f"${{{{ matrix.postgres && '{expected}' || '' }}}}",
+        "first": f"${{{{ matrix.postgres && '{expected}' || '' }}}}",
         "red-main-guard": expected,
         "quality": expected,
         "quality-load": expected,
@@ -1943,7 +1946,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
     prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
               "-${{ steps.playwright.outputs.image }}")
     users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
-    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk", "quality-two-api"}
+    assert users == {"tests", "browser", "first", "quality", "quality-screens", "quality-walk", "quality-two-api"}
     for name in users:
         restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
                                   or "playwright-debs" in str(step.get("with"))]
@@ -1952,7 +1955,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
         assert restore["with"]["restore-keys"].splitlines() == [
             f"playwright-chromium-v2-{prefix}-", f"playwright-chromium-{prefix}"]
         assert install["id"] == "install_chromium"
-        only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
+        only = "github.job == 'browser' && " if name in ("tests", "browser", "first") else ""
         branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
         expected_save = f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
         expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
@@ -2021,7 +2024,7 @@ def test_workflow_gates_every_job_with_pinned_actions():
     source = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     workflow = yaml.safe_load(source)
     jobs = workflow["jobs"]
-    assert set(jobs["ci-gate"]["needs"]) == {"static", "web-build", "plan", "tests", "browser"}
+    assert set(jobs["ci-gate"]["needs"]) == {"static", "web-build", "plan", "first", "tests", "browser"}
     assert workflow["permissions"] == {"contents": "read"}
     # PyYAML reads the "on" key as True. Pushes verify main and hotfix branches, and are never cancelled.
     assert workflow[True]["push"]["branches"] == ["main", "release/*"]
@@ -2045,7 +2048,7 @@ def test_workflow_gates_every_job_with_pinned_actions():
 def evaluate(expression, event, ref_name="main", quality=None, labels=(), full_ci="", draft=False, **variables):
     """Evaluate one of ci.yml's expressions for a run. && and || return an operand, as Python's and/or do."""
     ref = f"refs/pull/{ref_name}" if event == "pull_request" else f"refs/heads/{ref_name}"
-    results = SimpleNamespace(result="success", outputs=SimpleNamespace(lane="", tests="[1]", browser="[1]", full_ci=full_ci))
+    results = SimpleNamespace(result="success", outputs=SimpleNamespace(lane="", first="[1]", tests="[1]", browser="[1]", full_ci=full_ci))
     context = {
         "github": SimpleNamespace(event_name=event, ref_name=ref_name, ref=ref, run_id=987, token="synthetic",
                                   event=SimpleNamespace(pull_request=SimpleNamespace(number=42, label_names=labels, draft=draft))),
@@ -2164,8 +2167,10 @@ def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
 
     def started(labels, draft=False):
         found = set()
-        for name, job in jobs.items():
+        # A job can come before one it needs, so go round until nothing new starts.
+        for name, job in [*jobs.items()] * 3:
             condition = job.get("if", "always()").replace("needs.ci-gate.result", f"'{gate}'")
+            condition = re.sub(r"needs\.([\w-]+)\.result", lambda need: repr("success" if need[1] in found else "skipped"), condition)
             # GitHub skips a job whose needs were skipped, unless its condition says otherwise.
             needs = job.get("needs", [])
             needs = [needs] if isinstance(needs, str) else needs
@@ -2175,23 +2180,24 @@ def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
                 found.add(name)
         return found
 
-    ready = {"static", "web-build", "plan", "tests", "browser", "ci-gate"}
+    ready = {"static", "web-build", "plan", "first", "tests", "browser", "ci-gate"}
     assert started(("full-ci",)) == started(()) == ready
     assert started(("full-ci",), draft=True) == started((), draft=True) == {"static", "ci-gate"}
 
 
-def gate_passes(event, *results, web_build="success", draft=False):
+def gate_passes(event, *results, web_build="success", draft=False, first="skipped", first_shards="[]", summary=os.devnull):
     """Run the real ci-gate script the way GitHub does, with bash -e."""
     step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
     assert report["continue-on-error"] is True  # Speed never decides the gate.
     names = ("EVENT_NAME", "DRAFT", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
-    assert set(step["env"]) == {*names, "WEB_BUILD_RESULT"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    assert set(step["env"]) == {*names, "WEB_BUILD_RESULT", "FIRST_RESULT", "FIRST_SHARDS"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     assert {name: value for name, value in step["env"].items() if name.endswith("_RESULT")} == {
         f"{job.upper().replace('-', '_')}_RESULT": f"${{{{ needs.{job}.result }}}}"
-        for job in ("static", "web-build", "plan", "tests", "browser")}
+        for job in ("static", "web-build", "plan", "first", "tests", "browser")}
     return subprocess.run(["bash", "-e", "-c", step["run"]],
                           env={**dict(zip(names, (event, str(draft).lower(), *results), strict=True)),
-                               "WEB_BUILD_RESULT": web_build},
+                               "WEB_BUILD_RESULT": web_build, "FIRST_RESULT": first, "FIRST_SHARDS": first_shards,
+                               "GITHUB_STEP_SUMMARY": str(summary)},
                           capture_output=True).returncode == 0
 
 
@@ -2234,9 +2240,10 @@ def test_static_checks_or_a_web_build_that_did_not_pass_always_fail_the_gate(eve
 def test_shards_wait_for_the_plan_and_the_web_build_but_not_for_static_checks():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
     for bucket in ("tests", "browser"):
-        assert set(jobs[bucket]["needs"]) == {"plan", "web-build"}
-        # Without a status function in its condition, GitHub skips a job whose needs did not all succeed.
-        assert jobs[bucket]["if"] == f"needs.plan.outputs.{bucket} != '[]'"
+        assert set(jobs[bucket]["needs"]) == {"plan", "web-build", "first"}
+    assert set(jobs["first"]["needs"]) == {"plan", "web-build"}
+    # Without a status function in its condition, GitHub skips a job whose needs did not all succeed.
+    assert jobs["first"]["if"] == "needs.plan.outputs.first != '[]'"
     assert not {"needs", "continue-on-error"} & jobs["static"].keys()
     for name in ("plan", "web-build"):
         assert not {"needs", "continue-on-error"} & jobs[name].keys()
@@ -2353,16 +2360,16 @@ def test_workflow_scripts_never_interpolate_expressions():
     assert scripts and not [script for script in scripts if "${{" in script]
 
 
-@pytest.mark.parametrize("job", ["tests", "browser"])
-def test_only_failed_main_shards_upload_their_failed_tests(job):
+@pytest.mark.parametrize("job", ["tests", "browser", "first"])
+def test_only_failed_main_and_pull_request_shards_upload_their_failed_tests(job):
     steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][job]["steps"]
-    main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    wanted = "(github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))"
     run, = [step for step in steps if step.get("name") == "Run shard"]
     assert run["env"]["CI_FAILED_NODEIDS"] == (
-        "${{ " + main_push + " && format('{0}/failed-nodeids-{1}-{2}.txt', "
+        "${{ " + wanted + " && format('{0}/failed-nodeids-{1}-{2}.txt', "
         "runner.temp, github.job, matrix.shard) || '' }}")
     note, upload = steps[steps.index(run) + 1:][:2]
-    assert note["if"] == upload["if"] == f"failure() && {main_push}"
+    assert note["if"] == upload["if"] == f"failure() && {wanted}"
     assert upload["with"]["name"] == "failed-nodeids-${{ github.job }}-${{ matrix.shard }}"
     # The guard tells the shards apart by the file names, because a single artifact gets no folder of its own.
     assert upload["with"]["path"] == "${{ runner.temp }}/failed-nodeids-${{ github.job }}-${{ matrix.shard }}.txt"

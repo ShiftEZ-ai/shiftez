@@ -135,6 +135,7 @@ jobs:
     outputs:
       full_ci: ${{ steps.plan.outputs.full_ci }}
       plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
+      first: ${{ steps.plan.outputs.first }}
       tests: ${{ steps.plan.outputs.tests }}
       browser: ${{ steps.plan.outputs.browser }}
     steps:
@@ -148,6 +149,27 @@ jobs:
           path: ${{ runner.temp }}/ci-history
           key: test-history-v1-${{ github.run_id }}
           restore-keys: test-history-v1-
+
+      # A hint only: these tests run in the first stage. Without them that stage has less to run. The token can only
+      # read, also for a fork, and no step that runs the pull request's code gets it.
+      - name: Find tests that failed earlier in this pull request
+        if: github.event_name == 'pull_request' && vars.CI_PR_FIRST_STAGE_MINUTES
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/failed-before"
+          timeout 15 gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f event=pull_request -f branch="$HEAD_REF" -F per_page=20 --jq '.workflow_runs[]
+              | select(.conclusion != null and .conclusion != "success" and (.head_repository.id | tostring) == env.HEAD_REPOSITORY)
+              | .id' | head -n 3 > "$RUNNER_TEMP/failed-runs"
+          while read -r run; do
+            timeout 12 gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'failed-nodeids-*' \
+              --dir "$RUNNER_TEMP/failed-before/$run" || echo "Run $run has no readable list of failed tests"
+          done < "$RUNNER_TEMP/failed-runs"
 
       - name: Select tests and plan shards
         id: plan
@@ -168,8 +190,10 @@ jobs:
           CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}
           CI_PR_WEB_BLAST_THRESHOLD: ${{ vars.CI_PR_WEB_BLAST_THRESHOLD }}
           CI_PR_FULL_WEB_WORKERS: ${{ vars.CI_PR_FULL_WEB_WORKERS }}
+          # Runner minutes of the first stage of a full pull request run, such as 20. Unset or 0: no first stage.
+          CI_PR_FIRST_STAGE_MINUTES: ${{ vars.CI_PR_FIRST_STAGE_MINUTES }}
           GH_TOKEN: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.token || '' }}
-        run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
+        run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json" --failed-before "$RUNNER_TEMP/failed-before"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -229,8 +253,13 @@ jobs:
   # every test file.
   tests:
     name: ${{ github.event_name == 'pull_request' && needs.plan.outputs.full_ci != 'true' && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [plan, web-build] # A failed build starts no shard, and ci-gate fails on the skipped jobs
-    if: needs.plan.outputs.tests != '[]'
+    # A failed build or first stage starts no shard here, and ci-gate fails on the skipped jobs. GitHub would also skip
+    # these jobs after a first stage that had nothing to do, so the condition names every result it accepts.
+    needs: [plan, web-build, first]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.web-build.result == 'success'
+      && (needs.first.result == 'success' || (needs.first.result == 'skipped' && needs.plan.outputs.first == '[]'))
+      && needs.plan.outputs.tests != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -336,7 +365,7 @@ jobs:
 
       - name: Find the pinned Playwright version
         id: playwright
-        if: github.job == 'browser'
+        if: github.job == 'browser' || matrix.browser
         run: &playwright_version |
           echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
           echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
@@ -344,7 +373,7 @@ jobs:
       # Every run has its own key, so a rebuilt cache replaces a broken one: the newest entry with this prefix is restored.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: chromium_cache
-        if: github.job == 'browser'
+        if: github.job == 'browser' || matrix.browser
         with: &chromium_cache_options
           path: &chromium_cache_path |
             ~/.cache/ms-playwright
@@ -358,7 +387,7 @@ jobs:
       # runner image. Anything unexpected falls back to downloading them, within a time limit.
       - name: Install Chromium
         id: install_chromium
-        if: github.job == 'browser'
+        if: github.job == 'browser' || matrix.browser
         env: &chromium_cache_matched
           CHROMIUM_CACHE_MATCHED_KEY: ${{ steps.chromium_cache.outputs.cache-matched-key }}
         run: &install_chromium |
@@ -480,16 +509,17 @@ jobs:
           CI_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_HISTORY_DIR: ${{ github.ref == 'refs/heads/main' && format('{0}/ci-records', runner.temp) || '' }}
           CI_SHARD: ${{ github.job }}-${{ matrix.shard }}
-          CI_FAILED_NODEIDS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/failed-nodeids-{1}-{2}.txt', runner.temp, github.job, matrix.shard) || '' }}
+          CI_FAILED_NODEIDS: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && format('{0}/failed-nodeids-{1}-{2}.txt', runner.temp, github.job, matrix.shard) || '' }}
         run: python -m scripts.ci_shard_tests --plan "$RUNNER_TEMP/plan.json" --bucket "$GITHUB_JOB" --shard "$SHARD"
 
-      # An empty list tells the red main guard that this shard failed outside a test.
+      # An empty list tells the red main guard that this shard failed outside a test. A pull request's next run reads its
+      # lists for the first stage.
       - name: List failed tests for the red main guard
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: failure() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         run: touch "$RUNNER_TEMP/failed-nodeids-$GITHUB_JOB-$SHARD.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: failure() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         with:
           name: failed-nodeids-${{ github.job }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/failed-nodeids-${{ github.job }}-${{ matrix.shard }}.txt
@@ -507,14 +537,33 @@ jobs:
 
   browser:
     name: Browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [plan, web-build]
-    if: needs.plan.outputs.browser != '[]'
+    needs: [plan, web-build, first]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.web-build.result == 'success'
+      && (needs.first.result == 'success' || (needs.first.result == 'skipped' && needs.plan.outputs.first == '[]'))
+      && needs.plan.outputs.browser != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.browser) }}
+    services: *services
+    env: *shard_env
+    steps: *shard_steps
+
+  # Only a pull request that runs the full suite has a first stage: the tests most likely to fail, in a few shards. The
+  # other shards start only after it passes, and leave its tests out.
+  first:
+    name: First stage (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [plan, web-build]
+    if: needs.plan.outputs.first != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.first) }}
     services: *services
     env: *shard_env
     steps: *shard_steps
@@ -555,7 +604,7 @@ jobs:
     # A draft's small run reports under another name. The required check of a pull request that was just marked ready is
     # then missing until its own run ends, so auto-merge can never use the draft's result.
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-gate (draft)' || 'ci-gate' }}
-    needs: [static, web-build, plan, tests, browser]
+    needs: [static, web-build, plan, first, tests, browser]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -570,16 +619,32 @@ jobs:
           STATIC_RESULT: ${{ needs.static.result }}
           WEB_BUILD_RESULT: ${{ needs.web-build.result }}
           PLAN_RESULT: ${{ needs.plan.result }}
+          FIRST_RESULT: ${{ needs.first.result }}
+          FIRST_SHARDS: ${{ needs.plan.outputs.first }}
           TESTS_RESULT: ${{ needs.tests.result }}
           BROWSER_RESULT: ${{ needs.browser.result }}
           BROWSER_SHARDS: ${{ needs.plan.outputs.browser }}
         run: |
-          echo "static=$STATIC_RESULT web-build=$WEB_BUILD_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
+          echo "static=$STATIC_RESULT web-build=$WEB_BUILD_RESULT plan=$PLAN_RESULT first=$FIRST_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
           if [[ "$EVENT_NAME" == pull_request && "$DRAFT" == true ]]; then
-            [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == skipped && "$PLAN_RESULT" == skipped && "$TESTS_RESULT" == skipped && "$BROWSER_RESULT" == skipped ]]
+            [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == skipped && "$PLAN_RESULT" == skipped && "$FIRST_RESULT" == skipped && "$TESTS_RESULT" == skipped && "$BROWSER_RESULT" == skipped ]]
             exit 0
           fi
+          if [[ "$PLAN_RESULT" == success && "$WEB_BUILD_RESULT" == success && "$FIRST_SHARDS" != '[]' && "$FIRST_RESULT" != success ]]; then
+            echo "::error title=The full suite did not run::The first stage ended as '$FIRST_RESULT', so no other test was started."
+            printf '%s\n' '### The full suite did not run' '' \
+              "The first stage ended as \`$FIRST_RESULT\`, so the other Python and browser shards were not started and this check fails." '' \
+              'Fix the tests that failed in the **First stage** jobs and push again. To see every failure in one run, add the' \
+              '`full-ci` label before you push: it runs the full suite at once, without a first stage.' >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
           [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
+          # Only a pull request may have a first stage. Where the plan has none, its job must have been skipped.
+          if [[ "$FIRST_SHARDS" == '[]' ]]; then
+            [[ "$FIRST_RESULT" == skipped ]]
+          else
+            [[ "$EVENT_NAME" == pull_request && "$FIRST_RESULT" == success ]]
+          fi
           # Only a pull request may plan no browser tests. Every other event runs the full suite, so an empty plan is a fault.
           if [[ "$EVENT_NAME" == pull_request && "$BROWSER_SHARDS" == '[]' ]]; then
             [[ "$BROWSER_RESULT" == skipped ]]

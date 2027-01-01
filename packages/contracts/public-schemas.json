@@ -75147,25 +75147,46 @@
         "additionalProperties": false,
         "properties": {
           "roles": {
-            "items": {
-              "enum": [
-                "staff",
-                "coordinator",
-                "approver",
-                "credentialer",
-                "admin",
-                "auditor",
-                "programme_lead",
-                "operator",
-                "installation_admin",
-                "billing"
-              ],
-              "type": "string"
-            },
-            "maxItems": 10,
-            "minItems": 1,
-            "title": "Roles",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "staff",
+                    "coordinator",
+                    "approver",
+                    "credentialer",
+                    "admin",
+                    "auditor",
+                    "programme_lead",
+                    "operator",
+                    "installation_admin",
+                    "billing"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Roles"
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Layout"
           },
           "columns": {
             "items": {
@@ -75185,7 +75206,6 @@
           }
         },
         "required": [
-          "roles",
           "columns"
         ],
         "title": "PasteMapping",
@@ -79474,25 +79494,46 @@
         "additionalProperties": false,
         "properties": {
           "roles": {
-            "items": {
-              "enum": [
-                "staff",
-                "coordinator",
-                "approver",
-                "credentialer",
-                "admin",
-                "auditor",
-                "programme_lead",
-                "operator",
-                "installation_admin",
-                "billing"
-              ],
-              "type": "string"
-            },
-            "maxItems": 10,
-            "minItems": 1,
-            "title": "Roles",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "staff",
+                    "coordinator",
+                    "approver",
+                    "credentialer",
+                    "admin",
+                    "auditor",
+                    "programme_lead",
+                    "operator",
+                    "installation_admin",
+                    "billing"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Roles"
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Layout"
           },
           "columns": {
             "items": {
@@ -79512,7 +79553,6 @@
           }
         },
         "required": [
-          "roles",
           "columns"
         ],
         "title": "PasteMapping",
@@ -82687,6 +82727,20 @@
     },
     "additionalProperties": false,
     "properties": {
+      "undo_of": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Receipt for a removed department paste layout.",
+        "title": "Undo Of"
+      },
       "table_key": {
         "pattern": "^[a-z0-9_-]{1,60}$",
         "title": "Table Key",

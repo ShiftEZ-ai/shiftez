@@ -565,7 +565,7 @@ const unwatchEdge=new WeakMap<Element,()=>void>();
 const watchEdge=(s:Element)=>{unwatchEdge.get(s)?.();unwatchEdge.set(s,observeSize(s,edgeMark));};
 function scrollEdge(s:HTMLElement){s.addEventListener('scroll',()=>edgeMark(s),{passive:true});return s;}
 
-const leads=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
+export const canShareView=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
 /** The options of the new Schedule and Rules a view holds, which today's lists do not show: an update here keeps them. */
 export function keptLook(view:SavedView<any>,next:any){const look=view.definition?.look;if(!look)return {};
   // The groups it hides belong to its grouping: grouped another way here, it hides none.
@@ -598,10 +598,10 @@ export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
     return ()=>save(name.input.value,!!shared?.input.checked);},submit);
   const create=(name:string,shared=false)=>command<{view:SavedView<D>}>('table_view.create',{table_key:o.key,name,definition:o.current(),...(shared?{scope:'department'}:{})}).then(r=>{o.done([...o.saved,r.view],r.view.id);return r.view;});
   return {active,found,
-    saveAs:()=>named(`New ${t}`,o.thing?'':`Keeps how ${o.noun} are shown, filtered and grouped.`,'',`Save ${t}`,async (name,shared)=>{await create(name,shared);notify(shared?`${T} saved and shared with the department.`:`${T} saved.`);},o.shareable??leads()),
+    saveAs:()=>named(`New ${t}`,o.thing?'':`Keeps how ${o.noun} are shown, filtered and grouped.`,'',`Save ${t}`,async (name,shared)=>{await create(name,shared);notify(shared?`${T} saved and shared with the department.`:`${T} saved.`);},o.shareable??canShareView()),
     defaults:d,
     makeMine:!settable||mine||(!own.set&&theirs)?null:setDefault('personal'),
-    makeDepartment:!settable||!leads()||theirs||found&&found.scope!=='department'?null:setDefault('department'),
+    makeDepartment:!settable||!canShareView()||theirs||found&&found.scope!=='department'?null:setDefault('department'),
     followDepartment:own.set?setDefault('personal',true):null,
     // A copy of what is on screen now (unsaved changes included), opened at once.
     duplicate:found?()=>named(`Duplicate ${t}`,`A new ${t} with the same settings; the original stays as it was.`,`${found.name} copy`,'Duplicate',async name=>{await create(name);notify(`${T} duplicated.`);}):null,

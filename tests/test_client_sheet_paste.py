@@ -336,12 +336,99 @@ await send();assert.deepEqual(staged,[['p1','201']]);
 
 def test_mapping_undo_names_the_columns_and_keeps_view_wording_for_real_views(client_modules):
     run(client_modules, r"""
-for(const paste of [true,false]){
-  const previous_view={definition:paste?{paste:{columns:[]}}:{}};
+for(const [scope,updated,deleted] of [['department','Department columns updated','Department columns removed'],
+  ['personal','Saved columns updated','Columns forgotten'],[null,'View updated','View deleted']]){
+  const previous_view={scope,definition:scope?{paste:{columns:[]}}:{}};
   globalThis.fetch=async()=>json({previous_view,view:{id:'test',revision:2,...previous_view}});
   await api.command('table_view.update',previous_view,'test',1);
-  assert.equal(api.takeUndo().said,paste?'Saved columns updated':'View updated');
+  assert.equal(api.takeUndo().said,updated);
   await api.command('table_view.delete',{},'test',2);
-  assert.equal(api.takeUndo().said,paste?'Columns forgotten':'View deleted');
+  assert.equal(api.takeUndo().said,deleted);
 }
+""")
+
+
+def test_department_layout_is_anonymous_exact_and_subordinate_to_personal(client_modules):
+    run(client_modules, WINDOW + r"""
+const header=['Badge','Desk','Backup'];
+const read=(opts={})=>pasteLayout({...scope,...opts},!!opts.adding,opts.fields||fields,opts.header||header,fold);
+const first=await read(),roles=['match','value',''];
+const shared={scope:'department',name:first.sharedName,can_edit:true,
+  definition:{paste:first.encode(['staff_number','pager',''],roles,'department')}};
+const own={scope:'personal',name:first.name,
+  definition:{paste:first.encode(['staff_number','','pager'],['match','','value'])}};
+assert.deepEqual(Object.keys(shared.definition.paste).sort(),['columns','layout']);
+assert.match(shared.definition.paste.layout,/^[a-f0-9]{64}$/);
+assert.match(shared.name,/^[a-f0-9]{64}$/);
+const peer=await read({me:{...me,identity_id:'peer'},header:['Backup','Desk','Badge']});
+assert.deepEqual(peer.suggestions([own,shared]).proposal,{goes:['','pager','staff_number'],uses:['','value','match']});
+assert.deepEqual(first.suggestions([shared,own]).proposal,{goes:['staff_number','','pager'],uses:['match','','value']});
+assert.equal(first.suggestions([shared,shared]),undefined);
+assert.equal(first.suggestions([own,own,shared]),undefined);
+assert.equal(first.restore({...shared,definition:{paste:{...shared.definition.paste,roles:me.roles}}}),undefined);
+for(const opts of [{collection:'grants'},{adding:true},{header:['Badge','Desk','New']},{header:['Badge','Desk']},
+  {header:header.concat('New')},{fields:[fields[0],{...fields[1],editable:false}]},{fields:[fields[0],{...fields[1],label:'New'}]},
+  ...[{roles:['coordinator','auditor']},{department:{id:'other'}},{organisation:{id:'other'}}].map(change=>({me:{...me,...change}}))])
+  assert.equal((await read(opts)).restore(shared),undefined,JSON.stringify(opts));
+assert.equal(await read({header:['Desk','DESK']}),undefined);
+assert.equal(await read({fields:[fields[0],fields[0]]}),undefined);
+}""")
+
+
+def test_department_preview_is_editable_only_on_confirmation_and_never_stages_implicitly(client_modules):
+    run(client_modules, WINDOW + r"""
+const layout=await pasteLayout(scope,false,fields,['Badge','Desk','Backup'],fold);
+const view={scope:'department',name:layout.sharedName,can_edit:false,
+  definition:{paste:layout.encode(['staff_number','pager',''],['match','value',''],'department')}};
+const own={scope:'personal',name:layout.name,
+  definition:{paste:layout.encode(['staff_number','','pager'],['match','','value'])}};
+let views=[view,own];scope.read=async()=>views;
+await fill('Backup\tDesk\tBadge\n123\t456\t1');
+assert.equal(named(dialog,'Backup goes to').value,'pager');
+assert.match(dialog.textContent,/Preview department columns/);
+dialog.querySelectorAll('button').find(b=>b.textContent==='Preview department columns').click();await settle();
+assert.equal(named(dialog,'Desk goes to').value,'pager');
+assert.equal(named(dialog,'Backup goes to').value,'');
+assert.match(dialog.textContent,/Department columns/);
+assert.doesNotMatch(dialog.textContent,/Remove department|Share columns|Update department/);
+dialog.querySelectorAll('button').find(b=>b.textContent==='Preview saved columns').click();await settle();
+assert.equal(named(dialog,'Desk goes to').value,'');
+assert.equal(named(dialog,'Backup goes to').value,'pager');
+assert.deepEqual(staged,[]);assert.deepEqual(reviewed,[]);
+views=[view,view];
+await fill('Badge\tDesk\tBackup\n1\t456\t123');
+assert.match(dialog.textContent,/Saved columns unavailable/);
+assert.equal(named(dialog,'Desk goes to').value,'');assert.equal(stage().textContent,'Stage 0 changes');
+views=[view];
+await fill('Desk\tBadge\tBackup\n789\t1\t123');
+assert.equal(stage().textContent,'Stage 1 change');assert.deepEqual(staged,[]);
+await send();assert.deepEqual(staged,[['p1','789']]);
+}""")
+
+
+def test_paste_capacity_questions_settle_without_a_failed_save_but_actual_refusals_remain(client_modules):
+    run(client_modules, r"""
+const failed=[],conflicts=[],settled=[];
+window.addEventListener('rota-save-failed',e=>failed.push(e.detail.code));
+window.addEventListener('rota-conflict',e=>conflicts.push(e.detail.code));
+window.addEventListener('rota-save-settled',e=>settled.push(e.detail.kind));
+const before=api.failedSaves(),token='a'.repeat(64);
+const attempt=async(payload,code,details,confirmation)=>{
+  globalThis.fetch=async()=>new Response(JSON.stringify({error:{code,message:'Synthetic',details}}),
+    {status:409,headers:{'Content-Type':'application/json'}});
+  await assert.rejects(api.command('table_view.create',payload,undefined,undefined,confirmation),e=>e.code===code);
+};
+for(const scope of ['department','personal']){
+  const payload={scope,definition:{paste:{columns:[]}}};
+  await attempt(payload,'PASTE_MAPPING_LIMIT',{expected_fingerprint:token});
+  if(scope==='department')await attempt(payload,'PASTE_DEPARTMENT_LIMIT',{expected_fingerprint:token});
+  await attempt(payload,'STALE_PREVIEW',null,token);
+}
+assert.deepEqual(failed,[]);assert.deepEqual(conflicts,[]);assert.equal(api.failedSaves(),before);
+assert.deepEqual(settled,Array(5).fill('table_view.create'));
+await attempt({definition:{paste:{}}},'PASTE_MAPPING_LIMIT',{});
+await attempt({definition:{paste:{}}},'STALE_PREVIEW',null);
+await attempt({definition:{}},'STALE_PREVIEW',null,token);
+assert.deepEqual(failed,['PASTE_MAPPING_LIMIT','STALE_PREVIEW','STALE_PREVIEW']);
+assert.deepEqual(conflicts,['STALE_PREVIEW','STALE_PREVIEW']);assert.equal(api.failedSaves(),before+3);
 """)

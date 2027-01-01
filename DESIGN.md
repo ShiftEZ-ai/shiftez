@@ -1277,10 +1277,14 @@ and a desktop window narrowed below it gets the same rule at once.
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
   - **Remember columns** in Paste from Excel saves a personal mapping for the current department, roles, record type
     and mode. Matching clipboard headings in any order bring back editable suggestions with Update saved columns and
-    Forget columns. Missing, repeated or changed headings and changed fields require a fresh mapping. The saved view
-    keeps a layout fingerprint and field positions with their uses. Headings, cell contents, chosen records and blank
-    clearing stay out of the mapping. At the personal limit, Replace oldest layout requires confirmation and can
-    free a slot used under earlier roles or fields without revealing that mapping. Each paste still needs Stage or Review.
+    Forget columns. Coordinators and admins can separately share, update or remove a department suggestion with a
+    second press. It is offered to colleagues with the same roles and fields. Personal mappings take precedence.
+    Missing, repeated or changed headings and changed fields require a fresh mapping. Department suggestions keep
+    fingerprints and field positions with their uses. Headings, cell contents, role lists, chosen records and blank
+    clearing stay out of shared mappings. Undo of a shared removal keeps its original owner. At capacity you can
+    explicitly replace your oldest layout for the same scope, list and mode. With no shared layout of their own,
+    department admins alone can confirm replacing the department’s oldest, even if hidden. The audit records both
+    layout IDs. Each paste still needs Stage or Review.
   - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
     the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
     opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced

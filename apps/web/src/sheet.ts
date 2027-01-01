@@ -2,7 +2,7 @@ import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {fetchViewList,dataTable,type SheetLayout,tableAsOf,tableAsOfReady,tableFilters,tableFiltered,tableSearch,tableSort,tableServerConditions,type Column} from './table_view.js';
+import {canShareView,fetchViewList,dataTable,type SheetLayout,tableAsOf,tableAsOfReady,tableFilters,tableFiltered,tableSearch,tableSort,tableServerConditions,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
 import {PERMISSIONS,type Conditions,type PasteMapping} from './generated.js';
@@ -675,7 +675,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   }
   /** Paste from Excel (artboard B3): identifiers are matched by the server and fetched in bounded pages. */
   function paste(key:string,fields:SheetField[]){
-    pasteDialog({scope:{collection:key,me:ctx.me,read:async k=>(await fetchViewList<{paste:PasteMapping}>(k,true)).views},
+    pasteDialog({scope:{collection:key,me:ctx.me,share:canShareView(),read:async k=>(await fetchViewList<{paste:PasteMapping}>(k,true)).views},
       noun:nounOf(key),fields,title:titleOf,candidates:async()=>rows,
       // What the server's matcher reads (a record's or its person's name, short code, staff number) goes to it.
       identity:k=>NAMED.has(k.replace(/^person\./,'')),

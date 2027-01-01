@@ -66,21 +66,41 @@ def require_edit(row, actor):
             403 if row.scope == "department" else 404)
 
 
-def current_paste_roles(definition, actor):
-    paste = definition.get("paste")
-    return paste is None or paste.get("roles") == sorted(actor.roles)
+def require_paste_reader(table_key, actor):
+    from .bulk_selection import collection_readers
+    collection = table_key.split("-", 2)[-1]
+    require(collection in s.BULK_COLLECTIONS, "NOT_FOUND", "Saved view not found", 404)
+    require_role(actor, *collection_readers(collection))
 
 
-def current_paste(row, actor):
-    if "paste" not in row.definition:
-        return True
-    return (row.scope == "personal" and row.owner_id == actor.identity_id
-            and current_paste_roles(row.definition, actor))
+def current_paste(table_key, scope, name, paste, actor):
+    """Check the same effective access on list, write and command recovery, even in a stale tab."""
+    if paste is None:
+        return not table_key.startswith("paste-")
+    roles = sorted(actor.roles)
+    if scope == "personal":
+        return paste.get("roles") == roles and "layout" not in paste
+    # A department layout binds the field schema and headings to this audience without
+    # attaching the author's role list or identity to the suggestion.
+    from apps.api.snapshots import snapshot_hash
+    return (scope == "department" and "roles" not in paste and bool(paste.get("layout"))
+            and name == snapshot_hash([actor.organisation_id, actor.department_id, table_key, paste["layout"], roles]))
+
+
+def require_current_paste(view, actor):
+    key = view.get("table_key", "")
+    paste = (view.get("definition") or {}).get("paste")
+    if paste is not None:
+        require_paste_reader(key, actor)
+    require(current_paste(key, view.get("scope"), view.get("name"), paste, actor),
+            "NOT_FOUND", "Saved view not found", 404)
 
 
 def view_record(row, actor, defaults=None):
     value = {**record(row), "can_edit": can_edit(row, actor)}
     value["definition"] = drop_removed_person_view_keys(value.get("definition"))
+    if row.scope == "department" and "paste" in value["definition"]:
+        value.pop("owner_id", None)
     if isinstance(row, m.TableView):
         value.update(is_department_default=row.id == (defaults or {}).get("department_view_id"),
                      is_personal_default=row.id == (defaults or {}).get("personal_view_id"))
@@ -92,26 +112,38 @@ def lock_department_views(db, actor):
 
 
 def make_paste_room(db, actor, value, confirmation):
-    """The personal limit includes obsolete schemas and roles. Never return their contents to make space."""
+    """Prefer the writer’s oldest layout. Only an administrator can reclaim a slot from another writer."""
     from apps.api.snapshots import snapshot_hash
     lock_department_views(db, actor)
     view = m.TableView
-    layouts = list(db.scalars(select(view).where(
-        view.department_id == actor.department_id, view.owner_id == actor.identity_id,
-        view.scope == "personal", view.table_key == value.table_key,
-    ).options(load_only(view.id, view.name, view.revision)).order_by(view.created_at, view.id)
-        .limit(LIMIT + 1).with_for_update()))
+    shared = value.scope == "department"
+    maximum = DEPARTMENT_LIMIT if shared else LIMIT
+    query = select(view).where(view.department_id == actor.department_id, view.scope == value.scope,
+                               view.table_key == value.table_key)
+    if not shared:
+        query = query.where(view.owner_id == actor.identity_id)
+    layouts = list(db.scalars(query.options(load_only(view.id, view.name, view.revision, view.owner_id))
+                              .order_by(view.created_at, view.id).limit(maximum + 1).with_for_update()))
     require(all(row.name != value.name for row in layouts),
             "STALE_REVISION", "Columns already saved. Reopen Paste from Excel.", 409)
-    if len(layouts) < LIMIT:
-        require(confirmation is None, "STALE_PREVIEW", "Space is now available. Remember the columns again.", 409)
+    if len(layouts) < maximum:
+        require(confirmation is None, "STALE_PREVIEW", "Space is now available. Save the columns again.", 409)
         return
-    require(len(layouts) == LIMIT, "SAVED_VIEW_LIMIT", "Too many saved layouts for this list", 409)
-    oldest = layouts[0]
-    token = snapshot_hash({"replace": oldest.id, "revision": oldest.revision, "layout": value.name})
-    require(confirmation == token, "PASTE_MAPPING_LIMIT", "Confirm replacing your oldest saved layout", 409,
-            {"expected_fingerprint": token})
+    require(len(layouts) == maximum, "SAVED_VIEW_LIMIT", "Too many saved layouts for this list", 409)
+    require(not value.undo_of, "SAVED_VIEW_LIMIT", "Free space before restoring the removed layout.", 409)
+    oldest = next((row for row in layouts if row.owner_id == actor.identity_id), None)
+    recover = oldest is None
+    if recover:
+        require(shared and actor.permits("admin"), "SAVED_VIEW_LIMIT",
+                "Department layouts full. Remove one or ask a department admin to free space.", 409)
+        oldest = layouts[0]
+    token = snapshot_hash({"replace": oldest.id, "revision": oldest.revision, "layout": value.name,
+                           "actor": actor.identity_id, "recover": recover, "mapping": value.definition.paste.model_dump()})
+    require(confirmation == token, "PASTE_DEPARTMENT_LIMIT" if recover else "PASTE_MAPPING_LIMIT",
+            "Confirm replacing the oldest department layout" if recover else "Confirm replacing your oldest saved layout",
+            409, {"expected_fingerprint": token})
     db.delete(oldest)
+    return oldest.id
 
 
 def check_limit(db, actor, model, scope, table_key=None):
@@ -181,6 +213,7 @@ def validate_planner_references(db, actor, planner):
 
 def set_default(db, actor, command):
     value = s.TableViewDefaultInput.model_validate(command.payload)
+    require(not value.table_key.startswith("paste-"), "INVALID_TABLE", "Column suggestions cannot be defaults")
     if value.scope == "department":
         require_role(actor, "admin", "coordinator")
     lock_department_views(db, actor)
@@ -230,6 +263,7 @@ def set_default(db, actor, command):
 def set_tabs(db, actor, command):
     """This person's own arrangement of one list's view tabs. Which view opens first stays as chosen."""
     value = s.ViewTabsInput.model_validate(command.payload)
+    require(not value.table_key.startswith("paste-"), "INVALID_TABLE", "Column suggestions cannot be tabs")
     lock_department_views(db, actor)
     row = db.scalar(select(m.TableViewDefault).where(m.TableViewDefault.department_id == actor.department_id,
         m.TableViewDefault.owner_id == actor.identity_id, m.TableViewDefault.table_key == value.table_key))
@@ -243,32 +277,60 @@ def set_tabs(db, actor, command):
     return {"default": {"id": row.id, "scope": "personal"}, "defaults": list_defaults(db, actor, value.table_key)}
 
 
+def removed_layout_owner(db, actor, value):
+    """Undo can only recreate the exact shared mapping removed by this actor, once, under the layout lock."""
+    receipt = m.CommandReceipt
+    own = select(receipt).where(receipt.department_id == actor.department_id, receipt.actor_id == actor.identity_id)
+    deleted = db.scalar(own.where(receipt.id == value.undo_of, receipt.command_kind == "table_view.delete"))
+    require(deleted and deleted.result.get("_paste_owner"), "NOT_FOUND", "Removed layout not found", 404)
+    require(deleted.result["previous_view"] == {**value.model_dump(mode="json"), "undo_of": value.undo_of},
+            "STALE_REVISION", "Undo must restore the removed columns.", 409)
+    restored = db.scalar(own.where(receipt.command_kind == "table_view.create",
+                                   receipt.result["undo_of"].as_string() == value.undo_of).limit(1))
+    require(not restored, "STALE_REVISION", "This removal has already been undone.", 409)
+    return deleted.result["_paste_owner"]
+
+
 def view_command(db, actor, command):
     row = None
     previous = None
     if command.kind != "table_view.create":
         row = scoped(db, m.TableView, command.target_id, actor)
-        require(current_paste(row, actor), "NOT_FOUND", "Saved view not found", 404)
         require_edit(row, actor)
-        expected(row, command.expected_revision)
+        if "paste" in row.definition:
+            # Re-read after waiting for a competing correction, deletion or quota replacement.
+            lock_department_views(db, actor)
+            row = db.get(m.TableView, row.id, populate_existing=True)
+            require(row is not None, "NOT_FOUND", "Saved view not found", 404)
         previous = {key: getattr(row, key) for key in ('table_key', 'name', 'definition', 'scope')}
+        require_current_paste(previous, actor)
+        expected(row, command.expected_revision)
         previous['definition'] = drop_removed_person_view_keys(previous['definition'])
     if command.kind == "table_view.delete":
-        if row.scope == "department":
+        if row.scope == "department" and "paste" not in row.definition:
             lock_department_views(db, actor)
+        if row.scope == "department" and "paste" in row.definition:
+            previous["undo_of"] = db.info["receipt_id"]
+            db.info["_paste_owner"] = row.owner_id
         db.delete(row)
         return {"deleted_view_id": row.id, "previous_view": previous}
     payload = {"scope": row.scope, **command.payload} if row is not None else command.payload
     value = s.TableViewInput.model_validate(payload)
-    require(command.expected_fingerprint is None or value.definition.paste and value.scope == "personal",
-            "UNSUPPORTED_PRECONDITION", "Only personal paste layouts support replacement")
-    if value.definition.paste:
-        from .bulk_selection import collection_readers
-        require_role(actor, *collection_readers(value.table_key.split("-", 2)[2]))
-        require(value.definition.paste.roles == sorted(actor.roles), "STALE_ROLES",
+    scope = value.scope
+    paste = value.definition.paste
+    require(value.undo_of is None or row is None and scope == "department" and paste and command.expected_fingerprint is None,
+            "INVALID_UNDO", "Only a removed department layout can be restored.")
+    require(command.expected_fingerprint is None or paste and row is None,
+            "UNSUPPORTED_PRECONDITION", "Only new paste layouts support replacement")
+    if scope == "department":
+        require_role(actor, "admin", "coordinator")
+    if paste:
+        require_paste_reader(value.table_key, actor)
+        require(current_paste(value.table_key, scope, value.name, paste.model_dump(), actor), "STALE_ROLES",
                 "Your access changed. Reopen the Bulk editor.", 409)
         if row is not None:
-            require(row.name == value.name, "VIEW_LAYOUT_MISMATCH", "Choose the same column layout")
+            require(row.name == value.name and row.scope == scope, "VIEW_LAYOUT_MISMATCH",
+                    "Choose the same column layout and scope", 409)
     if value.definition.label is not None:
         s.PersonLabel.model_validate(value.definition.label.model_dump(), context={'label_write': True})
     for conditions in value.condition_trees():
@@ -276,9 +338,6 @@ def view_command(db, actor, command):
         validate_tree(db, actor, conditions, as_of=value.definition.as_of,
                       workspace_id=value.workspace_id, table_key=value.table_key,
                       collection=value.table_key if value.table_key in s.BULK_COLLECTIONS else None)
-    scope = value.scope
-    if scope == "department":
-        require_role(actor, "admin", "coordinator")
     planner = value.definition.planner
     if planner:  # A saved planner view may only point at records this person can see.
         validate_planner_references(db, actor, planner)
@@ -295,15 +354,17 @@ def view_command(db, actor, command):
             s.department_view_filters(definition.planner, definition.filters, definition.conditions)
     if row is not None:
         require(row.table_key == value.table_key, "VIEW_TABLE_MISMATCH", "A saved view belongs to one list", 409)
-    if scope == "department" or row is not None and row.scope == "department":
+    if not paste and (scope == "department" or row is not None and row.scope == "department"):
         lock_department_views(db, actor)
+    replaced_id = None
     if row is None or scope != row.scope:
-        if value.definition.paste and scope == "personal":
-            make_paste_room(db, actor, value, command.expected_fingerprint)
+        if paste:
+            replaced_id = make_paste_room(db, actor, value, command.expected_fingerprint)
         else:
             check_limit(db, actor, m.TableView, scope, value.table_key)
     if row is None:
-        row = m.TableView(department_id=actor.department_id, owner_id=actor.identity_id, **value.model_dump(mode="json"))
+        owner = removed_layout_owner(db, actor, value) if value.undo_of else actor.identity_id
+        row = m.TableView(department_id=actor.department_id, owner_id=owner, **value.model_dump(mode="json"))
         db.add(row)
     else:
         row.name, row.definition = value.name, value.definition.model_dump(mode="json")
@@ -312,14 +373,21 @@ def view_command(db, actor, command):
         row.scope = scope
         row.revision += 1
     db.flush()
-    return {"view": view_record(row, actor, list_defaults(db, actor, row.table_key)), "previous_view": previous}
+    if replaced_id:
+        from .audit_log import note_changes
+        note_changes(db, {"paste_layout_id": (replaced_id, row.id)})
+    return {"view": view_record(row, actor, list_defaults(db, actor, row.table_key)), "previous_view": previous,
+            **({"undo_of": value.undo_of} if value.undo_of else {})}
 
 
 def list_views(db, actor, table_key):
+    if table_key.startswith("paste-"):
+        require_paste_reader(table_key, actor)
     visible = ((m.TableView.scope == "personal") & (m.TableView.owner_id == actor.identity_id)) | (m.TableView.scope == "department")
     maximum = LIMIT + DEPARTMENT_LIMIT
     rows = list(db.scalars(select(m.TableView).where(visible, m.TableView.department_id == actor.department_id,
         m.TableView.table_key == table_key).order_by(m.TableView.name, m.TableView.id).limit(maximum + 1)))
     defaults = list_defaults(db, actor, table_key)
-    return {"views": [view_record(r, actor, defaults) for r in rows[:maximum] if current_paste(r, actor)],
+    return {"views": [view_record(r, actor, defaults) for r in rows[:maximum]
+                      if current_paste(table_key, r.scope, r.name, r.definition.get("paste"), actor)],
             "partial": len(rows) > maximum, "defaults": defaults}

@@ -1678,7 +1678,14 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             if editing:
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
-            actor = authenticate(db, token, csrf, write=True, settings=settings)
+            try:
+                actor = authenticate(db, token, csrf, write=True, settings=settings)
+            except Problem as error:
+                # Authentication deliberately rejects support sessions before a write. Re-read the still-valid
+                # session as read-only so the refusal recorder can retain its support grant attribution.
+                if error.code == 'SUPPORT_READ_ONLY':
+                    actor = authenticate(db, token, csrf, write=False, settings=settings)
+                raise
             require_role(actor, *command_roles(command))
             if command.kind == "job.cancel":
                 row_first_cancel = (db.scalar(select(m.Job.kind).where(

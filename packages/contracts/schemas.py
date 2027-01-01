@@ -2989,7 +2989,8 @@ class AccountingCalendarRecord(AccountingCalendarInput):
 
 
 class CalendarOverride(Schema):
-    on: date
+    on: date | None = Field(default=None, exclude_if=lambda value: value is None)
+    date_set_id: ID | None = Field(default=None, exclude_if=lambda value: value is None)
     label: Name
     windows: list[OpeningWindow] = Field(default_factory=list, max_length=8)
 
@@ -2997,6 +2998,13 @@ class CalendarOverride(Schema):
     @classmethod
     def disjoint(cls, value):
         return opening_windows_are_disjoint(value)
+
+
+    @model_validator(mode='after')
+    def target(self):
+        if (self.on is None) == (self.date_set_id is None):
+            raise ValueError('Choose one date or one date set for an override')
+        return self
 
 
 class DateSetOverride(Schema):
@@ -3122,8 +3130,8 @@ class OperatingCalendarDefinition(Schema):
         valid_timezone(self.timezone)
         if len({d.weekday for d in self.week}) != len(self.week):
             raise ValueError("Only one opening-day definition per weekday")
-        if len({d.on for d in self.overrides}) != len(self.overrides):
-            raise ValueError("Only one replacement override per date")
+        if len({d.on or d.date_set_id for d in self.overrides}) != len(self.overrides):
+            raise ValueError("Only one replacement override per date or date set")
         return self
 
 
@@ -3132,7 +3140,7 @@ class OperatingCalendarInput(NamedInput):
 
     @model_validator(mode="after")
     def effective_overrides(self):
-        if any(d.on < self.starts_on or (self.ends_on and d.on >= self.ends_on) for d in self.definition.overrides):
+        if any(d.on < self.starts_on or (self.ends_on and d.on >= self.ends_on) for d in self.definition.overrides if d.on):
             raise ValueError("Calendar overrides must lie within the effective interval")
         return self
 
@@ -3868,6 +3876,7 @@ def _optional_setting(**bounds):
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
+    accounting_calendar_id: ID | None = _optional_setting()
     starts_on: date
     ends_on: date | None = None
     repeat: bool = False
@@ -3923,7 +3932,8 @@ class BlockQuota(Schema):
         if self.repeat:  # an open end alone is allowed
             invalid = ('ends_on' if length is not None and length <= 0 else
                        'prorate_department_days' if self.prorate_department_days else
-                       'window_days' if self.window_alignment == 'rolling' and not self.window_days else None)
+                       'window_days' if self.window_alignment == 'rolling' and not self.window_days
+                       and not self.accounting_calendar_id else None)
             if invalid:
                 raise quota_setting_error(
                     invalid, 'Repeating quotas need a counting window and valid dates, without department-day proration')
@@ -3933,7 +3943,7 @@ class BlockQuota(Schema):
             raise ValueError('An anchor and partial-window proration belong to fixed counting periods')
         if self.prorate_partial_windows and self.prorate_department_days:
             raise ValueError('Choose partial-window or department-day proration')
-        if self.window_alignment == "fixed" and not self.window_days:
+        if self.window_alignment == "fixed" and not self.window_days and not self.accounting_calendar_id:
             raise quota_setting_error('window_days', 'Repeating blocks need a block length in days')
         if self.window_alignment in ("calendar_week", "calendar_month") and self.window_days:
             raise ValueError("Calendar weeks and months have their own length; leave the day count empty")
@@ -4775,6 +4785,9 @@ class RuleLine(Schema):
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_entry_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
+    accounting_calendar_id: ID | None = _optional_setting()
+    include_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+    exclude_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
     apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
     # Original required limit -> current grouped holder on a converted offer.
@@ -4860,7 +4873,8 @@ def line_key(entry_id, line):
     """"The same line" of a catalogue rule: the entry, who, where, days and hours (dates and numbers aside)."""
     import json
     d = line if isinstance(line, dict) else line.model_dump(mode='json')
-    return json.dumps([entry_id, _canonical_tree(d.get('who')), _canonical_tree(d.get('where')), sorted(d.get('weekdays') or range(7)),
+    from packages.domain.rule_lines import _where_key
+    return json.dumps([entry_id, _canonical_tree(d.get('who')), _where_key(d), sorted(d.get('weekdays') or range(7)),
                        d.get('start_time') or '00:00', d.get('end_time') or '24:00'])
 
 
@@ -5004,8 +5018,10 @@ class CatalogueRule(Schema):
                 if key == 'apply' and number.value is not None:
                     raise ValueError(f'Line {n}: this rule has no number')
                 chosen = slot_for_number(entry, key, {'settings': self.settings},
-                                         {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
+                                         {'accounting_calendar_id': line.accounting_calendar_id, 'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
                                          line.numbers)
+                if line.accounting_calendar_id and chosen['kind'] != 'block_quota':
+                    raise ValueError('Only a quota can use an accounting calendar')
                 if line.apply_max_deficit is not None and (number.value is not None or key == 'apply'):
                     measured_slots.append((key, chosen, number.level))
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS

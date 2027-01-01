@@ -5069,6 +5069,19 @@
             "title": "Kind",
             "type": "string"
           },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
           "starts_on": {
             "format": "date",
             "title": "Starts On",
@@ -8105,6 +8118,37 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
           },
           "apply_max_deficit": {
             "anyOf": [
@@ -18259,9 +18303,30 @@
         "additionalProperties": false,
         "properties": {
           "on": {
-            "format": "date",
-            "title": "On",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "On"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
           },
           "label": {
             "maxLength": 160,
@@ -18279,7 +18344,6 @@
           }
         },
         "required": [
-          "on",
           "label"
         ],
         "title": "CalendarOverride",
@@ -22979,6 +23043,19 @@
             "title": "Kind",
             "type": "string"
           },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
           "starts_on": {
             "format": "date",
             "title": "Starts On",
@@ -25668,6 +25745,37 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
           },
           "apply_max_deficit": {
             "anyOf": [
@@ -44288,6 +44396,37 @@
             "title": "Note",
             "type": "string"
           },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
+          },
           "apply_max_deficit": {
             "anyOf": [
               {
@@ -46918,6 +47057,37 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
           },
           "apply_max_deficit": {
             "anyOf": [
@@ -72474,6 +72644,37 @@
             "title": "Note",
             "type": "string"
           },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
+          },
           "apply_max_deficit": {
             "anyOf": [
               {
@@ -72946,6 +73147,37 @@
         "title": "Note",
         "type": "string"
       },
+      "accounting_calendar_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Accounting Calendar Id"
+      },
+      "include_date_set_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Date Set Ids",
+        "type": "array"
+      },
+      "exclude_date_set_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Date Set Ids",
+        "type": "array"
+      },
       "apply_max_deficit": {
         "anyOf": [
           {
@@ -73234,6 +73466,37 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
           },
           "apply_max_deficit": {
             "anyOf": [
@@ -73817,6 +74080,37 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
           },
           "apply_max_deficit": {
             "anyOf": [
@@ -113344,6 +113638,37 @@
             "title": "Note",
             "type": "string"
           },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
+          },
           "apply_max_deficit": {
             "anyOf": [
               {
@@ -114620,6 +114945,37 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
           },
           "apply_max_deficit": {
             "anyOf": [
@@ -138794,6 +139150,37 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "accounting_calendar_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accounting Calendar Id"
+          },
+          "include_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Date Set Ids",
+            "type": "array"
+          },
+          "exclude_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Date Set Ids",
+            "type": "array"
           },
           "apply_max_deficit": {
             "anyOf": [

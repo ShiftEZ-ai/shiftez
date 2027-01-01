@@ -992,6 +992,7 @@ export type BillingPlanList = {
 
 export type BlockQuota = {
   "kind": "block_quota";
+  "accounting_calendar_id"?: string | null;
   "starts_on": string;
   "ends_on"?: string | null;
   "repeat"?: boolean;
@@ -1284,6 +1285,9 @@ export type BulkRuleLine = {
   "ends_on"?: string | null;
   "calendar_entry_id"?: string | null;
   "note"?: string;
+  "accounting_calendar_id"?: string | null;
+  "include_date_set_ids"?: Array<string>;
+  "exclude_date_set_ids"?: Array<string>;
   "apply_max_deficit"?: number | null;
   "source_bindings"?: Record<string, RuleSourceBinding>;
   "overtime_pins"?: Record<string, string>;
@@ -1426,7 +1430,8 @@ export type CalendarFeedSettingsInput = {
 };
 
 export type CalendarOverride = {
-  "on": string;
+  "on"?: string | null;
+  "date_set_id"?: string | null;
   "label": string;
   "windows"?: Array<OpeningWindow>;
 };
@@ -7251,6 +7256,9 @@ export interface RuleLine extends Record<string, unknown> {
   "ends_on"?: string | null;
   "calendar_entry_id"?: string | null;
   "note"?: string;
+  "accounting_calendar_id"?: string | null;
+  "include_date_set_ids"?: Array<string>;
+  "exclude_date_set_ids"?: Array<string>;
   "apply_max_deficit"?: number | null;
   "source_bindings"?: Record<string, RuleSourceBinding>;
   "overtime_pins"?: Record<string, string>;

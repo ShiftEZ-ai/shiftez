@@ -338,8 +338,34 @@ def condition_references(db, actor, tree, tags=True, *, reference_rows=None):
             references(db, actor, values, line.entry_names, op=line.op)
 
 
+def _accounting_calendar_reference(db, actor, ident, reference_rows):
+    from .accounting_calendars import visible
+    if m.AccountingCalendar not in reference_rows:
+        reference_rows[m.AccountingCalendar] = set(db.scalars(visible(
+            actor.organisation_id, actor.department_id).with_only_columns(m.AccountingCalendar.id)))
+    require(ident in reference_rows[m.AccountingCalendar], 'NOT_FOUND', 'Calendar not found', 404)
+
+
+def rule_line_references(db, actor, line, *, reference_rows=None):
+    """Validate direct date-set and accounting-calendar references on a catalogue or fact RuleLine."""
+    reference_rows = {} if reference_rows is None else reference_rows
+    get = line.get if isinstance(line, dict) else lambda key: getattr(line, key, None)
+    date_set_ids = [*(get('include_date_set_ids') or ()), *(get('exclude_date_set_ids') or ())]
+    if date_set_ids:
+        condition_references(db, actor, Line(conditions=[
+            Line(field='date_set_ids', values=date_set_ids, entry_names=[], op='any')]),
+            reference_rows=reference_rows)
+    if ident := get('accounting_calendar_id'):
+        _accounting_calendar_reference(db, actor, ident, reference_rows)
+
+
 def policy_references(db, actor, definition, *, reference_rows=None):
     reference_rows = {} if reference_rows is None else reference_rows
+    if isinstance(definition.rule, s.BlockQuota) and (ident := definition.rule.accounting_calendar_id):
+        _accounting_calendar_reference(db, actor, ident, reference_rows)
+    elif isinstance(definition.rule, s.CatalogueRule):
+        for line in definition.rule.lines:
+            rule_line_references(db, actor, line, reference_rows=reference_rows)
     scope = definition.scope
     # Role-equivalence evidence is stored inside the policy definition, so every
     # referenced tenant record must be checked before the JSON can be persisted.
@@ -3208,10 +3234,14 @@ def grouping_proof(db, actor, groups, model=False, score_may_move=False):
     workspaces = list(db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id,
                                  m.Workspace.status.in_(["draft", "submitted", "approved"]), m.Workspace.archived_at.is_(None))))
     require(len(workspaces) <= 100, "IMPACT_LIMIT", "Too many current rotas for an interactive proof")
+    from .accounting_calendars import visible as visible_accounting_calendars
+    calendars = {row.id: record(row) for row in db.scalars(visible_accounting_calendars(
+        department.organisation_id, actor.department_id))}
     rules = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == "active"))]
     after = [p for p in rules if p["id"] not in id_map] + made
     result = {"rules_before": len(rules), "rules_after": len(after),
-              "solver_inputs_equal": expanded(rules, id_map, week_start) == expanded(after, None, week_start), "rotas": []}
+              "solver_inputs_equal": expanded(rules, id_map, week_start, accounting_calendars=calendars, organisation_id=department.organisation_id)
+              == expanded(after, None, week_start, accounting_calendars=calendars, organisation_id=department.organisation_id), "rotas": []}
     for w in workspaces:
         before_data = domain_snapshot(db, w, operational=w.status == "published", mandatory_rules=False)
         after_data = domain_snapshot(db, w, operational=w.status == "published", policy_overrides=retire + made,
@@ -3221,7 +3251,14 @@ def grouping_proof(db, actor, groups, model=False, score_may_move=False):
         score = lambda data, validation: schedule_score(data, validation, data["department"].get("generation_defaults"))["score"]
         result["rotas"].append({"workspace_id": w.id, "name": w.name, "status": w.status, **diff,
                                 "findings": len(a["findings"]), "findings_after": len(b["findings"]), "quota_rows": len((a.get("quota_report") or {}).get("rows", [])),
-                                "solver_inputs_equal": expanded(before_data["policies"], id_map, week_start) == expanded(after_data["policies"], None, week_start),
+                                "solver_inputs_equal": expanded(
+                                    before_data["policies"], id_map, week_start,
+                                    accounting_calendars=before_data.get("accounting_calendars"),
+                                    organisation_id=before_data["organisation"]["id"])
+                                == expanded(
+                                    after_data["policies"], None, week_start,
+                                    accounting_calendars=after_data.get("accounting_calendars"),
+                                    organisation_id=after_data["organisation"]["id"]),
                                 "score_before": score(before_data, a), "score_after": score(after_data, b)})
         if model:
             result["rotas"][-1]["model_equal"] = same_model(canonical_model(before_data), canonical_model(after_data), id_map)

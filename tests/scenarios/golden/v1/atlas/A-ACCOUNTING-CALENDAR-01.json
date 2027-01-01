@@ -1,0 +1,335 @@
+{
+  "id": "A-ACCOUNTING-CALENDAR-01",
+  "check": "check_accounting_calendar",
+  "revision": 1,
+  "title": "Duty cap aligned to a named accounting calendar",
+  "intent": "A block quota bound to a named 4-day accounting calendar caps duties within each calendar cycle independently.",
+  "pressure": "A clinician already holds one fixed duty in the first 4-day cycle. Assigning the second open duty in that same cycle breaches the cap, while a colleague may take it.",
+  "covers": {
+    "kind.block_quota": [
+      "validator",
+      "counterfactual"
+    ],
+    "kind.block_quota.accounting_calendar_id": [
+      "validator",
+      "counterfactual"
+    ]
+  },
+  "commands": [
+    {
+      "key": "rank",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "categories",
+        "value": {
+          "name": "A-ACCOUNTING-CALENDAR-01 Clinician",
+          "starts_on": "2020-01-01"
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "calendar",
+      "role": "admin",
+      "kind": "accounting_calendar.create",
+      "payload": {
+        "department_id": "$rank.department_id",
+        "slug": "golden-cycle-01",
+        "label": "A-ACCOUNTING-CALENDAR-01 4-day cycle",
+        "kind": "fixed_cycle",
+        "timezone": "UTC",
+        "week_start": 0,
+        "planning_cadence": "custom",
+        "cycle_days": 4,
+        "anchor_on": "2027-03-01",
+        "effective_from": "2027-03-01"
+      }
+    },
+    {
+      "key": "service",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "services",
+        "value": {
+          "name": "A-ACCOUNTING-CALENDAR-01 Ward",
+          "starts_on": "2020-01-01"
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "location_kind",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "location_types",
+        "value": {
+          "name": "A-ACCOUNTING-CALENDAR-01 Room",
+          "starts_on": "2020-01-01"
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "location",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "locations",
+        "value": {
+          "name": "A-ACCOUNTING-CALENDAR-01 Duty room",
+          "starts_on": "2020-01-01",
+          "location_type_id": "$location_kind",
+          "capacity": 2
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "p0",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "people",
+        "value": {
+          "display_name": "A-ACCOUNTING-CALENDAR-01 Clinician 1",
+          "tags": [
+            "golden"
+          ]
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "p1",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "people",
+        "value": {
+          "display_name": "A-ACCOUNTING-CALENDAR-01 Clinician 2",
+          "tags": [
+            "golden"
+          ]
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "m0",
+      "role": "coordinator",
+      "kind": "membership.create",
+      "payload": {
+        "person_id": "$p0",
+        "category_id": "$rank",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "m1",
+      "role": "coordinator",
+      "kind": "membership.create",
+      "payload": {
+        "person_id": "$p1",
+        "category_id": "$rank",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "e0",
+      "role": "credentialer",
+      "kind": "eligibility.create",
+      "payload": {
+        "person_id": "$p0",
+        "service_id": "$service",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "e1",
+      "role": "credentialer",
+      "kind": "eligibility.create",
+      "payload": {
+        "person_id": "$p1",
+        "service_id": "$service",
+        "starts_on": "2020-01-01"
+      }
+    },
+    {
+      "key": "type",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "assignment_types",
+        "value": {
+          "name": "A-ACCOUNTING-CALENDAR-01 Day",
+          "starts_on": "2020-01-01",
+          "definition": {
+            "requirements": [
+              {
+                "minimum": 1,
+                "maximum": 1
+              }
+            ]
+          }
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "workspace",
+      "role": "coordinator",
+      "kind": "workspace.create",
+      "payload": {
+        "name": "A-ACCOUNTING-CALENDAR-01 Rota",
+        "starts_on": "2027-03-01",
+        "ends_on": "2027-03-09"
+      }
+    },
+    {
+      "key": "quota_proposal",
+      "role": "coordinator",
+      "kind": "rule.propose",
+      "payload": {
+        "catalogue_id": "other_counts_per_period",
+        "lines": [
+          {
+            "id": "00000000-0000-4000-8000-000000009180",
+            "who": {
+              "conditions": [
+                {
+                  "field": "category_ids",
+                  "values": [
+                    "$rank"
+                  ]
+                }
+              ]
+            },
+            "starts_on": "2027-03-01",
+            "ends_on": "2027-03-09",
+            "accounting_calendar_id": "$calendar",
+            "settings": {
+              "block_quota": {
+                "metric": "duties"
+              }
+            },
+            "numbers": {
+              "max": {
+                "value": 1,
+                "level": "mandatory"
+              }
+            }
+          }
+        ],
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "quota",
+      "role": "approver",
+      "kind": "policy.activate",
+      "target": "$quota_proposal",
+      "revision": "$quota_proposal.revision",
+      "payload": {
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "s0",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$workspace",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-02T08:00:00+00:00",
+        "end": "2027-03-02T12:00:00+00:00",
+        "participants": [
+          {
+            "person_id": "$p0",
+            "start": "2027-03-02T08:00:00+00:00",
+            "end": "2027-03-02T12:00:00+00:00",
+            "fixed": true
+          }
+        ]
+      }
+    },
+    {
+      "key": "s1",
+      "role": "coordinator",
+      "kind": "shift.create",
+      "revision": "$workspace.revision",
+      "payload": {
+        "workspace_id": "$workspace",
+        "assignment_type_id": "$type",
+        "location_id": "$location",
+        "service_ids": [
+          "$service"
+        ],
+        "start": "2027-03-04T08:00:00+00:00",
+        "end": "2027-03-04T12:00:00+00:00",
+        "participants": []
+      }
+    }
+  ],
+  "expect": {
+    "binding_rules": [
+      "quota"
+    ],
+    "validator": {
+      "scope_person": "p0",
+      "code": "QUOTA_ABOVE_MAXIMUM",
+      "allowed": [
+        [
+          "2027-03-01",
+          "2027-03-05",
+          1
+        ],
+        [
+          "2027-03-05",
+          "2027-03-09",
+          0
+        ]
+      ],
+      "broken": [
+        [
+          "2027-03-01",
+          "2027-03-05",
+          2
+        ],
+        [
+          "2027-03-05",
+          "2027-03-09",
+          0
+        ]
+      ]
+    },
+    "counterfactual": {
+      "open": "s1",
+      "assigned_to": "p1",
+      "candidate": "candidate_feasible",
+      "rule_on": "requirements_conflict"
+    },
+    "seed_robustness": {
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1,
+      "orders": "shuffle inputs for each seed"
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "mode": "rebalance",
+      "shortlist_width": 0
+    }
+  }
+}

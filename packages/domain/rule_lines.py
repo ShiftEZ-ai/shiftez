@@ -179,7 +179,7 @@ def _line_identity(line, *, person=None):
         who = {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [person]}]}
     return json.dumps([
         _canonical_tree(who),
-        _canonical_tree(line.get('where')),
+        _where_key(line),
         sorted(line.get('weekdays') or range(7)),
         line.get('start_time') or '00:00', line.get('end_time') or '24:00',
         line.get('starts_on'), line.get('ends_on'),
@@ -2292,11 +2292,24 @@ def unconditional_people(line):
             and conditions[0].get('op', 'any') == 'any')
 
 
+def _calendar_scope(line):
+    return [{'field': 'date_set_ids', 'op': op, 'values': ids}
+            for key, op in (('include_date_set_ids', 'any'), ('exclude_date_set_ids', 'none'))
+            if (ids := line.get(key))]
+
+
+def _where_key(line):
+    tree = _canonical_tree(line.get('where'))
+    if dates := _calendar_scope(line):
+        tree = [tree, _canonical_tree({'conditions': dates})]
+    return [tree, line['accounting_calendar_id']] if line.get('accounting_calendar_id') else tree
+
+
 def scope_of(line):
     """A line's who, where, days and hours as an old rule scope."""
     scope = {'weekdays': list(line.get('weekdays') or range(7)), 'start_time': line.get('start_time') or '00:00',
              'end_time': line.get('end_time') or '24:00'}
-    rest = []
+    rest = _calendar_scope(line)
     for tree in (line.get('who'), line.get('where')):
         if not tree or not tree.get('conditions'):
             continue
@@ -2557,7 +2570,7 @@ def line_validity(policy, line, day):
 
 
 def _where(rule, line):
-    return [_canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
+    return [_where_key(line), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
             line.get('end_time') or '24:00', measure(rule, line)]
 
 
@@ -2662,7 +2675,7 @@ def _group(rule, line, k, keys, *, default_partition=None):
                 partition = next(iter(partitions))
     if partition is None:
         partition = default_partition
-    return json.dumps([partition, _canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
+    return json.dumps([partition, _where_key(line), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
                        line.get('end_time') or '24:00', kind, counts], sort_keys=True, default=str)
 
 
@@ -3025,7 +3038,7 @@ def line_relations(policy, would=None, *, only=None, _include_subsumption=False)
     def place(n):
         if n not in places:
             line = lines[n]
-            places[n] = (_canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)),
+            places[n] = (_where_key(line), sorted(line.get('weekdays') or range(7)),
                          line.get('start_time', '00:00'), line.get('end_time', '24:00'))
         return places[n]
     for n, line in enumerate(lines):
@@ -3798,6 +3811,8 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         level = 'mandatory'
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
+        if ident := line.get('accounting_calendar_id'):
+            body.update(accounting_calendar_id=ident, repeat=True)
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
         body['starts_on'] = body.get('starts_on') or line.get('starts_on') or policy.get('starts_on')
         end = body.get('ends_on') or line.get('ends_on') or policy.get('ends_on')
@@ -4236,7 +4251,7 @@ def undated_quota(rule, line):
     entry = _entry(rule)
     keys = [k for k in (line.get('numbers') or {}) if k in entry['numbers']]
     block = _settings(rule, line).get('block_quota', {})
-    if block.get('repeat'):
+    if block.get('repeat') or line.get('accounting_calendar_id'):
         return False
     return (any(_slot(entry, k, rule, line, keys)['kind'] == 'block_quota' for k in keys)
             and not (line.get('starts_on') and line.get('ends_on')) and not (block.get('starts_on') and block.get('ends_on')))
@@ -4263,7 +4278,8 @@ def _line_with_block(rule, line, start, own_block_start):
             # A typed Workload line (measure × period) is read as the settings it stands for, as validation reads it.
             line = RuleLine.model_validate(line).model_dump(mode='json', exclude_unset=True)
         block = _settings(rule, line).get('block_quota', {})
-        if block.get('repeat') and not (line.get('starts_on') or block.get('starts_on')) and start is not None:
+        repeating = block.get('repeat') or line.get('accounting_calendar_id')
+        if repeating and not (line.get('starts_on') or block.get('starts_on')) and start is not None:
             line = {**line, 'starts_on': str(start), 'ends_on': line.get('ends_on')}
         if undated_quota(rule, line):
             first = line.get('starts_on') or (str(start) if start is not None else None)

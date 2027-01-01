@@ -840,7 +840,7 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
         if closed(occurrence):
             continue
         for calendar in calendars:
-            intervals = explicit_override_intervals(calendar, occurrence['start'], occurrence['end'])
+            intervals = explicit_override_intervals(calendar, occurrence['start'], occurrence['end'], data=snapshot)
             if intervals is None:
                 continue
             if not any(a <= occurrence['start'] and occurrence['end'] <= b for a, b in intervals):

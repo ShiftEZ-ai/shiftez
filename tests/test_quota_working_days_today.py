@@ -29,6 +29,15 @@ SOURCES = ('date set', 'week plan', 'calendar dates', 'chosen calendar', 'weeken
 CODE = {'least': 'QUOTA_BELOW_MINIMUM', 'most': 'QUOTA_ABOVE_MAXIMUM'}
 
 
+def test_edited_date_set_moves_working_days_only_for_calendars_that_use_it():
+    from apps.api.workspace_baselines import _moved_working_days
+    definition = {'overrides': [{'date_set_id': 'special', 'label': 'Reduced', 'windows': []}]}
+    data = {'department': {'operating_calendar_id': 'opening'},
+            'operating_calendars': {'opening': {'definition': definition}}}
+    assert _moved_working_days(data, data, 'department', {'other'}) is None
+    assert _moved_working_days(data, data, 'department', {'special'})['moved'] == ['department']
+
+
 def days_of(first, last):
     from datetime import date, timedelta
     first, last = date.fromisoformat(first), date.fromisoformat(last)

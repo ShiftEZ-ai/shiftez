@@ -3369,7 +3369,7 @@ def propose(db, actor, command):
     from packages.domain.rule_lines import expand
     from . import independence
     from .common import history, omitted_update_fields, scoped
-    from .policies import condition_reference_rows, condition_references, policy_references
+    from .policies import condition_reference_rows, condition_references, policy_references, rule_line_references
     from .scoring_defaults import seeded_rows, seed_line_ids
     require_role(actor, "coordinator", "admin")
     value = s.RuleProposalInput.model_validate(command.payload)
@@ -3496,13 +3496,17 @@ def propose(db, actor, command):
     definition = validated.model_dump(mode="json", exclude={"rule": {"lines"}})
     definition["rule"]["lines"] = [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
-    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=[s.Conditions.model_validate(line[side])
-        for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]))
+    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=[
+        *(s.Conditions.model_validate(line[side]) for line in definition['rule']['lines']
+          for side in ('who', 'where') if line.get(side)),
+        *(Line(field='date_set_ids', values=line[key]) for line in definition['rule']['lines']
+          for key in ('include_date_set_ids', 'exclude_date_set_ids') if line.get(key))]))
     for line in definition["rule"]["lines"]:  # everything a line names belongs to this department
         # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.
         for side in ('who', 'where'):
             if line.get(side):
                 condition_references(db, actor, s.Conditions.model_validate(line[side]), reference_rows=reference_rows)
+        rule_line_references(db, actor, line, reference_rows=reference_rows)
         for c in expand({"id": "", "definition": {**definition, "rule": {**definition["rule"], "on": True, "lines": [line]}}}):
             policy_references(db, actor, s.PolicyDefinition.model_validate(
                 {**c["definition"], "merged_ids": []}, context={'resolved_catalogue_line': True,

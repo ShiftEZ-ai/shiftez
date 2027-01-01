@@ -266,6 +266,14 @@ def test_a_kept_rule_has_no_name_and_reads_back_the_same():
     assert line == {'id': 'two', 'where': {'conditions': [{**condition, 'entry_names': ['Second day', '']}]}}
 
 
+def test_published_rule_keeps_calendar_and_date_set_references():
+    line = {'accounting_calendar_id': 'period', 'include_date_set_ids': ['special'], 'exclude_date_set_ids': ['closed']}
+    unknown = set()
+    kept = publication_rules._clean(line, {}, unknown)
+    assert publication_rules._restored(kept, [], unknown) == line
+    assert not unknown
+
+
 def notes(h, publication_id, rota):
     return (h.get('coordinator', f'/api/publications/{publication_id}/coverage')['rules_note'],
             h.get('coordinator', f"/api/workspaces/{rota['id']}/rules-explained")['rules_note'])

@@ -149,7 +149,7 @@ def _family(command):
 
 
 def _references(db, actor, value, *, exception_allowed=False, stored=False):
-    from .policies import effective_source, policy_references, people_data
+    from .policies import effective_source, policy_references, people_data, rule_line_references
     if value.person_id:
         require_person(db, actor, value.person_id, READERS)
     programme_id = None
@@ -217,9 +217,11 @@ def _references(db, actor, value, *, exception_allowed=False, stored=False):
     data, _, _ = people_data(db, actor, independence.today(db, actor.department_id))
     check_definition_count_budget(data, policy["definition"])
     # Reference validation uses the same resolved primitives as scheduling, including overtime cap dependencies.
+    reference_rows = {}
+    rule_line_references(db, actor, value.line, reference_rows=reference_rows)
     for copy in expand(policy):
         policy_references(db, actor, s.PolicyDefinition.model_validate(copy["definition"], context={
-            "historical": True, 'resolved_catalogue_line': True}))
+            "historical": True, 'resolved_catalogue_line': True}), reference_rows=reference_rows)
 
 
 def propose(db, actor, command):

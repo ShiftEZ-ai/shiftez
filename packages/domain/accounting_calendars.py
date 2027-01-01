@@ -254,6 +254,19 @@ def calendar_from_legacy_block_quota(settings: Mapping, *, id: str = "legacy-blo
                               effective_from=effective_from, effective_to=effective_to, revision=revision)
 
 
+def resolve_rule_accounting_calendar(rule, resolver, organisation_id, department_id, day):
+    """An ID names a calendar family. Each day still uses the applicable revision and scope."""
+    if ident := rule.get('accounting_calendar_id'):
+        ref = resolver.resolve_calendar_by_id(ident)
+        if ref.organisation_id != organisation_id or ref.department_id not in (None, department_id):
+            raise ValueError('Accounting calendar is outside the rule scope')
+        return resolver.resolve_calendar_for_day(organisation_id, department_id, ref.slug, day)
+    legacy = (rule.get('settings') or {}).get('block_quota', rule)
+    return calendar_from_legacy_block_quota(
+        {key: value for key, value in legacy.items() if key != 'kind' or value != 'block_quota'},
+        organisation_id=organisation_id, department_id=department_id)
+
+
 def calendar_from_org_dept_settings(settings: Mapping, *, id: str = "organisation-department",
                                     organisation_id: str | None = None, department_id: str | None = None,
                                     slug: str = "default", effective_from: date | str = date.min,
@@ -341,6 +354,19 @@ class CalendarFactResolver:
         if unknown:
             raise ValueError(f"Unknown date_set_id: {unknown[0]}")
 
+    @staticmethod
+    def matching(data, day, ids, names=None):
+        """Read a selector through the shared range index, checking even negative references."""
+        from .date_sets import matching_date_sets
+        sets = data.get('date_sets') or {}
+        for ident in ids or ():
+            if ident not in sets:
+                raise ValueError(f'Unknown date_set_id: {ident}')
+        cache = data.get('_date_set_cache')
+        if not cache or not cache['first'] <= day <= cache['last'] or cache['errors']:
+            data = {'date_sets': sets}
+        return matching_date_sets(data, day, ids, names)
+
     def _memberships(self, on: date | str, resolved_sets=None, entry_names: Iterable[str] = ()) -> frozenset[str]:
         day = _day(on)
         names = tuple(entry_names)
@@ -386,13 +412,15 @@ class CalendarFactResolver:
         if calendar.get("ends_on") and day >= _day(calendar["ends_on"], "ends_on"):
             return ()
         definition = calendar.get("definition", calendar)
-        references = [rule.get("date_set_id") for rule in definition.get("date_set_rules", [])]
+        rules = [row for row in definition.get('overrides', ()) if row.get('date_set_id')]
+        rules.extend(definition.get('date_set_rules', ()))
+        references = [rule.get("date_set_id") for rule in rules]
         self._known(reference for reference in references if reference is not None)
-        overrides = {str(row["on"]): row for row in definition.get("overrides", [])}
+        overrides = {str(row["on"]): row for row in definition.get("overrides", []) if row.get("on")}
         override = overrides.get(day.isoformat())
         if override is not None:
             return tuple(_window_dict(*_window_parts(window)) for window in override.get("windows", ()))
-        for rule in definition.get("date_set_rules", ()):
+        for rule in rules:
             if rule.get("date_set_id") in self._memberships(day, resolved_sets, rule.get("entry_names", ())):
                 return tuple(_window_dict(*_window_parts(window)) for window in rule.get("windows", ()))
         weekly = {int(row["weekday"]): row.get("windows", ()) for row in definition.get("week", ())}

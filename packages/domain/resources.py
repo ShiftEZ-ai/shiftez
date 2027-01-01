@@ -4,28 +4,41 @@ No holiday, equipment quantity or clinical entitlement is inferred from a label.
 Calendars use explicit local day windows; resource reservations use elapsed instants, resolved by `time.duty_minutes`.
 """
 
+from .accounting_calendars import CalendarFactResolver
 from .recurrence import inactive
 from calendar import day_name
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from .time import aware, duty_minutes, local_midnight, local_stamp, merge_intervals, overlaps, duration_hours
-from .date_sets import DateSetRangeError, matching_date_sets, prepare_date_sets
+from .date_sets import DateSetRangeError, prepare_date_sets
+
+
+def _override(definition, day, data):
+    rows = definition.get('overrides', ())
+    dated = next((row for row in rows if row.get('on') == day.isoformat()), None)
+    if dated is not None:
+        return dated
+    return next((row for row in rows if row.get('date_set_id')
+                 and CalendarFactResolver.matching(data, day, [row['date_set_id']])), None)
+
+
+def _replacement(definition, day, data):
+    override = _override(definition, day, data)
+    if override is not None:
+        return override
+    for rule in definition.get('date_set_rules', ()):
+        if CalendarFactResolver.matching(data, day, [rule['date_set_id']], rule.get('entry_names')):
+            return rule
+    return None
 
 
 def date_set_rule(calendar, day, date_sets=None, *, data=None):
-    """The first matching set rule wins; opening evaluation applies dated overrides first."""
+    """A matching set rule, unless an explicit override already owns the date."""
     definition = calendar['definition']
-    if any(override['on'] == day.isoformat() for override in definition.get('overrides', [])):
-        return None
-    rules = definition.get('date_set_rules', [])
-    if not rules:
-        return None
     source = data if data is not None else {'date_sets': date_sets or {}}
-    for rule in rules:
-        if matching_date_sets(source, day, [rule['date_set_id']], rule.get('entry_names')):
-            return rule
-    return None
+    replacement = _replacement(definition, day, source)
+    return replacement if replacement is not None and 'label' not in replacement and 'on' not in replacement else None
 
 
 def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
@@ -40,16 +53,16 @@ def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
         return False
     zone = ZoneInfo(calendar['definition']['timezone'])
     first, last = start.astimezone(zone).date(), (end - timedelta(microseconds=1)).astimezone(zone).date()
-    overrides = {override['on']: override for override in calendar['definition'].get('overrides', [])}
+    source = data if data is not None else {'date_sets': date_sets or {}}
     for n in range((last - first).days + 1):
         day = first + timedelta(days=n)
-        opening = overrides.get(day.isoformat()) or date_set_rule(calendar, day, date_sets, data=data)
+        opening = _replacement(definition, day, source)
         if opening is not None and not opening['windows']:
             return True
     return False
 
 
-def explicit_override_intervals(calendar, start, end):
+def explicit_override_intervals(calendar, start, end, *, data=None):
     """Return explicit dated opening intervals intersecting an instant range.
 
     ``None`` means no explicit override applies. An empty list is an explicit all-day closure.
@@ -57,8 +70,7 @@ def explicit_override_intervals(calendar, start, end):
     correct when a series timezone and its operating calendar timezone differ.
     """
     definition = calendar['definition']
-    overrides = {override['on']: override for override in definition.get('overrides', [])}
-    if not overrides:
+    if not definition.get('overrides'):
         return None
     zone = ZoneInfo(definition['timezone'])
     first = start.astimezone(zone).date()
@@ -67,7 +79,7 @@ def explicit_override_intervals(calendar, start, end):
     matched = False
     for n in range((last - first).days + 1):
         day = first + timedelta(days=n)
-        override = overrides.get(day.isoformat())
+        override = _override(definition, day, data or {})
         if override is None:
             continue
         matched = True
@@ -106,7 +118,6 @@ def _calendar_gaps(calendar, start, end, date_sets=None, *, data=None, explain_c
         data = {'date_sets': date_sets or {}}
         data['_date_set_cache'] = prepare_date_sets(data, first, last)
     weekly = {d["weekday"]: d["windows"] for d in definition["week"]}
-    overrides = {d["on"]: d for d in definition["overrides"]}
     windows = []
     closed_days = []
     for n in range((last - first).days + 1):
@@ -115,14 +126,12 @@ def _calendar_gaps(calendar, start, end, date_sets=None, *, data=None, explain_c
             continue
         if calendar.get("ends_on") and day >= date.fromisoformat(calendar["ends_on"]):
             continue
-        override = overrides.get(day.isoformat())
-        rule = date_set_rule(calendar, day, date_sets, data=data) if override is None else None
-        replacement = override if override is not None else rule
+        replacement = _replacement(definition, day, data)
         opening = replacement['windows'] if replacement is not None else weekly.get(day.weekday(), [])
         if explain_closures and not opening and (replacement is not None or weekly):
             if replacement is not None:
-                label = (override.get('label') if override is not None else
-                         data.get('date_sets', {}).get(rule['date_set_id'], {}).get('name'))
+                label = replacement.get('label') or data.get('date_sets', {}).get(
+                    replacement.get('date_set_id'), {}).get('name')
                 reason = f'for “{label}”' if label else f'on {day.isoformat()}'
             else:
                 reason = f'on {day_name[day.weekday()]}s'

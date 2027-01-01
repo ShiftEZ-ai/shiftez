@@ -588,6 +588,10 @@ def test_anonymisation_redacts_delivery_addresses_and_prevents_pending_sends(req
             child.state = 'failed' if state == 'draft' else state
             db.flush()
             before[delivery.id] = record(delivery)
+    path = f'/api/content/{content_id}/email-preview'
+    [draft] = h.get('coordinator', path)['email_deliveries']
+    assert draft['id'] == delivery.id and draft['state'] == 'draft'
+    assert draft['address'] == before[draft['id']]['address'] != ''
     other_person_id = no_account_person(h, email_address='unrelated@example.test')
     with transaction(h.app.state.engine, write=True) as db:
         other = m.EmailDelivery(department_id=h.seed['department_id'], source_outbox_id=parent_id,
@@ -606,9 +610,16 @@ def test_anonymisation_redacts_delivery_addresses_and_prevents_pending_sends(req
         for delivery_id, previous in before.items():
             assert record(db.get(m.EmailDelivery, delivery_id)) == {**previous, 'address': '', 'revision': previous['revision'] + 1}
         assert db.get(m.EmailDelivery, other.id).address == 'unrelated@example.test'
-    preview = h.get('coordinator', f'/api/content/{content_id}/email-preview')
-    redacted = [delivery for delivery in preview['email_deliveries'] if delivery['id'] in before]
-    assert len(redacted) == 1 and redacted[0]['address'] == ''
+    preview = h.get('coordinator', path)
+    expected = {other.id: 'unrelated@example.test'}
+    if has_identity:
+        # Anonymisation ends sign-in access, including visibility of its delivery evidence.
+        assert h.seed['identities']['staff'] not in json.dumps(preview)
+    else:
+        expected[draft['id']] = ''  # The person-only delivery retains its department link.
+    assert preview['delivery_total'] == len(expected)
+    assert {row['id']: row['address'] for row in preview['email_deliveries']} == expected
+    assert draft['address'] not in json.dumps(preview)
     monkeypatch.setattr(email_delivery, 'send', lambda *args: pytest.fail('Anonymised recipients must never be emailed'))
     dispatch(h)
     with transaction(h.app.state.engine) as db:

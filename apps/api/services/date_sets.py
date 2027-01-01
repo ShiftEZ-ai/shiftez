@@ -33,6 +33,8 @@ def date_conditions(definition):
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
+            if relief := node.get('relief_date_set_id'):
+                yield {'field': 'date_set_ids', 'values': [relief]}
             if node.get('field') == 'date_set_ids':
                 yield node
             pending.extend(node.values())

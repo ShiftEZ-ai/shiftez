@@ -5351,6 +5351,27 @@
             "default": null,
             "title": "Proration Bounds"
           },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
+          },
           "exclude_fixed_schedule": {
             "default": false,
             "title": "Exclude Fixed Schedule",
@@ -23261,6 +23282,27 @@
             "default": null,
             "title": "Proration Bounds"
           },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
+          },
           "exclude_fixed_schedule": {
             "default": false,
             "title": "Exclude Fixed Schedule",
@@ -33945,7 +33987,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -94968,7 +95011,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -96653,7 +96697,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -98847,7 +98892,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -100285,7 +100331,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"

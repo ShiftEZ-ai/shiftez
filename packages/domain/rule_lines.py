@@ -802,6 +802,7 @@ def _strictness_qualifier(kind, rule):
             rule.get('weekend_days'),
             # An explicit proration policy resolves amounts differently: never one scalar with a legacy copy.
             rule.get('workload_mode'),
+            rule.get('relief_date_set_id'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
         )

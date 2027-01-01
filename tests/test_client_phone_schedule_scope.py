@@ -9,6 +9,8 @@ import subprocess
 
 from packages.contracts.schemas import ROLE_NAMES
 
+from .test_client_app_fragments import cut
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -554,6 +556,70 @@ def test_my_duties_link_waits_only_for_the_needed_windows_and_retires_on_refusal
     assert.equal(shown,false);
     finish({events:[]});
     assert.equal((await home).duties[0].id,18);
+    return true;
+    """
+    assert _run_node(client_modules, body)
+
+
+def test_next_duty_rechecks_cached_windows_before_navigation(client_modules):
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    reads = cut(app, r'\n(const latestDuties = .*?\nasync function readDutyCalendar\(.*?\n\})\n')
+    hook = cut(app, r'\n    (const nextDuty = .*?\n    \};)\n')
+    body = """
+    const {default: assert} = await import('node:assert/strict');
+    const {upcoming, upcomingPaths} = await import(new URL('agenda.js', SCHEDULE_URL));
+    const {ApiError, get, keptReads, request, pageReadSignal} = await import(new URL('api.js', SCHEDULE_URL));
+    const {WEB_KEPT_READS} = await import(new URL('generated.js', SCHEDULE_URL));
+    const {toLocal, formatDay} = dom, zoneNow = 'UTC', scope = {ownOnly:true};
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    Object.assign(window, {clearTimeout, setTimeout, dispatchEvent(){}});
+    let now = Date.parse('2026-01-01T00:00Z');
+    globalThis.Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+      static now() { return now; }
+    };
+    const duty = day => ({kind:'duty', person_id:'me', id:day,
+                         start:day+'T08:00Z', end:day+'T16:00Z'});
+    for (const held of [0,1,3]) for (const refused of [true,false]) {
+      const me = {person_id:'me', organisation:{timezone:zoneNow,input_revision:1,availability_revision:1}};
+      const ctx = () => ({me}), visits = [], navigate = path => visits.push(path);
+    """ + reads + hook + """
+      const paths = upcomingPaths(me.person_id), other = '/api/publications';
+      const cached = path => Response.json({events:path===paths[1] ? [duty('2026-01-17')] : [],
+                                            input_revision:1,availability_revision:1});
+      globalThis.fetch = async path => cached(path);
+      await Promise.all([...paths,other].map(path => get(path)));
+      now += WEB_KEPT_READS.fresh_ms;
+      // A second background check holds the page's redraw. The shortcut must handle its own refusal.
+      const calls = [];
+      let answer, finish, node;
+      globalThis.fetch = async path => {
+        if (path===other) return new Promise(resolve=>{finish=resolve;});
+        calls.push(path);
+        return path===paths[held] ? new Promise(resolve=>{answer=resolve;}) : cached(path);
+      };
+      await keptReads(async () => {
+        await get(other);
+        node = sched.scheduleEmpty('week',{filtered:false,hooks:{mine:true,nextDuty}});
+        node.isConnected = true;
+        await tick();
+      },()=>{});
+      const retained = node.querySelector('button');
+      const events = held===0 ? [duty('2026-01-02')] : [];
+      answer(refused ? Response.json({error:{code:'DENIED',message:'Denied'}},{status:403})
+                     : Response.json({events,input_revision:2,availability_revision:1}));
+      await tick();
+      retained?.click();
+      const link = node.querySelector('button');
+      link?.click();
+      finish(cached(other));
+      await tick();
+      const replaced = held===0 && !refused;
+      assert.deepEqual(visits,replaced ? ['schedule/week/2026-01-02'] : []);
+      assert.equal(Boolean(retained),held===3);
+      assert.equal(Boolean(link),replaced);
+      assert.deepEqual(calls,held===0 ? paths.slice(0,1) : paths);
+    }
     return true;
     """
     assert _run_node(client_modules, body)

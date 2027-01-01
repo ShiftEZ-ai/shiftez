@@ -418,9 +418,9 @@ async function currentDutyReads<T extends DutyRevisions>(paths:string[],read:(pa
   }
   return rows;
 }
-async function readDutyCalendar(path:string):Promise<DutyCalendar>{
-  const [calendar]=await currentDutyReads([path],async(path,fresh)=>{
-    const reply=await (fresh?request<DutyCalendar>(path,{signal:pageReadSignal()}):get<DutyCalendar>(path));
+async function readDutyCalendar(path:string,{fresh=false}={}):Promise<DutyCalendar>{
+  const [calendar]=await currentDutyReads([path],async(path,retry)=>{
+    const reply=await (retry?request<DutyCalendar>(path,{signal:pageReadSignal()}):get<DutyCalendar>(path,{fresh}));
     return {...reply,current_input_revision:reply.input_revision,current_availability_revision:reply.availability_revision};
   });
   return calendar;
@@ -5617,7 +5617,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(pubHooks)loadChanges(changePubs,()=>void redraw());
   const scope=scheduleScope(w?.id||'');
   const nextDuty:WeekHooks['nextDuty']=!me!.person_id||!scope.ownOnly?undefined:async withdraw=>{
-    const next=(await upcoming(ctx(),1,readDutyCalendar,withdraw)).duties[0];
+    // Even an empty kept window needs confirmation before it can establish the next duty.
+    const next=(await upcoming(ctx(),1,path=>readDutyCalendar(path,{fresh:true}),withdraw)).duties[0];
     if(!next)return null;
     const on=toLocal(next.start,zoneNow).slice(0,10);
     return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};

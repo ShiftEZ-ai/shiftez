@@ -54259,6 +54259,28 @@
   },
   "DateSetInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54319,7 +54341,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54397,6 +54426,28 @@
   },
   "DateSetRecord": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54457,7 +54508,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54667,6 +54725,28 @@
   },
   "DateSetEntryWriteInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54727,7 +54807,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54815,6 +54902,28 @@
   },
   "DateSetAdjustmentInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetOverride": {
         "additionalProperties": false,
         "description": "The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise.",
@@ -54870,9 +54979,13 @@
             "$ref": "#/$defs/DateSetOverride"
           },
           {
+            "$ref": "#/$defs/DateSetCancellation"
+          },
+          {
             "type": "null"
           }
-        ]
+        ],
+        "title": "Override"
       }
     },
     "required": [

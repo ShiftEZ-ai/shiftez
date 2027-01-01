@@ -70,7 +70,7 @@ def check_write(db, actor, value, row):
     for index, entry in enumerate(value.entries):
         before = existing.get(entry.id)
         if before and entry.repeat == before.get('repeat', 'once'):
-            kept = {key: before[key] for key in ('start_year', 'fixed_duration')
+            kept = {key: before[key] for key in ('start_year', 'fixed_duration', 'overrides')
                     if key in before and key not in entry.model_fields_set}
             if kept:
                 value.entries[index] = s.DateSetEntry.model_validate({**entry.model_dump(mode='json'), **kept})

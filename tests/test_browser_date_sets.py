@@ -691,3 +691,28 @@ def test_holidays_screens_fit_the_width(browser, live_server, h, width, theme):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()
+
+
+def test_cancel_hijri_year_and_restore_from_saved_set(browser, live_server, h):
+    record = date_set(h)
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, SECTION)
+        dates = page.get_by_role('button', name='Dates of Public holidays', exact=True)
+        dates.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_role('button', name='Cancel Eid al-Fitr 1447', exact=True).click()
+        reason(page, 'No holiday this year', 'Cancel this year')
+        restore = panel.get_by_role('button', name='Restore Eid al-Fitr 1447 AH', exact=True)
+        expect(restore).to_be_visible()
+        expect(panel.get_by_role('button', name='Adjust Eid al-Fitr 1447', exact=True)).to_have_count(0)
+        assert [o['name'] for o in resolved(h, record, '2026-01-01', '2026-12-31')] == ['Founding Day']
+        page.reload()
+        dates.click()
+        restore.click()
+        reason(page, 'Holiday reinstated', 'Use computed dates')
+        expect(restore).to_have_count(0)
+        expect(panel.get_by_role('button', name='Adjust Eid al-Fitr 1447', exact=True)).to_be_visible()
+        assert [o['name'] for o in resolved(h, record, '2026-01-01', '2026-12-31')] == ['Founding Day', 'Eid al-Fitr']
+    finally:
+        context.close()

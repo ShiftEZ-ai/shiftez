@@ -25,7 +25,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
-from apps.api.auth import Actor, current_roles, department_roles, roles_of
+from apps.api.auth import Actor, current_roles, department_roles, effective_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
@@ -485,13 +485,26 @@ def swaps_summary(publication, assignment_id):
     return summary(publication, assignment_id)
 
 
+_COVER_ROLE = 'coordinator'
+_COVER_GRANTS = tuple(role for role in s.ROLE_NAMES if _COVER_ROLE in effective_roles({role}))
+
+
+def _notice_roles(db, department_id, *, cover_only):
+    if not cover_only:
+        return department_roles(db, department_id)
+    # Only narrow the input. The usual local date, revocation and inheritance checks still decide access.
+    bindings = db.scalars(select(m.RoleBinding).where(
+        m.RoleBinding.department_id == department_id, m.RoleBinding.role.in_(_COVER_GRANTS)))
+    return department_roles(db, department_id, bindings=bindings)
+
+
 def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
     if event.kind == published_cover_alerts.KIND:
-        return {iid for iid, held in roles.items() if 'coordinator' in held and (identities is None or iid in identities)}
+        return {iid for iid, held in roles.items() if _COVER_ROLE in held and (identities is None or iid in identities)}
     if event.kind == "bulk_review":
         from apps.api.services.bulk_staged import reviewers
         row = _get(db, m.BulkStaged, event.payload.get("staged_id"))
@@ -868,6 +881,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
         m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
     cover_duties = cover_alerts.prepare(db, events)
+    # A later notice in the same department must never reuse a cover-only audience.
+    non_cover_departments = {event.department_id for event in events if event.kind != published_cover_alerts.KIND}
     recipients, departments = {}, set(reconciled)
     for event in events:
         try:
@@ -901,7 +916,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                             m.Identity.id == iid, m.Identity.disabled.is_(False)))}, cover_duty=cover_duty)
                 else:
                     if event.department_id not in recipients:
-                        roles = department_roles(db, event.department_id)
+                        roles = _notice_roles(db, event.department_id,
+                                              cover_only=event.department_id not in non_cover_departments)
                         identities = {i.id: i for i in db.scalars(select(m.Identity).where(
                             m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
                         recipients[event.department_id] = (roles, identities)

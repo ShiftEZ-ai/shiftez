@@ -1,10 +1,12 @@
 """Published cover lead times through settings, issued rotas and the worker transports."""
 from datetime import date, timedelta
+from itertools import combinations_with_replacement
 
 import pytest
 from sqlalchemy import select, text
 
 from apps.api import models as m
+from apps.api.auth import effective_roles
 from apps.api.db import make_engine, transaction
 from apps.api.services import published_cover_alerts, pwa, pwa_transport
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
@@ -209,6 +211,81 @@ def test_unrelated_amendments_keep_cover_checks_channels_and_links(ready, monkey
     assert [item['id'] for item in cover_notes(h)] == [note['id']]
     assert len(sent_email) == len(sent_push) == 1
     assert f'/n/{note["id"]}' in sent_email[0].get_body(preferencelist=('plain',)).get_content()
+
+
+def test_cover_candidates_keep_every_recipient_with_one_or_two_grants():
+    grants = {str(i): set(pair) for i, pair in enumerate(combinations_with_replacement(s.ROLE_NAMES, 2))}
+    all_roles = {key: effective_roles(held) for key, held in grants.items()}
+    narrowed = {key: effective_roles(roles) for key, held in grants.items()
+                if (roles := held.intersection(worker._COVER_GRANTS))}
+    alert = m.Outbox(kind=KIND)
+    expected = {key for key, roles in all_roles.items() if 'coordinator' in roles}
+    assert 0 < len(expected) < len(grants)
+    assert narrowed.keys() == expected
+    assert worker.recipients_of(None, alert, None, narrowed) == expected
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_cover_only_batch_limits_identity_reads_and_mixed_retry_keeps_reviewers(h, monkeypatch):
+    now = aware('2026-10-03T10:00:00Z')
+    freeze_clock(monkeypatch, lambda: now)
+    engine, department = h.app.state.engine, h.seed['department_id']
+    ids = h.seed['identities']
+    issued(h)
+    record_absence(h, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    worker.dispatch_pending(engine)  # Drain publication and absence notices before the first lead.
+
+    now = aware('2026-10-05T06:00:00Z')
+    today = now.date()
+    classify(h, ids['admin'], 'Synthetic regular administrator', is_test=False)
+    set_test_people_gate(h, True)
+    with transaction(engine, write=True) as db:
+        db.get(m.Identity, ids['auditor']).disabled = True
+        for name, start, end, revoked in (
+            ('credentialer', today, None, False),
+            ('auditor', today, None, False),
+            ('approver', today + timedelta(days=1), None, False),
+            ('operator', today - timedelta(days=1), today, False),
+            ('staff', today, None, True),
+        ):
+            db.add(m.RoleBinding(department_id=department, identity_id=ids[name], role='coordinator',
+                                 starts_on=start, ends_on=end, revoked=revoked))
+
+    audiences = []
+    deliver = worker.deliver_notifications
+
+    def observe(db, event, **kwargs):
+        if event.kind == KIND:
+            audiences.append(set(kwargs['identities']))
+        return deliver(db, event, **kwargs)
+
+    monkeypatch.setattr(worker, 'deliver_notifications', observe)
+    worker.dispatch_pending(engine)
+    assert audiences == [{ids['admin'], ids['coordinator'], ids['credentialer']}]
+    with transaction(engine, write=True) as db:
+        alert = db.scalars(select(m.Outbox).where(m.Outbox.kind == KIND)).one()
+        assert alert.state == 'available_in_app'
+        alert_id = alert.id
+        alert.state = 'retry'
+        review = m.Outbox(department_id=department, event_key='review-after-cover', kind='review',
+                          created_at=now + timedelta(seconds=1), payload={'action': 'submitted'})
+        db.add(review)
+        db.flush()
+        review_id = review.id
+
+    now += timedelta(seconds=2)
+    worker.dispatch_pending(engine)
+    with transaction(engine) as db:
+        assert db.get(m.Outbox, alert_id).attempts == 2
+        assert db.get(m.Outbox, alert_id).state == 'available_in_app'
+        assert ids['approver'] in db.scalars(select(m.Notification.identity_id).where(
+            m.Notification.outbox_id == review_id))
+        assert list(db.scalars(select(m.Notification.identity_id).where(
+            m.Notification.outbox_id == alert_id).order_by(m.Notification.seq))) == sorted(
+                [ids['coordinator'], ids['credentialer']])
+        assert list(db.scalars(select(m.AuditEvent.detail).where(
+            m.AuditEvent.action == 'notification.test_people_only_suppressed',
+            m.AuditEvent.target_id == alert_id))) == [{'kind': KIND, 'count': 1}]
 
 
 def test_cover_link_follows_live_publication_privacy(h, monkeypatch):

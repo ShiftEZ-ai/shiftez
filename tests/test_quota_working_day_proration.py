@@ -29,6 +29,18 @@ def working_data(cause_data):
     return data, pid
 
 
+@pytest.fixture(params=['outside_planned_period', 'leave'])
+def partial_start(request):
+    def apply(data, pid, last):
+        if request.param == 'outside_planned_period':
+            data['workspace']['starts_on'] = last
+        else:
+            data['availability'].append({'id': uid('opening-leave'), 'person_id': pid, 'kind': 'approved_leave',
+                'start': data['workspace']['starts_on'] + 'T00:00:00+02:00', 'end': last + 'T00:00:00+02:00'})
+        return request.param
+    return apply
+
+
 def add_quota(data, pid, *, scope=None, **changes):
     body = {'kind': 'block_quota', 'starts_on': '2026-09-27', 'ends_on': '2026-10-04',
             'window_alignment': 'calendar_week', 'metric': 'duties', 'comparison': 'minimum', 'amount': 6, **changes}
@@ -630,23 +642,23 @@ def test_every_partial_minimum_and_target_uses_ceiling(working_data, comparison,
 
 @pytest.mark.parametrize('weekend,days,full,amount', [([4, 5], 1, 5, 2), ([5, 6], 2, 5, 3),
     ([], 3, 7, 3), ([0, 1, 2, 3, 4, 5], 0, 1, 0)])
-def test_unselected_calendar_uses_department_weekends_without_inference(working_data, weekend, days, full, amount):
+def test_unselected_calendar_uses_department_weekends_without_inference(working_data, weekend, days, full, amount, partial_start):
     data, pid = working_data
     data['department'].update(operating_calendar_id=None, weekend_days=weekend)
     # Other calendars and generic date sets are not department holiday selections.
     data['date_sets'][uid('unselected-holidays')] = {'id': uid('unselected-holidays'), 'name': 'Public holidays',
         'active': True, 'entries': [{'id': uid('unselected-holiday'), 'name': 'Synthetic unselected holiday', 'first_day': '2026-10-01',
                                     'last_day': '2026-10-03', 'repeat': 'none'}]}
-    data['workspace']['starts_on'] = '2026-10-01'
+    partial_start(data, pid, '2026-10-01')
     add_quota(data, pid)
     _, row = checked_row(data)
     assert_proration(data, row, days=days, full=full, amount=amount)
 
 
-def test_selected_calendar_overrides_different_department_weekends(working_data):
+def test_selected_calendar_overrides_different_department_weekends(working_data, partial_start):
     data, pid = working_data
     data['department']['weekend_days'] = [5, 6]
-    data['workspace']['starts_on'] = '2026-10-01'
+    partial_start(data, pid, '2026-10-01')
     add_quota(data, pid)
     _, row = checked_row(data)
     assert_proration(data, row, days=1)
@@ -760,9 +772,9 @@ def test_no_working_day_overlap_calculates_zero_without_a_breach(working_data):
     assert not any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in checked['findings'])
 
 
-def test_no_sessions_cause_retains_partial_window_proration(working_data):
+def test_no_sessions_cause_retains_partial_window_proration(working_data, partial_start):
     data, pid = working_data
-    data['workspace']['starts_on'] = '2026-10-01'
+    partial_start(data, pid, '2026-10-01')
     data['shifts'], data['focus_ids'] = [], []
     add_quota(data, pid)
     checked, row = checked_row(data)
@@ -892,7 +904,7 @@ def test_full_explicit_rate_target_keeps_existing_calendar_day_calculation(worki
 
 
 @pytest.mark.parametrize('selected_calendar', [True, False])
-def test_round_down_rate_target_still_rounds_its_partial_working_day_share_up(working_data, selected_calendar):
+def test_round_down_rate_target_still_rounds_its_partial_working_day_share_up(working_data, selected_calendar, partial_start):
     data, pid = working_data
     if not selected_calendar:
         data['department']['operating_calendar_id'] = None
@@ -900,7 +912,7 @@ def test_round_down_rate_target_still_rounds_its_partial_working_day_share_up(wo
               prorate_department_days=True, reference_days=28, rounding='down')
     _, full = checked_row(data)
     assert full['amount'] == 1 and not full.get('proration')  # floor(6 * 7/28)
-    data['workspace']['starts_on'] = '2026-10-01'
+    partial_start(data, pid, '2026-10-01')
     _, partial = checked_row(data)
     assert_proration(data, partial, days=1, configured=1, amount=1)  # ceil(1 * 1/5)
     assert partial['target_calculation'] == full['target_calculation']
@@ -931,7 +943,7 @@ def test_explicit_rate_target_scales_full_window_once_and_preserves_override(wor
 
 
 @pytest.mark.parametrize('selected_calendar', [True, False])
-def test_rule_preview_and_report_display_use_the_same_proration(working_data, selected_calendar):
+def test_rule_preview_and_report_display_use_the_same_proration(working_data, selected_calendar, partial_start):
     from packages.domain.quotas import project_report
     from packages.domain.rule_map import reach
     from packages.domain.time import aware
@@ -939,7 +951,7 @@ def test_rule_preview_and_report_display_use_the_same_proration(working_data, se
     data, pid = working_data
     if not selected_calendar:
         data['department']['operating_calendar_id'] = None
-    data['workspace']['starts_on'] = '2026-10-01'
+    partial_start(data, pid, '2026-10-01')
     policy = add_quota(data, pid)
     checked, report_row = checked_row(data)
     expected = '0 of 2 (prorated: 1 of 5 days)'
@@ -986,10 +998,11 @@ def test_both_schedulers_use_the_shared_prorated_row_amount(working_data, engine
     assert len(result['additions']) == 4
 
 
-def cairo_april(data, pid, start_time):
+def cairo_april(data, pid, start_time, partial_start):
     """Half of April 2027 in a department open every day. Cairo's clocks skip 00:00 to 01:00 on 30 April."""
     data['organisation']['timezone'] = 'Africa/Cairo'
-    data['workspace'].update(starts_on='2027-04-16', ends_on='2027-05-01')
+    data['workspace'].update(starts_on='2027-04-01', ends_on='2027-05-01')
+    partial_start(data, pid, '2027-04-16')
     data['shifts'][0].update(start='2027-04-20T08:00:00+02:00', end='2027-04-20T12:00:00+02:00')
     data['quota_context'].update(start='2027-03-01T00:00:00Z', end='2027-06-01T00:00:00Z')
     calendar = data['operating_calendars'][data['department']['operating_calendar_id']]
@@ -998,16 +1011,16 @@ def cairo_april(data, pid, start_time):
     return add_quota(data, pid, starts_on='2027-04-01', ends_on='2027-05-01', window_alignment='calendar_month', amount=10)
 
 
-def test_opening_all_day_prorates_the_month_whose_clocks_skip_midnight(working_data):
+def test_opening_all_day_prorates_the_month_whose_clocks_skip_midnight(working_data, partial_start):
     data, pid = working_data
-    cairo_april(data, pid, '00:00')
+    cairo_april(data, pid, '00:00', partial_start)
     _, row = checked_row(data)
     assert_proration(data, row, days=15, full=30, amount=5, configured=10, first='2027-04-01', last='2027-05-01')
 
 
-def test_opening_at_a_skipped_time_keeps_the_month_unresolved(working_data):
+def test_opening_at_a_skipped_time_keeps_the_month_unresolved(working_data, partial_start):
     data, pid = working_data
-    quota = cairo_april(data, pid, '00:30')
+    quota = cairo_april(data, pid, '00:30', partial_start)
     checked = evaluate(data)
     assert checked['valid'] is False and checked['quota_report']['complete'] is False
     [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']

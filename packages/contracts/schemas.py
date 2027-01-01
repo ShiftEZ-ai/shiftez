@@ -2836,6 +2836,10 @@ ABSENCE_OPEN_POINT_KINDS = ("supervision", "team_lead", "skill", "place")
 AbsenceOpenPointKind = Literal["supervision", "team_lead", "skill", "place"]
 
 
+OpenWindowMinMode = Literal["open_window_carryover", "eager_proportional_pacing"]
+DEFAULT_OPEN_WINDOW_MIN_MODE: OpenWindowMinMode = "open_window_carryover"
+
+
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
@@ -6488,9 +6492,24 @@ class QuotaExcludedDate(Schema):
     reason: QuotaExcludedDateReason
 
 
+class QuotaWindowDecision(Schema):
+    mode: OpenWindowMinMode
+    source: Literal['system', 'organisation', 'department', 'rule']
+    planned_through: date
+    planned_working_days: int = Field(ge=0)
+    full_window_working_days: int = Field(ge=0)
+    required_now: float = Field(ge=0)
+    carryover_remaining: float = Field(ge=0)
+    remaining_tail_capacity: float | None = None
+    pacing_min: float | None = _optional_setting()
+    code: Literal['UNREACHABLE_MIN_HEADROOM', 'PREFIX_PACING_NOT_MET', 'MIN_NOT_MET', 'MAX_EXCEEDED'] | None = _optional_setting()
+    shortfall: float | None = _optional_setting()
+
+
 class QuotaProration(Schema):
     """How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row
     under an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic."""
+    window: QuotaWindowDecision | None = _optional_setting()
     configured_amount: float = Field(ge=0)
     amount: float = Field(ge=0)
     working_days: int = Field(ge=0)

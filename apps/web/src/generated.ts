@@ -6108,6 +6108,7 @@ export type QuotaExcludedDate = {
 };
 
 export type QuotaProration = {
+  "window"?: QuotaWindowDecision | null;
   "configured_amount": number;
   "amount": number;
   "working_days": number;
@@ -6139,6 +6140,20 @@ export type QuotaProration = {
   "earlier_days"?: number | null;
   "earlier_amount"?: number | null;
   "unmatched_days"?: number | null;
+};
+
+export type QuotaWindowDecision = {
+  "mode": "open_window_carryover" | "eager_proportional_pacing";
+  "source": "system" | "organisation" | "department" | "rule";
+  "planned_through": string;
+  "planned_working_days": number;
+  "full_window_working_days": number;
+  "required_now": number;
+  "carryover_remaining": number;
+  "remaining_tail_capacity"?: number | null;
+  "pacing_min"?: number | null;
+  "code"?: "UNREACHABLE_MIN_HEADROOM" | "PREFIX_PACING_NOT_MET" | "MIN_NOT_MET" | "MAX_EXCEEDED" | null;
+  "shortfall"?: number | null;
 };
 
 export type RankedTurnDates = {

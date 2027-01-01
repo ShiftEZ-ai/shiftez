@@ -187,6 +187,34 @@ def test_carryover_checks_tail_headroom_and_hard_maximum_first():
     assert exceeded.violation_codes == ("MAX_EXCEEDED",)
 
 
+def test_eligible_dates_and_retained_share_round_only_after_exact_scaling():
+    window = WindowRange(date(2027, 1, 4), date(2027, 1, 7))
+    result = prorate_accounting_window(
+        window, window.days, (), 3, 6, (1,), eligible_days=set(window.days[:2]), retained_share=Fraction(1, 2))
+    assert result.exact_ratio == Fraction(1, 3)
+    assert (result.prorated_min, result.prorated_max) == (1, 2)
+    unchanged = prorate_accounting_window(window, window.days, (), 1.25, 1.25, (1,))
+    assert unchanged.prorated_min == unchanged.prorated_max == Decimal('1.25')
+    with pytest.raises(ValueError, match='retained_share'):
+        prorate_accounting_window(window, window.days, (), 3, 6, (1,), retained_share=Fraction(4, 3))
+
+
+def test_unknown_capacity_is_neither_a_proven_shortfall_nor_a_numeric_ceiling():
+    account = WindowRange(date(2027, 1, 1), date(2027, 1, 29))
+    prefix = WindowRange(account.starts_on, date(2027, 1, 15))
+    result = bounds()
+    carry = evaluate_open_window_quota(account, prefix, result, 2, None, 10, 20)
+    assert (carry.status, carry.required_now, carry.carryover_remaining) == ("ok_carryover", 0, 8)
+    paced = evaluate_open_window_quota(account, prefix, result, 2, None, 10, 20, "eager_proportional_pacing")
+    assert (paced.violation_codes, paced.required_now) == (("PREFIX_PACING_NOT_MET",), 5)
+    assert paced.diagnostics[0].remaining_tail_capacity is None
+    exceeded = evaluate_open_window_quota(account, prefix, result, 21, None, 10, 20)
+    assert exceeded.violation_codes == ("MAX_EXCEEDED",)
+    assert exceeded.diagnostics[0].remaining_tail_capacity is None
+    closed = evaluate_open_window_quota(account, account, result, 2, None, 20, 20)
+    assert (closed.violation_codes, closed.required_now) == (("MIN_NOT_MET",), 10)
+
+
 def test_eager_pacing_is_quantized_and_closed_windows_reconcile():
     account = WindowRange(date(2027, 1, 1), date(2027, 1, 29))
     planning = WindowRange(date(2027, 1, 1), date(2027, 1, 15))

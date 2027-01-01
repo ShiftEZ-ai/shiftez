@@ -492,6 +492,19 @@ def add_supervision_continuity_constraints(
 
                 for shift in active_shifts:
                     sid = shift['id']
+                    # Editable seats can exist only in the model. Fixed and historical sessions
+                    # count the first booked seat. Keep every session in facts for conflicts.
+                    is_editable = sid in editable
+                    if is_editable:
+                        participant = participants.get((sid, pid))
+                    else:
+                        participant = next((p for p in shift['participants'] if p['person_id'] == pid), None)
+                    if participant is None:
+                        continue
+                    pairs = pairs_by_shift_trainee.get((sid, pid)) if is_editable else None
+                    sup_id = participant.get('supervisor_person_id')
+                    if pairs is None and (not sup_id or sup_id == pid):
+                        continue
                     a, b = aware(shift['start']), aware(shift['end'])
                     day = a.astimezone(local_tz).date()
                     w_idx = _window_index(day, windows)
@@ -502,15 +515,12 @@ def add_supervision_continuity_constraints(
                     definition = effective_type_definition(data, shift)
                     if not definition.get('supervision'):
                         continue
-                    if sid in editable:
-                        participant = participants.get((sid, pid))
-                        if participant is None:
-                            continue
-                        intervals = trainee_intervals(ranks, shift, participant)
-                        if not intervals:
-                            continue
-                        if (sid, pid) in pairs_by_shift_trainee:
-                            for sup_id, pair_var in sorted(pairs_by_shift_trainee[sid, pid].items()):
+                    intervals = trainee_intervals(ranks, shift, participant)
+                    if not intervals:
+                        continue
+                    if is_editable:
+                        if pairs is not None:
+                            for sup_id, pair_var in sorted(pairs.items()):
                                 if sup_id == pid:
                                     continue
                                 sup_part = participants.get((sid, sup_id))
@@ -526,9 +536,8 @@ def add_supervision_continuity_constraints(
                                 candidate_supervisors.add(sup_id)
                                 touched_sessions.add(sid)
                         else:
-                            sup_id = participant.get('supervisor_person_id')
-                            sup_part = participants.get((sid, sup_id)) if sup_id else None
-                            if sup_id and sup_id != pid and sup_part is not None and all(
+                            sup_part = participants.get((sid, sup_id))
+                            if sup_part is not None and all(
                                 qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                                 and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                                 for lo, hi in intervals
@@ -537,15 +546,6 @@ def add_supervision_continuity_constraints(
                                 candidate_supervisors.add(sup_id)
                                 touched_sessions.add(sid)
                     else:
-                        participant = next((p for p in shift['participants'] if p['person_id'] == pid), None)
-                        if participant is None:
-                            continue
-                        sup_id = participant.get('supervisor_person_id')
-                        if not sup_id or sup_id == pid:
-                            continue
-                        intervals = trainee_intervals(ranks, shift, participant)
-                        if not intervals:
-                            continue
                         sup_part = next((p for p in shift['participants'] if p['person_id'] == sup_id), None)
                         if sup_part is None:
                             continue

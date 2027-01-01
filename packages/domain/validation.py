@@ -3993,6 +3993,9 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
         supervision = definition.get('supervision')
         if not supervision:
             continue
+        # Only the rule's whole-duty selector is stable. Rank, capacity and
+        # pairing terms still depend on the trainee and coverage interval.
+        supervisor_matches = {}
         bounds = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=inputs))
         for a, b in zip(bounds, bounds[1:], strict=False):
             people = people_at(shift, definition, a, b)
@@ -4016,13 +4019,18 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
                 eligible = {pid: (capacity, chosen(sid, pid)) for pid, rules in supervisors.items()
                             if (capacity := supervision_opportunity(data, rules, tid, a, b)) is not None}
                 for policy in applicable:
-                    if policy['definition']['rule'].get('supervisor_conditions') is not None:  # noqa: E501
-                        selected_supervisors = eligible_supervisors(
-                            data, policy['definition']['rule'], shift, eligible)
-                        policy_eligible = {pid: value for pid, value in eligible.items() if pid in selected_supervisors}  # noqa: E501
+                    rule = policy['definition']['rule']
+                    if rule.get('supervisor_conditions') is not None:
+                        matches = supervisor_matches.setdefault(id(rule), {})
+                        unseen = [pid for pid in eligible if pid not in matches]
+                        if unseen:
+                            selected = eligible_supervisors(data, rule, shift, unseen)
+                            for pid in unseen:
+                                matches[pid] = pid in selected
+                        policy_eligible = {pid: value for pid, value in eligible.items() if matches[pid]}
                     else:
                         policy_eligible = eligible
-                    period = 'rota' if policy['definition']['rule'].get('within') == 'rota' else week  # noqa: E501
+                    period = 'rota' if rule.get('within') == 'rota' else week
                     _, sessions, opportunities, loads, occurrences = buckets.setdefault(
                         (period, spread_policy_key(policy)), (policy, set(), [], defaultdict(dict), set()))  # noqa: E501
                     sessions.add(sid)

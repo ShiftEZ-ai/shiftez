@@ -21,6 +21,7 @@ from apps.api.snapshots import (
     COVER_EVIDENCE_FIELDS,
     COVER_EVIDENCE_FORMAT,
     FAIRNESS_QUALIFICATION_KEYS,
+    _verified_baseline,
     domain_snapshot,
     issued_type_definition,
     project_series_shifts,
@@ -1144,6 +1145,9 @@ def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=N
         preparation['inputs']['prepared_baseline'] = prepared_baseline_out
     if edit_sources_out is not None and not baseline.omitted_sources:
         edit_sources_out['shared_inputs'] = baseline.canonical_payload
+        # A cancellation may take its first snapshot only after changed() advances the revision.
+        # Keep this pass's verified capture with the other inputs for that single edit.
+        edit_sources_out['draft_inputs'] = _verified_baseline(db, workspace)
     planning.copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, publication), saved_rows=saved_rows)
     return workspace
 

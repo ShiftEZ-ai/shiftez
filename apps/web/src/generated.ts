@@ -4204,6 +4204,12 @@ export type LookSort = {
   "dir": "asc" | "desc";
 };
 
+export type MandatoryCompensation = {
+  "date_set_id": string;
+  "participation": "staff" | "trainee" | "supervisor";
+  "overtime_rate_bps": number;
+};
+
 export type MaxDuties = {
   "kind": "max_duties";
   "maximum": number;
@@ -9312,6 +9318,7 @@ export type TypeDefinition = {
   "resources"?: Array<ResourceRequirement>;
   "supervision"?: Supervision | null;
   "lead"?: TeamLead | null;
+  "mandatory_compensation"?: MandatoryCompensation | null;
   "workload_credit_per_hour"?: number;
   "session_units"?: number;
   "session_unit_basis"?: "fixed" | "proportional";

@@ -2,7 +2,7 @@ from datetime import date
 from urllib.parse import urlencode
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -73,6 +73,7 @@ def test_people_picker_uses_acting_department_dates_and_explicit_org_sharing(h):
     h.get('staff', path + '&day=2026-10-06', status=403)
     h.get('coordinator', invite, status=403)
     h.get('other-coordinator', path + '&day=2026-10-06', status=404)
+    h.get('other-coordinator', path + '&day=2026-10-06&local_batch=true', status=404)
     h.get('coordinator', path + '&day=2026-10-11', status=422)
 
     settings = {'department_name': me['department']['name'], 'department_revision': me['department']['revision'],
@@ -124,6 +125,50 @@ def test_people_picker_uses_acting_department_dates_and_explicit_org_sharing(h):
     assert not ids(h.get('admin', invite + '?q=Discovery'))
 
 
+def test_large_local_pages_keep_default_explicit_and_shared_limits_and_dated_access(h):
+    org, dept = h.seed['organisation_id'], h.seed['department_id']
+    workspace = h.workspace()
+    rota = f"/api/people-picker?workspace_id={workspace['id']}"
+    path = rota + '&day=2026-10-06'
+    batch = path + '&local_batch=true'
+    initial = h.get('coordinator', path)['people']
+    ids = [m.uid() for _ in range(4001 - len(initial))]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Person), [
+            {'id': pid, 'organisation_id': org, 'display_name': f'Local {i:04}'} for i, pid in enumerate(ids)])
+        db.execute(insert(m.Membership), [
+            {'person_id': pid, 'department_id': dept, 'category_id': h.seed['category'],
+             'starts_on': date(2020, 1, 1) if i < 201 else date(2026, 10, 6)} for i, pid in enumerate(ids)])
+        _, *remote = other_department_people(db, org, *(['Remote namesake'] * 201))
+        db.get(m.Organisation, org).share_people_between_departments = True
+
+    first = h.get('coordinator', batch)
+    assert len(first['people']) == 4000 and first['has_more']
+    tail = h.get('coordinator', batch + '&offset=4000')
+    assert len(tail['people']) == 1 and not tail['has_more']
+    all_rows = first['people'] + tail['people']
+    assert {p['id'] for p in all_rows} == set(ids) | {p['id'] for p in initial}
+    assert all(set(p) == {'id', 'name'} for p in all_rows)
+    assert h.get('coordinator', batch + '&offset=1') == {
+        'people': all_rows[1:], 'sharing': True, 'has_more': False}
+    for suffix in ('', '&local_batch=true&limit=200'):
+        assert h.get('coordinator', path + suffix) == {
+            'people': all_rows[:200], 'sharing': True, 'has_more': True}
+    assert h.get('coordinator', batch + '&limit=1')['people'] == all_rows[:1]
+    h.get('coordinator', batch + '&limit=0', status=422)
+    h.get('coordinator', batch + '&limit=201', status=422)
+    search = h.get('coordinator', batch + '&q=Remote')
+    assert search['people'] == [{'id': pid, 'name': 'Remote namesake', 'ambiguous': True}
+                                for pid in sorted(remote)[:200]]
+    assert search['has_more']
+    earlier = h.get('coordinator', rota + '&day=2026-10-05&local_batch=true')
+    assert {p['id'] for p in earlier['people']} == set(ids[:201]) | {p['id'] for p in initial}
+    assert h.get('admin', '/api/people-picker?local_batch=true') == earlier
+    h.get('coordinator', rota + '&day=2026-10-11&local_batch=true', status=422)
+    h.get('staff', batch, status=403)
+    h.get('coordinator', '/api/people-picker?local_batch=true', status=403)
+
+
 def test_session_picker_names_only_the_people_already_saved_on_that_session(h):
     rota = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
     shift = h.detail(rota)['shifts'][0]
@@ -144,6 +189,7 @@ def test_session_picker_names_only_the_people_already_saved_on_that_session(h):
     assert former_supervisor not in {row['id'] for row in choices['people']}
     assert choices['saved_people'] == {h.seed['people'][0]: expected_name,
                                       former_supervisor: 'Synthetic Saved Supervisor'}
+    assert h.get('coordinator', f"{path}&shift_id={shift['id']}&local_batch=true") == choices
     different = h.workspace('Another rota')
     denied = h.get('coordinator',
         f"/api/people-picker?workspace_id={different['id']}&day=2026-10-05&shift_id={shift['id']}", status=404)

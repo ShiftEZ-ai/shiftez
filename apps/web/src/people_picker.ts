@@ -1,4 +1,4 @@
-import {abortSlot, latestSignal, request} from './api.js';
+import {abortSlot, latestSignal, request, transientRead} from './api.js';
 import {byLabel, distinct, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
@@ -108,7 +108,11 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     const params = new URLSearchParams({offset: String(offset)});
     if (workspace && day) { params.set('workspace_id', workspace); params.set('day', day); }
     if (q) params.set('q', q);
-    else if (shift && !offset) params.set('shift_id', shift);
+    else {
+      // Older servers ignore the hint. After a dropped or timed-out read, retry with smaller pages.
+      if (!transientRead(failure)) params.set('local_batch', 'true');
+      if (shift && !offset) params.set('shift_id', shift);
+    }
     return '/api/people-picker?' + params;
   };
 

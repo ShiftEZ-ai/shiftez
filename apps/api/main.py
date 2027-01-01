@@ -2959,7 +2959,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/people-picker", response_model=s.PeoplePickerPage, response_model_exclude_none=True)
     def people_picker(request: Request, response: Response, workspace_id: s.ID | None = None,
                       shift_id: s.ID | None = None, day: date | None = None, q: str = Query('', max_length=160),
-                      offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=200)):
+                      offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=200),
+                      local_batch: bool = False):
         from .services.common import scoped
         from .services.people import picker_people, saved_session_people
         from .services.planning import require_open_draft
@@ -2984,6 +2985,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 shift = db.get(m.Shift, shift_id)
                 require(shift is not None and shift.workspace_id == workspace_id, 'NOT_FOUND', 'Session not found', 404)
                 saved = saved_session_people(db, actor, shift.id)
+            # Only forms loading the entire local list opt in. Searches and explicit limits keep their bounds.
+            if local_batch and not q and 'limit' not in request.query_params:
+                limit = 4_000
             return {**picker_people(db, actor, organisation, day, search=q, offset=offset, limit=limit),
                     'saved_people': saved}
 

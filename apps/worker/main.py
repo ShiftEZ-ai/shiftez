@@ -786,8 +786,9 @@ def dispatch_pending(engine):
     return departments
 
 
-# After this long a pass goes on to other work. The next one starts with the organisation that then waited longest.
+# After this long a pass goes on to other work. Organisations it didn't reach get first turn if still due.
 DISPATCH_SECONDS = 30
+_notices_waiting = WeakKeyDictionary()
 
 
 def dispatch_due(engine):
@@ -805,7 +806,11 @@ def dispatch_due(engine):
             reminders.setdefault(db.get(m.Department, reminder['department_id']).organisation_id, []).append(reminder)
         organisations = organisations_to_notify(db)
     departments, started, resting = set(), time.monotonic(), organisation_faults.resting(engine, 'notices')
-    for organisation_id in dict.fromkeys([*organisations, *checks, *reminders]):
+    due = dict.fromkeys([*organisations, *checks, *reminders])
+    # A slow rollback or a paged event can leave the same organisation oldest for many passes.
+    waiting = [org for org in _notices_waiting.pop(engine, ()) if org in due]
+    order = list(dict.fromkeys([*waiting, *due]))
+    for index, organisation_id in enumerate(order):
         if organisation_id in resting:
             continue
         _touch_alive_file()
@@ -822,6 +827,7 @@ def dispatch_due(engine):
         else:
             organisation_faults.passed(engine, 'notices')
         if time.monotonic() - started >= DISPATCH_SECONDS:
+            _notices_waiting[engine] = order[index + 1:]
             break
     organisation_faults.finished(engine, 'notices')
     return departments
@@ -852,8 +858,9 @@ def _dispatch_organisation(bound, limit, cover, remind, started):
         log.warning('notice_batch_rolled_back', extra={'error_code': type(exc).__name__})
 
     departments, candidates = retry_write(bound, lambda db: _prepare_dispatch(db, limit, cover, remind))
-    for candidate in candidates:
-        if time.monotonic() - started >= DISPATCH_SECONDS:
+    for index, candidate in enumerate(candidates):
+        # Even when COMMIT took the whole pass, isolate one parent before yielding.
+        if index and time.monotonic() - started >= DISPATCH_SECONDS:
             break
         # The lock was released at commit. A concurrent worker, edit or Undo wins.
         query = _due_parents(bound.get_execution_options()['rota_organisation_id']).where(

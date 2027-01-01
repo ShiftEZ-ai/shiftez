@@ -16,7 +16,10 @@ from apps.api.version import build
 from apps.worker import cover_alerts, main as worker
 from packages.domain.time import aware
 from tests.clock_support import freeze_clock
+from tests.outbox_support import mature_undo_notifications
 from tests.test_email_delivery import configuration
+from tests.test_events import event, event_type, input_of, occurrences, repeat
+from tests.test_organisation_isolation import OTHER, second_organisation
 from tests.test_performance_budget import python_budget
 from tests.test_event_delivery import scheduled
 
@@ -179,6 +182,13 @@ def test_batch_leaves_events_after_limit_for_next_pass(h):
         assert db.scalar(select(func.count()).select_from(m.Notification)) == 6
 
 
+def defer_bad_recipient(db, outbox_id):
+    # The violation survives RELEASE SAVEPOINT and surfaces only at the outer COMMIT.
+    db.execute(text("PRAGMA defer_foreign_keys = ON"))
+    db.add(m.Notification(outbox_id=outbox_id, identity_id='missing-identity', title='Synthetic', message='Private'))
+    db.flush()
+
+
 def test_a_failed_notice_does_not_hold_back_the_next_notice(h, monkeypatch, caplog):
     engine = h.app.state.engine
     first, bad, last = enqueue(h, 3)
@@ -188,10 +198,7 @@ def test_a_failed_notice_does_not_hold_back_the_next_notice(h, monkeypatch, capl
     def fail_at_commit(db, event, **kwargs):
         original(db, event, **kwargs)
         if event.id == bad:
-            # The violation survives RELEASE SAVEPOINT and surfaces only at the outer COMMIT.
-            db.execute(text("PRAGMA defer_foreign_keys = ON"))
-            db.add(m.Notification(outbox_id=bad, identity_id='missing-identity', title='Synthetic', message='Private'))
-            db.flush()
+            defer_bad_recipient(db, bad)
             attempts.append(db.info['rota_organisation_id'])
 
     monkeypatch.setattr(worker, 'deliver_notifications', fail_at_commit)
@@ -204,6 +211,47 @@ def test_a_failed_notice_does_not_hold_back_the_next_notice(h, monkeypatch, capl
         assert all(db.get(m.Outbox, ident).state == 'available_in_app' for ident in (first, last))
         assert dict(db.execute(select(m.Notification.outbox_id, func.count()).group_by(
             m.Notification.outbox_id)).all()) == {first: 3, last: 3}
+
+
+def test_slow_commit_failure_isolates_one_notice_then_yields_to_next_organisation(h, monkeypatch):
+    engine = h.app.state.engine
+    now = freeze_clock(monkeypatch, aware('2026-10-03T07:00:00Z'))
+    bad, waiting = enqueue(h, 2)
+    with transaction(engine, write=True) as db:
+        db.get(m.Outbox, bad).created_at = now - timedelta(seconds=2)
+        db.get(m.Outbox, waiting).created_at = now - timedelta(seconds=1)
+        other = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+        healthy = m.Outbox(department_id=other['department_id'], kind='availability', event_key=m.uid(),
+                           payload={'actor_id': other['identities'][OTHER + 'admin'], 'person_id': other['people'][0]})
+        db.add(healthy)
+        db.flush()
+        good = healthy.id
+
+    elapsed, delivered = 0, []
+    original = worker.deliver_notifications
+
+    def slow(db, event, **kwargs):
+        nonlocal elapsed
+        delivered.append(event.id)
+        original(db, event, **kwargs)
+        if event.id == bad:
+            elapsed += worker.DISPATCH_SECONDS + 1
+            defer_bad_recipient(db, bad)
+
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(worker, 'deliver_notifications', slow)
+    assert worker.dispatch_due(engine) == {h.seed['department_id']}
+    assert delivered == [bad, waiting, bad]
+    with transaction(engine) as db:
+        failed = db.get(m.Outbox, bad)
+        assert (failed.state, failed.attempts, failed.last_error) == ('retry', 1, 'IntegrityError')
+        assert [db.get(m.Outbox, ident).state for ident in (waiting, good)] == ['queued', 'queued']
+        assert db.scalar(select(m.Notification.id)) is None
+    delivered.clear()
+    assert worker.dispatch_due(engine) == {other['department_id'], h.seed['department_id']}
+    assert delivered == [good, waiting]
+    with transaction(engine) as db:
+        assert set(db.scalars(select(m.Notification.outbox_id))) == {good, waiting}
 
 
 def test_a_database_timeout_does_not_charge_a_notice(h, monkeypatch):
@@ -336,6 +384,44 @@ def test_edit_during_delivery_carries_only_unsent_and_changed_occurrences(h, mon
         event_delivery.queue(db, actor, event, [ids[0]])
         updated = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f'event:{event_id}:2'))
         assert set(updated.payload['occurrence_ids']) == {ids[0], ids[2], ids[3]}
+
+
+def test_daily_extension_does_not_repeat_the_edits_pending_email_children(h, monkeypatch):
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, aware('2026-10-03T07:00:00Z'))
+    monkeypatch.setattr(event_delivery, 'EVENT_OCCURRENCE_BATCH_SIZE', 1)
+    configuration(h)
+    with transaction(engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        department.event_horizon_days, department.event_receipt_window_days = 7, 1
+        staff = db.get(m.Identity, h.seed['identities']['staff'])
+        db.get(m.Person, staff.person_id).work_email = 'staff@example.test'
+        db.add(m.Account(identity_id=h.seed['identities']['coordinator'], username='series_recipient',
+                         email='coordinator@example.test'))
+    series = repeat(days=[{'weekday': day, 'start_time': '09:00', 'end_time': '10:00'} for day in (6, 0, 5)])
+    row = event(h, event_type(h, also_email=True), audience={'roles': ['staff', 'coordinator']}, repeat=series)
+    first, pending = occurrences(h)
+    with transaction(engine, write=True) as db:
+        mature_undo_notifications(db)
+    worker.dispatch_due(engine)
+    h.command('coordinator', 'event.occurrence.update', {'value': input_of(first['data'], heading='Edited occurrence'),
+              'reason': 'Edit after first page'}, first['id'], first['revision'])
+    freeze_clock(monkeypatch, aware('2026-10-04T06:00:00Z'))
+    with transaction(engine, write=True) as db:
+        assert event_service.reconcile(db, h.seed['organisation_id']) == {h.seed['department_id']}
+        mature_undo_notifications(db)
+        ids = list(db.scalars(select(m.EventOccurrence.id).where(m.EventOccurrence.event_id == row['id'])
+                              .order_by(m.EventOccurrence.start)))
+        assert ids[:2] == [first['id'], pending['id']] and len(ids) == 3
+    for _ in range(2):
+        worker.dispatch_due(engine)
+    with transaction(engine) as db:
+        edit, window = db.scalars(select(m.Outbox).where(m.Outbox.kind == 'event',
+            m.Outbox.payload['revision'].as_integer() == 2).order_by(m.Outbox.created_at))
+        deliveries = db.execute(select(m.EmailDelivery.identity_id, m.EmailDelivery.event_occurrence_id,
+            m.EmailDelivery.source_outbox_id).where(m.EmailDelivery.source_outbox_id.in_([edit.id, window.id])))
+        assert sorted(deliveries) == sorted((h.seed['identities'][role], ident, parent)
+            for role in ('staff', 'coordinator') for ident, parent in zip(ids, (edit.id, edit.id, window.id), strict=True))
 
 
 def test_event_reconcile_skips_one_invalid_stored_event(h, monkeypatch, caplog):

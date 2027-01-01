@@ -30,7 +30,10 @@ def _remaining(payload):
 
 def queue(db, actor, event, occurrence_ids=None, *, key_suffix=''):
     payload = {"event_id": event.id, "revision": event.revision}
-    if occurrence_ids is not None:
+    if key_suffix and occurrence_ids is not None:
+        # A daily extension adds to the same revision. Only an edit supersedes prior work.
+        payload["occurrence_ids"] = sorted(set(occurrence_ids))
+    elif occurrence_ids is not None:
         changed = set(occurrence_ids)
         pending = db.scalars(select(m.Outbox.payload).where(m.Outbox.department_id == event.department_id,
             m.Outbox.kind == "event", m.Outbox.state.in_(["queued", "retry"]),
@@ -39,7 +42,7 @@ def queue(db, actor, event, occurrence_ids=None, *, key_suffix=''):
         partial = []
         for previous in pending:
             if previous.get("revision") == event.revision:
-                continue  # a daily extension does not supersede another send of the same revision
+                continue
             if CURSOR in previous:
                 partial.append(_remaining(previous))
             elif "occurrence_ids" in previous:

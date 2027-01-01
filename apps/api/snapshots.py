@@ -182,7 +182,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
-        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'accepted_issues', 'archived_by',
+        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'series_selection', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
         'id', 'revision', 'created_at', 'department_id', 'validation'}),
         SnapshotInputBaseline('live')),
@@ -930,7 +930,8 @@ def inactive_series_shift_ids(db, selected_ids):
 def workspace_snapshot_record(workspace) -> dict:
     # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
     return {**record(workspace, exclude=("validation", "submitted_fingerprint")),
-            "input_entries": json_value(workspace.input_entries)}
+            "input_entries": json_value(workspace.input_entries),
+            "series_selection": json_value(workspace.series_selection)}
 
 
 def workspace_content(db, workspace, *, shifts=None) -> dict:
@@ -2275,6 +2276,14 @@ def has_overtime_offers(snapshot):
     return False
 
 
+def _refresh_workspace(result, workspace):
+    result['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
+    if workspace.status == 'draft':
+        result['_series_selection'] = json_value(workspace.series_selection)
+    else:
+        result.pop('_series_selection', None)
+
+
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
                       current_scheduling=False, current_safety=False,
                       mandatory_rules=True, current_mandatory=False, current_openings=False,
@@ -2451,8 +2460,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if current_safety:
         # Also a department that did not exist yet when the rota was published: people can have a duty there now.
         department_ids = snapshot_department_ids(db, org.id)
-    result.update({"workspace": record(workspace, exclude=("validation", "review_snapshot")), "department": record(department),
-                   "operational": operational,
+    _refresh_workspace(result, workspace)
+    result.update({"department": record(department), "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
     from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings, workspace_generation_defaults
     department_settings = result['department']
@@ -2798,7 +2807,7 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     if held is not None and held[0] == key:
         cached_result, cached_settings = held[1]
         result = DomainSnapshot(_baseline_inputs_view(cached_result), read_quality=dict(cached_result.read_quality))
-        result['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
+        _refresh_workspace(result, workspace)
         return result, dict(cached_settings), *held[2]
     result, department_settings, *context = _snapshot_context(
         db, workspace, **{**options, 'shared_inputs': sources['shared_inputs']},

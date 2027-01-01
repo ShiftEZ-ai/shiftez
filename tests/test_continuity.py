@@ -355,6 +355,66 @@ def test_a_colleague_who_left_is_shown_and_stops_nothing():
     assert (verdict(result), result.changed) == (('ready', 'ready'), ('people',))
 
 
+READY, JOINED = ('ready', 'ready'), ('decision', 'people_joined')
+ANN_BOB, CAT_DAN = ('replace', 'ann', 'bob'), ('replace', 'cat', 'dan')
+
+
+def returned(steps, *rows, people=None, now=NOW, staff=('ann', 'cat', 'eve')):
+    """What becomes of these rows of one workbook after published changes, and a whole new rota of `people` if given."""
+    shift = session('a', *staff)
+    held, changes = made(shift, *steps)
+    edits = [edit(n, action, shift, person, cover) for n, (action, person, cover) in enumerate(rows, 1)]
+    return [verdict(r) for r in reconcile([shift], [amended(shift, *people) if people else held], edits, changes, now=now)]
+
+
+@pytest.mark.parametrize(('steps', 'done', 'left'), [
+    ([('replace', 'bob', 'cat', 'eve')], [ANN_BOB], CAT_DAN),
+    ([('replace', 'ann', 'dan', 'eve')], [CAT_DAN], ANN_BOB),
+    ([('replace', 'fay', 'cat', 'eve'), ('replace', 'bob', 'cat', 'eve')], [ANN_BOB], CAT_DAN),
+    ([('replace', 'bob', 'cat', 'eve'), ('replace', 'bob', 'cat', 'fay')], [ANN_BOB, ('replace', 'eve', 'fay')], CAT_DAN)])
+def test_a_replacement_beside_recorded_ones_goes_on_to_its_review(steps, done, left):
+    for rows in ([*done, left], [left, *done]):
+        expected = {row: RECORDED for row in done}
+        assert returned(steps, *rows) == [expected.get(row, READY) for row in rows]
+    assert returned(steps, left, *done, now=MORNING)[0] == ('hold', 'in_progress')
+    assert returned(steps, left, *done, now=MORNING + timedelta(days=1))[0] == ('correction', 'historical_correction')
+
+
+@pytest.mark.parametrize(('steps', 'people', 'rows'), [
+    ([('replace', 'bob', 'cat', 'eve')], None, []),  # no row tells of it
+    ([('replace', 'bob', 'cat', 'eve')], None, [ANN_BOB, ('absent', 'ann', None)]),  # the rows contradict each other
+    ([('replace', 'bob', 'cat', 'eve')], None, [('replace', 'ann', 'fay')]),  # a row tells of another cover
+    ([], ('bob', 'cat', 'eve'), [ANN_BOB]),  # recorded, but no change tells of it
+    ([('swap', 'bob', 'cat', 'eve')], None, [ANN_BOB]),  # recorded, but not by a replacement
+    ([('replace', 'bob', 'cat')], None, [ANN_BOB]),  # recorded, but two left at once: whose place it is is not known
+    ([('replace', 'bob', 'cat', 'eve'), ('replace', 'ann', 'cat', 'eve'), ('replace', 'ann', 'cat', 'bob')], None, [ANN_BOB]),  # undone
+    ([('replace', 'bob', 'cat', 'eve'), ('add', 'bob', 'cat', 'eve', 'fay')], None, [ANN_BOB]),  # one more came
+    ([('replace', 'bob', 'cat', 'eve'), ('add', 'bob', 'cat', 'eve', 'fay')], None, [ANN_BOB, ('extra', None, 'fay')]),
+    ([('replace', 'bob', 'cat', 'eve')], ('bob', 'cat', 'fay'), [ANN_BOB]),  # a new rota brought one more
+    ([('replace', 'bob', 'cat', 'eve'), ('replace', 'fay', 'cat', 'eve')], None, [ANN_BOB]),  # another cover since
+    ([('replace', 'bob', 'cat', 'eve'), ('add', 'ann', 'bob', 'cat', 'eve')], None, [ANN_BOB])])  # ann came back
+def test_people_who_came_otherwise_still_hold_a_replacement(steps, people, rows):
+    for order in ([CAT_DAN, *rows], [*rows, CAT_DAN]):
+        assert returned(steps, *order, people=people)[order.index(CAT_DAN)] == JOINED
+
+
+def test_a_recorded_replacement_clears_no_other_question():
+    steps, extra = [('replace', 'bob', 'cat', 'eve')], ('extra', None, 'dan')
+    assert returned(steps, extra, ANN_BOB) == [JOINED, RECORDED]
+    assert returned(steps, CAT_DAN, ANN_BOB, CAT_DAN) == [READY, RECORDED, ('duplicate', 'duplicate_row')]
+    assert returned([*steps, ('replace', 'bob', 'dan', 'eve'), ('replace', 'bob', 'cat', 'eve')], CAT_DAN, ANN_BOB) == [PUBLISHED_CHANGE, RECORDED]
+    shift, other = session('a', 'ann', 'cat', 'tom'), session('b', 'dan', start=MORNING + timedelta(days=1))
+    rows = [edit(1, *CAT_DAN[:1], shift, *CAT_DAN[1:]), edit(2, 'replace', shift, 'ann', 'bob')]
+    held, changes = made(shift, ('replace', 'bob', 'cat', 'tom'))
+    draft = change('c2', 'replace', held, amended(held, 'bob', 'fay', 'tom'))
+    assert verdict(reconcile([shift], [held], rows, [*changes, draft], now=NOW)[0]) == ('decision', 'pending_change')
+    swapped = reconcile([shift, other], [held, other], [*rows, edit(3, 'replace', other, 'dan', 'cat')], changes, now=NOW)
+    assert verdict(swapped[0]) == ('decision', 'swap_unconfirmed')
+    shift = with_place(shift, 'tom', participation='trainee', supervisor_person_id='cat')
+    held, changes = made(shift, ('replace', 'bob', 'cat', 'tom'))
+    assert verdict(reconcile([shift], [held], rows, changes, now=NOW)[0]) == ('decision', 'handover_required')
+
+
 @pytest.mark.parametrize(('fields', 'changed'), [
     ({'start': (MORNING + timedelta(hours=1)).isoformat()}, 'time'), ({'location_id': 'ward'}, 'location'),
     ({'assignment_type_id': 'night'}, 'duty_type'), ({'service_ids': ['s2']}, 'services')])

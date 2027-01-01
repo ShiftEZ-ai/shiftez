@@ -122,6 +122,10 @@ class _Change:
                 and any(a['person_id'] == person and not a.get('retracted')
                         and aware(a['start']) <= hours[0] and aware(a['end']) >= hours[1] for a in self.absences))
 
+    def replaces_one(self):
+        """Whether it is a published replacement of exactly one person by exactly one other."""
+        return (self.status, self.kind, len(self.left), len(self.joined)) == ('published', 'replace', 1, 1)
+
     def leaves(self, edit, hours):
         """Whether the session, with this change and those before it, is as the edit wants it."""
         cover = self.after.get(edit.covering_id) if edit.covering_id else None
@@ -272,9 +276,9 @@ def _row_problem(edit, was, place, people):
     return 'covering_already_assigned' if edit.covering_id in people else None
 
 
-def _decide(edit, was, held, place, seat, people, changes, exchanged, timing):
+def _decide(edit, was, held, place, seat, people, changes, exchanged, timing, explained):
     """(status, code, what changed, the changes it rests on) of a sound row whose session is known. `people`: who was on the
-    session and who is, by person."""
+    session and who is, by person. `explained`: who is known to have come for somebody else than this row names."""
     before, after = people
     left, joined = before.keys() - after.keys(), after.keys() - before.keys()
     cover = after.get(edit.covering_id) if edit.covering_id else None
@@ -316,7 +320,7 @@ def _decide(edit, was, held, place, seat, people, changes, exchanged, timing):
         return 'decision', 'person_left', changed, ()
     if place_changed:
         return 'decision', 'assignment_changed', changed, ()
-    if edit.action != 'absent' and joined:
+    if edit.action != 'absent' and joined - explained:
         return 'decision', 'people_joined', changed, ()  # the place may be covered already
     if exchanged:
         return 'decision', 'swap_unconfirmed', changed, ()  # a swap needs the word of both people
@@ -352,7 +356,7 @@ def reconcile(source_shifts: Iterable[Mapping[str, Any]], current_shifts: Iterab
     related, exchanged = _groups(edits, sessions)
     people = {}  # of each session that a row names: read once, however many rows name it
 
-    def proposal(index, edit):
+    def proposal(index, edit, explained=frozenset()):
         was, session, (sound, place) = source.get(edit.shift_id), sessions[index], read[index]
         rows = current.get(session, [])
         held = rows[0] if sound and len(rows) == 1 and copies[session] == 1 else None
@@ -373,11 +377,19 @@ def reconcile(source_shifts: Iterable[Mapping[str, Any]], current_shifts: Iterab
             status, code = 'decision', 'session_ambiguous'
         else:
             status, code, changed, ids = _decide(edit, was, held, place, seat, people[session], by_session.get(session, ()),
-                                                 index in exchanged, timing)
+                                                 index in exchanged, timing, explained)
         return Proposal(row=edit.row, reference=edit.reference, action=edit.action, change_kind=CHANGE_KINDS[edit.action],
                         status=status, code=code, timing=timing, source_shift_id=edit.shift_id,
                         source_assignment_id=edit.assignment_id, shift_id=held['id'] if held else None,
                         assignment_id=seat['id'] if seat else None, person_id=edit.person_id, covering_id=edit.covering_id,
                         changed=changed, change_ids=ids, related_rows=related[index])
 
-    return tuple(proposal(index, edit) for index, edit in enumerate(edits))
+    proposals = [proposal(index, edit) for index, edit in enumerate(edits)]
+    # Whoever a recorded row and its published replacements put in the place of one other person covers nobody else.
+    explained, exact = defaultdict(set), {s: {c.id for c in by_session.get(s, ()) if c.replaces_one()} for s in people}
+    for session, made in zip(sessions, proposals, strict=True):
+        if (made.status, made.action) == ('recorded', 'replace') and made.change_ids and exact[session].issuperset(made.change_ids):
+            explained[session].add(made.covering_id)
+    return tuple(proposal(index, edits[index], explained[sessions[index]])
+                 if (made.code, made.action) == ('people_joined', 'replace') and explained[sessions[index]] else made
+                 for index, made in enumerate(proposals))

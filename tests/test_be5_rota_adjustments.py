@@ -563,3 +563,114 @@ def test_wish_priority_policy_cannot_be_overridden_for_a_generation_run(h, field
     refused = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation',
         'generation_options': {'scoring': {field: value}}}, revision=rota['revision'], status=422)
     assert refused['error']['code'] == 'DEPARTMENT_OPTIONS_ONLY'
+
+
+def test_probe_amounts_uses_canonical_contract_bounds_and_skips_current():
+    from packages.domain.rule_effects import evaluate_adjustment_row_effect, probe_amounts_for_adjustment
+
+    hours_line = line(numbers={'max': {'value': 40, 'level': 'mandatory'}}, measure='scheduled_hours', period={'kind': 'calendar_week'})
+    hours_policy = catalogue_policy('workload_limit', 2, hours_line)
+    assert probe_amounts_for_adjustment(hours_policy, {'mode': 'set', 'line_id': hours_line['id'], 'number': 'max', 'amount': 40}) == [744]
+    assert probe_amounts_for_adjustment(hours_policy, {'mode': 'set', 'line_id': hours_line['id'], 'number': 'max', 'amount': 744}) == []
+
+    weekends_line = line(numbers={'max': {'value': 1, 'level': 'mandatory'}})
+    weekends_policy = catalogue_policy('weekends_in_a_row', 2, weekends_line)
+    assert probe_amounts_for_adjustment(weekends_policy, {'mode': 'set', 'line_id': weekends_line['id'], 'number': 'max', 'amount': 1}) == [4]
+
+    quota_line = line(numbers={'min': {'value': 4, 'level': 'mandatory'}, 'max': {'value': 10, 'level': 'mandatory'}},
+                      measure='duties', period={'kind': 'calendar_week'})
+    quota_policy = catalogue_policy('workload_limit', 2, quota_line)
+    assert probe_amounts_for_adjustment(quota_policy, {'mode': 'set', 'line_id': quota_line['id'], 'number': 'min', 'amount': 4}) == [0]
+    assert probe_amounts_for_adjustment(quota_policy, {'mode': 'set', 'line_id': quota_line['id'], 'number': 'max', 'amount': 10}) == [100_000]
+
+    assert evaluate_adjustment_row_effect({'findings': []}, None, {'findings': []}, None,
+                                          effect_status='ready', adjustment={'mode': 'clear'}) is None
+    unresolved = evaluate_adjustment_row_effect(
+        {'findings': [{'code': 'MAX_HOURS', 'severity': 'error', 'rule_id': 'p1', 'person_id': 'u1',
+                       'shift_id': 's1', 'start': '2026-10-05T00:00:00+00:00'}]},
+        None, {'findings': []}, None, effect_status='unresolved',
+        finding_keys=['MAX_HOURS|p1|s1|u1|2026-10-05T00:00:00+00:00'],
+        adjustment={'mode': 'set', 'amount': 50})
+    assert unresolved['status'] == 'unresolved' and not unresolved['clears_row']
+
+
+def test_adjustment_effect_reports_whether_number_clears_the_opened_row(h):
+    """#4935: server check distinguishes a number that clears the row, one that leaves it standing (including partial
+    multi-week clears), and narrowed dates where no number can clear the row."""
+    person = h.seed['people'][0]
+    broad = line(numbers={'max': {'value': 8, 'level': 'mandatory'}},
+                 measure='scheduled_hours', period={'kind': 'calendar_week'})
+    policy = approve(h, propose(h, 'workload_limit', [broad], catalogue_version=2)['record'])
+    rota = h.workspace('Two weeks', '2026-10-05', '2026-10-19')
+    # Week 1: 10 hours (breaches 8h). Week 2: 14 hours (breaches 8h). Both group into one Fix list cause.
+    for start, end in (('2026-10-05T08:00:00+02:00', '2026-10-05T14:00:00+02:00'),
+                       ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'),
+                       ('2026-10-12T08:00:00+02:00', '2026-10-12T16:00:00+02:00'),
+                       ('2026-10-13T08:00:00+02:00', '2026-10-13T14:00:00+02:00')):
+        rota = h.shift(rota, start=start, end=end, people=[person])['workspace']
+    fl = h.get('coordinator', f"/api/workspaces/{rota['id']}/fix-list")
+    [cause] = [c for c in fl['causes'] if c['level'] == 'must' and c['action']['kind'] == 'adjust_rota']
+    base_adj = scoped_payload(policy, broad, person, starts_on='2026-10-05', ends_on='2026-10-19')
+    stored = state(h)
+
+    # Number too low for both weeks: does not clear the row, though a higher number can.
+    too_low = preview(h, rota, {**base_adj, 'amount': 9}, cause_id=cause['id'], finding_keys=cause['finding_keys'])
+    assert too_low['row_effect'] == {
+        'status': 'does_not_clear_row', 'clears_row': False, 'can_clear_with_number': True,
+        'message': 'This number would not clear the row it was opened from.', 'next_step': None}
+
+    # Partial clear: clears Week 1 (10h <= 12h) but leaves Week 2 (14h > 12h), so the opened row STILL stands.
+    partial = preview(h, rota, {**base_adj, 'amount': 12}, cause_id=cause['id'], finding_keys=cause['finding_keys'])
+    assert partial['cleared_checks'] >= 1
+    assert partial['row_effect']['status'] == 'does_not_clear_row'
+    assert partial['row_effect']['clears_row'] is False
+    assert partial['row_effect']['can_clear_with_number'] is True
+
+    # Number high enough for both weeks: clears the row cleanly.
+    clears = preview(h, rota, {**base_adj, 'amount': 16}, cause_id=cause['id'], finding_keys=cause['finding_keys'])
+    assert clears['row_effect'] == {
+        'status': 'clears_row', 'clears_row': True, 'can_clear_with_number': True,
+        'message': None, 'next_step': None}
+
+    # Narrowed dates that miss Week 1: no number on Week 2 alone can clear the row; server names the dates step.
+    wrong_dates = preview(h, rota, {**base_adj, 'starts_on': '2026-10-12', 'ends_on': '2026-10-19', 'amount': 16},
+                          cause_id=cause['id'], finding_keys=cause['finding_keys'])
+    assert wrong_dates['row_effect']['status'] == 'no_number_clears_row'
+    assert wrong_dates['row_effect']['clears_row'] is False
+    assert wrong_dates['row_effect']['can_clear_with_number'] is False
+    assert 'dates' in (wrong_dates['row_effect']['next_step'] or '').lower()
+    assert state(h) == stored  # strictly read-only
+
+
+def test_adjustment_effect_says_when_work_outside_the_rota_cannot_be_cleared_by_any_number(h):
+    """#4935 + #4848: a row caused by work recorded outside the rota (external_commitment) cannot be cleared by any
+    number; the server says so and names the step that clears it."""
+    person = h.seed['people'][0]
+    broad = line(numbers={'max': {'value': 40, 'level': 'mandatory'}},
+                 weekdays=[0, 1, 2, 3, 4], measure='scheduled_hours', period={'kind': 'calendar_week'})
+    policy = approve(h, propose(h, 'workload_limit', [broad], catalogue_version=2)['record'])
+    rota = h.workspace('External week', '2026-10-05', '2026-10-12')
+    rota = h.shift(rota, start='2026-10-05T08:00:00+02:00', end='2026-10-05T14:00:00+02:00', people=[person])['workspace']
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'external_commitment',
+        'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00',
+        'private_reason': 'Outside clinic',
+    })
+    rota = h.detail(rota)['workspace']
+    fl = h.get('coordinator', f"/api/workspaces/{rota['id']}/fix-list")
+    [cause] = [c for c in fl['causes'] if c['level'] == 'must' and c['action']['kind'] == 'adjust_rota']
+    assert any(ev['code'] == 'EXTERNAL_CLASSIFICATION_UNKNOWN' for ev in cause['evidence'])
+    adj = scoped_payload(policy, broad, person, starts_on='2026-10-05', ends_on='2026-10-12', amount=100)
+    stored = state(h)
+
+    for extra in ({'cause_id': cause['id'], 'finding_keys': cause['finding_keys']}, {}):
+        result = preview(h, rota, adj, **extra)
+        row = result['row_effect']
+        assert row['status'] == 'no_number_clears_row'
+        assert row['clears_row'] is False
+        assert row['can_clear_with_number'] is False
+        assert row['message'] == 'No number can clear the row it was opened from.'
+        assert 'outside this rota' in row['next_step']
+        assert 'external commitment' in row['next_step']
+        assert 'People' in row['next_step']
+    assert state(h) == stored

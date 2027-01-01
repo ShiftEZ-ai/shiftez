@@ -978,3 +978,96 @@ def test_app_and_api_wire_draft_move_undo_proposal_guard_and_drag_drop():
     assert "[data-move-target][data-shift]" in app
     assert ".is-dragging .pchip.gap[data-move-target]" in css
     assert "effectAllowed='link'" in app
+
+
+def test_move_target_options_large_rota_memoizes_and_defers_select_population(
+    client_modules,
+):
+    got = run_node(client_modules, r"""
+let frames=[],timers=[];
+globalThis.requestAnimationFrame=fn=>{frames.push(fn);return frames.length;};
+globalThis.cancelAnimationFrame=id=>{frames[id-1]=null;};
+globalThis.window=Object.assign(new EventTarget(),{
+  setTimeout:fn=>{timers.push(fn);return timers.length;},
+  clearTimeout:id=>{timers[id-1]=null;},
+  requestAnimationFrame:globalThis.requestAnimationFrame,
+  cancelAnimationFrame:globalThis.cancelAnimationFrame,
+  innerHeight:900,innerWidth:1440,scrollY:0,
+});
+const pt=await import(PLANNER_TOOLS);
+const total=1200,shifts=[],coverage=[];
+for(let i=0;i<total;i++){
+  const day=String((i%30)+1).padStart(2,'0');
+  const h=String(8+(i%4)*2).padStart(2,'0');
+  const eh=String(Number(h)+4).padStart(2,'0');
+  shifts.push({
+    id:`s-${String(i).padStart(4,'0')}`,workspace_id:'w1',assignment_type_id:'t1',
+    location_id:'l'+(i%6),service_ids:['sv1'],
+    start:`2026-10-${day}T${h}:00:00Z`,end:`2026-10-${day}T${eh}:00:00Z`,
+    locked:false,cancelled:false,closed:false,
+    type_snapshot:{name:'Clinic duty',definition:{requirements:[{minimum:2}]}},
+    participants:i===0?[{id:'a1',person_id:'p1'}]:[],
+  });
+  coverage.push({
+    shift_id:`s-${String(i).padStart(4,'0')}`,required:2,
+    scheduled:i===0?1:0,available_eligible:i===0?1:0,
+    places_needed:2,places_filled:i===0?1:0,places_open:i===0?1:2,status:'gap',
+  });
+}
+const moveCtx={
+  me:{organisation:{timezone:'UTC',week_start:6}},
+  catalogues:{
+    people:[{id:'p1',display_name:'Person A'}],
+    locations:Array.from({length:6},(_,i)=>({id:'l'+i,name:'Clinic '+i})),
+    services:[{id:'sv1',name:'Service 1'}],
+    assignment_types:[],memberships:[],categories:[],
+  },
+};
+const data={
+  workspace:{id:'w1',revision:1,status:'draft',starts_on:'2026-10-01',
+    ends_on:'2026-10-31',validation:{findings:[],coverage}},
+  shifts,
+};
+const t0=performance.now();
+const res=pt.moveTargetOptions(moveCtx,data,'a1');
+const elapsedMs=performance.now()-t0;
+pt.moveAssignmentDialog(moveCtx,data,'a1','s-0010');
+const sel=body.querySelector('dialog').querySelector('select');
+const beforeCount=sel.querySelectorAll('option').length;
+const beforeValue=sel.value;
+for(const fn of frames.splice(0))if(fn)fn();
+for(const fn of timers.splice(0))if(fn)fn();
+const afterCount=sel.querySelectorAll('option').length;
+const afterGroups=sel.querySelectorAll('optgroup').length;
+const afterValue=sel.value;
+// Also verify synchronous hydration when interacted before rAF fires.
+body.replaceChildren();
+frames=[];timers=[];
+pt.moveAssignmentDialog(moveCtx,data,'a1','');
+const sel2=body.querySelector('dialog').querySelector('select');
+const earlyBefore=sel2.querySelectorAll('option').length;
+const ev=new Event('mousedown');
+Object.defineProperty(ev,'target',{value:sel2});
+window.dispatchEvent(ev);
+const earlyAfter=sel2.querySelectorAll('option').length;
+console.log(JSON.stringify({
+  count:res.choices.length,
+  first:res.choices[0],
+  last:res.choices.at(-1),
+  elapsedMs:Math.round(elapsedMs),
+  beforeCount,beforeValue,afterCount,afterGroups,afterValue,
+  earlyBefore,earlyAfter,
+  failures,
+}));process.exit(0);""")
+    assert got['failures'] == [], got
+    assert got['count'] == 1199
+    assert got['first']['group'] == 'Thu 1 Oct'
+    assert got['first']['label'].startswith('Thu 1 Oct · ')
+    assert got['last']['group'] == 'Fri 30 Oct'
+    assert got['beforeCount'] == 1
+    assert got['beforeValue'] == 's-0010'
+    assert got['afterCount'] == 1199
+    assert got['afterGroups'] == 30
+    assert got['afterValue'] == 's-0010'
+    assert got['earlyBefore'] == 1
+    assert got['earlyAfter'] == 1200  # placeholder + 1199 targets

@@ -4,14 +4,20 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
-from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FROM, NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_FROM, NO_NUMBER_RETURN
+from packages.contracts.schemas import (ADVICE_ONLY, ADVICE_ONLY_FROM, DATES_NEVER_MEET, DATES_NEVER_MEET_FIX,
+                                        NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_FROM, NO_NUMBER_RETURN)
 from packages.domain.duty_relative_dates import within
 from packages.domain.rule_lines import fact_policy
-from packages.domain.rule_numbers import (advice_notice, allows_exception, has_number, judgeable, lacks_number, lines_limit_nothing, missing_from, notice,
-                                          number_ceases, only_recommends, over, rule_in_force, same_idea, source_ids, takes_limit_away)
+from packages.domain.rule_numbers import (advice_notice, allows_exception, has_disjoint_number, has_number, judgeable, lacks_number,
+                                          lines_limit_nothing, missing_from, notice, number_ceases, only_recommends, over, rule_in_force,
+                                          same_idea, source_ids, takes_limit_away)
 
 from .independence import today
 from .scoring_defaults import seeded_rows
+
+
+def _missing_words(rule):
+    return (DATES_NEVER_MEET, DATES_NEVER_MEET_FIX) if has_disjoint_number(rule) else (NO_NUMBER, NO_NUMBER_FIX)
 
 
 def _refuse(refused, message=f'{NO_NUMBER} {NO_NUMBER_FIX}'):
@@ -35,11 +41,12 @@ def require_number(db, actor, policy, replaced=()):
     rule = policy.definition['rule']
     day = today(db, actor.department_id)
     if lines_limit_nothing(rule, day):
-        _refuse(True)
+        words, fix = _missing_words(rule)
+        _refuse(True, f'{words} {fix}')
     elif _takes_away(db, actor, rule, day, replaced):
         # A limit only for people who had left before it begins, with nothing placed since, takes nothing away.
         from .rule_effects import changed_periods
-        _refuse(changed_periods(db, actor, [policy]))
+        _refuse(changed_periods(db, actor, [policy], multiple_people=True))
 
 
 def check_warnings(db, actor, rule, day, replaced, *, stored, ends_on=None):
@@ -48,7 +55,7 @@ def check_warnings(db, actor, rule, day, replaced, *, stored, ends_on=None):
     `ends_on`: the end of the rule itself."""
     said = lacks_number(rule, day) if stored else lines_limit_nothing(rule, day) or _takes_away(db, actor, rule, day, replaced)
     if said:
-        return [{'kind': 'no_number', 'message': NO_NUMBER}]
+        return [{'kind': 'no_number', 'message': DATES_NEVER_MEET if has_disjoint_number(rule) else NO_NUMBER}]
     days = only_recommends(rule)
     if days and days[2] <= str(day) and not (days[1] and str(days[1]) <= str(day)):
         return [{'kind': 'advice_only', 'message': ADVICE_ONLY}]
@@ -70,7 +77,9 @@ def without_number(db, actor, policies, replaced=()):
 
 
 def require_restore(db, actor, policy, replaced=()):
-    _refuse(without_number(db, actor, [policy], replaced))
+    if bad := without_number(db, actor, [policy], replaced):
+        words, fix = _missing_words(bad[0].definition['rule'])
+        _refuse(True, f'{words} {fix}')
 
 
 def refuse_return():
@@ -85,6 +94,9 @@ def _broader(rows):
 def require_personal_number(db, department_id, rule):
     """Refuse a personal limit without a number, unless it is an exception to a department rule that has one."""
     if missing_from(rule) is not None and lines_limit_nothing(rule, day := today(db, department_id)):
+        if has_disjoint_number(rule):
+            words, fix = _missing_words(rule)
+            _refuse(True, f'{words} {fix}')
         from .duty_relative import department_rows
         policies, _ = department_rows(db, department_id, ('active',), facts=False)
         rules = _broader(seeded_rows(db, [row for row in policies if judgeable(row)]))
@@ -101,7 +113,8 @@ def described(policies, facts, seeded=list):
     if personal := [(said, limit) for row, limit in limits if (said := notice(row))]:
         rules = _broader(seeded([row for row in policies if judgeable(row)]))
         parts = [(source_ids(limit), rule) for _, limit in limits if (rule := rule_in_force(limit)) is not None]
-        found += [(said, [rule for rule in rules if same_idea(limit['definition']['rule'], rule)]
+        found += [(said, [] if has_disjoint_number(limit['definition']['rule']) else
+                   [rule for rule in rules if same_idea(limit['definition']['rule'], rule)]
                    + [rule for ids, rule in parts if ids & source_ids(limit)]) for said, limit in personal]
     return found
 

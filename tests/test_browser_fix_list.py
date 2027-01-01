@@ -612,3 +612,68 @@ def test_a_collapsed_row_draws_its_facts_from_the_lean_view_alone(browser, live_
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_allow_for_this_rota_shows_when_a_number_clears_does_not_clear_or_cannot_clear(browser, live_server, h):
+    """#4935: before Apply to this rota, the form renders the server's row_effect for a number that does not clear
+    the row, a number that clears it, and a row about work outside the rota where no number can clear it."""
+    from .test_rule_catalogue_api import approve, line, propose
+
+    person = h.seed['people'][0]
+    # 1 & 2. Numeric breach (Oct 5–12): mandatory max 8h/week, 12h scheduled -> 10h does not clear, 14h clears.
+    # 3. External work (Oct 19–26): mandatory max 40h/week Mon–Fri + external_commitment -> no number can clear it.
+    hours_line = line(numbers={'max': {'value': 8, 'level': 'mandatory'}},
+                      starts_on='2026-10-05', ends_on='2026-10-12',
+                      measure='scheduled_hours', period={'kind': 'calendar_week'})
+    ext_line = line(numbers={'max': {'value': 40, 'level': 'mandatory'}},
+                    starts_on='2026-10-19', ends_on='2026-10-26',
+                    weekdays=[0, 1, 2, 3, 4], measure='scheduled_hours', period={'kind': 'calendar_week'})
+    approve(h, propose(h, 'workload_limit', [hours_line, ext_line], catalogue_version=2)['record'])
+    numeric_rota = h.workspace('Numeric breach week', '2026-10-05', '2026-10-12')
+    numeric_rota = h.shift(numeric_rota, start='2026-10-05T08:00:00+02:00', end='2026-10-05T14:00:00+02:00', people=[person])['workspace']
+    numeric_rota = h.shift(numeric_rota, start='2026-10-06T08:00:00+02:00', end='2026-10-06T14:00:00+02:00', people=[person])['workspace']
+    ext_rota = h.workspace('External work week', '2026-10-19', '2026-10-26')
+    ext_rota = h.shift(ext_rota, start='2026-10-19T08:00:00+02:00', end='2026-10-19T14:00:00+02:00', people=[person])['workspace']
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'external_commitment',
+        'start': '2026-10-20T09:00:00+02:00', 'end': '2026-10-20T12:00:00+02:00',
+        'private_reason': 'Outside clinic',
+    })
+
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, f'schedule/issues?draft={numeric_rota["id"]}')
+        row = page.locator('#main .fix-page li[data-cause]').filter(has_text='Allow for this rota…').first
+        expect(row).to_be_visible()
+        row.get_by_role('button', name='Allow for this rota…', exact=True).click()
+        panel = page.locator('.rc-line-panel')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_role('button', name='Apply to this rota', exact=True)).to_be_visible()
+
+        # Enter 10 (still below 12h): form warns before Apply that this number would not clear the row.
+        max_input = panel.get_by_role('spinbutton', name='Maximum')
+        max_input.fill('10')
+        expect(panel.locator('.rc-effect-box .notice.warning')).to_contain_text(
+            'This number would not clear the row it was opened from.')
+        expect(panel.locator('.rc-effect-box')).to_contain_text('Would not clear this row')
+
+        # Enter 14 (above 12h): warning clears and Effect shows green Cleared badge.
+        max_input.fill('14')
+        expect(panel.locator('.rc-effect-box .notice.warning')).to_have_count(0)
+        expect(panel.locator('.rc-effect-box')).to_contain_text('Clears 1 problem')
+
+        # 3. Work recorded outside the rota (#4848): no number can clear the row; form says so and names the step.
+        panel.get_by_role('button', name='Cancel', exact=True).click()
+        navigate(page, f'schedule/issues?draft={ext_rota["id"]}')
+        ext_row = page.locator('#main .fix-page li[data-cause]').filter(has_text='Allow for this rota…').first
+        expect(ext_row).to_be_visible()
+        ext_row.get_by_role('button', name='Allow for this rota…', exact=True).click()
+        expect(panel).to_be_visible()
+        max_input = panel.get_by_role('spinbutton', name='Maximum')
+        max_input.fill('100')
+        warn = panel.locator('.rc-effect-box .notice.warning')
+        expect(warn).to_contain_text('No number can clear the row it was opened from.')
+        expect(warn).to_contain_text('outside this rota')
+        expect(warn).to_contain_text('external commitment')
+    finally:
+        context.close()

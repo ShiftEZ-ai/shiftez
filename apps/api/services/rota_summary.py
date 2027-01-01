@@ -23,14 +23,20 @@ def _check_status(db):
 
 def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     """Bounded validation-only stamp; the general job stamp is job_reads.job_stamp."""
+    from sqlalchemy import literal, union_all
     scope = m.Job.department_id == department_id if department_id is not None else m.Job.workspace_id == workspace_id
-    in_flight = tuple((job_id, status) for job_id, status in db.execute(
-        select(m.Job.id, _check_status(db)).where(
-            scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
-        .order_by(m.Job.id)))
-    newest = db.scalar(select(m.Job.id).where(
-        scope, m.Job.kind == 'validation').order_by(
-            m.Job.created_at.desc(), m.Job.seq.desc()).limit(1))
+    in_flight_q = select(
+        literal(0).label('part'), m.Job.id.label('job_id'), _check_status(db).label('status'),
+    ).where(scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
+    newest_sub = select(
+        literal(1).label('part'), m.Job.id.label('job_id'), literal(None).label('status'),
+    ).where(scope, m.Job.kind == 'validation').order_by(
+        m.Job.created_at.desc(), m.Job.seq.desc()).limit(1).subquery()
+    combined = union_all(in_flight_q, select(newest_sub.c.part, newest_sub.c.job_id, newest_sub.c.status)).subquery()
+    rows = db.execute(select(combined.c.part, combined.c.job_id, combined.c.status)
+                      .order_by(combined.c.part, combined.c.job_id)).all()
+    in_flight = tuple((job_id, status) for part, job_id, status in rows if part == 0)
+    newest = next((job_id for part, job_id, _ in rows if part == 1), None)
     return in_flight, newest
 
 
@@ -489,6 +495,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                 if data is None:
                     data = domain_snapshot(db, workspace)
                 check = evaluate(data, _skip_rounds=True)
+                from apps.api.version import release_evidence
+                check['release_evidence'] = release_evidence()
                 check['score'] = schedule_score(data, check, data['department'].get('generation_defaults'))
                 check['fix_list_context'] = fix_list_context(data)
                 check['evaluated_at'] = m.now().isoformat()
@@ -572,14 +580,14 @@ def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compa
     # Beside the check, never a finding: what a rota may be submitted with, its score and its fingerprint stay as they were.
     from .duty_relative import rota_notices
     summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
-    return current_fingerprint, checked_at, summary
+    return current_fingerprint, checked_at, summary, validation
 
 
 def workspace_fix_list(db, actor, workspace, *, group_version_id=None):
     """The Fix list of `workspace_summary`, without the session, finding and people projections beside it."""
     from .finding_privacy import redact_fix_list
     from .leave_disclosure import with_leave_wording
-    _, _, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True)
+    _, _, summary, _ = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True)
     return with_leave_wording(db, actor, redact_fix_list(db, actor, summary['fix_list']))
 
 
@@ -588,12 +596,14 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     from .leave_disclosure import with_leave_wording
     from .operations import worker_heartbeat_max_age_seconds, worker_state
     from .people import current_people_counts
-    current_fingerprint, checked_at, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id)
+    current_fingerprint, checked_at, summary, validation = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id)
     people = current_people_counts(db, actor)
     liveness = worker_state(db, m.now())
     summary = with_leave_wording(db, actor, redact_summary(db, actor, summary))
+    from apps.api.version import release_evidence
+    evidence = validation.get('release_evidence') or release_evidence()
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
-            'as_of': m.now().isoformat(), 'checked_at': checked_at,
+            'as_of': m.now().isoformat(), 'checked_at': checked_at, 'release_evidence': evidence,
             'worker_liveness': liveness['worker_liveness'],
             'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db), **summary,
             'people': {key: people[key] for key in ('active_people', 'people_without_current_rank')},
@@ -692,6 +702,7 @@ def lean_fix_list(value):
             'attribution': attribution(cause),
             'acknowledgement': cause.get('acknowledgement'),
             **{key: True for key in ('already_published', 'from_absence') if cause.get(key)},
+            **({'absence_open': cause['absence_open']} if cause.get('absence_open') else {}),
         }
 
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
@@ -713,4 +724,5 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     projected = with_leave_wording(
         db, actor, redact_cause_summary(db, actor, cause_summary(validation, workspace.accepted_issues or [])))
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
-            'fingerprint': current_fingerprint, **projected}
+            'fingerprint': current_fingerprint,
+            **projected}

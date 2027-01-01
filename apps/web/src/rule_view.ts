@@ -1,7 +1,7 @@
 /* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a pill, a range bar and cards; who and
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
-import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
+import {probeValidity,formatDay,el,icon,plural,formatDate,dayRange,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {RULE_NUMBERS} from './generated.js';
 import {RULE_CATALOGUE_V2} from './generated_tables.js';
@@ -240,6 +240,45 @@ export function quotaAmount(rule:Row,amount:unknown=rule.amount):string{
   const unit=QUOTA_UNITS[rule.metric]||rule.metric;
   return `${amount} ${Number(amount)===1?unit.replace(/ies$/,'y').replace(/s$/,''):unit} ${quotaPeriod(rule)}`;
 }
+const OPEN_END='\uffff';
+/** Whether these [start, end) ISO date spans cover every day of [first, last), matching conditions.py `covers_throughout`. */
+function coversThroughout(spans:[string,string][],first:string,last:string):boolean{
+  let cursor=first;
+  for(const [start,end] of [...spans].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0)){
+    if(cursor>=last)return true;
+    if(end<=start)continue;
+    if(start>cursor)return false;
+    if(end>cursor)cursor=end;
+  }
+  return cursor>=last;
+}
+/** A personal row's own date span in plain words: "1–7 Oct 2026", "1 Oct 2026", "from 1 Oct 2026", "until 7 Oct 2026"; '' when undated. */
+const ownLineDates=(l:Row)=>l.starts_on&&l.ends_on?dayRange(l.starts_on,lastIncludedDate(l.ends_on))
+  :l.ends_on?`until ${formatDate(lastIncludedDate(l.ends_on))}`:l.starts_on?`from ${formatDate(l.starts_on)}`:'';
+/** A person's overtime cap text across the active overtime-only maximum quotas an offer needs.
+ *  Dated personal rows show their own dates; when they do not cover every day of a shared (non-listed-only) quota,
+ *  everyone's cap is shown alongside them for the other days (matching conditions.py `_copies`). */
+export function overtimeCapFor(caps:readonly Row[],pid:string):string{
+  const parts=caps.flatMap(c=>{
+    const rule=c.definition.rule;
+    const own=(c.definition.per_person||[]).filter((l:Row)=>l.person_id===pid);
+    const maximum=rule.comparison==='range'?rule.maximum_amount:rule.amount;
+    if(!own.length)return c.definition.listed_only?[]:[quotaAmount(rule,maximum)];
+    const first=[String(c.starts_on||''),String(rule.starts_on||'')].reduce((a,b)=>a>b?a:b,'');
+    const last=[String(c.ends_on||OPEN_END),String(rule.ends_on||OPEN_END)].reduce((a,b)=>a<b?a:b,OPEN_END);
+    const spans:[string,string][]=own.map((l:Row)=>[String(l.starts_on||first),String(l.ends_on||last)]);
+    const ownParts=own.map((l:Row)=>{
+      const amount=rule.comparison==='range'?(l.settings?.maximum_amount??maximum):(l.amount??maximum);
+      const dates=ownLineDates(l);
+      const text=quotaAmount(rule,amount);
+      return dates?`${text} (${dates})`:text;
+    });
+    if(!c.definition.listed_only&&!coversThroughout(spans,first,last))
+      ownParts.push(`${quotaAmount(rule,maximum)} (other days)`);
+    return ownParts;
+  });
+  return [...new Set(parts)].join(' · ')||'No cap';
+}
 /** The sessions a line names: its clinics and duty types ("Procedure clinics"), or its people when it names no sessions. */
 export const lineSessions=(l:Record<string,any>,name:Name)=>[...(l.service_ids||[]).map((id:string)=>name('services',id)),...(l.assignment_type_ids||[]).map((id:string)=>name('assignment_types',id))].join(', ')
   ||[l.person_id?name('people',l.person_id):'',l.programme_id?name('programmes',l.programme_id):''].filter(Boolean).join(' · ')||'Any session';
@@ -277,11 +316,15 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
       return `Team lead requirement${at}${scope}.`;}
     case 'spread_evenly':{
       const weekly=RULE_CATALOGUE_V2.find(entry=>entry.id==='spread_evenly')?.setting_option_labels?.within?.calendar_week;
-      const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():'per session';
-      return `${rule.mode==='maximum_gap'?`Keep holder loads within ${rule.maximum_gap}`:'Level holder loads'} across ${rule.holder||'the supported holders'} ${period}.`;}
+      const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():rule.within==='week'?'per calendar week':rule.within==='rota'?'across the whole rota':'per session';
+      const aim=rule.mode==='round_robin'?'Assign one trainee to each eligible holder before repeating':rule.mode==='maximum_gap'?`Keep holder loads within ${rule.maximum_gap}`:'Level holder loads';
+      return `${aim} across ${rule.holder||'the supported holders'} ${period}.`;}
     case 'supervision_continuity':{
       const who=rule.same_supervisor===false?'an eligible supervisor':'the same eligible supervisor';
-      return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}.`;}
+      return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}${rule.fallback_period_days?`, or at least ${rule.fallback_minimum_pairings||1} every ${plural(rule.fallback_period_days,'day')}`:''}.`;}
+    case 'weekday_rotation':return 'A different weekday than the week before.';
+    case 'slot_fairness':return `${rule.avoid_consecutive_weeks===false?'Taken':'Taken in turn, not two weeks in a row, and'} about equally often.`;
+    case 'day_pairing_limit':return `${isZero(rule.maximum)?'No day':`At most ${plural(rule.maximum,'day')}`} with both duties in ${rule.window_weeks===1?'a week':`any ${rule.window_weeks??2} weeks in a row`}.`;
     case 'handover_overlap':return `At least ${plural(rule.minutes,'minute')} together for handover at ${name('services',rule.service_id)} from ${types([rule.from_type_id])} ${rule.from_start}${rule.from_days_before?` (${plural(rule.from_days_before,'day')} earlier)`:''} to ${types([rule.to_type_id])} ${rule.to_start}.`;
     case 'forbidden_transition':return `No ${types(rule.to_type_ids)} the day after ${types(rule.from_type_ids)}.`;
     case 'restriction':{const days=daysWords(rule.weekdays);return `No duties${at} ${days==='every day'?days:'on '+days}, ${rule.start_time}–${rule.end_time}.`;}

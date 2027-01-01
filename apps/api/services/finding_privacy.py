@@ -1164,6 +1164,15 @@ def redact_findings(db, actor, findings, *, cache=None, policies=None):
     return _map_list(findings, lambda row: _project_finding(row, hidden)) if hidden else findings
 
 
+def _strip_internal_check_keys(validation):
+    if not isinstance(validation, dict):
+        return validation
+    if any(key in INTERNAL_CHECK_KEYS or (isinstance(key, str) and key.startswith('_')) for key in validation):
+        return {k: v for k, v in validation.items()
+                if k not in INTERNAL_CHECK_KEYS and not (isinstance(k, str) and k.startswith('_'))}
+    return validation
+
+
 def redact_validation(db, actor, validation, *, cache=None, policies=None):
     """Project a validation payload without mutating stored evidence."""
     if not isinstance(validation, dict):
@@ -1171,7 +1180,8 @@ def redact_validation(db, actor, validation, *, cache=None, policies=None):
     ids = set()
     _collect_validation_ids(validation, ids)
     hidden = _hidden_policies(db, actor, ids, cache=cache, policies=policies)
-    return _project_validation_with_hidden(validation, hidden) if hidden else validation
+    projected = _project_validation_with_hidden(validation, hidden) if hidden else validation
+    return _strip_internal_check_keys(projected)
 
 
 def redact_fix_list(db, actor, fix_list, *, cache=None, policies=None):

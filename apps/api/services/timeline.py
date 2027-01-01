@@ -535,15 +535,18 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         if row["person_id"] not in ids:
             continue
         cohort = data["cohorts"].get(row["cohort_id"], {})
-        label = name("rotation_types", row.get("rotation_type_id"), "") or name("services", row.get("service_id"), "Rotation")
+        scope_ids = row.get("include_service_ids") or ([row["service_id"]] if row.get("service_id") else [])  # noqa: E501
+        label = name("rotation_types", row.get("rotation_type_id"), "") or ", ".join(
+            name("services", service_id, "") for service_id in scope_ids) or "Rotation"
         name("cohorts", row["cohort_id"], "Cohort")
         name("programmes", cohort.get("programme_id"), "Programme")
-        if row.get("service_id"):
-            name("services", row["service_id"], "Clinic")
+        for service_id in (*scope_ids, *(row.get("exclude_service_ids") or ())):
+            name("services", service_id, "Clinic")
         if row.get("mentor_id"):
             name("people", row["mentor_id"], "Supervisor")
         append(row, "rotation", "rotations", label, details={key: row.get(key) for key in
-            ("rotation_type_id", "service_id", "cohort_id", "department_available", "mentor_id")})
+            ("rotation_type_id", "service_id", "include_service_ids", "exclude_service_ids", "cohort_id",  # noqa: E501
+             "department_available", "mentor_id")})
     linked_attachments = set(db.scalars(select(m.RotationAttachment.mentorship_id).where(
         m.RotationAttachment.rotation_id.in_({row["id"] for row in rotations if row["person_id"] in ids})))) if led is not None and "attachment" in layers else set()
     for row in data["mentorships"] if "attachment" in layers else ():

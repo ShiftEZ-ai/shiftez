@@ -162,6 +162,42 @@ def test_partial_grant_marks_each_day_of_an_overnight_duty(h):
     assert first['end'] == second['start']
 
 
+def test_candidate_trace_reports_mandatory_rest_without_private_details(h):
+    case = supervised(h, grant={})
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'rolling', 'window_days': 14, 'group_by': 'supervisor'},
+             {'person_id': case.trainee})
+    w = fast_workspace(h)
+    prior = ('2026-10-04T00:00:00+02:00', '2026-10-04T04:00:00+02:00')
+    fast_shift(h, w, *prior, typ=case.typ, people=[seat(case.supervisor, prior, participation='supervisor')])
+    w = h.detail(w)['workspace']
+    target = fast_shift(h, w, *DAY, typ=case.typ, people=[
+        seat(case.trainee, participation='trainee'), seat(case.supervisor), seat(case.other)])
+    w, target = target['workspace'], next(row for row in h.detail(target['workspace'])['shifts']
+                                          if row['id'] == target['shift_id'])
+
+    # Eligible already-seated supervisor stays consistent across decision and intervals despite pre-existing MIN_REST.
+    eligible_result = ask(h, body(h, w, case.typ, inputs(target), case.trainee, shift_id=target['id']))
+    eligible_trace = decision(eligible_result, case.supervisor)
+    assert eligible_trace['eligible'] is True
+    assert all(interval['eligible'] and not interval['reasons'] for interval in eligible_trace['intervals'])
+
+    # Once pairing is refused (supervisor at cap), pairing_reasons surfaces the mandatory rest code without private facts.
+    other_day = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    fast_shift(h, w, *other_day, typ=case.typ, people=[
+        seat(case.trainee, other_day, participation='trainee', supervisor_person_id=case.supervisor),
+        seat(case.supervisor, other_day, participation='supervisor')])
+    w = h.detail(w)['workspace']
+    result = ask(h, body(h, w, case.typ, inputs(target), case.trainee, shift_id=target['id']))
+
+    trace = decision(result, case.supervisor)
+    assert trace['eligible'] is False
+    assert all(not interval['eligible'] for interval in trace['intervals'])
+    assert 'MIN_REST' in codes(trace)
+    assert all('display_name' not in reason and 'private' not in reason['message'].lower()
+               for interval in trace['intervals'] for reason in interval['reasons'])
+
+
 def test_trainee_classification_is_separate_from_the_exact_choice(h):
     case = supervised(h, grant={})
     w = fast_workspace(h)
@@ -295,17 +331,65 @@ def test_destination_authority_reads_do_not_grow_with_the_people_named(h):
 
 
 @pytest.mark.parametrize(('code', 'disclosed'), [
-    ('GRANT_EXPIRED', True), ('NOT_QUALIFIED', False), ('UNAVAILABLE', False), ('CAPACITY_FULL', False)])
+    ('GRANT_EXPIRED', True), ('NOT_QUALIFIED', False), ('UNAVAILABLE', False), ('MIN_REST', False),
+    ('CAPACITY_FULL', False)])
 def test_reasons_disclose_credentials_only_to_readers(code, disclosed):
+    from packages.domain import supervisor_reasons
     reader = SimpleNamespace(permits=lambda *roles: True)
     hidden = SimpleNamespace(permits=lambda *roles: False)
     shown = supervisor_options._reason(supervisor_options.disclosure_for(reader), code)
     assert shown['code'] == code and shown['message'] and shown['credential_remediable'] is disclosed
     restricted = supervisor_options._reason(supervisor_options.disclosure_for(hidden), code)
-    if code in supervisor_options.CREDENTIAL_CODES or code == 'UNAVAILABLE':
+    if code in supervisor_options.CREDENTIAL_CODES or code in (supervisor_reasons.ATTENDANCE_CODES | supervisor_reasons.REST_CODES):
         assert restricted == supervisor_options.RESTRICTED and restricted['credential_remediable'] is False
     else:
         assert restricted == shown
+
+
+def test_automatic_naming_chooses_the_lowest_loaded_supervisor(monkeypatch):
+    """pick=True balances across linked shifts (ignoring cancelled shifts), while ask=False keeps ambiguous trainees open."""
+    shift = {
+        'id': 'shift', 'type_snapshot': {'definition': {'supervision': {'require_pairing': True}}},
+        'participants': [
+            {'id': 'trainee-seat', 'person_id': 'trainee', 'start': DAY[0], 'end': DAY[1]},
+        ],
+    }
+    linked_shift = {
+        'id': 'linked-shift', 'type_snapshot': {'definition': {'supervision': {'require_pairing': True}}},
+        'participants': [
+            {'id': 'other-seat', 'person_id': 'trainee', 'start': DAY[0], 'end': DAY[1],
+             'supervisor_person_id': 'busy'},
+        ],
+    }
+    cancelled_shift = {
+        'id': 'cancelled-shift', 'cancelled': True,
+        'type_snapshot': {'definition': {'supervision': {'require_pairing': True}}},
+        'participants': [
+            {'id': 'cancelled-seat', 'person_id': 'other', 'start': DAY[0], 'end': DAY[1],
+             'supervisor_person_id': 'free'},
+            {'id': 'cancelled-seat-2', 'person_id': 'other-2', 'start': DAY[0], 'end': DAY[1],
+             'supervisor_person_id': 'free'},
+        ],
+    }
+    proposed = {'shifts': [shift]}
+    monkeypatch.setattr(supervisor_options, 'supervisor_choices',
+                        lambda *_args, **_kwargs: {'is_trainee': True, 'eligible_ids': ['busy', 'free']})
+    monkeypatch.setattr(supervisor_options, 'domain_snapshot',
+                        lambda *_args, **_kwargs: {'shifts': [shift, linked_shift, cancelled_shift]})
+    monkeypatch.setattr('packages.domain.validation.attached_to', lambda *_args, **_kwargs: {})
+    monkeypatch.setattr('packages.domain.validation.presence_intervals',
+                        lambda participant: [(participant['start'], participant['end'])])
+
+    open_trainees = supervisor_options.name_supervisors(
+        None, None, None, proposed, [('shift', 'trainee')], ask=False)
+    assert open_trainees == ['trainee']
+    assert 'supervisor_person_id' not in shift['participants'][0]
+
+    returned = supervisor_options.name_supervisors(
+        None, None, None, proposed, [('shift', 'trainee')], pick=True)
+
+    assert returned == []
+    assert shift['participants'][0]['supervisor_person_id'] == 'free'
 
 
 def test_every_reason_code_has_safe_wording():
@@ -313,7 +397,8 @@ def test_every_reason_code_has_safe_wording():
     produced = {'NOT_PRESENT', 'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING',
                 'OVERLAPPING_DUTY', 'SUPERVISOR_IS_TRAINEE', 'SKILL_NOT_CURRENT', 'NOT_QUALIFIED',
                 'RANK_NOT_SUPERVISED', 'ATTACHMENT_ELSEWHERE', 'CAPACITY_FULL', 'PAIRING_REFUSED',
-                *supervisor_reasons.GRANT_CODES, *supervisor_reasons.ATTENDANCE_CODES}
+                *supervisor_reasons.GRANT_CODES, *supervisor_reasons.ATTENDANCE_CODES,
+                *supervisor_reasons.REST_CODES}
     assert produced <= set(supervisor_options.MESSAGES)
 
 
@@ -1313,3 +1398,38 @@ def test_a_lapsed_kept_link_is_listed_by_the_proposed_type_not_the_saved_one(h, 
     # The trainee's visibility revoked between the passes: not found, even where the proposed type lists them.
     assert outcome(case.typ, revoke_between=True) == unlisted
     assert state(h, w) == before, 'No change set, audit event, receipt or outbox from any check'
+
+
+def test_supervisor_options_with_cold_verified_baseline_never_raises_raiseload(h):
+    """Regression: `_issued` must not populate `baseline_rows(db)` with a `raiseload=True` ORM row."""
+    from sqlalchemy import inspect
+    from apps.api import snapshots, workspace_baselines as wb
+    from apps.api.services import staffing
+
+    def clear_caches():
+        with wb._VERIFIED_BASELINES_LOCK:
+            wb._VERIFIED_BASELINES.clear()
+        with staffing._STAFFING_INDEX_LOCK:
+            staffing._STAFFING_INDEX_CACHE.clear()
+
+    case = supervised(h, grant={})
+    w, shift = saved_session(h, case)
+    actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
+                  'Synthetic options reader', frozenset({'coordinator'}), None, '')
+
+    clear_caches()
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        supervisor_options._issued(db, actor, workspace, [shift])
+        assert not any(
+            isinstance(obj, m.WorkspaceBaseline) and 'canonical_payload' in inspect(obj).unloaded
+            for obj in db.identity_map.values()
+        )
+        assert not wb.baseline_rows(db)
+        baseline, payload = snapshots._verified_baseline(db, workspace)
+        assert baseline is not None and isinstance(payload, dict)
+
+    clear_caches()
+    result = ask(h, body(h, w, case.typ, inputs(shift), case.trainee, shift_id=shift['id']))
+    assert result['is_trainee'] is True and result['eligible_ids'] == [case.supervisor]
+

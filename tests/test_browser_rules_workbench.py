@@ -12,7 +12,7 @@ from apps.api.db import transaction
 
 from .conftest import TEST_NOW
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
-from .test_browser_rule_catalogue import flag
+from .test_browser_rule_catalogue import catalogue_rule, flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_rule_catalogue_api import approve, person, propose
 from .test_rule_catalogue_conflicts import tag_people
@@ -569,6 +569,225 @@ def test_the_new_page_opens_by_default_and_today_s_when_asked_and_on_a_phone(bro
         navigate(page, 'rules')
         expect(page.locator('#main .rt')).to_be_visible()
         expect(page.locator('#main .wr')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_keyboard_column_resize_keeps_separator_aria_width_in_sync(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(
+        browser, live_server, 'coordinator', 'rules/workload_limit'
+    )
+    try:
+        splitter = page.locator('.wr-split.is-nav')
+        expect(splitter).to_have_attribute('aria-valuenow', '224')
+        splitter.focus()
+        page.keyboard.press('ArrowRight')
+        expect(splitter).to_have_attribute('aria-valuenow', '240')
+        expect(page.locator('.wr')).to_have_attribute(
+            'style', re.compile(r'--wr-nav:\s*240px')
+        )
+        splitter.press('Home')
+        expect(splitter).to_have_attribute('aria-valuenow', '56')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_catalogue_v2_deep_link_stays_in_new_workbench(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(
+        browser, live_server, 'coordinator', 'rules/workload_limit'
+    )
+    try:
+        navigate(page, 'rules/workload_limit?look=new')
+        expect(page.locator('#main .wr')).to_be_visible()
+        expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        navigate(page, 'rules/workload_limit?look=today')
+        expect(page.locator('#main .wr')).to_have_count(0)
+        expect(page.locator('#main .rc-crumb h2')).to_have_text('Workload limit')
+        expect(page.locator('#main table.dt-table')).to_be_visible()
+        navigate(page, 'rules/workload_limit?look=new')
+        expect(page.locator('#main .wr')).to_be_visible()
+        expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_week_map_shows_dated_line_ended_earlier_in_the_week(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    who = h.seed['people'][0]
+    day = dt.date.fromisoformat(TEST_NOW[:10])
+    # Today is Saturday; Tue-Thu ended yesterday (exclusive ends_on = Fri).
+    dated = line(
+        {'max': {'value': 2, 'level': 'mandatory'}},
+        starts_on=str(day - dt.timedelta(days=4)),
+        ends_on=str(day - dt.timedelta(days=1)),
+    )
+    rule = v2_rule(h, 'weekends_in_a_row', [dated])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Policy, rule['id']).starts_on = dt.date(2020, 1, 1)
+    choose = (
+        "(s, id) => { s.value = id;"
+        " s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    )
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        view(page, 'Week map')
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A person', exact=True
+        ).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        side = page.locator('.wr-week-side')
+        item = side.get_by_role(
+            'button', name=re.compile('^Weekends in a row')
+        )
+        expect(item).to_be_visible()
+        expect(item.locator('.wr-week-on')).to_have_text('Tue, Wed, Thu')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_week_map_shows_older_rules_for_person_only_and_hides_zero_line_rules(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    who, other = h.seed['people'][:2]
+    first, second = h.seed['services'][:2]
+    older = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'day'})
+    # Scoped to another person and the second clinic so only the older rule
+    # holds for `who`, and this catalogue rule has 0 lines at `first` clinic.
+    scoped = catalogue_rule(
+        h,
+        'duties_per_week',
+        [
+            line(
+                {'max': {'value': 4, 'level': 'mandatory'}},
+                who=person(other),
+                where=at('service_ids', second),
+            )
+        ],
+    )
+    with transaction(h.app.state.engine, write=True) as db:
+        for policy in db.scalars(
+            select(m.Policy).where(
+                m.Policy.department_id == h.seed['department_id']
+            )
+        ):
+            if policy.id in (older['id'], scoped['id']):
+                policy.starts_on = dt.date(2020, 1, 1)
+            else:
+                policy.status = 'retired'
+                policy.active = False
+    choose = (
+        "(s, id) => { s.value = id;"
+        " s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    )
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    try:
+        view(page, 'Week map')
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A person', exact=True
+        ).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        side = page.locator('.wr-week-side')
+        expect(
+            side.get_by_role('heading', name='Older rules', exact=True)
+        ).to_be_visible()
+        expect(
+            side.get_by_role(
+                'button', name=re.compile('^' + re.escape(older['name']))
+            )
+        ).to_be_visible()
+        expect(side).not_to_contain_text('No rule shown reaches here')
+        # Switching to A clinic hides Older rules and hides 0-line rules.
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A clinic', exact=True
+        ).click()
+        page.locator(f'[data-key="clinic:{first}"]').click()
+        expect(
+            side.get_by_role('heading', name='Older rules', exact=True)
+        ).to_have_count(0)
+        expect(
+            side.get_by_role('button', name=re.compile('^Duties per week'))
+        ).to_have_count(0)
+        expect(side).to_contain_text('No rule shown reaches here')
+        page.locator(f'[data-key="clinic:{second}"]').click()
+        expect(
+            side.get_by_role('heading', name='Older rules', exact=True)
+        ).to_have_count(0)
+        expect(
+            side.get_by_role('button', name=re.compile('^Duties per week'))
+        ).to_be_visible()
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_bidi_isolates_arabic_person_clinic_and_rule_titles(
+    browser, live_server, h
+):
+    flag(h, legacy=False)
+    who, clinic = h.seed['people'][0], h.seed['services'][0]
+    ar_person = 'د. سارة العتيبي'
+    ar_clinic = 'عيادة الطوارئ'
+    ar_rule = 'حد المناوبات الأسبوعي'
+    older = h.policy({'kind': 'max_duties', 'maximum': 4, 'window': 'week'})
+    scoped = catalogue_rule(
+        h,
+        'duties_per_week',
+        [
+            line(
+                {'max': {'value': 3, 'level': 'mandatory'}},
+                who=person(who),
+                where=at('service_ids', clinic),
+            )
+        ],
+    )
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, who).display_name = ar_person
+        db.get(m.Service, clinic).name = ar_clinic
+        db.get(m.Policy, older['id']).name = ar_rule
+        for pid in (older['id'], scoped['id']):
+            db.get(m.Policy, pid).starts_on = dt.date(2020, 1, 1)
+    choose = (
+        "(s, id) => { s.value = id;"
+        " s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    )
+    context, page, errors = opened(
+        browser, live_server, 'coordinator', 'rules/duties_per_week'
+    )
+    try:
+        expect(
+            page.locator('.wr-nav .wr-item-name bdi', has_text=ar_rule)
+        ).to_have_count(1)
+        side = page.get_by_role('complementary', name='Beside the rule')
+        side.locator('select').first.evaluate(choose, who)
+        expect(page.locator('.wr-wins bdi')).to_have_text(ar_person)
+        expect(
+            side.locator('.wr-applies-where bdi', has_text=ar_clinic)
+        ).to_be_visible()
+        view(page, 'Week map')
+        page.locator('.wr-week').get_by_role(
+            'radio', name='A person', exact=True
+        ).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        week_side = page.locator('.wr-week-side')
+        expect(
+            week_side.locator('.wr-item-name bdi', has_text=ar_rule)
+        ).to_be_visible()
+        expect(
+            week_side.locator('.wr-item-name bdi', has_text='Duties per week')
+        ).to_be_visible()
+        assert errors == []
     finally:
         context.close()
 

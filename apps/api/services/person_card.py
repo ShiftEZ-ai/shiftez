@@ -1,51 +1,62 @@
 """The person hub overview, composed from existing person and schedule readers."""
-from datetime import timedelta
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select, true
 
 from apps.api import live
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, department_person
-from apps.api.serialization import record
-from apps.api.snapshots import shift_records
+from apps.api.serialization import record, records_many
+from apps.api.snapshots import DomainSnapshot, shift_records
 from packages.contracts import schemas as s
-from packages.domain.overlap import MAX_DUTY_DURATION
-from packages.domain.time import aware, local_midnight
+from packages.domain.conditions import with_tags
+from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
+from packages.domain.people import current_people as project_people
+from packages.domain.recurrence import inactive
+from packages.domain.time import aware, local_midnight, week_start_of
+from packages.domain.validation import person_active_on
 
 from . import schedule, schedule_view
 from .conditional_reads import revision_etag
 from .people import current_people, visible_people
 from .person_record import require_person
 
+_PERIOD_KEYS = ('memberships', 'eligibilities', 'grants', 'rotations', 'programme_memberships')
+_RULES_SHARED_KEYS = (
+    'categories', 'capabilities', 'programmes', 'rotation_types', 'cohorts', 'types', 'services', 'locations',
+    'tags', 'date_sets', 'type_lead_ownership', 'scheduling_facts', 'policy_seed_lines', 'catalogue_conversions',
+    'source_bindings',
+)
+
 
 def card_etag(db, actor, person, upcoming=3, *, partial=False):
     """Build a bounded validator before workload, schedule and fairness projections."""
-    department = db.get(m.Department, actor.department_id)
-    organisation = db.get(m.Organisation, department.organisation_id)
-    contact_stamp = db.execute(select(
-        func.count(m.PersonContact.id), func.coalesce(func.sum(m.PersonContact.revision), 0),
-        func.max(m.PersonContact.revision)
-    ).where(m.PersonContact.department_id == actor.department_id,
-            m.PersonContact.person_id == person.id)).one()
-    *publication_stamp, just_archived = db.execute(select(
-        func.count(m.Publication.id), func.coalesce(func.sum(m.Publication.revision), 0),
-        func.max(m.Publication.revision), func.max(m.Publication.created_at), schedule.any_just_archived(actor.department_id)
-    ).where(m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))).one()
-    today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+    dept = actor.department_id
+    c_agg = select(func.count(m.PersonContact.id).label('cc'), func.coalesce(func.sum(m.PersonContact.revision), 0).label('cs'),
+                   func.max(m.PersonContact.revision).label('cm')).where(
+        m.PersonContact.department_id == dept, m.PersonContact.person_id == person.id).subquery()
+    p_agg = select(func.count(m.Publication.id).label('pc'), func.coalesce(func.sum(m.Publication.revision), 0).label('ps'),
+                   func.max(m.Publication.revision).label('pm'), func.max(m.Publication.created_at).label('pa')).where(
+        m.Publication.department_id == dept, m.Publication.current.is_(True)).subquery()
+    row = db.execute(select(
+        m.Department.revision, m.Department.catalogue_revision, m.Organisation.revision, m.Organisation.timezone,
+        m.Organisation.input_revision, m.Organisation.availability_revision,
+        c_agg.c.cc, c_agg.c.cs, c_agg.c.cm, p_agg.c.pc, p_agg.c.ps, p_agg.c.pm, p_agg.c.pa,
+        schedule.any_just_archived(dept),
+    ).select_from(m.Department).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+     .join(c_agg, true()).join(p_agg, true()).where(m.Department.id == dept)).one()
+    today = m.now().astimezone(ZoneInfo(row[3])).date()
     # Whoever is on duty in an archived rota leaves the card when their part ends, without a change to any record.
-    running = [p.on_duty for p in schedule.running_archived(db, actor.department_id, today, zone=organisation.timezone,
-                                                                    light=True, person_id=person.id)] if just_archived else []
+    running = [p.on_duty for p in schedule.running_archived(db, dept, today, zone=row[3], light=True, person_id=person.id)] if row[13] else []
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
     # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
     # their exceptions.
     representation = "person-card-v4" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
         representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
-        person.revision, tuple(contact_stamp), tuple(publication_stamp),
-        department.revision, department.catalogue_revision, organisation.revision,
-        today, *running, organisation.input_revision, organisation.availability_revision,
-        live.activity(db, actor.department_id))
+        person.revision, (row[6], row[7], row[8]), (row[9], row[10], row[11], row[12]),
+        row[0], row[1], row[2], today, *running, row[4], row[5], live.activity(db, dept))
 
 
 def _participant_names(db, actor, person_ids):
@@ -56,50 +67,202 @@ def _participant_names(db, actor, person_ids):
             for row in rows}
 
 
+def _current_facts_from_shared(actor, day, person_ids, people_by_id, dept_data, period_rows, *, own_only_rotations=False):
+    day_iso = day.isoformat()
+    ok = lambda r: r['person_id'] in person_ids and not r.get('withdrawn', False) and r['starts_on'] <= day_iso and (r['ends_on'] is None or r['ends_on'] > day_iso)
+    local_data = {
+        'organisation': {'timezone': dept_data['organisation']['timezone']},
+        'people': {pid: people_by_id[pid] for pid in person_ids if pid in people_by_id},
+        **{k: dept_data[k] for k in ('categories', 'programmes', 'rotation_types', 'cohorts')},
+        'memberships': [r for r in period_rows['memberships'] if ok(r)],
+        'programme_memberships': [r for r in period_rows['programme_memberships'] if ok(r)],
+        'rotations': [r for r in period_rows['rotations'] if ok(r) and (not own_only_rotations or r['person_id'] == actor.person_id)],
+    }
+    return project_people(local_data, day)['people']
+
+
+def _rules_snapshot_from_shared(dept_data, period_rows, day, person_rec):
+    first_m = {}
+    for r in period_rows['memberships']:
+        first = max(day, date.fromisoformat(r['starts_on']))
+        first_m[r['person_id']] = min(first, first_m.get(r['person_id'], first))
+    people = {pid: p for pid, first in first_m.items() if (p := dept_data['people'].get(pid)) is not None
+              and person_active_on(p['active'], date.fromisoformat(p['inactive_from']) if p.get('inactive_from') else None, first)}
+    people[person_rec['id']] = person_rec
+    return with_tags(DomainSnapshot({
+        'organisation': {
+            'timezone': dept_data['organisation']['timezone'],
+            'week_start': week_start_of(dept_data),
+        },
+        'people': people, **{k: period_rows[k] for k in _PERIOD_KEYS}, **{k: dept_data[k] for k in _RULES_SHARED_KEYS},
+    }))
+
+
 def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     person = person if person is not None else require_person(db, actor, person_id, s.DEPARTMENT_MEMBER_ROLES)
-    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    dept = actor.department_id
+    # Keep department and organisation alive on the stack so downstream db.get() calls reuse the identity map.
+    department, organisation = db.execute(select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id).where(m.Department.id == dept)).one()
+    zone = organisation.timezone
     day = m.now().astimezone(ZoneInfo(zone)).date()
     first, tomorrow, end = day, day + timedelta(days=1), day + timedelta(days=366)
-    lo, hi = local_midnight(first, zone), local_midnight(tomorrow, zone)
-    facts = current_people(db, actor, day, person_ids={person_id})['people'].get(person_id, {})
-    entry = visible_people(db, actor, [{**record(person), **facts}])[0]
-    # Current reference labels are small, scoped acquisitions; no programme or rank lists are copied into the client.
-    for field, cls in (('category', m.Category), ('programme', m.Programme),
-                       ('rotation_type', m.RotationType), ('cohort', m.Cohort)):
-        ids = facts.get('current_' + field + '_ids', [])
-        entry[field + 's'] = [{'id': r.id, 'name': r.name} for r in db.scalars(select(cls).where(
-            cls.department_id == actor.department_id, cls.id.in_(ids)))] if ids else []
+    lo, hi, end_dt = local_midnight(first, zone), local_midnight(tomorrow, zone), local_midnight(end, zone)
+    person_rec = record(person)
+
+    own = actor.person_id == person_id
+    can_workload = actor.permits(*s.PERMISSIONS['fairness.read_team']) or own and actor.permits('staff')
+    can_avail = actor.permits('coordinator', 'approver') or own and actor.permits('staff')
+    can_rules, can_work = actor.permits(*s.TEAM_READER_ROLES), actor.permits(*CATALOGUE_READ_ROLES)
     planner = actor.permits(*s.PERMISSIONS['schedule.read_team'])
     can_read_duties = schedule_view.can_read_duties(actor, team=planner)
-    pubs = []
-    if can_read_duties:
-        pubs = schedule.running_publications(db, actor.department_id, day, end, zone=zone, light=True, person_id=person_id)
-    duties = schedule_view.published_shifts(db, pubs, zone, lo, local_midnight(end, zone), person_id=person_id)
+    pubs = schedule.running_publications(db, dept, day, end, zone=zone, light=True, person_id=person_id) if can_read_duties else []
+
+    # Batch independent person-card reference, section and person-period reads into one UNION ALL statement.
+    batch = {'contact_types': (m.ContactType, m.ContactType.department_id == dept),
+             'person_contacts': (m.PersonContact, and_(m.PersonContact.department_id == dept, m.PersonContact.person_id == person_id))}
+    order = {'contact_types': (m.ContactType.sort_order, m.ContactType.name, m.ContactType.id)}
+    exclude = {}
+    if can_avail:
+        from .availability import read_window, visible_record_clause
+        avail_lo, avail_hi = read_window(db, actor, day, end)
+        batch.update(
+            availability=(m.Availability, and_(m.Availability.department_id == dept, m.Availability.person_id == person_id,
+                                               visible_record_clause(), m.Availability.start < avail_hi, m.Availability.end > avail_lo)),
+            leave_requests=(m.RequestRecord, and_(m.RequestRecord.department_id == dept, m.RequestRecord.person_id == person_id,
+                                                  m.RequestRecord.kind == "leave", m.RequestRecord.start < avail_hi, m.RequestRecord.end > avail_lo)),
+            patterns=(m.AvailabilityPattern, and_(m.AvailabilityPattern.department_id == dept, m.AvailabilityPattern.person_id == person_id,
+                                                  m.AvailabilityPattern.starts_on < end, or_(m.AvailabilityPattern.ends_on.is_(None), m.AvailabilityPattern.ends_on > day))))
+        order.update(availability=(m.Availability.start, m.Availability.id),
+                     leave_requests=(m.RequestRecord.start, m.RequestRecord.id),
+                     patterns=(m.AvailabilityPattern.starts_on, m.AvailabilityPattern.id))
+    if can_workload or can_rules:
+        batch['exceptions'] = (m.PolicyException, and_(m.PolicyException.department_id == dept, m.PolicyException.person_id == person_id))
+        order['exceptions'] = (m.PolicyException.starts_on, m.PolicyException.seq)
+    if can_rules:
+        batch.update(
+            policies=(m.Policy, m.Policy.department_id == dept),
+            floors=(m.OrganisationComplianceFloor, and_(m.OrganisationComplianceFloor.organisation_id == actor.organisation_id,
+                                                        m.OrganisationComplianceFloor.status == 'active')),
+            recurring_series=(m.RecurringSeries, and_(m.RecurringSeries.department_id == dept, m.RecurringSeries.active.is_(True),
+                                                      m.RecurringSeries.starts_on <= day, or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day))))
+        order['floors'] = (m.OrganisationComplianceFloor.starts_on, m.OrganisationComplianceFloor.id)
+    pf_bounds = None
+    if can_workload:
+        week, month = day - timedelta(days=(day.weekday() - organisation.week_start) % 7), day.replace(day=1)
+        p_starts = [week, month, day - timedelta(days=83)]
+        p_ends = [week + timedelta(days=7), date(month.year + month.month // 12, month.month % 12 + 1, 1), tomorrow]
+        covering = [p for p in pubs if getattr(p, 'current', True) and getattr(p, 'running', None) is None and p.starts_on <= day < schedule.until(p)]
+        if covering:
+            rota = max(covering, key=lambda p: p.starts_on)
+            p_starts.append(rota.starts_on)
+            p_ends.append(schedule.until(rota))
+            batch['rota_workspace'] = (m.Workspace, m.Workspace.id == rota.workspace_id)
+            exclude['rota_workspace'] = ('validation', 'review_snapshot')
+        pf_bounds = overlap_dates(local_midnight(min(p_starts) - timedelta(days=32), zone),
+                                  local_midnight(max(p_ends) + timedelta(days=32), zone), zone)
+        for name, cls in zip(_PERIOD_KEYS, (m.Membership, m.Eligibility, m.CapabilityGrant, m.Rotation, m.ProgrammeMembership)):
+            batch[name] = (cls, and_(cls.department_id == dept, cls.person_id == person_id))
+    prefetched = records_many(db, batch, exclude=exclude or None, order_by=order)
+    if can_workload and prefetched['rotations']:
+        prefetched['rotations'] = [record(r) for r in db.scalars(select(m.Rotation).where(
+            m.Rotation.department_id == dept, m.Rotation.id.in_([r['id'] for r in prefetched['rotations']])))]
+
+    shared = ({'whole_person_id': person_id} if (can_rules or can_work) else {}) if can_workload else None
+    workload_data = None
+    if can_workload:
+        shared.update(prefetched_exceptions=prefetched['exceptions'], prefetched_period_bounds=pf_bounds,
+                      prefetched_period_person_only=True, prefetched_period_records={k: prefetched[k] for k in _PERIOD_KEYS})
+        if prefetched.get('rota_workspace'):
+            shared['prefetched_rota_workspace'] = prefetched['rota_workspace'][0]
+        if can_read_duties:
+            shared['running_pubs'] = pubs
+        from . import person_workload
+        workload_data = person_workload.read(db, actor, person_id, on=day, person=person, shared_context=shared, own_shifts_from_rows=True)
+
+    dept_data = shared.get('department_data') if shared else None
+    period_rows = shared.get('period_records') if shared else None
+    unrestricted = actor.permits('admin', 'coordinator', 'approver', 'auditor') or (own and actor.permits('staff') and not actor.permits('programme_lead'))
+    if dept_data is not None and period_rows is not None and unrestricted:
+        facts = _current_facts_from_shared(actor, day, {person_id}, {person_id: person_rec}, dept_data, period_rows,
+                                           own_only_rotations=not can_work).get(person_id, {})
+        catalogues = {k: dept_data[k] for k in ('categories', 'programmes', 'rotation_types', 'cohorts')}
+    else:
+        current = current_people(db, actor, day, people={person_id: person_rec}, include_catalogues=True)
+        facts, catalogues = current['people'].get(person_id, {}), current['catalogues']
+
+    entry = visible_people(db, actor, [{**person_rec, **facts}], prefetched_contacts={
+        'types': prefetched['contact_types'], 'rows': prefetched['person_contacts']})[0]
+    for entry_key, cat_key, id_key in (
+            ('categorys', 'categories', 'current_category_ids'),
+            ('programmes', 'programmes', 'current_programme_ids'),
+            ('rotation_types', 'rotation_types', 'current_rotation_type_ids'),
+            ('cohorts', 'cohorts', 'current_cohort_ids')):
+        table = catalogues.get(cat_key, {})
+        entry[entry_key] = [{'id': table[rid]['id'], 'name': table[rid]['name']} for rid in facts.get(id_key, []) if rid in table]
+
+    own_pub_cache = shared.get('own_published_shifts') if shared else None
+    if pubs and own_pub_cache is not None:
+        duties = [row for p in pubs if p.workspace_id in own_pub_cache
+                  for row in schedule.in_force_shifts(p, own_pub_cache[p.workspace_id], zone)
+                  if not inactive(row) and aware(row['start']) < end_dt and aware(row['end']) > lo]
+        missing = [p for p in pubs if p.workspace_id not in own_pub_cache]
+        if missing:
+            duties += schedule_view.published_shifts(db, missing, zone, lo, end_dt, person_id=person_id)
+    else:
+        duties = schedule_view.published_shifts(db, pubs, zone, lo, end_dt, person_id=person_id) if pubs else []
     states = {p.workspace_id: 'published' for p in pubs}
+    prefetched_overnight = None
     if planner:
         W, S, A = m.Workspace, m.Shift, m.Assignment
         # As for the published ones: the last duty of a rota whose days are over may still be running.
-        drafts = list(db.execute(select(W.id, W.status).where(W.department_id == actor.department_id,
-            W.status.in_(schedule.LIVE), W.archived_at.is_(None), schedule.own_rota(), W.starts_on < end,
-            W.ends_on > (lo - MAX_DUTY_DURATION).astimezone(ZoneInfo(zone)).date())))
-        states.update(dict(drafts))
-        duties += shift_records(db, db.scalars(select(S).where(S.workspace_id.in_(dict(drafts)),
-            S.cancelled.is_(False), S.start < local_midnight(end, zone), S.end > lo,
-            S.id.in_(select(A.shift_id).where(A.person_id == person_id))).order_by(S.start, S.id)))
+        draft_clause = and_(W.department_id == dept, W.status.in_(schedule.LIVE), W.archived_at.is_(None),
+                            schedule.own_rota(), W.starts_on < end,
+                            W.ends_on > (lo - MAX_DUTY_DURATION).astimezone(ZoneInfo(zone)).date(),
+                            S.start < end_dt, S.end > lo, S.id.in_(select(A.shift_id).where(A.person_id == person_id)))
+        if can_rules:
+            day_pubs = [p for p in pubs if p.starts_on < tomorrow and schedule.until(p) > day]
+            draft_scope = and_(W.department_id == dept, W.status.in_(schedule.LIVE), W.archived_at.is_(None))
+            ov_scope = or_(draft_scope, *(schedule.in_force_clause(p, zone) for p in day_pubs)) if day_pubs else draft_scope
+            ov_clause = and_(ov_scope, S.start >= lo, S.start < hi, S.end > hi)
+            combined = db.execute(select(S, W.status, draft_clause.label('d'), ov_clause.label('o'))
+                                  .join(W, W.id == S.workspace_id).where(S.cancelled.is_(False), or_(draft_clause, ov_clause))
+                                  .order_by(S.start, S.id)).all()
+            draft_rows = [(s_row, st) for s_row, st, is_d, _ in combined if is_d]
+            prefetched_overnight = [s_row for s_row, _, _, is_o in combined if is_o]
+        else:
+            draft_rows = db.execute(select(S, W.status).join(W, W.id == S.workspace_id)
+                                    .where(S.cancelled.is_(False), draft_clause).order_by(S.start, S.id)).all()
+        if draft_rows:
+            states.update({s_row.workspace_id: st for s_row, st in draft_rows})
+            duties += shift_records(db, [s_row for s_row, _ in draft_rows])
     duties.sort(key=lambda r: (r['start'], r['id']))
     today = [d for d in duties if aware(d['start']) < hi and aware(d['end']) > lo]
     coming = [d for d in duties if aware(d['start']) >= hi][:upcoming]
     chosen = today + coming
     ids = {p['person_id'] for duty in chosen for p in duty['participants']}
     names = _participant_names(db, actor, ids) if ids else {}
-    team_facts = current_people(db, actor, day, person_ids=ids)['people'] if ids else {}
-    for pid, name in names.items():
-        name['rank'] = team_facts.get(pid, {}).get('display_title', '')
-    places = dict(db.execute(select(m.Location.id, m.Location.name).where(
-        m.Location.id.in_({d['location_id'] for d in chosen}))).all()) if chosen else {}
-    clinics = dict(db.execute(select(m.Service.id, m.Service.name).where(
-        m.Service.id.in_({sid for d in chosen for sid in d['service_ids']}))).all()) if chosen else {}
+    if ids:
+        if dept_data is not None and period_rows is not None and not shared.get('period_person_only') and actor.permits('admin', 'coordinator', 'approver', 'auditor'):
+            team_facts = _current_facts_from_shared(actor, day, ids, dept_data['people'], dept_data, period_rows)
+        elif dept_data is not None and actor.permits('admin', 'coordinator', 'approver', 'auditor'):
+            M = m.Membership
+            mems = [record(r) for r in db.scalars(select(M).where(M.department_id == dept, M.person_id.in_(ids),
+                    M.starts_on <= day, or_(M.ends_on.is_(None), M.ends_on > day)))]
+            team_facts = project_people({'organisation': {'timezone': zone}, 'categories': dept_data['categories'],
+                'people': {pid: dept_data['people'][pid] for pid in ids if pid in dept_data['people']},
+                'memberships': mems, 'programmes': {}, 'rotation_types': {}, 'cohorts': {},
+                'programme_memberships': [], 'rotations': []}, day)['people']
+        else:
+            team_facts = current_people(db, actor, day, person_ids=ids)['people']
+        for pid, name in names.items():
+            name['rank'] = team_facts.get(pid, {}).get('display_title', '')
+    places = ({lid: loc['name'] for lid, loc in dept_data['locations'].items()} if dept_data is not None
+              else dict(db.execute(select(m.Location.id, m.Location.name).where(
+                  m.Location.id.in_({d['location_id'] for d in chosen}))).all())) if chosen else {}
+    clinics = ({sid: svc['name'] for sid, svc in dept_data['services'].items()} if dept_data is not None
+               else dict(db.execute(select(m.Service.id, m.Service.name).where(
+                   m.Service.id.in_({sid for d in chosen for sid in d['service_ids']}))).all())) if chosen else {}
 
     def duty(row):
         participants = row['participants'] if planner else schedule_view.own_and_paired(row['participants'], person_id)
@@ -113,28 +276,37 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
 
     result = {'person': entry, 'contacts': entry.pop('contacts', []), 'today': [duty(d) for d in today],
               'coming_up': [duty(d) for d in coming], 'permitted_sections': ['overview', 'schedule', 'contacts']}
-    own = actor.person_id == person_id
-    if actor.permits(*s.PERMISSIONS['fairness.read_team']) or own and actor.permits('staff'):
-        from . import person_workload
-        result['workload'] = person_workload.read(db, actor, person_id, on=day)
+    if can_workload:
+        result['workload'] = workload_data
         # Fairness is department-scale. Keep the response marker for existing
         # clients, while its canonical detail remains /api/people/{id}/fairness.
         result['fairness'] = {'person_id': person_id,
                               'peers_visible': actor.permits(*s.PERMISSIONS['fairness.read_team']),
                               'workspace': None, 'goals': []}
         result['permitted_sections'].append('workload')
-    if actor.permits('coordinator', 'approver') or own and actor.permits('staff'):
+    if can_avail:
         from .person_availability import list_availability
-        result['availability'] = list_availability(db, actor, person_id, day, end)
+        result['availability'] = list_availability(
+            db, actor, person_id, day, end, person=person, department=department,
+            prefetched={'availability': prefetched['availability'], 'requests': prefetched['leave_requests'], 'patterns': prefetched['patterns']})
         result['permitted_sections'].append('availability')
-    if actor.permits(*CATALOGUE_READ_ROLES):
-        result['can_work'] = {key: [record(row) for row in db.scalars(select(cls).where(
-            cls.department_id == actor.department_id, cls.person_id == person_id).limit(2000))]
-            for key, cls in (('skills', m.CapabilityGrant), ('eligibilities', m.Eligibility))}
+    if can_work:
+        result['can_work'] = (
+            {'skills': [r for r in period_rows['grants'] if r['person_id'] == person_id][:2000],
+             'eligibilities': [r for r in period_rows['eligibilities'] if r['person_id'] == person_id][:2000]}
+            if period_rows is not None and shared.get('whole_person_id') == person_id else
+            {key: [record(row) for row in db.scalars(select(cls).where(cls.department_id == dept, cls.person_id == person_id).limit(2000))]
+             for key, cls in (('skills', m.CapabilityGrant), ('eligibilities', m.Eligibility))})
         result['permitted_sections'].append('can_work')
-    if actor.permits(*s.TEAM_READER_ROLES):
+    if can_rules:
         from .policies import rules_for_person
-        found = rules_for_person(db, actor, person_id, day, partial=partial)
+        loaded = ((_rules_snapshot_from_shared(dept_data, period_rows, day, person_rec), shared['period_bounds'][1])
+                  if dept_data is not None and period_rows is not None and shared.get('whole_person_id') == person_id else None)
+        found = rules_for_person(
+            db, actor, person_id, day, partial=partial, loaded=loaded, person=person,
+            shared_publications=pubs if can_read_duties else None, shared_exceptions=prefetched['exceptions'],
+            prefetched={k: prefetched[k] for k in ('policies', 'floors', 'recurring_series')},
+            prefetched_overnight=prefetched_overnight)
         result['rules'] = found['rules']
         if partial:
             result['rules_incomplete'] = len(found['incomplete'])

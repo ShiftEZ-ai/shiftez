@@ -42,7 +42,7 @@ type Kind='leave'|'record'|'weekly'|'wish'|'swap'|'other'|'overtime';
 const TABLE='requests',SIZE=100;
 const TYPE_ICON:Record<RequestType,IconName>={leave:'leave',weekly:'clock',wish:'star',swap:'swap',other:'inbox'};
 // Waiting first, then what is in play, then what is decided: the order of status views and groups (the server pages in it).
-const ORDER:RequestStage[]=['waiting','reply','accepted','open','approved','declined','withdrawn','expired'];
+const ORDER:RequestStage[]=['waiting','reply','accepted','open','approved','declined','withdrawn','expired','unresolved'];
 // Waiting for you: a built-in view's server scope (requests/all?for_me=1), not a column.
 const FOR_ME='for_me',FOR_ME_LABEL='Waiting for you';
 onSessionReset(()=>swapDecliners.clear());

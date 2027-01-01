@@ -55,14 +55,21 @@ export function sizeMounted(){
 /** `page`, built off-page, will never be shown: the boxes observed in it leave the observer at its next frame (the next
  *  page's own observing, or any size report, brings one; abandoning a page never asks for a frame). */
 export function dropOffPage(page:Node){dropped.add(page);sweepDue=true;}
+let sizeBatch:(run:()=>void)=>void=run=>run();
+/** Wraps one animation frame's batch of observeSize callbacks (e.g. plannerPutBack.fit) so every size-driven fit in a
+ *  frame shares a single scroll read/restore pass instead of forcing layout between each callback. */
+export const setSizeBatch=(fn:(run:()=>void)=>void)=>{sizeBatch=fn;};
 function sizesLater(){if(!sizesFrame)sizesFrame=requestAnimationFrame(()=>{sizesFrame=0;const due=sizesDue;sizesDue=new Set();
   if(sweepDue)sweep();
-  for(const el of due){const s=sized.get(el);if(!s)continue;
-    if(!el.isConnected){if(s.attached)letGo(el);continue;}
-    // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
-    // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
-    s.attached=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
-      try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}});}
+  if(!due.size)return;
+  sizeBatch(()=>{
+    for(const el of due){const s=sized.get(el);if(!s)continue;
+      if(!el.isConnected){if(s.attached)letGo(el);continue;}
+      // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
+      // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
+      s.attached=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
+        try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}
+  });});}
 /** An optional layout read runs at delivery, before later frames can change the measured geometry. Writes stay in run. */
 export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};

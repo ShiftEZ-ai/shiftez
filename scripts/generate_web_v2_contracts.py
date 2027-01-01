@@ -211,9 +211,17 @@ def build_app():
 
 def type_file() -> str:
     from packages.contracts import schemas as s
-    from apps.api.commands import COMMAND_PERMISSIONS
+    from apps.api.commands import COMMAND_PERMISSIONS, command_roles
 
+    # /api/me exposes action permissions. Keep the account invite gate tied to
+    # the command's actual admin-only guard, independently of role selection.
+    if set(command_roles(s.Command(kind="account.invite"))) != set(s.PERMISSIONS["role.grant"]):
+        raise ValueError("Recheck account.invite authority in People & roles")
     definitions = model_schemas()
+    invite_fields = {
+        key: field for key, field in definitions["AccountInvite"]["properties"].items()
+        if field.get("type") == "string"
+    }
     limits = {
         name: value
         for name, value in vars(s).items()
@@ -233,6 +241,9 @@ def type_file() -> str:
         f"export const CAPABILITY = {dumped(s.CAPABILITIES)} as const;",
         "export type Capability = keyof typeof CAPABILITY;",
         f"export const ROLE_NAMES = {dumped(list(s.ROLE_NAMES))} as const;",
+        f"export const ROLE_LABELS = {dumped(s.ROLE_LABELS)} as const;",
+        f"export const ROLE_GRANT_PERMISSIONS = {dumped(s.ROLE_GRANT_PERMISSIONS)} as const;",
+        f"export const INVITE_FIELDS = {dumped(invite_fields)} as const;",
         "export const ALWAYS_MANDATORY_KINDS = "
         f"{dumped(sorted(s.ALWAYS_MANDATORY_KINDS))} as const;",
         f"export const LIMITS = {dumped(limits)} as const;",

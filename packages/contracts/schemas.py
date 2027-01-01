@@ -5352,10 +5352,11 @@ PLAN_QUOTA_LIMITS = {
     'ai_jobs': 'AI jobs per period',
     'api_jobs': 'API jobs per period',
 }
+PLAN_COUNT_LIMITS = {'min': 1, 'max': MAX_DB_INT}
 PLAN_FIELD_LIMITS = {'trial_days': 365, 'description': 300, 'price_minor': MAX_DB_INT}
 PlanInterval = Literal['month', 'year']
 SubscriptionStatus = Literal['none', 'trial', 'trial_ended', 'active', 'ended']
-PlanCount = Annotated[int, Field(strict=True, ge=1, le=MAX_DB_INT)]
+PlanCount = Annotated[int, Field(strict=True, ge=PLAN_COUNT_LIMITS['min'], le=PLAN_COUNT_LIMITS['max'])]
 PlanMoney = Annotated[int, Field(strict=True, ge=0, le=PLAN_FIELD_LIMITS['price_minor'])]
 
 

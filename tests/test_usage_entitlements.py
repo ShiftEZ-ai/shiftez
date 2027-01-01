@@ -10,7 +10,7 @@ from packages.domain.entitlements import JOB_RESOURCES, evaluate_admission, quot
 from packages.domain.usage import JobUsage, summarise_usage
 
 
-def test_plan_quota_labels_cover_job_resources_in_both_clients():
+def test_plan_quota_labels_and_count_bounds_in_both_clients():
     quotas = s.PLAN_QUOTA_LIMITS
     assert quotas.keys() == set(JOB_RESOURCES.values())
     assert quotas.keys().isdisjoint(s.PLAN_LIMITS)
@@ -18,10 +18,22 @@ def test_plan_quota_labels_cover_job_resources_in_both_clients():
 
     apps = Path(__file__).resolve().parents[1] / 'apps'
     classic = (apps / 'web/src/generated.ts').read_text(encoding='utf-8')
-    assert f'export const PLAN_QUOTA_LIMITS = {json.dumps(quotas)} as const;' in classic
     v2 = (apps / 'web-v2/src/contracts/types.ts').read_text(encoding='utf-8')
     limits = json.loads(v2.split('export const LIMITS = ', 1)[1].split(' as const;', 1)[0])
-    assert limits['PLAN_QUOTA_LIMITS'] == quotas
+    for name, expected in [('PLAN_QUOTA_LIMITS', quotas), ('PLAN_COUNT_LIMITS', s.PLAN_COUNT_LIMITS)]:
+        assert f'export const {name} = {json.dumps(expected)} as const;' in classic
+        assert limits[name] == expected
+
+
+@pytest.mark.parametrize('resource', s.PlanLimitValues.model_fields)
+def test_plan_count_bounds_match_strict_nullable_validation(resource):
+    low, high = s.PLAN_COUNT_LIMITS['min'], s.PLAN_COUNT_LIMITS['max']
+    assert (low, high) == (1, s.MAX_DB_INT)
+    for value in (None, low, high):
+        assert quota_value({resource: value}, resource) == value
+    for bad in (True, str(low), low - 1, -1, 1.5, high + 1):
+        with pytest.raises(ValueError):
+            quota_value({resource: bad}, resource)
 
 
 def test_usage_receipts_are_idempotent_and_missing_measurements_are_explicit():
@@ -50,9 +62,6 @@ def test_job_resource_mapping_and_invalid_rows_fail_closed():
     assert resource_for_job('score_check') == 'ai_jobs'
     assert resource_for_job('planner_preview') == 'api_jobs'
     assert resource_for_job('unknown') is None
-    for bad in (True, '1', 0, -1, 1.5, 2**31):
-        with pytest.raises(ValueError):
-            quota_value({'solver_jobs': bad}, 'solver_jobs')
     assert quota_value({}, 'solver_jobs') is None
     assert not evaluate_admission('unknown', 0, None).allowed
 

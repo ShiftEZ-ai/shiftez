@@ -32,6 +32,6 @@ export function loadStyle(file:string):Promise<void>{
   return ready;
 }
 /** Shared controls first, then the page's own styles. */
-const workbenchStyles=(file:string)=>Promise.all([loadStyle('workbench.css'),loadStyle(file)]).then(()=>{});
-export const scheduleStyles=()=>workbenchStyles('wb_schedule.css');
+const workbenchStyles=(...files:string[])=>Promise.all(['workbench.css',...files].map(loadStyle)).then(()=>{});
+export const scheduleStyles=()=>workbenchStyles('raised_marks.css','load_bar.css','wb_schedule.css');
 export const rulesStyles=()=>workbenchStyles('wb_rules.css');

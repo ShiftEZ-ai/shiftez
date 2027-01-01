@@ -19,8 +19,12 @@ from functools import lru_cache, reduce
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
-from .time import aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date, zone_info
+from .time import (
+    aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date,
+    week_start_of, zone_info,
+)
 from .score_normalization import goal_cost, share_satisfaction
+from .session_units import participant_session_units
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
@@ -145,7 +149,7 @@ def measurement_context(data):
 def _contributions(shift, participant):
     hours = duration_hours(participant['start'], participant['end'])
     overtime = bool(participant.get('overtime'))
-    return {'duties': 1, 'hours': hours, 'session_units': shift['type_snapshot']['definition'].get('session_units', 1),
+    return {'duties': 1, 'hours': hours, 'session_units': participant_session_units(shift, participant),
             'overtime_duties': int(overtime), 'overtime_hours': hours if overtime else 0,
             'lead_turns': int(bool(participant.get('team_lead'))), 'days_worked': 1}
 
@@ -588,9 +592,7 @@ def turn_periods(data, rule):
     if kind == 'rota':
         return [(first, last)]
     if kind == 'week':
-        week_start = data['organisation'].get('week_start')
-        if week_start is None:
-            raise ValueError('Weekly turn periods require the configured department week start')
+        week_start = week_start_of(data)
         cursor, step = first - timedelta(days=(first.weekday() - week_start) % 7), lambda day: day + timedelta(days=7)
     else:
         cursor, step = first.replace(day=1), lambda day: _month_shift(day, 1)
@@ -866,16 +868,29 @@ def _goal_context_key(data, policy):
     def inputs(source):
         # One monthly rule is a goal for each month of the rota, and only its period tells them apart.
         return ({key: source.get(key) for key in ('id', 'revision', 'name', 'definition', 'starts_on', 'ends_on',
-                 'template_line', 'count_bucket', '_count_scope', '_period_override', '_comparison_scope')},
+                 'template_line', 'count_bucket', '_count_scope', '_lines_together', '_own_scope', '_others', '_by_rank',
+                 '_period_override', '_comparison_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
+
+    frozen_policy = None
+    if cache is not None:
+        pkey = ('policy_input_key', id(policy))
+        p_entry = cache.get(pkey)
+        if p_entry is not None and p_entry[0] is policy:
+            frozen_policy = p_entry[1]
+    if frozen_policy is None:
+        frozen_policy = freeze_key(inputs(policy))
+        if cache is not None:
+            cache[('policy_input_key', id(policy))] = (policy, frozen_policy)
 
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}
     workspace, organisation = data['workspace'], data['organisation']
     return (repr(data.get('generation_scope')), repr(data.get('planning_population')),
             tuple(data['applied_planning_population']) if data.get('applied_planning_population') is not None else None,
-            freeze_key(inputs(policy)),
+            frozen_policy,
             workspace['department_id'], str(workspace['starts_on']), str(workspace['ends_on']),
-            organisation['timezone'], organisation.get('week_start'), options.get('balance_measure', 'reserved_hours'),
+            organisation['timezone'], week_start_of(data),
+            options.get('balance_measure', 'reserved_hours'),
             focused_ids, tuple(sorted(
                 (s['id'], tuple(sorted(p['person_id'] for p in s['participants'])))
                 for s in usual)))
@@ -1296,18 +1311,28 @@ def planned(data, policy, who=None, partners=None):
                for start, end in [goal_period(data, policy, pid)]}
     partner_tree = rule.get('partners')
     values, pairs, days = defaultdict(float), defaultdict(float), defaultdict(set)
-    focus, partners = set(data['focus_ids']), set(partners or ())
-    closure_policies = active_absence_closure_policies(data)
+    focus, partners = frozenset(data['focus_ids']), set(partners or ())
+    dist_cache = data.get('_distribution_cache')
+    view = dist_cache.get('goal_shift_view') if dist_cache is not None else None
+    if view is not None and view[0] is data['shifts'] and view[1] == focus:
+        counted_shifts = view[2]
+        closure_policies = None
+    else:
+        closure_policies = active_absence_closure_policies(data)
+        counted_shifts = [shift for shift in data['shifts']
+                          if shift['id'] in focus and counts_in_workload_targets(data, shift, policies=closure_policies)]
     shared_leads = None
     if rule['metric'] == 'lead_turns':
         from . import leadership
+        if closure_policies is None:
+            closure_policies = active_absence_closure_policies(data)
         shared_leads = leadership.lead_turn_pairs(data, [
             shift for shift in data['shifts'] if counts_in_workload_targets(data, shift, policies=closure_policies)])
     metric = rule['metric']
-    for shift in data['shifts']:
-        data.get('_check_budget', lambda: None)()
-        if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
-            continue
+    check_budget = data.get('_check_budget')
+    for shift in counted_shifts:
+        if check_budget is not None:
+            check_budget()
         partner_ok = {}
         shift_window = None
         for p in metric_participants(metric, shift):

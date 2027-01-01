@@ -56,8 +56,9 @@ Placement target
   one organisation; the code path is the same.
 
 Locks, counters and caches
-- The planned write lock is per department and per workspace rather than one global lock. Its key carries the
-  organisation, and locks are always taken in the order organisation, department, workspace.
+- Ordinary writers take the installation lock exclusively. Publishers take that lock in shared mode first,
+  then take an exclusive PostgreSQL advisory lock for their organisation. This keeps publication inputs stable
+  while allowing different organisations to publish concurrently.
 - Revision counters, caches and read projections are keyed by organisation and department, so one organisation's
   writes never invalidate or serve another organisation's reads.
 
@@ -101,6 +102,7 @@ WORKSPACE = via("workspace_id", "workspaces")
 TABLES = {
     "absence_report_settings": Table(DEPARTMENT),
     "account_links": Table(DEPARTMENT),
+    "accounting_calendars": Table(DIRECT),
     "accounts": Table(platform("Sign-in accounts")),
     "agent_calls": Table(via("grant_id", "agent_grants")),
     "agent_clients": Table(platform("Registered client metadata"), "redirect_uris"),
@@ -129,7 +131,9 @@ TABLES = {
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
     "bulk_staged": Table(DEPARTMENT, "payload"),
+    "bulk_jobs": Table(DEPARTMENT, "request_payload result_summary"),
     "calendar_feeds": Table(DEPARTMENT, "hidden_event_type_ids"),
+    "capacity_slot_absence_closures": Table(Owner("organisation", scope="organisation_id")),
     "capabilities": Table(DEPARTMENT),
     "capability_grants": Table(DEPARTMENT),
     "catalogue_conversions": Table(DEPARTMENT, "manifest plan proof"),
@@ -146,7 +150,7 @@ TABLES = {
         "generation_defaults wish_settings display_settings bulk_settings weekend_days "
         "swap_kinds_allowed cover_alert_lead_hours email_settings"),
     "display_settings_versions": Table(DEPARTMENT, "definition"),
-    "eligibilities": Table(DEPARTMENT),
+    "eligibilities": Table(DEPARTMENT, "scope_service_ids"),
     "email_deliveries": Table(DEPARTMENT),
     "event_occurrences": Table(DEPARTMENT, "data"),
     "event_stream_leases": Table(platform("Short-lived per-identity SSE stream leases")),
@@ -222,6 +226,8 @@ TABLES = {
     "recurring_series": Table(DEPARTMENT, "definition"),
     "reference_imports": Table(DEPARTMENT, "manifest"),
     "release_notes": Table(platform("Product release notes, the same for every organisation"), "items"),
+    "status_intakes": Table(platform("Redacted public support and incident intake")),
+    "status_notices": Table(platform("Public incident and maintenance notices")),
     "requests": Table(DEPARTMENT, "overtime details"),
     "resource_pools": Table(DEPARTMENT),
     "review_decisions": Table(WORKSPACE),
@@ -231,7 +237,8 @@ TABLES = {
     "rotation_attachments": Table(via("rotation_id", "rotations")),
     "rotation_templates": Table(DEPARTMENT, "blocks"),
     "rotation_types": Table(DEPARTMENT),
-    "rotations": Table(DEPARTMENT),
+    "rotation_type_service_grants": Table(DEPARTMENT, "duty_type_ids"),
+    "rotations": Table(DEPARTMENT, "include_service_ids exclude_service_ids"),
     "rule_acknowledgements": Table(DEPARTMENT),
     "rule_source_bindings": Table(DEPARTMENT, "data"),
     "scheduling_facts": Table(DEPARTMENT, "data"),
@@ -313,6 +320,7 @@ FORMATS_BY_WRITER = {
     "process_memory:memory_probe:open": platform("Process memory diagnostics"),
     "worker/main:_touch_alive_file:open": platform("Worker heartbeat file"),
     "domain/schedule_export:_xlsx_workbook:open": scoped("workspaces"),
+    "domain/schedule_export:_xlsx_workbook:ZipFile": scoped("workspaces"),
     "api/services/score_check_isolation:_main:fdopen": scoped("score_check_extraction_jobs"),
     "api/services/score_check_isolation:_main:open": platform("Isolated parser output sink"),
     "web/src/account_memory:KEY": platform("Remembered sign-in"),
@@ -352,6 +360,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 
 # Shared and transaction-local namespaces. A function-local memo dies with the call.
 CACHES = {
+    "contracts/schemas:explanation_drops_logged": platform("Schema explanation diagnostics"),
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
     "session:_organisation_settings_cache": scoped("organisations"),
@@ -362,6 +371,7 @@ CACHES = {
     "session:plan_growth": scoped("people"),
     "session:_finding_privacy_policies": scoped("policies"),
     "session:_read_projection_memo": scoped("workspaces"),
+    "session:_staffing_stamp_meta": scoped("workspaces"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
@@ -370,17 +380,18 @@ CACHES = {
     **_names("session", """
         _activation_projection_cache _activation_shared_inputs
         _assignment_reply_inputs _baseline_hints
-        _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _live_safety_sources
+        _baseline_meta_rows _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _live_safety_sources
         _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
         _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
-        bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
+        bulk_department_people bulk_relationship_references bulk_staged_authorized bulk_settings_limits bulk_selection_organisation bulk_selection_today condition_contexts
         condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
+    "web/src/bulk:bulkSettingsCache": scoped("departments"),
     "web/src/dom:dateFormatterCache": platform("Locale and calendar date formatters"),
     "web/src/dom:ruleCache": scoped("departments"),
     **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
@@ -392,6 +403,8 @@ CACHES = {
     "web/public/assets/sw:SHELL": platform("Public application shell"),
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),
     "api/main:list_cache": scoped("departments"),
+    "api/main:list_building": scoped("departments"),
+    "api/services/imports:_IMPORT_MAPPING": platform("Deployment import mapping"),
     **_names("api/live", "_events _waiters _versions _changes _evicted _organisations", scoped("departments")),
     "api/live:_held": scoped("organisations"),
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
@@ -408,7 +421,9 @@ CACHES = {
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
-    "api/services/workspace_reads:_fast_etag_metadata_query": platform("Query structure"),
+    **_names("api/services/workspace_reads",
+             "_fast_etag_metadata_query _rule_map_etag_query _workspace_list_etag_query",
+             platform("Query structure")),
     "api/snapshots:_PREVIEW_EDIT_BASE_CACHE": scoped("workspaces"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
@@ -426,14 +441,17 @@ CACHES = {
     **_names("worker/main", "_cover_look_ended _payment_lookup_ended _published_limit_notices_progress",
              platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
+    "worker/email_delivery:_ACCEPTED": scoped("outbox"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
+    "api/db:_quarantined": platform("Quarantined database connections"),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_writer_queues": platform("Per-engine waiting-writer admission counts"),
     "api/db:_deadline_connection": platform("Database deadline state"),
     **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
+    "api/serialization:_WORKSPACE_JSON_CACHE": scoped("workspaces"),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),
     "api/workspace_baselines:_VERIFIED_BASELINES": scoped("workspaces"),
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "

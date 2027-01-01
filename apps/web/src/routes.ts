@@ -90,10 +90,6 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
   // The platform operator's pages about every organisation on this deployment (platform_organisations.ts).
   console:[
     {key:'organisations',label:'Organisations',roles:[CAPABILITY.OPERATOR]},
-    {key:'health',label:'Health',roles:[CAPABILITY.OPERATOR]},
-    {key:'support',label:'Support access',roles:[CAPABILITY.OPERATOR]},
-    {key:'usage',label:'Usage & entitlements',roles:[CAPABILITY.OPERATOR]},
-    {key:'residency',label:'Data residency',roles:[CAPABILITY.OPERATOR]},
   ],
 });
 

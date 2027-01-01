@@ -169,7 +169,7 @@ def test_css_bounded_frame_scroll_stable_gutter_and_no_nested_events_cap():
         ('app.ts', 'renderPager('),
         ('app.ts', 'renderMorePager('),
         ('feedback.ts', 'renderMorePager('),
-        ('bulk_children.ts', 'renderMorePager('),
+        ('bulk_children.ts', 'serverPage:'),
         ('requests.ts', 'renderMorePager('),
         ('governance.ts', 'renderPager('),
         ('person_profile.ts', 'renderPager('),

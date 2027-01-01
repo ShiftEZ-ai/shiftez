@@ -77,6 +77,41 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_organisation_support_keeps_the_legacy_list_shape(harbour):
+    _, _, admin = harbour
+    assert admin.get(OURS).json() == {"grants": []}
+
+
+def test_platform_support_projection_redacts_requester_and_free_text(harbour):
+    h, organisation, _ = harbour
+    grant = ask(h, organisation)
+    shown = h.get("operator", f"{PATH}/{organisation}/support")["grants"][0]
+    assert shown["id"] == grant["id"] and shown["requested_by"] is None and shown["reason"] is None
+    assert shown["decided_by"] is None
+
+
+def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
+    h, organisation, _ = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Department(organisation_id=organisation, name=f"Synthetic department {number:03d}")
+                   for number in range(1, 52))
+
+    first = h.client("operator").get(f"{PATH}/{organisation}/support", params={"limit": 50})
+    assert first.status_code == 200, first.text
+    first_page = first.json()
+    assert first_page["departments_next_cursor"]
+    assert not any(row["name"] == "Synthetic department 051" for row in first_page["departments"])
+
+    second = h.client("operator").get(f"{PATH}/{organisation}/support", params={
+        "limit": 50, "department_cursor": first_page["departments_next_cursor"]})
+    assert second.status_code == 200, second.text
+    second_page = second.json()
+    target = next(row for row in second_page["departments"] if row["name"] == "Synthetic department 051")
+    requested = post(h, f"/{organisation}/support", {
+        "department_id": target["id"], "hours": 4, "reason": REASON})
+    assert requested["grants"][0]["department"] == "Synthetic department 051"
+
+
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     h, organisation, admin, grant, client = inside
     me = client.get("/api/me").json()
@@ -87,7 +122,11 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert h.seed["department_id"] not in text_
     # The console, the approval itself and every kind of change are closed to it.
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"
+    for path in ("/api/status/notices", "/api/status/intake"):
+        assert code(client.get(path), 403) == "FORBIDDEN"
     refused = [client.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}),
+               client.post("/api/status/notices", json={"kind": "incident", "component": "api",
+                           "state": "monitoring", "starts_at": "2026-01-01T00:00:00Z", "approved": True}),
                client.post(f"{PATH}/{organisation}/pause", json={"reason": REASON}),
                client.post("/api/commands", json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"}, "reason": REASON}}, headers={"idempotency-key": "x" * 20}),
                client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"})]
@@ -162,8 +201,12 @@ def test_another_operator_cannot_open_the_approval(harbour):
     identity(h, "second_operator", ["operator"])
     other = h.client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
-    # They may still end it.
-    assert other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
+    # A platform operator cannot end another operator's cross-organisation grant.
+    assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
+    ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
+    assert ended.status_code == 200, ended.text
+    shown = ended.json()["grants"][0]
+    assert all(shown[field] is None for field in ("requested_by", "reason", "decided_by"))
 
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):

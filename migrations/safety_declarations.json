@@ -823,7 +823,7 @@
     "class": "destructive",
     "sha256": "1ca9b2a96ec8e25b0bc6d9fc7ff3d89741446923cf72b593cc1350b9969fa5e8",
     "review": "Creates the empty organisation-owned organisation_settings relation and, on PostgreSQL, enables and forces row-level security on that new table only, with an organisation_owner policy keyed on rota.organisation_id. No existing table, column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
-    },
+  },
   "0182_billing_plans": {
     "class": "destructive",
     "sha256": "6655add5fb52db90c16b260e382e48bda039b8177c3129dfac05c862464a7e11",
@@ -866,5 +866,45 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_rotation_service_scope": {
+    "class": "additive",
+    "sha256": "23deb4a0a90727dd6124d1d93be012aba2900521aa7ecfd7df9f5402ea9e7179",
+    "review": "Adds two defaulted JSON scope columns to rotations. Existing service_id remains intact and readers/writers map it to a one-service include scope, so no retained data is rewritten or dropped."
+  },
+  "0192_eligibility_composite_scope": {
+    "class": "destructive",
+    "sha256": "ab119ea87fb947956b45743b5a932c4e7f953e5b5696e77139da5638347381a4",
+    "review": "Adds defaulted composite-service scope and duty-mode columns plus a check constraint to eligibilities. SQLite uses Alembic batch recreation to preserve the existing interval check. Existing grants retain empty scope and any duty mode, preserving their behavior."
+  },
+  "0193_rotation_service_grants": {
+    "class": "destructive",
+    "sha256": "4f09cef711a69b57ebbbdca14ca4b51ad0d9d7d2ac4f4ac18c6e13916e61a460",
+    "review": "Creates an empty tenant-bound rotation service grant table, adds lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation."
+  },
+  "0194_bulk_jobs": {
+    "class": "destructive",
+    "sha256": "eed8ed1ac925cfc3ee30b175fe5432277d2de369acd3f2648a28fe26600b0692",
+    "review": "Creates one empty organisation/department-owned durable bulk job table with a composite department FK, its indexes, insertion-order trigger and RLS policy. No existing table, column, row or retained evidence changes."
+  },
+  "0195_request_leave_provenance": {
+    "class": "destructive",
+    "sha256": "22a62992a6251d48f2d6212bd34b103f5df04f4dbd93fc8ef0754f4ffe936144",
+    "review": "Adds nullable/defaulted provenance and lifecycle columns, status checks, lookup indexes, and a composite department/import-batch foreign key, and widens the request status check to the two new states. Existing request and availability rows remain unchanged. SQLite batch recreation restores insertion-order triggers and PostgreSQL keeps tenant-scoped referential integrity."
+  },
+  "0196_capacity_slot_closures": {
+    "class": "destructive",
+    "review": "Creates the empty organisation-owned capacity-slot absence closure relation, adds tenant-bound lookup indexes and forced PostgreSQL row-level security, and preserves all existing rows and columns. Forward-only recovery retains the new relation.",
+    "sha256": "ad8cc59c643f14281ea4f6e0d47daeb3a3ef03c65a9023224c440b9cd059ea6b"
+  },
+  "0197_accounting_calendars": {
+    "class": "destructive",
+    "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
+    "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0202_public_status": {
+    "class": "additive",
+    "sha256": "963b76cff27056ec761ba3f9560cec8027b2201696047fe0bd03c556aff103a3",
+    "review": "Creates empty platform-owned status notice and structured intake tables without changing existing rows."
   }
 }

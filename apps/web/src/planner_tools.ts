@@ -1,5 +1,5 @@
 import {relationshipForm,shiftForm} from './openers.js';
-import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,distinct,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
@@ -94,16 +94,25 @@ export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:st
   if(source.locked||isClosed(source))return {source,seat,choices:[]};
   const cover=coverOf(data),zone=ctx.me.organisation.timezone;
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
+  const dayByIso=new Map<string,string>(),timeByIso=new Map<string,string>();
+  const dayOf=(iso:string)=>{let d=dayByIso.get(iso);if(d===undefined){d=formatDay(iso,zone);dayByIso.set(iso,d);}return d;};
+  const timeOf=(iso:string)=>{let t=timeByIso.get(iso);if(t===undefined){t=formatTime(iso,zone);timeByIso.set(iso,t);}return t;};
   const choices=data.shifts
     .filter(s=>isMoveTargetEligible(data,cover,source,seat,s))
-    .sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)))
+    .sort((a,b)=>{
+      const as=String(a.start),bs=String(b.start);
+      if(as!==bs)return as<bs?-1:1;
+      const ai=String(a.id),bi=String(b.id);
+      return ai<bi?-1:ai>bi?1:0;
+    })
     .map(s=>{
       const place=labelOf(locations.get(s.location_id));
       const open=openForMove(data,cover,s);
+      const day=dayOf(s.start);
       return {
         value:String(s.id),
-        label:`${formatDay(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}${place?' · '+place:''}`,
-        group:formatDay(s.start,zone),
+        label:`${day} · ${timeOf(s.start)}–${timeOf(s.end)} · ${s.type_snapshot.name}${place?' · '+place:''}`,
+        group:day,
         hint:open>0?plural(open,'open place'):undefined,
       };
     });
@@ -124,10 +133,45 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
   if(targetShiftId&&!choices.some(c=>c.value===targetShiftId)){
     notify('This session no longer has an available place.','warning');return;
   }
-  showDialog(`Move ${personName}`,'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
+  showDialog(['Move ',bidi(personName)],'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
     const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},...fromLine));
-    const target=select('Move to session',choices,targetShiftId);
+    const deferTargets=choices.length>80&&typeof window!=='undefined'&&typeof requestAnimationFrame==='function';
+    const distinctChoices=deferTargets?distinct(choices):choices;
+    const initialChoices=deferTargets?(targetShiftId?distinctChoices.filter(c=>c.value===targetShiftId):[]):choices;
+    const target=select('Move to session',initialChoices,targetShiftId,true,'Not specified',!deferTargets);
     target.wrap.classList.add('span-2');
+    if(deferTargets){
+      let populated=false,frame=0,timer=0;
+      const events=['mousedown','touchstart','click','keydown'] as const;
+      const detach=()=>{
+        if(frame){cancelAnimationFrame(frame);frame=0;}
+        if(timer){clearTimeout(timer);timer=0;}
+        for(const type of events)window.removeEventListener(type,beforeOpen,true);
+      };
+      const populate=()=>{
+        if(populated)return;
+        populated=true;
+        detach();
+        if(!target.input.isConnected)return;
+        const current=target.input.value,nodes:Node[]=[];
+        if(!current&&!distinctChoices.some(c=>c.value===''))nodes.push(el('option',{value:'',disabled:true,hidden:true,selected:true},'Choose…'));
+        const groups=new Map<string,HTMLElement>();
+        for(const c of distinctChoices){
+          const placed=c.group&&c.groupOrder!==undefined;
+          const option=el('option',{value:c.value,selected:c.value===current,disabled:!!c.disabled,...(c.hint?{'data-hint':c.hint}:{}),...(c.divider?{'data-divider':''}:{}),
+            ...(placed?{'data-group':c.group!,'data-group-order':String(c.groupOrder)}:{})},c.label);
+          if(!c.group||placed){nodes.push(option);continue;}
+          let g=groups.get(c.group);if(!g){g=el('optgroup',{label:c.group});groups.set(c.group,g);nodes.push(g);}
+          g.append(option);
+        }
+        target.input.replaceChildren(...nodes);
+        target.input.value=current;
+      };
+      const beforeOpen=(e:Event)=>{const n=e.target;if(n===target.input||(n instanceof Node&&target.wrap.contains(n)))populate();};
+      for(const type of events)window.addEventListener(type,beforeOpen,true);
+      frame=requestAnimationFrame(()=>{frame=0;timer=window.setTimeout(populate,0);});
+      onClose(()=>{populated=true;detach();});
+    }
     const reason=area('Change reason','',2);reason.input.maxLength=500;
     const named=select('Named supervisor',[],'',true,'Choose…',false);
     let destination=target.input.value;
@@ -290,12 +334,26 @@ function listNumbers(data:WorkspaceData,fresh?:boolean):Column<Row>[]{
 }
 
 /** Incremental in-place patch for the week/month grid view; returns false to fail closed to a full redraw. */
-export function patchScheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,filters:PlannerViewDefinition,layout:string,range:PlanRange,week:WeekHooks,fixed?:ReturnType<typeof calendarPeriod>,dryRun=false):boolean{
+export function patchScheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,filters:PlannerViewDefinition,layout:string,range:PlanRange,week:WeekHooks,fixed?:ReturnType<typeof calendarPeriod>,dryRun=false,planOut?:{commit?:()=>boolean}):boolean{
   if(layout!=='week'||phoneQuery.matches&&weekLayoutNow()==='agenda')return false;
   const zone=ctx.me.organisation.timezone,period=fixed||calendarPeriod(data.workspace,range,0,ctx.me.organisation.week_start);
   const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||touchesAnyDay(s,period.days,zone))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
-  const patched=patchWeekGrid(target,ctx,data,visible,week,dryRun);
+  const innerPlan=planOut?{} as {commit?:()=>boolean}:undefined;
+  const patched=patchWeekGrid(target,ctx,data,visible,week,dryRun,innerPlan);
+  if(patched&&dryRun&&planOut&&innerPlan?.commit){
+    let run:(()=>boolean)|null=innerPlan.commit;
+    let keptIds:string[]|null=visible.map(s=>String(s.id));
+    innerPlan.commit=undefined;
+    planOut.commit=()=>{
+      const fn=run,ids=keptIds;
+      run=null;keptIds=null;
+      if(!fn)return false;
+      const ok=fn();
+      if(ok&&ids)weekView.kept=ids;
+      return ok;
+    };
+  }
   if(patched&&!dryRun)weekView.kept=visible.map(s=>String(s.id));
   return patched;
 }
@@ -392,9 +450,9 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
     const columns:Column<Row>[]=[
       {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
-      {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
-      {key:'place',label:'Place',text:place,facet:place,cell:place},
-      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
+      {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},bidi(s.type_snapshot.name)))},
+      {key:'place',label:'Place',text:place,facet:place,cell:s=>place(s)?bidi(place(s)):''},
+      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>{const list=services(s);return list.length?el('span',{},...list.flatMap((name,i)=>[i?', ':'',bidi(name)])):'';}},
       {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'',s.uncounted_people?uncountedNote(key,s.uncounted_people):'')},
       {key:'status',label:'Status',text:state,facet:status,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ...(workbenchOn('schedule')?listNumbers(data,week.fresh):[]),
@@ -455,7 +513,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   rows.forEach((row,i)=>{
     // The duty's name once, on its first row; the rows after it read only their time and place (still named to a reader).
     const again=i>0&&rows[i-1].name===row.name;
-    const tr=el('tr',{class:again?'cov-again':''},tag(el('th',{scope:'row',title:`${row.name} · ${row.sub}`},el('span',{class:again?'cov-name sr-only':'cov-name'},key.mark(el('span',{class:`lane-dot duty-${row.colour}`,'aria-hidden':'true'}),'t:'+row.shifts[0].assignment_type_id,'duty-'+row.colour,row.name,LEGEND_ORDER.day+(i+1)/1000),el('span',{class:'clamp-2'},row.name)),el('small',{class:'cov-sub clamp-2'},row.sub)),{kind:'row',type:row.shifts[0].assignment_type_id,location:row.shifts[0].location_id,label:row.name,sub:row.sub,shifts:row.shifts.map(s=>s.id)},{pin:true}));
+    const tr=el('tr',{class:again?'cov-again':''},tag(el('th',{scope:'row',title:`${row.name} · ${row.sub}`},el('span',{class:again?'cov-name sr-only':'cov-name'},key.mark(el('span',{class:`lane-dot duty-${row.colour}`,'aria-hidden':'true'}),'t:'+row.shifts[0].assignment_type_id,'duty-'+row.colour,row.name,LEGEND_ORDER.day+(i+1)/1000),el('span',{class:'clamp-2'},bidi(row.name))),el('small',{class:'cov-sub clamp-2'},bidi(row.sub))),{kind:'row',type:row.shifts[0].assignment_type_id,location:row.shifts[0].location_id,label:row.name,sub:row.sub,shifts:row.shifts.map(s=>s.id)},{pin:true}));
     for(const day of period.days){
       const items=row.shifts.filter(s=>toLocal(s.start,zone).slice(0,10)===day),gaps=items.filter(s=>gapIds.has(s.id)).length,t=count(items);
       // Every place filled but still short: a missing team lead, skill or supervisor, never counted as an open place (TL-02).

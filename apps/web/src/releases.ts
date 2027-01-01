@@ -4,11 +4,42 @@ import {alive,area,badge,button,check,el,empty,emptyLine,field,formButton,formDi
 import {get,request,sessionChanged} from './api.js';
 import {APP_VERSION,FEATURE_FLAG_KEY_PATTERN,FEATURE_FLAG_LIMITS,RELEASE_ITEM_KINDS,RELEASE_LIMITS,RELEASE_VERSION_PATTERN,ROLLOUT_STAGES,
   type FeatureFlagList,type FeatureRolloutEntry,type FeatureRolloutInput,type FeatureRolloutList,type OfferedFeature,type ReleaseList,type ReleaseNoteEntry,type ReleaseNoteInput} from './generated.js';
+import {formatBuildIdentity} from './release_seen.js';
 import type {Me} from './types.js';
 
 type Kind=typeof RELEASE_ITEM_KINDS[number];type Stage=typeof ROLLOUT_STAGES[number];
-const KINDS:Record<Kind,{label:string;tone:BadgeTone}>={new:{label:'New',tone:'ok'},improved:{label:'Improved',tone:'info'},fixed:{label:'Fixed',tone:'neutral'},security:{label:'Security',tone:'warn'}};
+const KINDS:Record<Kind,{label:string;formLabel:string;tone:BadgeTone}>={
+  new:{label:'New',formLabel:'New',tone:'ok'},
+  improved:{label:'Faster',formLabel:'Faster',tone:'info'},
+  fixed:{label:'Fixed',formLabel:'Fixed',tone:'neutral'},
+  security:{label:'Fixed',formLabel:'Security',tone:'warn'},
+};
 const STAGES:Record<Stage,{label:string;tone:BadgeTone}>={off:{label:'Off',tone:'neutral'},gradual:{label:'Gradual',tone:'warn'},everyone:{label:'Everyone',tone:'ok'}};
+const ORGANISATION_PAGE_SIZE=50;
+async function allRolloutOrganisations():Promise<FeatureRolloutList>{
+  const organisations:FeatureRolloutList['organisations']=[];let cursor:string|undefined;let first:FeatureRolloutList|undefined;
+  do{
+    const query=new URLSearchParams({organisation_limit:String(ORGANISATION_PAGE_SIZE)});if(cursor)query.set('organisation_cursor',cursor);
+    const page=await request<FeatureRolloutList>(`/api/feature-rollouts?${query}`,{method:'GET',cache:'no-store'});first??=page;organisations.push(...page.organisations);cursor=page.organisations_next_cursor||undefined;
+  }while(cursor);
+  return {...first!,organisations,organisations_next_cursor:null};
+}
+
+function releaseDayGroup(iso:string|null,zone:string):{key:string;label:string}{
+  if(!iso)return {key:'draft',label:'Drafts'};
+  const d=new Date(iso);
+  if(Number.isNaN(d.getTime()))return {key:'unknown',label:'Releases'};
+  try{
+    const parts=new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'short',day:'numeric'}).formatToParts(d);
+    const numParts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
+    const part=(list:Intl.DateTimeFormatPart[],t:string)=>list.find(p=>p.type===t)?.value||'';
+    const mon=part(parts,'month').slice(0,3),day=part(parts,'day'),year=part(parts,'year');
+    const key=`${part(numParts,'year')}-${part(numParts,'month')}-${part(numParts,'day')}`;
+    return {key,label:`${mon} ${day}, ${year}`};
+  }catch{
+    return {key:iso.slice(0,10),label:formatDate(iso,zone)};
+  }
+}
 
 export interface ReleasesHost {me:Me;zone:string;/** The page shows the managing controls (not on a phone). */editing:boolean;readsFeatures:boolean;refresh:()=>unknown;onSeen?:(version:string)=>void}
 
@@ -16,16 +47,26 @@ export async function releasesPage(target:HTMLElement,h:ReleasesHost){
   const page=await get<ReleaseList>('/api/releases'),manage=page.can_manage&&h.editing;
   const latest=page.releases.find(r=>!!r.published_at&&!r.upcoming)?.version??h.me.latest_release_version??null;
   if(latest)h.onSeen?.(latest);
-  const notes=el('div',{class:'rel-notes'},...page.releases.map(r=>noteCard(r,page.version,manage,h)));
+  const groups:{key:string;label:string;entries:ReleaseNoteEntry[]}[]=[];
+  for(const r of page.releases){
+    const g=releaseDayGroup(r.published_at,h.zone);
+    const last=groups.at(-1);
+    if(last&&last.key===g.key)last.entries.push(r);
+    else groups.push({...g,entries:[r]});
+  }
+  const notes=el('div',{class:'rel-notes'},...groups.map(g=>el('section',{class:'rel-day','data-release-day':g.key},
+    el('h2',{class:'rel-day-head'},g.label),
+    el('div',{class:'rel-day-list'},...g.entries.map(r=>noteCard(r,page.version,manage,h))))));
   if(!page.releases.length)notes.append(empty('No release notes yet','',null,'sparkle'));
-  target.append(sectionHead('Release notes','',badge(`Running ${page.version}`,'neutral'),
+  const runningTip=h.me.deployed_release_commit?{tip:formatBuildIdentity(page.version,h.me.deployed_release_commit)}:{};
+  target.append(sectionHead('Release notes','',badge(`Running ${formatBuildIdentity(page.version)}`,'neutral','',runningTip),
     manage?formButton('Write notes',()=>noteDialog(null,page,h),'primary'):null),notes);
   await Promise.all([
     h.readsFeatures?section(target,'Optional features',async box=>{
       const {offered,flags}=await get<FeatureFlagList>('/api/organisation/feature-flags');
       box.append(offered.length?el('ul',{class:'panel flush rel-list'},...offered.map(f=>featureRow(f,flags.find(x=>x.flag_key===f.flag_key)?.note??null,h))):emptyLine('No optional features are offered to your organisation yet.'));}):null,
     manage?section(target,'Feature rollouts',async(box,head)=>{
-      const all=await get<FeatureRolloutList>('/api/feature-rollouts');
+      const all=await allRolloutOrganisations();
       head.append(formButton('Add feature',()=>rolloutDialog(null,all,h),'secondary'));
       box.append(all.rollouts.length?el('ul',{class:'panel flush rel-list'},...all.rollouts.map(r=>rolloutRow(r,all,h))):emptyLine('No feature is being rolled out.'));}):null]);
 }
@@ -54,17 +95,20 @@ function noteCard(r:ReleaseNoteEntry,running:string,manage:boolean,h:ReleasesHos
       r.version===running?badge('This version','ok'):null,state,r.published_at?el('span',{class:'muted'},formatDate(r.published_at,h.zone)):null,
       manage?formButton('Edit',()=>noteDialog(r,null,h),'ghost small',{'aria-label':`Edit the notes for ${r.version}`}):null),
     r.summary?el('p',{class:'rel-text'},r.summary):null,
-    r.items.length?el('ul',{class:'rel-items'},...RELEASE_ITEM_KINDS.flatMap(k=>r.items.filter(i=>i.kind===k).map(i=>el('li',{},badge(KINDS[k].label,KINDS[k].tone),el('span',{class:'rel-text'},i.text))))):null);
+    r.items.length?el('ul',{class:'rel-items'},...RELEASE_ITEM_KINDS.flatMap(k=>r.items.filter(i=>i.kind===k).map(i=>el('li',{'data-kind':k},
+      badge(KINDS[k].label,KINDS[k].tone,'',k==='security'?{'aria-label':'Fixed (security)',tip:'Security fix'}:{}),
+      el('span',{class:'rel-text'},i.text))))):null);
 }
 
 const lines=(text:string)=>text.split('\n').map(x=>x.trim()).filter(Boolean);
 function noteDialog(r:ReleaseNoteEntry|null,page:ReleaseList|null,h:ReleasesHost){
   formDialog(r?`Notes for ${r.version}`:'Write release notes','',form=>{
-    const free=page&&!page.releases.some(x=>x.version===APP_VERSION)?APP_VERSION:'';
-    const version=field('Version','text',r?.version||free,{required:true,pattern:RELEASE_VERSION_PATTERN,title:'Three numbers, such as 1.4.0',readonly:!!r,maxlength:20});
+    const current=page?.version||APP_VERSION;
+    const free=page&&!page.releases.some(x=>x.version===current)?current:'';
+    const version=field('Version','text',r?.version||free,{required:true,pattern:RELEASE_VERSION_PATTERN,title:'SemVer (e.g. 1.4.0) or CalVer (e.g. 2026.12.30.1)',readonly:!!r,maxlength:20});
     const title=field('Title','text',r?.title||'',{required:true,maxlength:RELEASE_LIMITS.title}),summary=area('Summary (optional)',r?.summary||'',3);
     summary.input.maxLength=RELEASE_LIMITS.summary;
-    const kinds=RELEASE_ITEM_KINDS.map(kind=>{const f=area(`${KINDS[kind].label}: one change per line`,(r?.items||[]).filter(i=>i.kind===kind).map(i=>i.text).join('\n'),3);return {kind,f};});
+    const kinds=RELEASE_ITEM_KINDS.map(kind=>{const f=area(`${KINDS[kind].formLabel}: one change per line`,(r?.items||[]).filter(i=>i.kind===kind).map(i=>i.text).join('\n'),3);return {kind,f};});
     const published=check('Published',!!r?.published_at,'Everyone in every organisation can read these notes once this version runs.');
     published.wrap.classList.add('span-2');
     form.append(version.wrap,title.wrap,summary.wrap,...kinds.map(k=>k.f.wrap),published.wrap);

@@ -1352,6 +1352,10 @@ and a desktop window narrowed below it gets the same rule at once.
   Grid). Primary creation and rota actions live outside the collection toolbar in the top bar: Add session with a draft,
   New rota without, Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button
   names the step that happens. The sidebar logo is the link Home.
+- **Leave and rotations on people's days** (new look; `bandsOver` in `planner_people.ts`, drawn by `band` in `wb_grid.ts`) are one kind of band over
+  their days, as on the interactive page: icon and name once, from the first day. A rotation is in its colour above the duties; leave is grey, in the duties'
+  place on its free days (*Away* and its type where the department shows it), outlined where it does not block duties; a duty on a day away keeps its
+  chip, dashed. With *Same for every row* a rotation stands on the free days alone. Each day still says it to a screen reader.
 - **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
   rotas on the day); colour = health (green a checked draft without issues, amber open places, red rule
@@ -1683,9 +1687,35 @@ and a desktop window narrowed below it gets the same rule at once.
   colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
   On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
   counts scroll beside their names.
-- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, a
-  window for each person and session, search, filters, quick and saved views, CSV, light and dark, a phone's day list, A4
-  landscape on paper, always light. One file with no address in it: its data, one program allowed by its hash, one stylesheet
+- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, light, dark, on a phone, and
+  landscape on paper, always light. The schedule has the screen: one bar above it and nothing below. The bar has whose schedule it is,
+  the views, the figures of the days shown, the dates (weeks and months in one list), and five icons: search, filter, sort, view settings, key.
+  - The views are tabs, as the Schedule's own are: up to three favourites, and *All views* with the rest. A view of the reader's own keeps
+    its groups, sorts, order, filters and figures. The browser keeps an order by hand as one-way marks: it names no one.
+  - A month is drawn as a week is, with its names, and scrolls sideways beside a fixed first column; *Columns* also has *Balanced*
+    and *Fit screen* (every day at once, in numbers and codes). A file of more than two weeks opens as a month. On paper a scrolling month is its weeks, one after another.
+  - **One window, with pages** holds every choice: a line says its value and opens its own page, and the schedule behind follows each choice at once.
+    What can be asked of a session or a person is one table (`PROPS`): the same properties group, sort, narrow and colour, in the
+    app's words and icons (`wb_dim_defs.ts`). *Filter* is any or none of a property's values; of a person it is asked of them, not of whoever
+    shares their duty. *Sort* is one step or several, each way round; without one the rows are in the reader's order. A group can be hidden,
+    a value given its own colour, and a colour rule comes before both. Only what is chosen is said, in a row of pills below the bar that is
+    gone again with the last of them; a pill opens its own choice.
+  - Everybody on a session is one pill, as in the app. A **supervision team** is what is recorded, never inferred: the supervisor bold, their trainees
+    fainter and one step in on a line. In *Staff* a duty says with whom, pointing at it marks everybody on it, and grouped by
+    supervision team each supervisor heads their own rows; a trainee with two supervisors is in both teams, each with its own duties.
+  - In *Staff* every pill is of one height, one gap and one corner, its words on two lines at most. With a morning and an afternoon on one
+    day, a person's row has both places on every day, so a free one is seen; a duty over both stands between them. Leave and rotations
+    are one kind of band over their days, icon and name in sight: a rotation in its colour above the duties, time away in grey in their place; a duty on a day away keeps its pill, dashed.
+  - Groups have a second one inside them, and ranks stand in the department's order. Every row and group has a handle beside the pointer: drag it, press it, or
+    Alt and the arrows. The first move takes the rows out of their sort, as they stand.
+  - The figures of the bar and the last column of *Staff* are chosen. Two kinds of duty (*Clinics* and *Shifts*, both names the reader's to
+    change) are told apart by the first's name, or by ticking its duties; nothing in the product says what a clinic is.
+  - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
+  - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
+  - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
+    written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.
+  - With a place open, *Coverage* counts filled places only: one more than needed on another session never hides it. Hours are of the days shown, or of the rota beside a target.
+  - One file with no address in it: its data, one program allowed by its hash, one stylesheet
   on the app's tokens (`schedule_page.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
   functions the sheets use, wherever the page says something of a person; its CSV has the date each stretch ends on.
   - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off

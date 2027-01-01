@@ -10,8 +10,15 @@ import {recordError,recordRequest,clearFeedbackContext} from './feedback_context
 import {recoveryAccountKey} from './signin_recovery.js';
 
 export class ApiError extends Error {
-  constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
+  constructor(public code:string,message:string,public status:number,public details?:unknown,public ux:ApiErrorUX=apiErrorUX(status,code)){super(message);}
 }
+/** The recovery surface shared by error messages, status notices, and telemetry-safe UI decisions. */
+export type ApiErrorUX='authentication'|'permission'|'billing'|'maintenance'|'network'|'unknown';
+export const apiErrorUX=(status:number,code=''):ApiErrorUX=>
+  status===0?'network':status===503?'maintenance':status===402?'billing':
+  ['PLAN_ENDED','PLAN_LIMIT_REACHED','INVOICES_NOT_SET_UP','PAYMENT_REQUIRED','PAYMENT_PROVIDER_OFF'].includes(code)?'billing':
+  status===401&&code==='ORGANISATION_PAUSED'?'permission':
+  status===403&&['SESSION_EXPIRED','CSRF_FAILED'].includes(code)?'authentication':status===403?'permission':'unknown';
 // Keep only the recovery the current screen can offer. A missing record says nothing about the cause.
 export class UnavailableChange extends ApiError {
   constructor(recovery:string,checking:boolean,code='NOT_FOUND',status=404){
@@ -260,6 +267,8 @@ async function sessionDeadline<T>(path:string,run:(signal:AbortSignal)=>Promise<
  *  a restart or overload), else 'ok'. Event `server-health` on change. A slow answer is not an outage (maintenance): a read
  *  that waits says so on its page (loading.ts "Still loading · 0:18"), a save in the save state (savingWords). */
 let serverDown=false,health='ok',serverClockOffsetMs:number|null=null;
+// A late 304 must not undo a connection failure or status reported since its request was sent.
+let failureEpoch=0;
 /** Aligns a local `Date.now()` reading to the server's clock using the latest `X-Server-Time` response header. */
 export function noteServerTime(header:string|null|undefined,now=Date.now()){
   const ts=typeof header==='string'&&header?Date.parse(header):NaN;
@@ -269,11 +278,35 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean};
+type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
 const readMethod=(method?:string)=>!method||method==='GET'||method==='HEAD';
+const SAFE_READ_RETRIES=2,SAFE_READ_MAX_DELAY=30_000;
+/** Parse both Retry-After forms from JSON endpoints. Invalid and already elapsed dates refuse a retry. */
+export function retryAfterMs(value:string|null,now=serverNow(),maximum=SAFE_READ_MAX_DELAY):number|null{
+  if(value===null)return null;
+  const raw=value.trim();if(!raw)return null;
+  if(/^\d+(?:\.\d+)?$/.test(raw)){
+    const seconds=Number(raw);if(!Number.isFinite(seconds)||seconds<0)return null;
+    return Math.min(maximum,Math.round(seconds*1000));
+  }
+  const at=Date.parse(raw);if(!Number.isFinite(at)||at<=now)return null;
+  return Math.min(maximum,at-now);
+}
+function waitForSafeRead(ms:number,signal?:AbortSignal|null):Promise<void>{
+  return new Promise((resolve,reject)=>{let timer:ReturnType<typeof setTimeout>|undefined;
+    const abort=()=>{if(timer!==undefined)clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(new ApiError('PAGE_LEFT','The page that asked for this was left.',0));};
+    const done=()=>{if(timer!==undefined)clearTimeout(timer);signal?.removeEventListener('abort',abort);resolve();};
+    if(signal?.aborted){abort();return;}timer=setTimeout(done,ms);signal?.addEventListener('abort',abort,{once:true});
+  });
+}
+function clearApiStatus(){if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status-clear'));}
+function apiStatus(detail:Record<string,unknown>){
+  failureEpoch++;
+  if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status',{detail}));
+}
 /** `stop` ends with `own` (the page's, or a form's) until the request is over: a page's signal lives as long as the page,
  *  so a listener left on it would keep every finished request's options and reply path. */
 function endsWith(own:AbortSignal|null|undefined,stop:AbortController):()=>void{
@@ -288,7 +321,11 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
   // A 202 "updating" is an answer: maintenance's own wait (projectionReady) pauses the clock; each re-read gets a full limit.
   const stop=new AbortController(),own=options.signal,limit=readTimeout(path);let late=false,timer:ReturnType<typeof setTimeout>|undefined;
   const arm=(on:boolean)=>{clearTimeout(timer);timer=on?setTimeout(()=>{late=true;stop.abort();},limit):undefined;};
-  const health=(down:boolean|null,waiting?:boolean)=>{if(down!==null){serverDown=down;sayHealth();}if(waiting!==undefined)arm(!waiting);};
+  const health=(down:boolean|null,waiting?:boolean)=>{
+    if(down)failureEpoch++;
+    if(down!==null){serverDown=down;sayHealth();}
+    if(waiting!==undefined)arm(!waiting);
+  };
   if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health,0,false,onSession);
   arm(true);
   const release=endsWith(own,stop);
@@ -377,12 +414,56 @@ export function endFirstReads(me:Me,address:string){
     localStorage.setItem(FIRST_READS,JSON.stringify({account,day,reads:Object.fromEntries([...others.slice(1-FIRST_READ_ADDRESSES),[address,[...reads]]])}));
   }catch{/* not kept: the app asks */}
 }
+const COMPACT_SHIFT_WIRE_PATH=/^\/api\/workspaces\/[^/?]+(?:\?(?:[^#]*&)?view=schedule(?:&|$)|\/parts\?(?:[^#]*&)?part=(?:shifts|edit)(?:&|$))/;
+type ShiftWireEnvelope={v:number;field:string;types?:Row[];series?:Row[];defaults?:Row;p_defaults?:Row};
+function cloneWireValue<V>(value:V):V{
+  if(Array.isArray(value))return value.map(cloneWireValue) as unknown as V;
+  if(value&&typeof value==='object'){
+    const out:Record<string,unknown>={};
+    for(const [k,v] of Object.entries(value as Record<string,unknown>))out[k]=cloneWireValue(v);
+    return out as V;
+  }
+  return value;
+}
+/** Hydrate opt-in compact shift wire payloads (`_shift_wire`) at the single API read boundary into canonical Shift objects. */
+export function hydrateShiftWire<T>(payload:T):T{
+  if(!payload||typeof payload!=='object'||!('_shift_wire' in (payload as Record<string,unknown>)))return payload;
+  const body=payload as Record<string,unknown>;
+  const wire=body._shift_wire as ShiftWireEnvelope|undefined;
+  delete body._shift_wire;
+  if(!wire||wire.v!==1||typeof wire.field!=='string')return payload;
+  const rows=body[wire.field];
+  if(!Array.isArray(rows)||!rows.length)return payload;
+  const types=wire.types||[],series=wire.series||[];
+  const defaults=wire.defaults?Object.entries(wire.defaults):[];
+  const pDefaults=wire.p_defaults?Object.entries(wire.p_defaults):[];
+  body[wire.field]=rows.map(item=>{
+    if(!item||typeof item!=='object')return item;
+    const raw=item as Record<string,unknown>,out:Record<string,unknown>={};
+    for(const [k,dv] of defaults)out[k]=Array.isArray(dv)?[]:dv&&typeof dv==='object'?{}:dv;
+    Object.assign(out,raw);
+    if(types.length&&typeof out._t==='number'){out.type_snapshot=cloneWireValue(types[out._t]);delete out._t;}
+    if(series.length&&typeof out._s==='number'){out.series_snapshot=cloneWireValue(series[out._s]);delete out._s;}
+    if(pDefaults.length&&Array.isArray(out.participants)&&out.participants.length){
+      out.participants=(out.participants as unknown[]).map(p=>{
+        if(!p||typeof p!=='object')return p;
+        const pOut:Record<string,unknown>={};
+        for(const [pk,pdv] of pDefaults)pOut[pk]=Array.isArray(pdv)?[]:pdv&&typeof pdv==='object'?{}:pdv;
+        Object.assign(pOut,p);
+        return pOut;
+      });
+    }
+    return out;
+  });
+  return payload;
+}
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,...http}=options;
-  const generation=sessionGeneration,reading=question||readMethod(http.method);
+  const {question,page,quiet,retryAttempt=0,...http}=options;
+  const generation=sessionGeneration,failureAtSend=failureEpoch,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
+  if((!http.method||http.method==='GET')&&!headers.has('X-Shift-Wire')&&COMPACT_SHIFT_WIRE_PATH.test(path)&&!/[?&]wire=/.test(path))headers.set('X-Shift-Wire','compact');
   if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
@@ -403,6 +484,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const endpoint=path.split('?')[0];
     // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
     recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
+    if(!quiet)apiStatus({status:0,code:'READ_UNAVAILABLE',ux:'network'});
     const lost=(code:string,message:string)=>new ApiError(code,message,0);
     if(SIGNIN_PATHS.has(endpoint))throw lost('SIGNIN_UNAVAILABLE',SIGNIN_UNAVAILABLE_MESSAGE);
     if(endpoint==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
@@ -431,13 +513,31 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
   const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
-  if(response.status===304&&cached){came();cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
+  if(response.status===304&&cached){
+    came();
+    if(failureAtSend===failureEpoch){
+      answered(false);
+      if(!quiet)clearApiStatus();
+    }
+    cached.at=asked;cached.epoch=epoch;return cached.payload as T;
+  }
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
-  try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
+  try{payload=hydrateShiftWire(JSON.parse(text));}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
   // Busy reads show the server's explanation and Retry without changing the overall connection status.
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
   answered(busyRead?null:[502,503,504].includes(response.status));
+  // Retry only safe reads with an explicit server contract, and only twice. Malformed or stale
+  // headers are surfaced immediately so a proxy cannot turn a bad value into an unbounded client loop.
+  if(safeRead&&!busyRead&&[429,503].includes(response.status)&&retryAttempt<SAFE_READ_RETRIES){
+    const header=response.headers.get('Retry-After');
+    // Preserve the existing one-shot read failure when the server gives no retry
+    // contract. A retry is safe only when the response explicitly supplies a
+    // valid Retry-After value.
+    const delay=header===null?null:retryAfterMs(header);
+    if(delay!==null){unread(response);answered(null);await waitForSafeRead(delay,options.signal);
+      return sent<T>(path,{...options,retryAttempt:retryAttempt+1},answered,catalogueAttempt,replayed,onSession);}
+  }
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
   const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
@@ -484,7 +584,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
-    throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details);
+    const ux=apiErrorUX(response.status,error.code);
+    if(!quiet)apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
+    throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details,ux);
   }
   if(path==='/api/me'&&parsed){
     const id=response.headers.get(SESSION_HEADER),token=id?csrf():'';
@@ -498,6 +600,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const digest=tag?undefined:textDigest(text);
   if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
+  if(response.ok)clearApiStatus();
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:asked,epoch});
   noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;
@@ -1674,7 +1777,7 @@ function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise
     // N_UPDATING: an app read started while a page opens (its saved views, the rota list) is part of that wait, which
     // its skeleton says ("Still loading · m:ss", DL-045): never "Updating…" beside it.
     let slow=false;const timer=waits||opening||/^\/api\/(pulse|events)\b|^\/api\/jobs\/[^/?]+\/status/.test(path)?undefined:setTimeout(()=>{slow=true;slowBackground++;sayUpdating();},SLOW_READ_MS);
-    const q:Promise<unknown>=request<T>(path,scope==='page'?{signal:pageReads.signal}:{}).finally(()=>{if(inflight.get(key)===q)inflight.delete(key);if(waits&&--openReads===0)opening=false;
+    const q:Promise<unknown>=request<T>(path,{...(scope==='page'?{signal:pageReads.signal}:{}),...(quiet?{quiet:true}:{})}).finally(()=>{if(inflight.get(key)===q)inflight.delete(key);if(waits&&--openReads===0)opening=false;
       clearTimeout(timer);if(slow){slowBackground--;sayUpdating();}});
     inflight.set(key,p=waits?track(q):q);}
   return p as Promise<T>;

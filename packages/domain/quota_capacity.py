@@ -6,13 +6,13 @@ from fractions import Fraction
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
-from .assignment_override import has_override_reason, limit_excuse
+from .assignment_override import booking_stays_allowed, has_override_reason, limit_excuse
 from .conditions import EvaluationSnapshot, active_rules, counting_views, reported_rule_id
 from .draft_assignment_rules import LIMIT_CODES
 from .generation_scope import population_allows, selected_session_ids
 from .overlap import evaluate_overlaps, overlap_pair_keys
 from .recurrence import inactive
-from .time import aware, duration_hours, merge_intervals
+from .time import aware, duration_hours, merge_intervals, week_start_of
 
 
 _EXCLUSION_CODES = {'UNAVAILABLE', 'RESTRICTION', 'CAPABILITY_NOT_GRANTED', 'LEAD_NOT_QUALIFIED'}
@@ -216,9 +216,13 @@ class DutyCapacity:
         rule = policy['definition']['rule']
         for shift in self.booked_sessions(policy, pid, a, b):
             sid = shift['id']
-            if (sid, pid) not in self.kept and (not population_allows(self.data, shift, pid)
-                    or not candidate_evidence(self.data, pid, shift)['eligible_and_available']):
-                continue
+            if (sid, pid) not in self.kept:
+                if not population_allows(self.data, shift, pid):
+                    continue
+                report = candidate_evidence(self.data, pid, shift)
+                if (not report['eligible_and_available']
+                        and not booking_stays_allowed(self.data, shift, self.booked[pid][sid], report['exclusions'])):
+                    continue
             if rule['metric'] == 'lead_turns' and not self.can_lead(pid, shift):
                 continue
             credit = self.opportunity(policy, pid, shift, a, b)
@@ -301,7 +305,9 @@ class DutyCapacity:
                     continue
                 if not workload_matches(data, policy, pid, shift, start, end):
                     continue
-                windows = workload_windows(start, end, cap, self.zone.key, data['organisation']['week_start'])
+                windows = workload_windows(
+                    start, end, cap, self.zone.key, week_start_of(data),
+                )
                 if len(windows) != 1:
                     continue  # Leave cross-midnight daily attribution to the compiler.
                 [(lo, hi)] = windows

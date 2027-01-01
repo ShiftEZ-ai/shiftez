@@ -17,6 +17,10 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
+from packages.contracts.release_version import (
+    validate_commit_sha,
+    validate_release_version,
+)
 from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
@@ -379,10 +383,14 @@ class Settings:
     rate_agent_metadata_host_per_minute: int = 10
     rate_agent_metadata_peer_per_minute: int = 20
     rate_agent_metadata_deployment_per_minute: int = 120
-    bulk_max_items: int = 2000
+    bulk_max_items: int = 10000
     bulk_direct_max: int = 50
     bulk_staged_days: int = 14
     rate_bulk_preview_per_minute: int = 30
+    bulk_resolve_max: int = 50000
+    bulk_page_size: int = 200
+    bulk_chunk_size: int = 250
+    bulk_async_threshold: int = 1000
     rate_exports_per_minute: int = 30
     rate_feed_per_hour: int = 60
     rate_feed_address_per_hour: int = 3000  # calendar services (and a reverse proxy) share addresses across many feeds
@@ -416,7 +424,11 @@ class Settings:
     worker_email_max_per_pass: int = 10
     worker_email_budget_seconds: int = 5
     monitor_events_per_minute: int = 60
+    public_status_intake_per_hour: int = 5
     status_directory: str = "/data/status"
+    # Optional runtime release identity (CalVer/SemVer id and 40-hex commit SHA).
+    release_id: str = ""
+    release_commit: str = ""
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
 
@@ -458,7 +470,10 @@ class Settings:
             worker_email_max_per_pass=int_env_alias("WORKER_EMAIL_MAX_PER_PASS", 10),
             worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
             monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
+            public_status_intake_per_hour=int_env_alias("PUBLIC_STATUS_INTAKE_PER_HOUR", 5),
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
+            release_id=os.getenv("SHIFTEZ_RELEASE_ID", "").strip(),
+            release_commit=os.getenv("SHIFTEZ_RELEASE_COMMIT", "").strip(),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
@@ -470,6 +485,7 @@ class Settings:
                             "rate_agent_metadata_peer_per_minute", "rate_agent_metadata_deployment_per_minute",
                             "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
+                            "bulk_resolve_max", "bulk_page_size", "bulk_chunk_size", "bulk_async_threshold",
                             "generation_resume_days", "push_acceptance_max_age_days", "feasibility_second_pass_seconds", "proposal_subset_search_percent",
                             "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
@@ -529,6 +545,20 @@ class Settings:
                                           or self.legacy_client_prefix == "rota"):
             raise RuntimeError("ROTA_LEGACY_CLIENT_PREFIX must be 2 to 32 lowercase letters, digits, _ or -, start with a "
                                "letter and differ from rota")
+        if self.release_id:
+            try:
+                validate_release_version(self.release_id)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_ID must be a valid SemVer or CalVer version"
+                ) from None
+        if self.release_commit:
+            try:
+                validate_commit_sha(self.release_commit)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_COMMIT must be a 40-character hex commit SHA"
+                ) from None
         if not 1 <= self.feasibility_second_pass_seconds <= 600:
             raise RuntimeError('ROTA_FEASIBILITY_SECOND_PASS_SECONDS must be from 1 to 600')
         if not 1 <= self.proposal_subset_search_percent <= 99:
@@ -575,6 +605,8 @@ class Settings:
             raise RuntimeError("FMUC_WORKER_EMAIL_BUDGET_SECONDS must be from 1 to 60")
         if not 1 <= self.monitor_events_per_minute <= 10000:
             raise RuntimeError("FMUC_MONITOR_EVENTS_PER_MINUTE must be from 1 to 10000")
+        if not 1 <= self.public_status_intake_per_hour <= 1000:
+            raise RuntimeError("ROTA_PUBLIC_STATUS_INTAKE_PER_HOUR must be from 1 to 1000")
         if not (Path(self.status_directory).is_absolute() or self.status_directory.startswith("/")):
             raise RuntimeError("FMUC_STATUS_DIRECTORY must be an absolute directory")
         if self.memory_reclaim_threshold_mb < 0:

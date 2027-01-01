@@ -304,8 +304,8 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             yesterday = (local_today() - timedelta(days=1)).strftime('%a')
             expect(today.locator('.home-strip-clinic')).to_have_text(['Continuity clinic', 'Review clinic'])
             row = today.locator('.home-strip-row').filter(has_text='Continuity clinic')
-            for label, on in ((f'{yesterday} 22:00–06:00', 1), ('08:00–12:00', 2), ('17:00–21:00', 1)):  # the night names its day
-                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty: Staff .*\. Open in Schedule$'))).to_have_count(1)
+            for label, on, suffix in ((f'{yesterday} 22:00–06:00', 1, ''), ('08:00–12:00', 2, ''), ('17:00–21:00', 0, ', 1 away')):  # the night names its day
+                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty: Staff .*{suffix}\. Open in Schedule$'))).to_have_count(1)
             expect(row.locator('.rp.person')).to_have_count(2)
             expect(today.locator('.home-strip-row').filter(has_text='Review clinic').locator('.home-strip-now')).to_have_text('From 13:00')
             expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
@@ -537,7 +537,7 @@ def test_open_places_today_show_as_a_dashed_chip(browser, live_server, h):
         page.route('**/api/schedule/sessions?**', gap)
         page.reload()  # a fresh read (no remembered ETag)
         expect_loaded(page, 'home')
-        chip = page.locator('.home-today .rp.open')
+        chip = page.locator('.home-today .rp.open[data-tip^="1 open"]')
         expect(chip).to_have_count(1)
         expect(chip).to_have_text(re.compile(r'^1 open · \d\d:\d\d$'))
     finally:

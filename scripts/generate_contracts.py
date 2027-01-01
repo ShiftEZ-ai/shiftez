@@ -91,6 +91,9 @@ CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.Feature
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
 CLASSES += [s.SupportRequest, s.SupportGrantView, s.SupportGrantList, s.PlatformSupport]
+CLASSES += [s.PublicStatusComponent, s.PublicStatusNotice, s.PublicStatus,
+            s.StatusNoticeCreate, s.StatusNoticeUpdate, s.StatusNoticeEntry, s.StatusNoticeList,
+            s.StatusIntakeCreate, s.StatusIntakeCreated, s.StatusIntakeEntry, s.StatusIntakeList]
 CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview,
             s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]

@@ -107,6 +107,14 @@ def test_followup_runtime_budget_change_does_not_invalidate_candidate_facts(foll
     assert candidate_evidence_for_followup(engine, claim) == evidence
 
 
+def test_followup_malformed_current_options_fall_back_to_fresh_preparation(followup, monkeypatch):
+    engine, claim, _ = followup
+    # The source row is valid, while the current persisted claim has damaged options. Reuse must not end the worker pass.
+    monkeypatch.setattr(generation_preparation, 'damaged_generation_context', lambda snapshot: False)
+    claim['input']['generation_options'] = {'search_minutes': 'not-an-integer'}
+    assert candidate_evidence_for_followup(engine, claim) is None
+
+
 @pytest.mark.parametrize('row_count', [32_959, MAX_REUSE_EVIDENCE_ROWS, MAX_REUSE_EVIDENCE_ROWS + 1])
 def test_followup_bounds_predecessor_evidence_before_semantic_comparison(followup, monkeypatch, row_count):
     engine, claim, evidence = followup

@@ -11,11 +11,15 @@ from zoneinfo import ZoneInfo
 
 from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, ScheduleExportGrouping
 from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
-from .recurrence import inactive
-from .reports import clean_unit_number, csv_text, shift_session_units
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
+from .reports import clean_unit_number, csv_text
+from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE
+from .schedule_facts import shift_state
+from .session_units import participant_session_units, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
 from .time import aware
 from .validation import finding_observations
+from .capacity_absence import projection_for_shift
 
 
 CSV_MEDIA = "text/csv"
@@ -37,7 +41,6 @@ DIAGNOSTICS_COLUMNS = (
     "Rule ID", "Rule", "Rule version", "Remediation type", "Action", "Person",
     "Effective start", "Effective end", "Scope", "Explanation", "Session IDs",
 )
-UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
 _QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "LEAD_NOT_QUALIFIED", "SUPERVISION_GAP",
@@ -338,12 +341,17 @@ def _coverage_found(shift, validation, person_id, *, absent=None, double_booked=
 
 
 def presence_rows(shifts, people, locations, services, timezone, person_id=None, validation=None,
-                  include_coverage=None):
+                  include_coverage=None, *, snapshot=None, closure_policies=None):
     """Preserve each reservation and its explicit presence, without multiplying by service."""
     if include_coverage is None:
         include_coverage = person_id is None
     zone = ZoneInfo(timezone)
     validation = coverage_index(validation) if include_coverage else None
+    policies = (
+        active_absence_closure_policies(snapshot)
+        if closure_policies is None and snapshot is not None
+        else closure_policies
+    )
     stamp_cache: dict[object, str] = {}
     aware_cache: dict[object, datetime] = {}
     service_cache: dict[tuple[str, ...], tuple[tuple[tuple[str, str], ...], str]] = {}
@@ -377,16 +385,24 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
             svc_entry = service_cache[raw_sids] = (service_key, service_names)
         else:
             service_key, service_names = svc_entry
-        participants = shift["participants"] if not inactive(shift) else []
-        status = ("Cancelled" if shift.get("cancelled") else "Closed" if shift.get("closed")
-                  else "Scheduled" if participants else "Unassigned")
+        is_inactive = inactive(shift)
+        keep_participants = not is_inactive or (
+            snapshot is not None and counts_in_workload_targets(snapshot, shift, policies=policies)
+        )
+        participants = shift["participants"] if keep_participants else []
+        capacity_projection = projection_for_shift(shift)
+        projected_status = (capacity_projection or {}).get("state")
+        status = {"cancelled": "Cancelled", "closed": "Closed", "scheduled": "Scheduled",
+                  "unassigned": "Unassigned"}[shift_state(shift)]
+        if capacity_projection and capacity_projection["closed_session"]:
+            status = "closed_session"
         absent, double_booked = absent_people(shift), double_booked_people(shift)
         coverage = _coverage_value(shift, validation, include_coverage=include_coverage, person_id=person_id,
                                    absent=absent, double_booked=double_booked)
         sup_scope = participants if person_id is None else own_and_paired(participants, person_id)
         sup = session_supervision_summary(sup_scope)
         sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])
-        units = shift_session_units(shift)
+        units = clean_unit_number(shift_session_units(shift))
         what = (start_stamp[:10], shift["id"], shift["type_snapshot"]["name"],
                 locations.get(shift["location_id"], ""), service_names)
         when = (start_stamp, stamp(shift["end"]))
@@ -398,12 +414,21 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
             if person_id is not None and person_id != pid:
                 continue
             name = people.get(pid, "Former staff")
-            state = (ABSENT_WORD.capitalize() if pid in absent else SESSION_STATE_LABELS["double_booked"] if pid in double_booked
+            slot_state = next((row["state"] for row in (capacity_projection or {}).get("slots", ())
+                               if row.get("person_id") == pid), None)
+            state = (status if is_inactive
+                     else ABSENT_WORD.capitalize() if pid in absent
+                     else SESSION_STATE_LABELS["double_booked"] if pid in double_booked
                      else status)
+            if capacity_projection and capacity_projection["closed_session"]:
+                state = "closed_session"
+            elif slot_state in {"closed_person_capacity", "unavailable_staff", "unfilled_capacity"}:
+                state = slot_state
             sup_id = participant.get("supervisor_person_id")
             supervisor_name = people.get(sup_id, "") if sup_id else ""
             if supervisor_name and sup_id in absent and person_id is None:
                 supervisor_name += ABSENT_MARK
+            units = clean_unit_number(participant_session_units(shift, participant))
             reservation = (name, shown_role(participant), stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):
@@ -671,6 +696,11 @@ def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True, f
         sheets.append(("Filtered", [["Filtered"], [filtered]]))
     if findings is not None:
         sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone, _people_shown(rows))))
+    return tabular_xlsx(sheets)
+
+
+def tabular_xlsx(sheets):
+    """Workbook of named tables with frozen headers and sized columns."""
     return _xlsx_workbook(sheets, tables=True)
 
 

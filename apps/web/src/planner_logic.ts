@@ -119,7 +119,13 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
-export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
+export const isClosed=(s:Row)=>!!(s.cancelled||s.closed||((s.capacity_absence as Row|undefined)?.closed_session));
+export type CapacityAbsenceState='closed_session'|'unavailable_staff'|'closed_person_capacity'|'unfilled_capacity';
+/** Server-computed capacity-slot state. The browser only projects the canonical result. */
+export const capacityAbsenceProjection=(s:Row):{state:CapacityAbsenceState;session_state:string;slots:Row[]}|null=>{
+  const p=s.capacity_absence as Row|undefined;
+  return p&&typeof p.state==='string'&&Array.isArray(p.slots)?p as unknown as {state:CapacityAbsenceState;session_state:string;slots:Row[]}:null;
+};
 export {ABSENCE_CODES,assignedOn};
 /** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer.
  *  When participants are present, ignore unassigned usual-team absence entries (those are shown separately via usualAbsenceWords). */
@@ -244,7 +250,16 @@ function heldCheck(w:Checked):Held{
     const left=shared.filter(id=>!waits(id));return left.length||f.shift_id?[{...f,detail:{...f.detail,affected_shift_ids:left}}]:[];};
   const all=(v.findings||[]) as Row[],rows=(v.coverage||[]) as Row[];
   const is:Held={ended,old,findings:old.size&&!ended?all.flatMap(without):all,
-    coverage:old.size?rows.filter(r=>!waits(r.shift_id)||(ended?r.status==='gap'||placesOpen(r)>0:counted.has(String(r.shift_id))&&placesOpen(r)>0)):rows};
+    coverage:old.size?rows.flatMap(r=>{
+      if(!waits(r.shift_id))return [r];
+      if(ended){
+        if(placesOpen(r)>0)return [r];
+        // Keep the gap so a missing role still shows, without its old filled count (e.g. 3/3) in totals.
+        if(r.status==='gap')return [{...r,required:0,places_needed:0,places_filled:0,places_open:0,available_eligible:0}];
+        return [];
+      }
+      return counted.has(String(r.shift_id))&&placesOpen(r)>0?[r]:[];
+    }):rows};
   heldChecks.set(v,is);return is;}
 /** The sessions changed since the rota's last check, whose new check has not answered: they never look checked. Every
  *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),

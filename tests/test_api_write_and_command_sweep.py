@@ -166,6 +166,9 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/auth/logout"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("POST", "/auth/refresh"): WriteRouteSpec(ALL, csrf=True, mutates=False),
     ("POST", "/api/account/password"): WriteRouteSpec(ALL, csrf=True, mutates=True),
+    ("POST", "/api/ui-preference"): WriteRouteSpec(
+        ALL - {"billing"}, csrf=True, mutates=False
+    ),
     ("POST", "/api/account-onboarding/apply"): WriteRouteSpec(ADMIN, csrf=True, mutates=True),
     ("POST", "/api/account-onboarding/preview"): WriteRouteSpec(ADMIN, csrf=True, mutates=False),
     ("PUT", "/api/admin/auth-config"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
@@ -180,8 +183,13 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/bulk/resolve"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/bulk/rows"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/bulk/staged/{staged_id}/reopen"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
+    ("POST", "/api/bulk/jobs/{job_id}/cancel"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=True),
     ("POST", "/api/catalogue/preview"): WriteRouteSpec(CAT_READ, csrf=True, mutates=False),
+    ("POST", "/api/capacity-slot-absence-closures"): WriteRouteSpec(COORD, csrf=True, mutates=True),
+    ("PATCH", "/api/capacity-slot-absence-closures/{closure_id}"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"closure_id": "shift_id"}),
+    ("DELETE", "/api/capacity-slot-absence-closures/{closure_id}"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"closure_id": "shift_id"}),
     ("POST", "/api/commands"): WriteRouteSpec(ALL, csrf=True, mutates=True),
+    ("POST", "/api/v1/commands"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=True),
     ("POST", "/api/commands/preview"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/conditions/parse-date"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/conditions/resolve-operand"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),

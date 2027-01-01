@@ -5,7 +5,7 @@
 import {alive,area,badge,button,check,confirmAction,el,empty,factLine,field,footerStatus,formButton,formDialog,formatDate,note,notify,opensForm,plural,roleLabel,ruleFacts,sectionHead,select,table,withIcon,type Child} from './dom.js';
 import {command,get} from './api.js';
 import {kindLabel} from './config_kinds.js';
-import {accountParts,checkoutArrived,detailsForm,invoiceSettingsForm,lastDay,onlinePaymentForm} from './billing_account.js';
+import {accountParts,billingRows,checkoutArrived,detailsForm,invoiceSettingsForm,lastDay,onlinePaymentForm} from './billing_account.js';
 import {digits,money} from './money.js';
 import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingAccount,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type InvoiceSettingsReply,type PlanTerms} from './generated.js';
 
@@ -27,7 +27,54 @@ export const priceFor=(t:PlanTerms,people:number)=>t.price_minor+(t.person_price
 const limitWords=(t:PlanTerms,key:Limit)=>t.limits?.[key]==null?'No limit':t.limits[key].toLocaleString();
 const daysTo=(day:string,today:string)=>Math.round((Date.parse(day)-Date.parse(today))/DAY);
 
-const STATUS:Record<BillingOverview['status'],[string,'ok'|'info'|'err'|'neutral']>={none:['No plan','neutral'],trial:['Trial','info'],trial_ended:['Trial ended','err'],active:['Active','ok'],ended:['Ended','err']};
+type BillingTone='ok'|'info'|'err'|'neutral'|'warn';
+type BillingState = 'none'|'trial'|'trial_ended'|'active'|'ended'|'trialing'|'past_due'|'restricted'|'read_only'|'suspended'|'closed';
+const STATUS:Record<string,[string,BillingTone]>={
+  none:['No plan','neutral'],trial:['Trial','info'],trial_ended:['Trial ended','err'],active:['Active','ok'],ended:['Ended','err'],
+  trialing:['Trial','info'],past_due:['Payment past due','err'],restricted:['Restricted','warn'],
+  read_only:['Read only','err'],suspended:['Suspended','err'],closed:['Closed','neutral'],
+};
+
+type BillingRecord=Record<string,unknown>;
+const recordOf=(value:unknown):BillingRecord=>value&&typeof value==='object'&&!Array.isArray(value)?value as BillingRecord:{};
+const billingRecord=(value:unknown)=>recordOf(value) as BillingRecord;
+const optionalString=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim():null;
+const lifecycleOf=(overview:BillingOverview):BillingState=>{
+  const subscription=billingRecord(overview.subscription);
+  const value=optionalString(subscription.lifecycle_state)||optionalString(subscription.state)||optionalString(billingRecord(overview).lifecycle_state);
+  return (value&&value in STATUS?value:overview.status) as BillingState;
+};
+const safeExternalUrl=(value:unknown)=>{
+  const url=optionalString(value);if(!url)return null;
+  try{return /^https?:$/i.test(new URL(url).protocol)?url:null;}catch{return null;}
+};
+
+/** Estimate the first period after a mid-period plan change. The server remains authoritative for the invoice. */
+export function prorationEstimate(overview:BillingOverview,plan:BillingPlan):number|null{
+  const current=overview.subscription,starts=current?.period_starts_on,ends=current?.period_ends_on;
+  if(!current||!starts||!ends||current.plan_id===plan.id)return null;
+  const total=Date.parse(ends)-Date.parse(starts),remaining=Math.max(0,Date.parse(ends)-Date.parse(overview.today));
+  if(!Number.isFinite(total)||!Number.isFinite(remaining)||total<=0)return null;
+  return Math.round(priceFor(plan,overview.usage.people.used)*Math.min(1,remaining/total));
+}
+const recoveryState=(state:BillingState)=>state==='past_due'||state==='restricted'||state==='read_only'||state==='suspended';
+
+
+function usageHistory(overview:BillingOverview):HTMLElement[]{
+  const rows=(billingRecord(overview).usage_history);
+  if(!Array.isArray(rows)||!rows.length)return [];
+  const values=rows.map(row=>{
+    const item=billingRecord(row),date=optionalString(item.date)||optionalString(item.as_of)||optionalString(item.period_start);
+    const people=Number(item.people??item.active_people),departments=Number(item.departments);
+    return {date,people,departments};
+  }).filter(row=>!!row.date&&Number.isFinite(row.people)&&Number.isFinite(row.departments));
+  return values.length?[el('h3',{},'Usage history'),billingRows(['Date','Active people','Departments'],values.map(row=>[formatDate(row.date!),row.people.toLocaleString(),row.departments.toLocaleString()]))]:[];
+}
+function usageSummary(overview:BillingOverview):HTMLElement[]{
+  const summary=recordOf(billingRecord(overview).usage_summary),period=optionalString(summary.period),headline=optionalString(summary.headline);
+  if(!period&&!headline)return [];
+  return [el('h3',{},'Usage summary'),el('section',{class:'panel'},ruleFacts([[period?'Period':'Summary',period||headline!],...(period&&headline?[['Summary',headline] as [string,Child]]:[])]))];
+}
 
 function useRow(label:string,used:number,limit:number|null):HTMLElement{
   const words=limit===null?used.toLocaleString():`${used.toLocaleString()} of ${limit.toLocaleString()}`;
@@ -43,9 +90,12 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
   /** What the choice costs now, and that a trial costs nothing. */
   function choose(plan:BillingPlan,trial:boolean){
     const cost=money(priceFor(plan,b.usage.people.used),plan.currency),running=b.status==='trial';
+    const preview=recordOf(billingRecord(b).proration_preview),previewPlan=optionalString(preview.plan_id);
+    const serverPreview=!trial&&(!previewPlan||previewPlan===plan.id)&&Number.isFinite(Number(preview.amount_minor))?Number(preview.amount_minor):null;
+    const prorated=trial?null:serverPreview??prorationEstimate(b,plan);
     const ends=running&&b.subscription?.trial_ends_on?formatDate(b.subscription.trial_ends_on):plural(plan.trial_days||0,'day');
     const facts:[string,Child][]=trial?[['Trial',running?`Until ${ends}`:ends],['Price after it, if you choose the plan',priceWords(plan)]]
-      :[['Price',priceWords(plan)],[`With ${plural(b.usage.people.used,'active person','active people')}`,`${cost} ${EVERY[plan.interval]}`],['Starts','Today']];
+      :[['Price',priceWords(plan)],[`With ${plural(b.usage.people.used,'active person','active people')}`,`${cost} ${EVERY[plan.interval]}`],...(prorated===null?[]:[['Proration preview',`${money(prorated,plan.currency)} for the remaining period`] as [string,Child]]),['Starts','Today']];
     confirmAction(trial?`Try ${plan.name}`:`Choose ${plan.name}`,trial?'Nothing is charged, and the trial never becomes a paid plan by itself.':'You agree to this price for the organisation.',async reason=>{
       await command('billing.plan.choose',{trial,subscription_revision:b.subscription?.revision??null,reason},plan.id,plan.revision);
       notify(trial?`${plan.name} trial started.`:`${plan.name} chosen.`);await reload();
@@ -58,7 +108,12 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
     return [...late.length?[note(`${late.length===1?`Invoice ${late[0].number} is`:`${late.length} invoices are`} overdue.`,'error')]:[],...planNotices()];
   }
   function planNotices():HTMLElement[]{
-    const row=b.subscription;if(!row)return [];
+    const row=b.subscription,state=lifecycleOf(b);if(!row)return [];
+    if(recoveryState(state)){
+      const dunning=recordOf(billingRecord(b).dunning),grace=optionalString(dunning.grace_ends_on),message=optionalString(dunning.message);
+      return [note(message||`Payment is past due. ${grace?`Resolve it by ${formatDate(grace)} to restore full access.`:'Resolve it to restore full access.'}`,'error')];
+    }
+    if(state==='closed')return [note('This organisation is closed. Existing data is retained and no new plan changes can be made.','warning')];
     if(b.status==='trial'&&row.trial_ends_on){const left=daysTo(row.trial_ends_on,b.today);
       return left<=WARN_DAYS?[note(`The trial ends in ${plural(left,'day')}. Choose a plan to keep adding people and departments.`,'warning')]:[];}
     if(b.status==='trial_ended'||b.status==='ended')
@@ -66,9 +121,21 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
     return row.ends_on?[note(`The plan ends on ${formatDate(row.ends_on)}.`,'warning')]:[];
   }
   function draw(){
-    const row=b.subscription,[words,tone]=STATUS[b.status],live=b.status==='active',terms=row?.terms;
-    const actions:Child[]=live&&row?[row.ends_on?formButton('Keep the plan',()=>confirmAction('Keep the plan','It continues at the same price.',change('resume'),'Keep plan',undefined,true),'primary')
-      :formButton('End plan',()=>confirmAction('End the plan',`It stays until ${formatDate(row.period_ends_on!)}. After that nobody can be added until a plan is chosen.`,change('end'),'End plan'))]:[];
+    const row=b.subscription,state=lifecycleOf(b),[words,tone]=STATUS[state]||STATUS.none,live=b.status==='active'&&state==='active',terms=row?.terms;
+    const dunning=recordOf(billingRecord(b).dunning),portal=safeExternalUrl(billingRecord(b).portal_url)||safeExternalUrl(dunning.portal_url),recoveryUrl=safeExternalUrl(dunning.recovery_url);
+    const recoveryActions=Array.isArray(dunning.recovery_actions)?dunning.recovery_actions.map(action=>{
+      const item=recordOf(action),url=safeExternalUrl(item.url);return url?el('a',{href:url,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},optionalString(item.label)||'Resolve payment'):null;
+    }).filter(Boolean):[];
+    const closure=recordOf(billingRecord(b).closure),closureControls=recordOf(billingRecord(b).closure_controls),canClose=(closure.can_close===true||closureControls.can_close===true||billingRecord(b).can_close===true)&&!!row&&state!=='closed';
+    const transition=(to_state:'active'|'closed')=>async(reason:string)=>{
+      await command('billing.subscription.transition',{to_state,transition_key:crypto.randomUUID(),reason},row!.id,row!.revision);
+      notify(to_state==='closed'?'The organisation is closed.':'The subscription is active again.');await reload();
+    };
+    const recover=recoveryState(state)&&row?formButton('Restore access',()=>confirmAction('Restore access','Confirm that the payment issue has been resolved.',transition('active'),'Restore access'), 'primary'):null;
+    const close=canClose?formButton('Close organisation',()=>confirmAction('Close organisation?','The organisation will keep its data, but no new subscription changes can be made.',transition('closed'),'Close organisation'),'secondary'):null;
+    const actions:Child[]= [recover,close,portal?el('a',{href:portal,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Billing portal'):null,
+      recoveryUrl?el('a',{href:recoveryUrl,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Resolve payment'):null,...recoveryActions,...(live&&row?[row.ends_on?formButton('Keep the plan',()=>confirmAction('Keep the plan','It continues at the same price.',change('resume'),'Keep plan',undefined,true),'primary')
+      :withIcon(formButton('End plan',()=>confirmAction('End the plan',`It stays until ${formatDate(row.period_ends_on!)}. After that nobody can be added until a plan is chosen.`,change('end'),'End plan')),'close')]:[])].filter(Boolean);
     const facts:[string,Child][]=[['Plan',el('span',{class:'plan-name'},terms?.name||'None',' ',badge(words,tone))]];
     if(terms)facts.push(['Price',priceWords(terms)]);
     if(b.status==='trial'&&row)facts.push(['Trial ends',formatDate(row.trial_ends_on!)]);
@@ -83,8 +150,8 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
           same&&live?null:opensForm(button('Choose',()=>choose(p,false),'small',{'aria-label':`Choose ${p.name}`})))];});
     body.replaceChildren(sectionHead(kindLabel('billing'),'',formButton('Billing details',()=>detailsForm(account,reload)),...actions),...notices(),
       el('section',{class:'panel'},ruleFacts(facts)),
-      el('h3',{},'Use'),el('section',{class:'panel plan-uses'},...LIMITS.map(k=>useRow(PLAN_LIMITS[k],b.usage[k].used,b.usage[k].limit)),useRow('Auto-schedule runs this month',b.auto_schedule_runs,null)),
-      el('h3',{},'Plans'),rows.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),''],rows)
+      el('h3',{},'Use'),el('section',{class:'panel plan-uses'},...LIMITS.map(k=>useRow(PLAN_LIMITS[k],b.usage[k].used,b.usage[k].limit)),useRow('Auto-schedule runs this month',b.auto_schedule_runs,null)),...usageSummary(b),...usageHistory(b),
+      el('h3',{},'Plans'),rows.length?billingRows(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),''],rows)
         :empty('No plans to choose yet',`A ${roleLabel(PERMISSIONS['billing.plans'][0])} adds them.`,null,'layers'),...accountParts(account,true));
   }
   draw();

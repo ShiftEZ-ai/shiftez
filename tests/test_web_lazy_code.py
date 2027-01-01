@@ -25,19 +25,20 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
     edges = graph(client_modules)
     signed_out, app = reached(edges, 'start'), reached(edges, 'app')
     assert 'sign_in' in signed_out
+    assert 'score_check_report' not in reached(edges, 'score_check')
     assert signed_out.isdisjoint({'app', 'home', 'table_view', 'conditions', 'generated_tables'})
     assert len(signed_out) <= 40, sorted(signed_out)
     # Each of these opens from a press or a page of its own: page_code.ts and openers.ts.
     assert app.isdisjoint({
         'forms', 'leave_forms', 'bulk_change', 'rule_review', 'draft_impact', 'configuration_impact',
         'planner_week', 'planner_rules', 'planner_tools', 'schedule', 'schedule_grid', 'schedule_export', 'schedule_print', 'export_render', 'export_layout', 'print_presets',
-        'fix_list', 'autoschedule_result', 'published_changes', 'issues', 'score_check',
+        'fix_list', 'autoschedule_result', 'published_changes', 'issues', 'score_check', 'score_check_audit', 'score_check_report',
         'rule_catalogue', 'rules_tree', 'rule_simplify', 'fairness', 'requests', 'governance', 'sheet', 'rotation_board',
         'person_profile', 'person_timeline', 'accounts', 'agent_access', 'feedback', 'notifications', 'staff_import',
         'settings_pages', 'autoschedule_settings', 'scheduling_groups', 'branding_settings', 'integrations',
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
-        'details_records', 'details_rules', 'platform_organisations',
-        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints'})
+        'details_records', 'details_rules', 'platform_organisations', 'developer_console', 'agent_calls',
+        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints', 'org_governance'})
 
 
 def test_all_code_that_comes_later_comes_through_lazy():

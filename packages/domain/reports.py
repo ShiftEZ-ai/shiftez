@@ -1,6 +1,7 @@
 """Scheduled metrics only. No attendance or completed-overtime inference."""
 
 from .recurrence import inactive
+from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role, staff_place, team_order
 from .time import now as clock_now
 from collections import Counter, defaultdict
@@ -13,8 +14,12 @@ from decimal import Decimal
 from html import escape
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
-from .time import DEFAULT_TIME_ZONE, aware, duration_hours, union_hours, local_midnight
+from .time import (
+    DEFAULT_TIME_ZONE, aware, duration_hours, union_hours, local_midnight,
+    timezone_of, week_start_of,
+)
 from .participation import ABSENT_MARK, presence_intervals
+from .session_units import participant_session_units, shift_session_units
 from .date_sets import date_set_markers, prepare_date_sets, resolve_date_sets
 from packages.contracts.schemas import ABSENT_WORD, PWA_DETAIL_LEVELS, TypeDefinition
 
@@ -43,49 +48,27 @@ def format_session_units(value) -> str:
     return str(clean_unit_number(value))
 
 
-def shift_session_units(shift) -> int | float:
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    raw = definition.get("session_units")
-    if raw is None:
-        raw = shift.get("session_units", 1)
-    return clean_unit_number(1 if raw is None else raw)
-
-
-def participant_session_units(shift, participant, *, segmented=True, start=None, end=None) -> float:
-    """Per-participant session unit contribution matching workload/quotas calculation."""
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    raw = definition.get("session_units")
-    if raw is None:
-        raw = shift.get("session_units", 1)
-    base = float(1 if raw is None else raw)
-    reserved = (aware(participant["start"]), aware(participant["end"]))
-    if start is not None and (reserved[1] <= start or reserved[0] >= end):
-        return 0.0
-    counted = start is None or start <= reserved[0] < end
-    if definition.get("session_unit_basis", "fixed") == "proportional":
-        intervals = presence_intervals(participant) if segmented else [reserved]
-        if start is not None:
-            intervals = [(max(a, start), min(b, end)) for a, b in intervals if a < end and b > start]
-        hours = union_hours(intervals)
-        shift_hours = duration_hours(aware(shift.get("start", participant["start"])),
-                                     aware(shift.get("end", participant["end"])))
-        return base * hours / shift_hours if shift_hours > 0 else 0.0
-    return base if counted else 0.0
-
-
 def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
     version = metric_version(snapshot)
+    zone = timezone_of(snapshot)
+    # Closed duties remain part of the issued workload when an absence-closure
+    # policy says they count.  Keep this decision beside the other schedule
+    # readers instead of letting each projection silently drop inactive rows.
+    from .recurrence import active_absence_closure_policies, counts_in_workload_targets
+    closure_policies = active_absence_closure_policies(snapshot)
+    counted_shifts = [
+        shift for shift in snapshot["shifts"]
+        if counts_in_workload_targets(snapshot, shift, policies=closure_policies)
+    ]
     from .leadership import lead_turn_pairs
-    shared_leads = (lead_turn_pairs(snapshot) if version != "scheduled-v1" and
+    shared_leads = (lead_turn_pairs(snapshot, counted_shifts) if version != "scheduled-v1" and
                     snapshot.get('policies') and snapshot.get('organisation') else None)
     segmented = version != "scheduled-v1"
     rows = defaultdict(lambda: {"assignments": 0, "session_units": 0.0, "scheduled_hours": 0.0, "workload_credit": 0.0,
                                 "training_credit": 0.0, "planned_overtime_assignments": 0,
                                 "planned_overtime_hours": 0.0, "lead_turns": 0, "intervals": [], "overtime_intervals": [], "reserved_intervals": []})
     overtime_shift_ids = set()
-    for shift in snapshot["shifts"]:
-        if inactive(shift):
-            continue
+    for shift in counted_shifts:
         definition = shift["type_snapshot"]["definition"]
         for p in shift["participants"]:
             pid = p["person_id"]
@@ -102,10 +85,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                 reserved = (max(reserved[0], start), min(reserved[1], end))
             hours = union_hours(intervals)
             row["assignments"] += int(counted)
-            units = definition.get("session_units", 1) if counted else 0.0
-            if definition.get("session_unit_basis", "fixed") == "proportional":
-                shift_hours = duration_hours(aware(shift.get("start", p["start"])), aware(shift.get("end", p["end"])))
-                units = definition.get("session_units", 1) * hours / shift_hours if shift_hours > 0 else 0.0
+            units = participant_session_units(shift, p, segmented=segmented, start=start, end=end)
             row["session_units"] += units
             row["lead_turns"] += int(counted and bool(p.get("team_lead")) and
                                       (shared_leads is None or (shift['id'], pid) in shared_leads))
@@ -121,11 +101,11 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                 row["planned_overtime_assignments"] += int(counted)
                 row["overtime_intervals"].extend(intervals)
     if version == METRIC_VERSION:
-        lo = start if start is not None else local_midnight(date.fromisoformat(snapshot['workspace']['starts_on']), snapshot['timezone'])
-        hi = local_midnight(date.fromisoformat(snapshot.get('effective_until') or snapshot['workspace']['ends_on']), snapshot['timezone'])
+        lo = start if start is not None else local_midnight(date.fromisoformat(snapshot['workspace']['starts_on']), zone)
+        hi = local_midnight(date.fromisoformat(snapshot.get('effective_until') or snapshot['workspace']['ends_on']), zone)
         if end is not None:
             hi = max(lo, min(hi, end))  # nothing is offered after the rota, in the hours its last duty still runs
-        for pid, intervals in snapshot['overtime_offered_intervals'].items():
+        for pid, intervals in snapshot.get('overtime_offered_intervals', {}).items():
             if pid not in snapshot.get('people', {}) or (person_id and pid != person_id):
                 continue
             offered = union_hours([(max(aware(a), lo), min(aware(b), hi)) for a, b in intervals
@@ -149,7 +129,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
         row["workload_credit"], row["training_credit"] = round(row["workload_credit"], 4), round(row["training_credit"], 4)
         output.append({"person_id": pid, "display_name": person_label(snapshot, pid), **row})
     result = {"metric_version": version, "as_of": clock_now().isoformat(), "source_state": snapshot["workspace"]["status"],
-            "timezone": snapshot["timezone"], "input_revision": snapshot["input_revision"],
+            "timezone": zone, "input_revision": snapshot["input_revision"],
             "availability_revision_at_publication": snapshot["availability_revision"],
             "overtime_marked_shifts": len(overtime_shift_ids), "rows": sorted(output, key=lambda r: r["display_name"]),
             "units": {"scheduled_hours": "elapsed hours, union per person", "workload_credit": "configured credits",
@@ -170,11 +150,16 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
 def workload_breakdown(snapshot, person_id=None, grouping='week'):
     if grouping not in {'week', 'month'}:
         raise ValueError('Choose week or month grouping')
+    zone = timezone_of(snapshot)
     begin = date.fromisoformat(snapshot['workspace']['starts_on'])
     finish = date.fromisoformat(snapshot['workspace']['ends_on'])
+    from .recurrence import active_absence_closure_policies, counts_in_workload_targets
+    closure_policies = active_absence_closure_policies(snapshot)
     # A duty belongs to the rota it starts in, with all its hours: the periods run until the last one ends.
-    last = max((aware(p['end']) for shift in snapshot['shifts'] if not inactive(shift) for p in shift['participants']), default=None)
-    while last and local_midnight(finish, snapshot['timezone']) < last:
+    last = max((aware(p['end']) for shift in snapshot['shifts']
+                if counts_in_workload_targets(snapshot, shift, policies=closure_policies)
+                for p in shift['participants']), default=None)
+    while last and local_midnight(finish, zone) < last:
         finish += timedelta(days=1)
     result = workload(snapshot, person_id)
     result['rows'] = []
@@ -185,10 +170,10 @@ def workload_breakdown(snapshot, person_id=None, grouping='week'):
         if grouping == 'month':
             boundary = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
         else:
-            week_start = snapshot.get('week_start', begin.weekday())
+            week_start = week_start_of(snapshot)
             boundary = cursor + timedelta(days=7 - (cursor.weekday() - week_start) % 7)
         stop = min(boundary, finish)
-        period = workload(snapshot, person_id, local_midnight(cursor, snapshot['timezone']), local_midnight(stop, snapshot['timezone']))
+        period = workload(snapshot, person_id, local_midnight(cursor, zone), local_midnight(stop, zone))
         result['rows'].extend({**row, 'period_start': cursor.isoformat(), 'period_end': stop.isoformat()} for row in period['rows'])
         cursor = stop
     return result
@@ -291,7 +276,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
         code = str(finding.get('code') or '')
         reason = str(finding.get('message') or code)
         if code == 'UNAVAILABLE':
-            reason = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
+            reason = UNAVAILABLE_SAFE_MESSAGE
         version = finding.get('rule_version')
         version_text = f'v{version}' if isinstance(version, int) and version >= 1 else '—'
         scope_parts = []
@@ -344,11 +329,13 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         start = start.replace(day=1)
         end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
     elif layout == 'week':
-        start -= timedelta(days=(start.weekday() - snapshot.get('week_start', start.weekday())) % 7)
+        start -= timedelta(days=(start.weekday() - week_start_of(snapshot)) % 7)
         end = start + timedelta(days=7)
     else:
         end = start + timedelta(days=1)
-    zone = snapshot['timezone']
+    zone = timezone_of(snapshot)
+    from .recurrence import active_absence_closure_policies, counts_in_workload_targets
+    closure_policies = active_absence_closure_policies(snapshot)
     selected_services = set(service_ids or []) | ({service_id} if service_id else set())
     lo, hi = local_midnight(start, zone), local_midnight(end, zone)
     stamp = lambda value: aware(value).astimezone(ZoneInfo(zone)).strftime('%d %b %H:%M')
@@ -359,7 +346,8 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     segmented = metric_version(snapshot) != 'scheduled-v1'
     person_units: dict[str, list] = {}
     for shift in sorted(snapshot['shifts'], key=lambda row: (row['start'], row['id'])):
-        if inactive(shift) or (selected_services and not selected_services.intersection(shift['service_ids'])):
+        if (not counts_in_workload_targets(snapshot, shift, policies=closure_policies)
+                or selected_services and not selected_services.intersection(shift['service_ids'])):
             continue
         people = [p for p in shift['participants'] if (not person_id or p['person_id'] == person_id)
                   and aware(p['start']) < hi and aware(p['end']) > lo]
@@ -393,10 +381,17 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
             if (sup_summary['supervisor_count'] or sup_summary['trainee_count'] or sup_summary['pairing_credit'])
             else ''
         )
-        descriptions = [shift['type_snapshot']['name'], format_session_units(shift_session_units(shift)),
+        status_label = 'Cancelled' if shift.get('cancelled') else 'Closed' if shift.get('closed') else ''
+        duty_cell = (
+            escape(shift['type_snapshot']['name'])
+            + (f' <span class="print-status">({status_label})</span>' if status_label else '')
+        )
+        descriptions = [format_session_units(shift_session_units(shift)),
                         ', '.join(snapshot['services'][sid]['name'] for sid in shift['service_ids']),
                         snapshot['locations'][shift['location_id']]['name']]
-        rows.append('<tr><td class="duty-time">' + time_span(shift['start'], shift['end']) + '</td>'
+        row_tag = '<tr class="print-closed">' if status_label else '<tr>'
+        rows.append(row_tag + '<td class="duty-time">' + time_span(shift['start'], shift['end']) + '</td>'
+                    + '<td>' + duty_cell + '</td>'
                     + ''.join('<td>' + escape(str(value)) + '</td>' for value in descriptions)
                     + '<td>' + (summary_html + names if names else 'No people assigned') + '</td></tr>')
     units_items = [
@@ -521,7 +516,10 @@ def report_csv(report: dict, publication_id: str, sequence: int) -> str:
 
 def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     version = metric_version(snapshot)
+    zone = timezone_of(snapshot)
     segmented = version != "scheduled-v1"
+    from .recurrence import active_absence_closure_policies, counts_in_workload_targets
+    closure_policies = active_absence_closure_policies(snapshot)
     fields = {f["key"] for s in snapshot["shifts"] for f in s["type_snapshot"]["definition"]["fields"] if f["export"] and (not person_id or f["visibility"] == "staff")}
     columns = ["publication_id", "publication_sequence", "metric_version", "source_state", "timezone", "shift_id", "assignment_type", "location", "service", "person", "start", "end", "overtime"] + ["field_" + key for key in sorted(fields)]
     if segmented:
@@ -530,7 +528,7 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     writer = CsvWriter()
     writer.row(columns)
     for shift in snapshot["shifts"]:
-        if inactive(shift):
+        if not counts_in_workload_targets(snapshot, shift, policies=closure_policies):
             continue
         units = shift_session_units(shift)
         teams = supervision_labels(snapshot, shift)
@@ -541,9 +539,10 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
         for p in shift["participants"]:
             if person_id and p["person_id"] != person_id:
                 continue
-            intervals = presence_intervals(p) if segmented else [(aware(p["start"]), aware(p["end"]))]
+            intervals = (presence_intervals(p, cache_result=False) if segmented
+                         else [(aware(p["start"]), aware(p["end"]))])
             for index, (start, end) in enumerate(intervals, 1):
-                row = [publication_id, sequence, version, snapshot["workspace"]["status"], snapshot["timezone"], shift["id"],
+                row = [publication_id, sequence, version, snapshot["workspace"]["status"], zone, shift["id"],
                        shift["type_snapshot"]["name"], snapshot["locations"][shift["location_id"]]["name"],
                        " | ".join(snapshot["services"][sid]["name"] for sid in shift["service_ids"]),
                        person_label(snapshot, p["person_id"]),

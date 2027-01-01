@@ -81,7 +81,12 @@ from .rule_serialization import stored_definition
 # 121: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 123: both duties of an overlap count against limit excuses (#5283).
 # 124: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
-COMPILER_VERSION = 'cp-sat-124'
+# 125: weekly duty strength is anchored at the duty start (#5097).
+# 127: reserved engine tuple for PR #5372 after syncing origin/main.
+# 128: compile day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
+# 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
+# 130: post-midnight hours stay counted on a dated quota line's last night (#4669).
+COMPILER_VERSION = 'cp-sat-130'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -99,6 +104,7 @@ SUPPORTED_RULES = frozenset({
     'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
     'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
+    'weekday_rotation', 'slot_fairness', 'day_pairing_limit',
     'staffing_combinations',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here
 })

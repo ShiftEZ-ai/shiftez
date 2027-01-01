@@ -186,6 +186,7 @@ def test_admin_and_self_can_revoke_one_session_with_audit_and_revision(linked):
     with transaction(linked.app.state.engine) as db:
         audit = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "session.revoke"))
         assert audit.actor_id == linked.seed["identities"]["staff"] and audit.target_id == target["id"]
+        assert audit.detail["identity_id"] == linked.seed["identities"]["staff"]
         assert audit.reason == "Lost device" and not {"token_hash", "csrf_hash"} & audit.detail.keys()
         subject = db.scalar(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == 'session',
                                                                m.DefinitionHistory.object_id == target['id']))
@@ -637,6 +638,9 @@ def test_auth_activity_contract_pagination_bounds_and_authentication(linked):
     page = linked.get("staff", path)
     assert set(page) == {"person_id", "events", "offset", "limit", "total", "has_more"}
     assert page["limit"] == 100 and page["offset"] == 0 and page["total"] == 1 and not page["has_more"]
+    [event] = page["events"]
+    assert set(event) == {"id", "revision", "created_at", "department_id", "actor_id", "action",
+                          "target_id", "reason", "detail", "correlation_id"}
     schema = linked.app.openapi()["paths"]["/api/people/{person_id}/auth-activity"]["get"]
     assert schema["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith("/PersonAuthActivity")
     for query in ("limit=0", "limit=101", "offset=-1", "offset=1000001", "offset=invalid"):

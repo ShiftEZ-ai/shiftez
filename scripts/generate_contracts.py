@@ -87,11 +87,13 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
+CLASSES += [s.HierarchicalSettingInput, s.EffectiveHierarchicalSetting]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
 CLASSES += [s.SupportRequest, s.SupportGrantView, s.SupportGrantList, s.PlatformSupport]
 CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview,
+            s.UsageMetric, s.OrganisationUsage,
             s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
@@ -249,6 +251,7 @@ def render():
                  'SCHEDULE_EXPORT_MAX_ROWS', 'SCHEDULE_EXPORT_FILTERED_MAX', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
                  'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
+    content += "export const ORG_FLOOR_ALLOWED_KINDS = " + json.dumps(sorted(s.ORG_FLOOR_ALLOWED_KINDS)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
     # A stored goal can omit its period. Resolve each measure with the same defaults as rule lines.
     goal_windows = {}
@@ -428,7 +431,9 @@ def render():
                  'PRINT_PAGE_PARTS', 'PRINT_PAGE_ASKED',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
                  'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS', 'PUBLISHED_CHANGE_DEFAULTS',
-                 'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
+                 'ABSENCE_OPEN_POINT_KINDS',
+                 'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS',
+                 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT', 'SOLVER_STATUSES'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"
     # Which rule kinds take lines, and the numbers a line may set, first the usual one.
@@ -452,7 +457,8 @@ def render():
     content += "export const QUESTION_GROUP_ORDER: readonly string[] = " + json.dumps(QUESTION_GROUP_ORDER) + ";\n"
     content += ("export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;\n"
                 "fix_template: {sentence: string; meta: string; [variant: string]: string};\n"
-                "  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;\n"
+                "  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; "
+                "advisory: boolean; combining?: string}[]>;\n"
                 "  levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;\n"
                 "  suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;\n"
                 "  safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;\n"

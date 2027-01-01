@@ -2,13 +2,13 @@
  *  structured `PrintData` without cloning interactive screen DOM. Renders softly tinted service blocks with
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
-import {colourOf,el,icon,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {colourOf,el,EXTERNAL_MARK,icon,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
 import {breakable} from './export_render.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate,waitsForCheck,paperCounts,type RoleGap} from './planner_logic.js';
+import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,placesNumber,staffingTally,findingsNow,outOfDate,waitsForCheck,paperCounts,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {dutyRole} from './terms.js';
 import {coverOf,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout} from './planner_week.js';
@@ -189,7 +189,6 @@ const dayName=(day:string)=>WEEKDAY_FMT.format(new Date(day+'T12:00:00Z'));
 const monthShort=(day:string)=>MONTH_FMT.format(new Date(day+'T12:00:00Z'));
 const dayDow=(day:string)=>new Date(day+'T12:00:00Z').getUTCDay();
 const ROW_FACTS=['time','location','service','hours'] as const;
-const EXTERNAL_MARK:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
 const WORD_JOINER='\u2060';
 
 export function formatSessionUnits(value:number):string{
@@ -467,7 +466,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},cornerLabel));
     for(const d of days){
       const wknd=isWknd(d),out=outside(d),t=tally(onDay(d));
-      const cov=data.staffing&&!out?ratio(el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions),waits(t.old)),t):null;
+      const cov=data.staffing&&!out?ratio(el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?placesNumber(t):String(t.sessions),waits(t.old)),t):null;
       const markers=(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name));
       const cell=el('div',{class:`wk-day${wknd?' weekend':''}${t.short?' short':t.over?' over':''}${out?' sd-ctx':''}${data.draft_bounds&&d===data.draft_bounds[0]?' sd-edge':''}`,role:'columnheader'},
         el('div',{class:'wk-day-top'},el('strong',{},dayName(d)),el('span',{},String(Number(d.slice(8)))),cov),
@@ -520,7 +519,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const t=tally(all.filter(s=>s.day===d));
         const showSum=data.staffing&&!out&&(ordered.length>1||sub);
         const cell=el('div',{class:`wk-cell${showSum?' wk-sum':''}${wknd?' weekend':''}${out?' sd-ctx':''}`,role:'cell'},
-          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?ratio(el('span',{class:t.short?'short':t.over?'over':'ok'},el('b',{},`${t.have}/${t.need}`),t.short?' short':t.over?' over':' filled'),t):el('span',{class:'wk-none'},plural(t.sessions,'session'),waits(t.old)));
+          !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?ratio(el('span',{class:t.short?'short':t.over?'over':t.old?'wk-none':'ok'},el('b',{},`${t.have}/${t.need}`),t.short?' short':t.over?' over':t.old?'':' filled'),t):el('span',{class:'wk-none'},plural(t.sessions,'session')),showSum&&t.sessions?waits(t.old):'');
         if(wknd)stampWeekend(cell);
         row.append(cell);
       }
@@ -599,7 +598,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const daySessions=inMonth?[...onDay(d)].sort((a,b)=>a.start.localeCompare(b.start)):[];
         const num=Number(d.slice(8)),dayTag=num===1||d===days[0]?`${num} ${monthShort(d)}`:String(num);
         const t=tally(daySessions);
-        const cov=inMonth&&data.staffing&&!out&&t.sessions?ratio(el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions),waits(t.old)),t):null;
+        const cov=inMonth&&data.staffing&&!out&&t.sessions?ratio(el('span',{class:'wk-cov'},data.checked&&data.checks!==false?placesNumber(t):String(t.sessions),waits(t.old)),t):null;
         const markers=inMonth?(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name)):[];
         const cell=el('div',{class:`wk-cell sp-cell sp-mo-cell${inMonth?'':' mo-out'}${wknd&&inMonth?' weekend':''}${out?' sd-ctx':''}`,role:'cell','data-day':d},
           el('div',{class:'sp-mo-dayhead'},el('span',{class:'sp-day-num'},dayTag),cov,markers.length?el('span',{class:'sp-date-marks'},...markers):''));

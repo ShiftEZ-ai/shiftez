@@ -58,7 +58,6 @@ def compiled_progress_score(program, solution, options=None):
     fail closed. The footer includes recorded publication stability, never a temporary optimizer baseline.
     """
     try:
-        deadline = time.thread_time() + .1
         prefix = program['prefix_size']
         if not isinstance(prefix, int) or not 0 <= prefix <= len(solution) or program['scale'] != SCORE_SCALE:
             return None
@@ -66,95 +65,99 @@ def compiled_progress_score(program, solution, options=None):
             return None
         if not program.get('has_sessions', True):
             return None
-        values = {}
-        remaining_terms = 256
+        settings = settings_of(options)
+        from .solver_resume import paused_cycle_collection
+        with paused_cycle_collection():
+            deadline = time.thread_time() + .1
+            values = {}
+            remaining_terms = 256
 
-        def expression(value):
-            nonlocal remaining_terms
-            if isinstance(value, int):
-                return value
-            result = value['offset']
-            for index, coefficient in value['terms']:
-                remaining_terms -= 1
-                if not remaining_terms:
-                    remaining_terms = 256
-                    if time.thread_time() >= deadline:
-                        raise ValueError('Live score CPU allowance exhausted')
-                if index in values:
-                    term = values[index]
-                elif 0 <= index < prefix:
-                    term = solution[index]
-                else:
-                    raise ValueError('Unrecorded score dependency')
-                if not isinstance(term, int) or not isinstance(coefficient, int):
+            def expression(value):
+                nonlocal remaining_terms
+                if isinstance(value, int):
+                    return value
+                result = value['offset']
+                for index, coefficient in value['terms']:
+                    remaining_terms -= 1
+                    if not remaining_terms:
+                        remaining_terms = 256
+                        if time.thread_time() >= deadline:
+                            raise ValueError('Live score CPU allowance exhausted')
+                    if index in values:
+                        term = values[index]
+                    elif 0 <= index < prefix:
+                        term = solution[index]
+                    else:
+                        raise ValueError('Unrecorded score dependency')
+                    if not isinstance(term, int) or not isinstance(coefficient, int):
+                        raise ValueError('Noninteger score arithmetic')
+                    result += coefficient * term
+                if not isinstance(result, int):
                     raise ValueError('Noninteger score arithmetic')
-                result += coefficient * term
-            if not isinstance(result, int):
-                raise ValueError('Noninteger score arithmetic')
-            return result
+                return result
 
-        for position, (index, operation, operands) in enumerate(program['ops']):
-            if position % 64 == 0 and time.thread_time() >= deadline:
+            for position, (index, operation, operands) in enumerate(program['ops']):
+                if position % 64 == 0 and time.thread_time() >= deadline:
+                    return None
+                if not isinstance(index, int) or 0 <= index < prefix or index in values:
+                    return None
+                args = [expression(operand) for operand in operands]
+                if operation == 'linear' and len(args) == 1:
+                    result = args[0]
+                elif operation == 'positive' and len(args) == 1:
+                    result = int(args[0] > 0)
+                elif operation == 'max' and args:
+                    result = max(args)
+                elif operation == 'min' and args:
+                    result = min(args)
+                elif operation == 'mul' and len(args) == 2:
+                    result = args[0] * args[1]
+                elif operation in {'div', 'mod'} and len(args) == 2 and args[1]:
+                    quotient = abs(args[0]) // abs(args[1])
+                    quotient = -quotient if (args[0] < 0) != (args[1] < 0) else quotient
+                    result = quotient if operation == 'div' else args[0] - quotient * args[1]
+                else:
+                    return None
+                if not -(1 << 63) <= result < 1 << 63:
+                    return None
+                values[index] = result
+            for position, row in enumerate(program['goal_cost_checks']):
+                if position % 64 == 0 and time.thread_time() >= deadline:
+                    return None
+                numerator, denominator, cost = [expression(item) for item in row]
+                if goal_cost(min(1.0, numerator / max(1, denominator))) != cost / SCORE_SCALE:
+                    return None
+            components = {}
+            for name in COMPONENTS:
+                root = program['components'].get(name)
+                publication_stability = name == 'stability' and program.get('publication_stability') is True
+                if publication_stability and root is None:
+                    return None
+                if root is None or name == 'stability' and not publication_stability:
+                    components[name] = None
+                    continue
+                loss, present = [expression(item) for item in root]
+                if (present not in (0, 1) or not 0 <= loss <= SCORE_SCALE
+                        or publication_stability and present != 1):
+                    return None
+                components[name] = 1 - loss / SCORE_SCALE if present else None
+                # shortcut: five-tick guard covers coverage truncation; other components lack a global error bound.
+                # Keep ambiguous samples unknown; an exact interval compiler is needed for a universal parity guarantee.
+                if present and abs((SCORE_SCALE - loss) % 100 - 50) <= 5:
+                    return None
+            assigned = expression(program['assigned'])
+            if assigned not in (0, 1):
                 return None
-            if not isinstance(index, int) or 0 <= index < prefix or index in values:
+            _, _, _, raw, _ = _component_totals(components, settings, assigned)
+            if time.thread_time() >= deadline:
                 return None
-            args = [expression(operand) for operand in operands]
-            if operation == 'linear' and len(args) == 1:
-                result = args[0]
-            elif operation == 'positive' and len(args) == 1:
-                result = int(args[0] > 0)
-            elif operation == 'max' and args:
-                result = max(args)
-            elif operation == 'min' and args:
-                result = min(args)
-            elif operation == 'mul' and len(args) == 2:
-                result = args[0] * args[1]
-            elif operation in {'div', 'mod'} and len(args) == 2 and args[1]:
-                quotient = abs(args[0]) // abs(args[1])
-                quotient = -quotient if (args[0] < 0) != (args[1] < 0) else quotient
-                result = quotient if operation == 'div' else args[0] - quotient * args[1]
-            else:
+            # Million-tick formulas approximate canonical floats; this defensive window is not an exact error bound.
+            rounding_boundary = (floor(raw * 10) + .5) / 10
+            if abs(raw - rounding_boundary) <= .01:
                 return None
-            if not -(1 << 63) <= result < 1 << 63:
-                return None
-            values[index] = result
-        for position, row in enumerate(program['goal_cost_checks']):
-            if position % 64 == 0 and time.thread_time() >= deadline:
-                return None
-            numerator, denominator, cost = [expression(item) for item in row]
-            if goal_cost(min(1.0, numerator / max(1, denominator))) != cost / SCORE_SCALE:
-                return None
-        components = {}
-        for name in COMPONENTS:
-            root = program['components'].get(name)
-            publication_stability = name == 'stability' and program.get('publication_stability') is True
-            if publication_stability and root is None:
-                return None
-            if root is None or name == 'stability' and not publication_stability:
-                components[name] = None
-                continue
-            loss, present = [expression(item) for item in root]
-            if (present not in (0, 1) or not 0 <= loss <= SCORE_SCALE
-                    or publication_stability and present != 1):
-                return None
-            components[name] = 1 - loss / SCORE_SCALE if present else None
-            # shortcut: five-tick guard covers coverage truncation; other components lack a global error bound.
-            # Keep ambiguous samples unknown; an exact interval compiler is needed for a universal parity guarantee.
-            if present and abs((SCORE_SCALE - loss) % 100 - 50) <= 5:
-                return None
-        assigned = expression(program['assigned'])
-        if assigned not in (0, 1):
-            return None
-        _, _, _, raw, _ = _component_totals(components, settings_of(options), assigned)
-        if time.thread_time() >= deadline:
-            return None
-        # Million-tick formulas approximate canonical floats; this defensive window is not an exact error bound.
-        rounding_boundary = (floor(raw * 10) + .5) / 10
-        if abs(raw - rounding_boundary) <= .01:
-            return None
-        return {'total': round(raw, 1),
-                'components': {name: round(value, 4) if value is not None else None
-                               for name, value in components.items()}}
+            return {'total': round(raw, 1),
+                    'components': {name: round(value, 4) if value is not None else None
+                                   for name, value in components.items()}}
     except (KeyError, IndexError, TypeError, ValueError, OverflowError):
         return None
 
@@ -416,7 +419,8 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
                 items[key][1:3] = [cost, f"{f['message']} · {when(shifts[f['shift_id']])}"]
             continue
         breaches[key] += 1
-        items[key][1] = 1.0  # a broken rule instance is fully violated (worst plausible value 1)
+        # A broken rule instance is fully violated (worst plausible value 1); a stepped rule names the share it has reached.
+        items[key][1] = max(items[key][1], (f['detail'] or {}).get('penalty_percent', 100) / 100)
     for key, n in breaches.items():
         if n > 1:
             items[key][2] += f' ({n}×)'

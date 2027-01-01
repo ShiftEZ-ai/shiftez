@@ -1,4 +1,5 @@
 import {working,skeleton} from './loading.js';
+import {ownNumberWords} from './replacing_rule.js';
 import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
@@ -831,7 +832,7 @@ function factsAt(sel:Target[],alone=false):HTMLElement|string{
     const list=shifts.filter(s=>ids.has(s.id));
     const t=staffingTally(list.map(s=>hooksNow?.cover?.(s.id)),list.length);
     if(!alone)out.push(chip(String(list.length),list.length===1?'session':'sessions'));
-    if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
+    if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':t.old?'places':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
     if(t.old)out.push(chip(String(t.old),t.ended?'not checked':'being checked'));
     if(t.open)out.push(chip(String(t.open),t.open===1?'open place':'open places'));
   }
@@ -1185,7 +1186,8 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
   const submit=el('button',{type:'submit',class:'button primary small'},'Send for approval');
   const hint=el('small',{class:'muted'});
   const sync=()=>{const wv=isWaive();if(numRow)numRow.hidden=wv;if(num)num.required=!wv;
-    hint.textContent=wv?`“${r.name}” won’t apply to them on these dates once an approver agrees.`:`A narrower rule that replaces “${r.name}” for ${subject}; it applies once an approver activates it.`;};
+    hint.textContent=wv?`“${r.name}” won’t apply to them on these dates once an approver agrees.`:`${ownNumberWords(r.name,(policy.definition as Row).rule,t.kind,Number(num?.value))} It applies once an approver activates it.`;};
+  num?.addEventListener('input',sync);
   form.append(title,...(mode?[mode]:[]),...(numRow?[numRow]:[]),dates,reason,el('span',{class:'rk-inline-row'},submit),hint);
   sync();
   form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;

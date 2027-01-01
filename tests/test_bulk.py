@@ -2,7 +2,7 @@
 from collections import Counter
 import uuid
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import Column, MetaData, String, Table, create_engine, event, func, select
 from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import transaction
@@ -13,6 +13,31 @@ from .test_bulk_single_commands import relationship
 
 
 REASON = "Department bulk change test"
+
+
+@pytest.mark.parametrize(('count', 'queries'), [(500, 1), (2_000, 1), (5_001, 2)])
+def test_read_preload_chunks_use_the_sql_read_limit(count, queries):
+    """Ordinary reads stay single-query through 5,000 IDs and split above that limit."""
+    from apps.api.services.common import query_in_chunks
+
+    engine = create_engine('sqlite://')
+    table = Table('synthetic_targets', MetaData(), Column('id', String, primary_key=True))
+    table.create(engine)
+    statements = []
+
+    def counted(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', counted)
+    try:
+        with Session(engine) as db:
+            query_in_chunks(db, select(table), table.c.id, [str(index) for index in range(count)])
+    finally:
+        event.remove(engine, 'before_cursor_execute', counted)
+        engine.dispose()
+
+    assert len(statements) == queries
 
 
 def preview(h, role, payload):
@@ -77,6 +102,34 @@ def test_bulk_preview_rollback_apply_idempotency_and_undo(h):
         assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(m.AuditEvent.action == "bulk.apply")) == 2
         history = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.batch_id == reply["batch_id"])))
         assert len(history) == 2
+
+
+def test_bulk_leave_reports_approval_request_as_waiting(h):
+    from .test_rotation_leave_policy import resident
+
+    resident(h, policy='needs_approval')
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    items = [
+        {'payload': {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
+                     'start': start, 'end': end, 'private_reason': 'Synthetic approval request'}},
+        {'payload': {'person_id': h.seed['people'][1], 'kind': 'recorded_leave',
+                     'start': start, 'end': end, 'private_reason': 'Synthetic recorded leave'}},
+    ]
+    payload = {'item_kind': 'availability.record', 'items': items, 'reason': 'Synthetic bulk leave'}
+
+    checked = preview(h, 'coordinator', payload)
+    assert checked['counts']['waiting'] == 1
+    assert checked['counts']['ready'] == 1
+
+    applied = h.command('coordinator', 'bulk.apply', payload)
+    assert applied['counts']['waiting'] == 1
+    assert applied['counts']['changed'] == 1
+    assert [row['result'] for row in applied['items']] == ['waiting', 'changed']
+    request, saved = (row['record'] for row in applied['items'])
+    h.command('coordinator', **applied['undo'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RequestRecord, request['id']).status == 'withdrawn'
+        assert db.get(m.Availability, saved['id']).retracted
 
 
 def test_bulk_people_updates_batch_contact_and_tag_reads(h):
@@ -409,7 +462,9 @@ def test_rule_line_selection_groups_changes_into_governed_rule_proposal(h):
     payload = {"item_kind": "rule.propose", "selection": {"collection": "policy_lines",
         "where": {"filters": {"status": ["active"], "policy_id": [active["id"]]}}}, "changes": [{"field": "numbers", "value": {"max": {"value": 7}}}], "reason": REASON}
     check = preview(h, "coordinator", payload)
+    s.BulkPreview.model_validate(check)
     assert check["count"] == 1 and check["counts"]["waiting"] == 1
+    assert check["items"][0]["leavers"]["complete"] is True
     response = h.client("coordinator").post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
         json={"kind": "bulk.apply", "payload": payload, "expected_fingerprint": check["source_fingerprint"]})
     assert response.status_code == 200, response.text
@@ -502,6 +557,29 @@ def test_bulk_mandatory_impact_is_attributed_to_indirect_configuration(h, collec
     assert {resolution["id"] for resolution in issue["resolutions"]} == {"skip"}
     refused = h.command("admin", "bulk.apply", value, status=409)
     assert refused["error"]["code"] == code
+
+
+@pytest.mark.parametrize("collection", ["services", "locations", "assignment_types"])
+def test_mixed_person_and_shift_configuration_batch_attributes_mandatory_finding_to_both(h, collection):
+    tag = h.configure("tags", {"name": "Mixed safety tag", "labels": ["people"]})["record"]
+    person_id = h.seed["people"][0]
+    cap = h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, {"tags": [tag["name"]]})
+    h.shift(h.workspace(), people=[person_id])
+    catalogue = h.get("admin", "/api/catalogues")[collection]
+    target_id = h.seed["type"] if collection == "assignment_types" else h.seed[collection][0]
+    target = next(row for row in catalogue if row["id"] == target_id)
+    person = next(row for row in h.get("admin", "/api/catalogues")["people"] if row["id"] == person_id)
+    value = {"item_kind": "catalogue.update", "reason": REASON,
+             "items": [
+                 {"payload": {"catalogue": "people"}, "target_id": person_id, "expected_revision": person["revision"],
+                  "changes": [{"field": "tags", "how": "add", "value": [tag["name"]]}]},
+                 {"payload": {"catalogue": collection}, "target_id": target["id"], "expected_revision": target["revision"],
+                  "changes": [{"field": "name", "value": "Synthetic mixed safety rename"}]},
+             ]}
+    check = preview(h, "admin", value)
+    assert check["counts"]["problem"] == 2
+    assert all(any(issue["code"] == "MAX_DUTIES" for issue in item["issues"])
+               for item in check["items"])
 
 
 def test_single_record_and_bulk_pool_capacity_previews_match(h):

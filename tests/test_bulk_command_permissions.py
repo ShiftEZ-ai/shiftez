@@ -384,9 +384,10 @@ def test_unknown_command_is_forbidden_for_every_role(role):
 
 @pytest.mark.parametrize("kind", [*s.BULK_ITEM_KINDS, "bulk.apply", "bulk.stage", "bulk.staged.drop", "department.bulk_settings"])
 def test_every_bulk_kind_reads_the_shared_permission_map(kind, monkeypatch):
-    permission = {'membership.restore': 'membership.withdraw', 'eligibility.restore': 'eligibility.withdraw',
-                  'programme_membership.withdraw': 'catalogue.programmes',
-                  'programme_membership.restore': 'catalogue.programmes', 'rotation.restore': 'rotation.remove'}.get(kind, kind)
+    permission = ('catalogue.programmes' if kind.startswith('programme_membership.') else
+                  {'membership.restore': 'membership.withdraw', 'eligibility.restore': 'eligibility.withdraw',
+                   'rotation.restore': 'rotation.remove', 'planning_group.update': 'planning.configure',
+                   'planning_group.rollback': 'planning.configure'}.get(kind, kind))
     assert COMMAND_PERMISSIONS[kind] == permission
     monkeypatch.setitem(s.PERMISSIONS, permission, ("auditor",))
     monkeypatch.setitem(s.PERMISSIONS, "access.system_roles", ())
@@ -544,6 +545,19 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),
              'agent_grant.revoke': tuple(s.DEPARTMENT_MEMBER_ROLES),
+             # Existing prefix commands now named individually in the audit catalogue.
+             **{f'{family}.{action}': roles
+                for family in ('calendar.protection', 'person.overtime', 'person.workload')
+                for action, roles in {
+                    'propose': ('coordinator', 'admin'),
+                    'activate': ('approver',),
+                    'retire': ('approver',),
+                    'decline': ('approver', 'coordinator', 'admin'),
+                    'restore_proposal': ('approver', 'coordinator', 'admin'),
+                    'undo': ('approver', 'coordinator', 'admin'),
+                }.items()},
+             **dict.fromkeys(('rule.catalogue.activate', 'rule.catalogue.retire', 'rule.catalogue.undo'), ('approver',)),
+             'rule.catalogue.decline': ('approver', 'coordinator', 'admin'),
              **dict.fromkeys(('billing.plan.save', 'billing.settings.save', 'billing.provider.save'), s.PERMISSIONS['billing.plans']),
              **dict.fromkeys(('billing.plan.choose', 'billing.details.save', 'billing.subscription.end', 'billing.subscription.resume'),
                              s.PERMISSIONS['billing.manage'])}

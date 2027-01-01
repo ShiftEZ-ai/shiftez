@@ -14,7 +14,7 @@ from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record,
                                     generation_defaults_record, progress_stage)
 from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
-from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
+from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot,
                                 preparation_stamp, prepared_event_currency_matches,
                                 publication_score_baseline, recorded_toolchain, snapshot_hash, workspace_content)
 from .common import scoped, expected
@@ -42,6 +42,19 @@ def require_solver_compatible(snapshot):
     from packages.domain.solver_rules import compatibility_issues
     issues = compatibility_issues(snapshot)
     require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before generating', 422, issues)
+
+
+def require_job_admission(db, actor, kind):
+    """Use the shared entitlement evaluator before creating a durable job."""
+    from .organisation_usage import admit_job
+    decision = admit_job(db, actor.organisation_id, kind)
+    message = ('The organisation usage limits are invalid' if decision.code == 'ENTITLEMENT_INVALID'
+               else 'This organisation has reached its usage quota')
+    require(decision.allowed, decision.code, message, 429,
+            {'resource': decision.resource, 'used': decision.used, 'limit': decision.limit,
+             'period_start': decision.period_start.isoformat() if decision.period_start else None,
+             'period_end': decision.period_end.isoformat() if decision.period_end else None})
+    return decision
 
 
 def catalogue_proof_identity():
@@ -84,6 +97,7 @@ def enqueue_catalogue_proof(db, actor, candidate):
                 'candidate_hash': candidate_hash, 'rota_ids': rotas,
                 'toolchain': toolchain, 'organisation_id': actor.organisation_id}
     # The anchor satisfies existing Jobs storage/display; the evidence covers every included department rota.
+    require_job_admission(db, actor, 'catalogue_proof')
     job = m.Job(department_id=actor.department_id, workspace_id=rotas[0], requested_by=actor.identity_id,
                 kind='catalogue_proof', input_fingerprint=candidate['plan_hash'], input_snapshot=snapshot)
     db.add(job)
@@ -163,6 +177,7 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
     score_baseline = publication_score_baseline(db, workspace)
     if score_baseline is not None:
         snapshot['score_baseline'] = score_baseline
+    require_job_admission(db, actor, 'generation')
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                 kind='generation', input_fingerprint=request_token, input_snapshot=snapshot,
                 search_control={'minutes': options.search_minutes, 'stop': False, 'spent_seconds': 0},
@@ -330,6 +345,7 @@ def create_job(db, actor, command, settings):
     snapshot['currency_hint'] = currency_hint(db, workspace)
     snapshot['repair_unavailable'] = False
     snapshot['repair_conflicts'] = False
+    require_job_admission(db, actor, value.kind)
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                 kind=value.kind, input_fingerprint=snapshot['fingerprint'], input_snapshot=snapshot,
                 search_control=None)
@@ -351,7 +367,8 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         expected(policy, change.expected_revision)
         require(policy.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active rule')
         definition = change.definition.model_dump(mode='json') if change.definition else policy.definition
-        checked = check_policy(db, actor, definition, preview=False, stored_quota=change.definition is None)
+        checked = check_policy(db, actor, definition, preview=False, stored_quota=change.definition is None,
+                               lifecycle_candidate={**record(policy), 'definition': definition})
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking', 422, checked['issues'])
         candidate = {**record(policy), 'definition': definition, 'status': 'active'}
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields},
@@ -368,8 +385,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         require(fact.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active scheduling fact')
         require(fact.migration_proposal_id is None, 'CONVERSION_CHILD', 'Check converted facts through the department conversion', 409)
         candidate = {**record(fact), 'status': 'active'}
-        definition = fact_policy(candidate)['definition']
-        checked = check_policy(db, actor, definition, preview=False, stored_quota=True)
+        projected_fact = fact_policy(candidate)
+        definition = projected_fact['definition']
+        checked = check_policy(db, actor, definition, preview=False, stored_quota=True,
+                               lifecycle_candidate={**projected_fact, 'organisation_id': actor.organisation_id})
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
         definitions[fact.id] = definition
@@ -377,9 +396,13 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
         candidate = value.proposed_rule.model_dump(mode='json')
-        checked = check_policy(db, actor, candidate['definition'], preview=False)
+        proposed_id = str(uuid4())
+        checked = check_policy(db, actor, candidate['definition'], preview=False, lifecycle_candidate={
+            **candidate, 'id': proposed_id, 'revision': 1, 'department_id': actor.department_id,
+            'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+        })
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking', 422, checked['issues'])
-        overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
+        overrides.append({**candidate, 'id': proposed_id, 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
     tokens = safety_selector_currencies(db, actor, definitions)
@@ -443,6 +466,7 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
         job = m.Job(**values)
         try:
             # An ended competitor leaves room for one fresh insert without discarding the rota edit.
+            require_job_admission(db, actor, 'validation')
             with db.begin_nested():
                 db.add(job)
                 db.flush()
@@ -506,6 +530,7 @@ def queue_planner_preview(db, actor, command):
         'planner_expected_revision': workspace.revision,
         'fingerprint': source,
     }
+    require_job_admission(db, actor, 'planner_preview')
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id,
                 requested_by=actor.identity_id, kind='planner_preview',
                 input_fingerprint=source, input_snapshot=snapshot)
@@ -537,6 +562,7 @@ def queue_fill_options(db, actor, value):
             return _attach_fill_options_consumer(db, actor, existing, source, key, joined=True)
     snapshot = {'workspace': {'id': workspace.id, 'revision': workspace.revision, 'status': workspace.status},
                 'fill_options': request, 'fill_options_request_key': key, 'fingerprint': source}
+    require_job_admission(db, actor, staffing.FILL_OPTIONS_JOB_KIND)
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id,
                 requested_by=actor.identity_id, kind=staffing.FILL_OPTIONS_JOB_KIND,
                 input_fingerprint=source, input_snapshot=snapshot)
@@ -784,6 +810,7 @@ def continue_generation(db, actor, command, settings):
         job = previous
         requeue_conflicted_generation(job, snapshot, search_control, prepared=prepared, checkpoint=checkpoint)
     else:
+        require_job_admission(db, actor, 'generation')
         job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
             kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
             resume_state=prepared, resume_checkpoint=checkpoint, search_control=search_control,

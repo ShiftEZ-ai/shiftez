@@ -249,21 +249,24 @@ def conflict_details(reply):
     return reply
 
 
-def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids=(), include_checked_dates=False):
-    """All occurrences in the existing bounded preview; saved instances override templates."""
-    from .planning import series_occurrences
-    org = db.get(m.Organisation, actor.organisation_id)
-    department_ids = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == org.id)))
+def calendar_inputs(db, org, department_ids):
     data = {'organisation': record(org), 'department_ids': department_ids}
     # Overlap and calendar checks do not read rules, fairness or approval history.
     for name, cls in {'services': m.Service, 'locations': m.Location, 'types': m.AssignmentType,
                       'resource_pools': m.ResourcePool, 'operating_calendars': m.OperatingCalendar}.items():
         data[name] = {row.id: record(row) for row in db.scalars(select(cls).where(cls.department_id.in_(department_ids)))}
-    data['people'] = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == org.id))}
     data['rotations'] = [record(row) for row in db.scalars(select(m.Rotation).where(m.Rotation.department_id.in_(department_ids)))]
     from .date_sets import data as date_set_data
     data['date_sets'] = date_set_data(db, department_ids)
+    return data
+
+
+def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids=(), include_checked_dates=False):
+    """All occurrences in the existing bounded preview; saved instances override templates."""
+    from .planning import series_occurrences
+    org = db.get(m.Organisation, actor.organisation_id)
+    department_ids = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == org.id)))
+    data = calendar_inputs(db, org, department_ids)
     series_ids = {item.series_id for item in items if item.series_id is not None}
     previous_definitions = dict(db.execute(select(m.RecurringSeries.id, m.RecurringSeries.definition).where(
         m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(series_ids))).all()) if series_ids else {}
@@ -469,6 +472,16 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
                                     for start, end in proposed_windows[i] for lo, hi in intervals)
     # Closure needs every evaluated duty's full envelope, including peers starting before a DST change.
     availability_windows = merged_windows((aware(row['start']), aware(row['end'])) for row in [*stored, *virtual])
+    # Conflict previews only need names and availability for people who can participate in an evaluated duty. Avoid
+    # materialising unrelated organisation members while preserving names for proposed assignees and saved participants.
+    from packages.domain.recurrence import usual_assignee_ids
+
+    people_ids = {pid for item in items for pid in item.value.definition.default_person_ids}
+    people_ids.update(participant['person_id'] for row in [*stored, *virtual] for participant in row.get('participants', ()))
+    people_ids.update(pid for row in stored for pid in usual_assignee_ids(row))
+    data['people'] = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
+        select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == org.id,
+                                                        m.Person.id.in_(people_ids)))}
     availability = {row.id: record(row, exclude=('private_reason',)) for query in bounded_queries(
         select(m.Availability).where(m.Availability.person_id.in_(data['people']),
         m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)),

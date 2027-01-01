@@ -6,6 +6,8 @@ on:
   # A draft runs static checks only, so marking it ready starts a new run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
   schedule:
@@ -59,6 +61,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -102,7 +105,14 @@ jobs:
           key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
 
       - name: Lint Python
-        run: python -m ruff check --select F821,F822,F823 .
+        run: python -m ruff check .
+
+      - name: Lint changed Python files with broader rules
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python scripts/check_changed_python_lint.py
 
       - name: Typecheck web
         run: npm run typecheck
@@ -171,7 +181,7 @@ jobs:
           CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}
           CI_PR_WEB_BLAST_THRESHOLD: ${{ vars.CI_PR_WEB_BLAST_THRESHOLD }}
           CI_PR_FULL_WEB_WORKERS: ${{ vars.CI_PR_FULL_WEB_WORKERS }}
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -291,7 +301,8 @@ jobs:
             -r requirements/build.lock \
             -r requirements/test.lock \
             -r requirements/postgres.lock \
-            -r requirements/policy.lock
+            -r requirements/policy.lock \
+            -r requirements/hosted-lint.lock
 
       - name: Save shared dependency caches
         if: github.job == 'tests' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.uv_shards_cache.outputs.cache-hit != 'true'
@@ -1347,9 +1358,73 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The role sweeps and the core journeys with their requests spread over two API processes on one PostgreSQL database,
+  # because a deployment may run more than one. Reuse the two screen walk slots to stay within eight runners.
+  quality-two-api:
+    name: Two API processes (${{ matrix.part }})
+    needs: [quality-plan, quality, quality-walk]
+    if: ${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sweeps, journeys]
+    services: *quality_services
+    env: *shard_env
+    steps:
+      - *quality_checkout
+      - *quality_download_plan
+      - *quality_python
+      - *quality_uv_cache
+      - *quality_install_python
+      - *quality_node
+      - *quality_build_web
+      - *quality_playwright_version
+      - *quality_chromium_cache
+      - *quality_chromium
+      - *quality_chromium_save
+
+      - name: Run the tests on two API processes
+        timeout-minutes: 40
+        env:
+          API_PROCESSES: '2'
+          PART: ${{ matrix.part }}
+          QUALITY_JOB: two-api-${{ matrix.part }}
+          QUALITY_RECORDS: ${{ runner.temp }}/quality-records
+          PW_TRACE_DIR: ${{ runner.temp }}/journeys/traces
+          PW_SCREENSHOT_DIR: ${{ runner.temp }}/journeys/screenshots
+        run: |
+          case "$PART" in
+            sweeps) tests=(tests/test_api_command_sweep_*.py tests/test_api_valid_write_route_sweep.py tests/test_api_get_role_privacy_sweep.py) ;;
+            journeys) tests=(tests/test_browser_verify_journeys.py) ;;
+            *) exit 1 ;;
+          esac
+          python -m pytest "${tests[@]}" -m postgres -p scripts.ci_quality -n auto --timeout 600
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quality-records-two-api-${{ matrix.part }}
+          path: ${{ runner.temp }}/quality-records/*.jsonl
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # Pictures and traces, written for a failed journey only, from synthetic data. Seven days at most (#2079).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: two-api-failures-${{ matrix.part }}
+          path: ${{ runner.temp }}/journeys
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
   quality-report:
     name: Speed and scale report
-    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-walk, quality-random]
+    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-walk, quality-random, quality-two-api]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04

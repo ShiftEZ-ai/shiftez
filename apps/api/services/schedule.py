@@ -703,7 +703,7 @@ def make_room(db, workspace):
     return None, None, None
 
 
-def flags(db, department_id, rows):
+def flags(db, department_id, rows, *, has_publications=True):
     """Per rota in a list: competing drafts for the same days, published rotas it overlaps without a decision and, only
     where there are any, archived published rotas that keep its days (`archived_holds`).
     shortcut: compares every live rota with every other (tens per department); index by date if that grows."""
@@ -714,7 +714,7 @@ def flags(db, department_id, rows):
     W = m.Workspace
     drafts = list(db.execute(select(W.id, W.starts_on, W.ends_on).where(
         _competing_draft_clause(department_id, lo, hi))))
-    found = list(_with_kept(db, [department_id], lo, hi, True))
+    found = list(_with_kept(db, [department_id], lo, hi, True)) if has_publications else []
     pubs = [pub for pub, kept in found if kept is None]
     archived = [(pub, kept) for pub, kept in found if kept is not None and kept > pub.starts_on]
     result = {}

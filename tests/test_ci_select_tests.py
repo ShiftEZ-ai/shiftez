@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
     "mandatory_safety_rules", "postgres_markers", "mandatory_duty_runs", "golden_coverage", "tenancy_ownership",
     "web_design", "version", "no_control_characters", "route_screens",
-    "legacy_prefix_guard")}
+    "legacy_prefix_guard", "agent_access_check")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py", "tests/test_cross_rota_scoped_rest_safety.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
 ISOLATION_BACKGROUND = "tests/test_organisation_isolation_background.py"
@@ -30,7 +30,8 @@ FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
 FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
-HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+GOLDEN_JOURNEY = "tests/test_golden_department_journey_e2e.py"
+HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH, GOLDEN_JOURNEY}
 # New routes, commands and Undo entries that no sweep covers yet.
 API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
 UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
@@ -121,13 +122,13 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
 
 @pytest.mark.parametrize("changed,escalated", [
     ("README.md", set()),
-    ("apps/api/commands.py", set()),
+    ("apps/api/commands.py", {GOLDEN_JOURNEY}),
     ("migrations/env.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
-    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH}),
-    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH}),
+    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH, GOLDEN_JOURNEY}),
+    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH, GOLDEN_JOURNEY}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),
@@ -1521,6 +1522,7 @@ def test_backend_only_critical_pr_falls_back_to_full_browser_when_history_is_inc
           "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
     ([], {**FULL_CI, "EVENT_NAME": "push", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/release/v0.1.6",
           "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
+    ([], {**FULL_CI, "EVENT_NAME": "merge_group", "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
     ([], {**FULL_CI, "EVENT_NAME": "schedule", "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
     ([], {**FULL_CI, "EVENT_NAME": "workflow_dispatch", "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}),
 ])
@@ -1740,10 +1742,12 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
             "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
-    # The issue line is only for a pull request. Everything else in this job always runs.
+    # The issue line and changed-file lint are only for a pull request.
+    # Everything else in this job always runs.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
         "github.event_name == 'pull_request'",
         "github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'",
+        "github.event_name == 'pull_request'",
     ]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
         "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"
@@ -1754,8 +1758,9 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
     assert jobs["plan"]["permissions"] == jobs["ci-gate"]["permissions"] == {"contents": "read", "actions": "read"}
     assert not [step for step in jobs["ci-gate"]["steps"] if "uses" in step]
     step, = [step for step in jobs["plan"]["steps"] if step.get("id") == "plan"]
-    # A pull request's own code runs in this step, so it gets no token.
-    assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
+    # A pull request or merge group can supply this code, so neither gets a token.
+    assert step["env"]["GH_TOKEN"] == (
+        "${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.token || '' }}")
     assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
     # A pull request that escalates is sized as the label would size it.
     for name in ("MAX_WORKERS", "TARGET_SHARD_SECONDS"):
@@ -1794,6 +1799,7 @@ def test_postgres_service_images_use_gcr_mirror():
         "quality": expected,
         "quality-load": expected,
         "quality-engines": expected,
+        "quality-two-api": expected,
     }
     # Keep tests/test_postgres_backup_restore.py's accepted Docker images in sync with ci.yml without importing it.
     import ast
@@ -1898,7 +1904,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
     prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
               "-${{ steps.playwright.outputs.image }}")
     users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
-    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk"}  # The shards of tests and browser share their steps.
+    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk", "quality-two-api"}
     for name in users:
         restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
                                   or "playwright-debs" in str(step.get("with"))]
@@ -1910,8 +1916,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
         only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
         branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
         expected_save = f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
-        if name in ("tests", "browser", "quality", "quality-screens", "quality-walk"):
-            expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
+        expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
         assert save["if"] == expected_save
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
@@ -2047,7 +2052,8 @@ def test_a_new_run_cancels_only_a_stale_run_of_the_same_pull_request_or_feature_
 def test_no_label_starts_or_cancels_a_run():
     """A labeled event would cancel the running checks, and skipping ci-gate for an unrelated label would pass it."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    assert set(workflow[True]) == {"pull_request", "push", "schedule", "workflow_dispatch"}
+    assert set(workflow[True]) == {"pull_request", "merge_group", "push", "schedule", "workflow_dispatch"}
+    assert workflow[True]["merge_group"] == {"types": ["checks_requested"]}
     # The default types, and ready_for_review, which replaces a draft's small run.
     assert workflow[True]["pull_request"] == {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}
     assert workflow["jobs"]["ci-gate"]["if"] == "always()"
@@ -2119,13 +2125,14 @@ def test_the_unedited_template_does_not_pass_as_an_issue_line():
     ("pull_request", (), False, "16", "60"),
     ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
     ("pull_request", ("needs-review", "full-ci"), True, "90", "90"),
-    *((event, (), False, "120", "90") for event in ("push", "schedule", "workflow_dispatch")),
+    *((event, (), False, "120", "90") for event in ("merge_group", "push", "schedule", "workflow_dispatch")),
 ])
 def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(event, labels, full, workers, seconds):
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     step, = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan"]
     assert evaluate(step["env"]["FULL_CI"], event, labels=labels) is full
-    assert evaluate(step["env"]["GH_TOKEN"], event, labels=labels) == ("" if event == "pull_request" else "synthetic")
+    assert evaluate(step["env"]["GH_TOKEN"], event, labels=labels) == (
+        "" if event in {"pull_request", "merge_group"} else "synthetic")
     limits = [workflow["env"][name] for name in ("CI_MAX_WORKERS", "CI_TARGET_SHARD_SECONDS")]
     assert [evaluate(limit, event, labels=labels) for limit in limits] == [workers, seconds]
     tuned = {"CI_PR_MAX_WORKERS": "8", "CI_MAIN_MAX_WORKERS": "99", "CI_PR_TARGET_SHARD_SECONDS": "50",
@@ -2183,7 +2190,7 @@ def gate_passes(event, *results, web_build="success", draft=False):
                           capture_output=True).returncode == 0
 
 
-@pytest.mark.parametrize("event", ["pull_request", "push", "schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push", "schedule", "workflow_dispatch"])
 @pytest.mark.parametrize("results,passes", [
     (("success", "success", "success", "success", '[{"shard":1}]'), True),
     (("success", "success", "success", "skipped", "[]"), "pull_request"),
@@ -2209,7 +2216,7 @@ def test_a_draft_gate_accepts_only_static_checks():
     assert not gate_passes("pull_request", "success", "skipped", "skipped", "skipped", "", web_build="success", draft=True)
 
 
-@pytest.mark.parametrize("event", ["pull_request", "push", "schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push", "schedule", "workflow_dispatch"])
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
 @pytest.mark.parametrize("browser,shards", [("success", '[{"shard":1}]'), ("skipped", '[{"shard":1}]'), ("skipped", "[]")])
 def test_static_checks_or_a_web_build_that_did_not_pass_always_fail_the_gate(event, result, browser, shards):

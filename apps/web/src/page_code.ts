@@ -3,7 +3,7 @@
  *  code, which runs only once it is here; an action elsewhere uses `opens` or waits for load(). */
 import {lazy} from './lazy.js';
 import {sheetCode} from './openers.js';
-import {scheduleStyles} from './wb_switch.js';
+import {loadStyle,scheduleStyles} from './wb_switch.js';
 import type {Context} from './forms.js';
 import type {Undone} from './api.js';
 
@@ -146,7 +146,9 @@ export const buildPrintData=plannerCode.on('buildPrintData');
 export const nameOnce=plannerCode.on('nameOnce');
 export const ofTeam=plannerCode.on('ofTeam');
 export const timelineItems=plannerCode.on('timelineItems');
-export const scoreCheckPage=plannerCode.here('scoreCheckPage');
+/** Score Check is a Schedule sub-route, but it is not part of the Planner's first-load graph. */
+export const scoreCheckCode=lazy(async()=>{const [page]=await Promise.all([import('./score_check.js'),loadStyle('score_check_audit.css')]);return page;});
+export const scoreCheckPage=scoreCheckCode.here('scoreCheckPage');
 export const issuesPage=plannerCode.here('issuesPage');
 export const reviewPanel=plannerCode.on('reviewPanel');
 export const approvalDialog=plannerCode.here('approvalDialog');
@@ -160,6 +162,8 @@ export const timesOfDay=plannerCode.on('timesOfDay');
 export const planningOf=plannerCode.on('planningOf');
 
 export const rulesCode=lazy(()=>import('./rules_pages.js'));
+export const mountOrganisationFloors=rulesCode.here('mountOrganisationFloors');
+export const organisationFloors=rulesCode.here('organisationFloors');
 export const ruleCataloguePage=rulesCode.here('ruleCataloguePage');
 export const readRuleCatalogue=rulesCode.here('readRuleCatalogue');
 export const relaxForPerson=rulesCode.here('relaxForPerson');
@@ -177,6 +181,8 @@ export const numbersBlock=rulesCode.on('numbersBlock');
 export const perWords=rulesCode.on('perWords');
 export const whoShort=rulesCode.on('whoShort');
 export const whereShort=rulesCode.on('whereShort');
+export const replacedWords=rulesCode.on('replacedWords');
+export const replacesWords=rulesCode.on('replacesWords');
 export const whoWhen=rulesCode.on('whoWhen');
 export const plainLines=rulesCode.on('plainLines');
 export const exceptionList=rulesCode.on('exceptionList');
@@ -194,6 +200,7 @@ export const perPersonEditor=rulesCode.on('perPersonEditor');
 export const spreadFields=rulesCode.on('spreadFields');
 
 export const configCode=lazy(()=>import('./config_pages.js'));
+const orgGovernanceCode=lazy(()=>import('./org_governance.js'));
 const brandingCode=lazy(()=>import('./branding_settings.js'));
 const autoscheduleSettingsCode=lazy(()=>import('./autoschedule_settings.js'));
 const schedulingGroupsCode=lazy(()=>import('./scheduling_groups.js'));
@@ -205,6 +212,7 @@ export const departmentSection=configCode.here('departmentSection');
 export const organisationSection=configCode.here('organisationSection');
 export const displaySection=configCode.here('displaySection');
 export const sessionsSection=configCode.here('sessionsSection');
+export const organisationGovernance=orgGovernanceCode.here('organisationGovernance');
 export const historyButton=configCode.on('historyButton');
 export const brandingSection=brandingCode.here('brandingSection');
 export const autoscheduleSection=autoscheduleSettingsCode.here('autoscheduleSection');
@@ -285,7 +293,6 @@ export const signInConfigPage=signInConfigCode.here('signInConfigPage');
 export const organisationsCode=lazy(()=>import('./platform_organisations.js'));
 export const membersCode=lazy(()=>import('./organisation_members.js'));
 export const developerConsoleCode=lazy(()=>import('./developer_console.js'));
-export const developerConsolePage=developerConsoleCode.here('developerConsolePage');
 
 /** One page, or what one press opens. */
 export const requestsCode=lazy(()=>import('./requests.js'));

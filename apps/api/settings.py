@@ -7,6 +7,7 @@ bounded writer wait before housekeeping; the command write budget still applies.
 from dataclasses import dataclass, field
 from functools import cached_property
 import hmac
+import json
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
@@ -17,6 +18,10 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
+from packages.contracts.release_version import (
+    validate_commit_sha,
+    validate_release_version,
+)
 from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
@@ -363,6 +368,9 @@ class Settings:
     memory_reclaim_threshold_mb: int = 512  # Reclaim once RSS grows this much since the last reclaim; 0 disables.
     # Abuse ceilings far above normal use; 0 disables one. Commands/exports per identity per minute, feeds per hour.
     rate_commands_per_minute: int = 120
+    # JSON mapping owned by the deployment.  X-Application selects a key, and
+    # unknown applications fall back to default.  Callers cannot select a tier.
+    public_api_application_tiers: str = '{"default": 120}'
     agent_access_enabled: bool = False
     agent_clients_file: str = ""
     agent_client_hosts: str = ""
@@ -379,10 +387,14 @@ class Settings:
     rate_agent_metadata_host_per_minute: int = 10
     rate_agent_metadata_peer_per_minute: int = 20
     rate_agent_metadata_deployment_per_minute: int = 120
-    bulk_max_items: int = 2000
+    bulk_max_items: int = 10000
     bulk_direct_max: int = 50
     bulk_staged_days: int = 14
     rate_bulk_preview_per_minute: int = 30
+    bulk_resolve_max: int = 50000
+    bulk_page_size: int = 200
+    bulk_chunk_size: int = 250
+    bulk_async_threshold: int = 1000
     rate_exports_per_minute: int = 30
     rate_feed_per_hour: int = 60
     rate_feed_address_per_hour: int = 3000  # calendar services (and a reverse proxy) share addresses across many feeds
@@ -417,6 +429,9 @@ class Settings:
     worker_email_budget_seconds: int = 5
     monitor_events_per_minute: int = 60
     status_directory: str = "/data/status"
+    # Optional runtime release identity (CalVer/SemVer id and 40-hex commit SHA).
+    release_id: str = ""
+    release_commit: str = ""
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
 
@@ -438,6 +453,7 @@ class Settings:
             oidc_redirect_uri=os.getenv("OIDC_REDIRECT_URI", ""),
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
             agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
+            public_api_application_tiers=os.getenv("ROTA_PUBLIC_API_APPLICATION_TIERS", cls.public_api_application_tiers),
             agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),
@@ -459,6 +475,8 @@ class Settings:
             worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
             monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
+            release_id=os.getenv("SHIFTEZ_RELEASE_ID", "").strip(),
+            release_commit=os.getenv("SHIFTEZ_RELEASE_COMMIT", "").strip(),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
@@ -470,6 +488,7 @@ class Settings:
                             "rate_agent_metadata_peer_per_minute", "rate_agent_metadata_deployment_per_minute",
                             "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
+                            "bulk_resolve_max", "bulk_page_size", "bulk_chunk_size", "bulk_async_threshold",
                             "generation_resume_days", "push_acceptance_max_age_days", "feasibility_second_pass_seconds", "proposal_subset_search_percent",
                             "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",
@@ -529,6 +548,29 @@ class Settings:
                                           or self.legacy_client_prefix == "rota"):
             raise RuntimeError("ROTA_LEGACY_CLIENT_PREFIX must be 2 to 32 lowercase letters, digits, _ or -, start with a "
                                "letter and differ from rota")
+        try:
+            public_tiers = json.loads(self.public_api_application_tiers)
+        except (TypeError, ValueError):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must be a JSON object") from None
+        if (not isinstance(public_tiers, dict) or not public_tiers or "default" not in public_tiers
+                or any(not isinstance(name, str) or not name.isascii() or not name or len(name) > 64
+                       or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000_000
+                       for name, limit in public_tiers.items())):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must map short ASCII names to limits from 1 to 1000000")
+        if self.release_id:
+            try:
+                validate_release_version(self.release_id)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_ID must be a valid SemVer or CalVer version"
+                ) from None
+        if self.release_commit:
+            try:
+                validate_commit_sha(self.release_commit)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_COMMIT must be a 40-character hex commit SHA"
+                ) from None
         if not 1 <= self.feasibility_second_pass_seconds <= 600:
             raise RuntimeError('ROTA_FEASIBILITY_SECOND_PASS_SECONDS must be from 1 to 600')
         if not 1 <= self.proposal_subset_search_percent <= 99:

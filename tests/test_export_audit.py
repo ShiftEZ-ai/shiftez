@@ -10,7 +10,8 @@ from email import message_from_bytes, policy
 import pytest
 from fastapi.testclient import TestClient
 
-from apps.api import main
+from apps.api import main, models as m
+from apps.api.db import transaction
 from .clock_support import freeze_clock
 from .test_account_onboarding import APPLY, payload, people, reviewed
 from .test_accounts import with_users_file
@@ -33,6 +34,10 @@ def event_for(h, response, collection, role, format, count, *, truncated=False):
     [export] = [row for row in changes if row['correlation_id'] == response.headers['x-correlation-id']]
     assert export['action'] == collection + '.export'
     assert export['summary'].startswith('exported ')
+    with transaction(h.app.state.engine) as db:
+        event = db.get(m.AuditEvent, export['id'])
+        assert (event.organisation_id, event.target_type, event.outcome) == (h.seed['organisation_id'], collection, 'success')
+        assert event.request_id == export['correlation_id'] and event.trace_id and event.schema_version == 1
     assert export['actor_id'] == h.seed['identities'][role]
     assert export['department_id'] == h.seed['department_id']
     assert export['target_id'] is None and export['reason'] == 'Exported collection'

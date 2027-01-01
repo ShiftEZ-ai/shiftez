@@ -410,6 +410,12 @@ export type ScheduleReadSegment = { "end": string; "start": string; };
 export type ScheduleScore = { "blocking_count": number; "capped": boolean; "capped_points": number; "components": { [key: string]: unknown; }; "contributions": Array<{ [key: string]: unknown; }>; "coverage_fraction": number | null; "gate": { [key: string]: unknown; } | null; "people": { [key: string]: unknown; }; "publishable": boolean; "raw": number | null; "rule_weights": Array<{ [key: string]: unknown; }>; "score": number | null; "settings": { [key: string]: unknown; }; "uncapped_score": number | null; "version": string; "why": Array<{ [key: string]: unknown; }>; };
 export type ScheduleWindow = { "colleague_people"?: { [key: string]: ScheduleContactLabel; }; "coverage": Array<PublishedCoverageInterval>; "current_availability_revision": number; "current_input_revision": number; "date_set_markers": { [key: string]: Array<DateSetMarker>; }; "ends_on": string; "events": Array<ScheduleEventRow>; "findings": Array<{ [key: string]: unknown; }>; "locations": { [key: string]: SchedulePlace; }; "people": { [key: string]: ScheduleContactLabel; }; "services": { [key: string]: SchedulePlace; }; "shifts": Array<PublishedScheduleShift>; "sources": Array<PublishedScheduleSource>; "starts_on": string; "summary"?: PublishedScheduleSummary | null; "tight_turnaround_hours"?: number | null; "timezone": string; };
 export type SchedulingFactRequestItem = { "calendar_entry_id": string | null; "calendar_entry_name": string | null; "can_decide": boolean; "catalogue_id": string; "decided_at": string | null; "end_time": string | null; "ends_on": string | null; "goal_measure": "duties" | "hours" | "session_units" | "weekends" | "overtime_duties" | "overtime_hours" | "lead_turns" | "supervision" | "pair_exposure" | "workload" | null; "goal_period": BalanceGoalPeriod | null; "id": string; "kind": "workload" | "target" | "overtime_offer" | "protected_time"; "link_target": string; "measure": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | null; "numbers": { [key: string]: LineNumber; }; "overtime_duty_cap": number | null; "period": WorkloadPeriod | null; "person_id": string | null; "person_name": string | null; "proposed_at": string; "proposed_by": string; "proposer_name": string; "proposer_person_id"?: string | null; "revision": number; "self_approved"?: boolean; "source": "scheduling_fact"; "stage": "waiting" | "approved" | "declined" | "withdrawn"; "start_time": string | null; "starts_on": string | null; "status": "proposed" | "active" | "declined" | "retired"; "title": string; "type": "other"; "weekdays": Array<number>; };
+export type ScimCredentialChange = { "action": "issue" | "rotate" | "revoke"; "credential_id"?: string | null; };
+export type ScimCredentialResult = { "credential_id": string | null; "token": string | null; };
+export type ScimCredentialStatus = { "credential_id": string | null; };
+export type ScimUser = { "active": boolean; "displayName": string; "id": string; "meta": ScimUserMeta; "schemas": Array<"urn:ietf:params:scim:schemas:core:2.0:User">; "userName": string; };
+export type ScimUserList = { "Resources": Array<ScimUser>; "itemsPerPage": number; "schemas": Array<"urn:ietf:params:scim:api:messages:2.0:ListResponse">; "startIndex": number; "totalResults": number; };
+export type ScimUserMeta = { "location": string; "resourceType": "User"; };
 export type ScoreReview = { "fingerprint": string; "lines": Array<ScoreReviewLine>; "rules_note"?: string | null; "score": ScheduleScore; "total_lost_points": number; "workspace_id": string; "workspace_revision": number; };
 export type ScoreReviewLine = { "component"?: "rules" | "fairness" | "preferences" | null; "kind": "restriction" | "max_hours" | "max_duties" | "min_rest" | "handover_overlap" | "forbidden_transition" | "max_consecutive_days" | "max_consecutive_duty_days" | "rest_after_duty_run" | "max_consecutive_weekends" | "travel_buffer" | "block_quota" | "minimum_cover" | "maximum_participants" | "supervision_limit" | "spread_evenly" | "supervision_continuity" | "team_lead_requirement" | "absence_closure" | "allocation_preference" | "allocation_overtime" | "run_length" | "days_off_run" | "weekend_shape" | "shift_succession" | "together_apart" | "duty_alternation" | "weekday_rotation" | "slot_fairness" | "day_pairing_limit" | "balance_goal" | "staffing_combinations"; "level": "low" | "medium" | "high" | "critical" | "off"; "line"?: number | null; "line_id"?: string | null; "lost_points": number; "lost_share": number; "name": string; "people_count": number; "rule_id": string; "session_count": number; "slot"?: string | null; "weight": number; };
 export type SearchOptions = { "case_sensitive"?: boolean; "match"?: "partial" | "exact"; "reference"?: SearchReference | null; "scope"?: "all" | "self" | "related"; };
@@ -949,6 +955,10 @@ export interface ApiPaths {
   "/api/organisation/policy-blueprints/{blueprint_id}/resync": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: OrganisationPolicyBlueprintAdoptInput | null; response: HTTPValidationError; };
   };
+  "/api/organisation/scim-credential": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ScimCredentialStatus; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: ScimCredentialChange; response: ScimCredentialResult | HTTPValidationError; };
+  };
   "/api/people-picker": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PeoplePickerPage | HTTPValidationError; };
   };
@@ -1482,6 +1492,12 @@ export interface ApiPaths {
   };
   "/reset/{token}": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/scim/v2/Users": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ScimUserList; };
+  };
+  "/scim/v2/Users/{object_id}": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ScimUser | HTTPValidationError; };
   };
   "/sw.js": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };

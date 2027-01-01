@@ -216,9 +216,16 @@ def db_digest(engine) -> dict[str, str]:
     return out
 
 
+def assert_scim_refused(response):
+    assert response.status_code == 401 and response.headers["www-authenticate"] == "Bearer"
+    assert response.headers["content-type"] == "application/scim+json" and not response.cookies
+    assert response.json() == {"schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                               "status": "401", "detail": "A valid SCIM credential is required."}
+
+
 def text_body(response) -> str:
     ctype = response.headers.get("content-type", "")
-    if ctype.startswith(("application/json", "application/x-ndjson", "text/", "application/manifest+json", "message/rfc822")):
+    if ctype.startswith(("application/json", "application/scim+json", "application/x-ndjson", "text/", "application/manifest+json", "message/rfc822")):
         return response.text
     return ""
 

@@ -21,6 +21,11 @@ DO $$ BEGIN
     IF to_regclass('auth_login_events') IS NOT NULL THEN
         REVOKE UPDATE, DELETE ON auth_login_events FROM rota_app, rota_worker;
     END IF;
+    IF to_regclass('scim_credentials') IS NOT NULL THEN
+        REVOKE ALL ON scim_credentials, scim_events FROM PUBLIC, rota_app, rota_worker;
+        GRANT SELECT, INSERT, UPDATE (token_hash) ON scim_credentials TO rota_app;
+        GRANT SELECT, INSERT ON scim_events TO rota_app;
+    END IF;
     IF to_regclass('agent_calls') IS NOT NULL THEN
         REVOKE ALL ON agent_calls FROM PUBLIC, rota_app, rota_worker;
         GRANT SELECT, INSERT ON agent_calls TO rota_app;

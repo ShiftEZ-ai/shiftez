@@ -30,6 +30,8 @@ _MUTATING_GETS = frozenset({
     ("GET", "/api/workspaces/{workspace_id}/fix-list/export"),
     ("GET", "/auth/callback"),
     ("GET", "/auth/start"),
+    ("GET", "/scim/v2/Users"),
+    ("GET", "/scim/v2/Users/{object_id}"),
     ("GET", "/calendar/{token}.ics"),
     ("GET", "/oauth/authorize"),
 })

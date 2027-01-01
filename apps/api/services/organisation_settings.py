@@ -119,15 +119,16 @@ def acting_in(db, actor, department_id):
 
 def member_identities(actor):
     """Sign-ins that belong to this organisation: a role in one of its departments, now or before, or one of its people."""
+    from scripts.system_command import MAINTENANCE_ISSUER
     departments = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
-    return and_(organisation_identities(actor), or_(m.Identity.person_id.is_not(None),
-        m.Identity.id.in_(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id.in_(departments)))))
+    return and_(organisation_identities(actor), m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]),
+                or_(m.Identity.person_id.is_not(None),
+                    m.Identity.id.in_(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id.in_(departments)))))
 
 
 def members(db, actor):
     """Everyone who can sign in to the organisation, with the roles they hold or will hold in each department."""
     require_editor(db, actor)
-    from scripts.system_command import MAINTENANCE_ISSUER
     from .independence import today
     departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
     days = {department_id: today(db, department_id) for department_id in departments}
@@ -137,7 +138,7 @@ def members(db, actor):
         if row.ends_on is None or row.ends_on > days[row.department_id]:
             held.setdefault(row.identity_id, []).append({name: getattr(row, name) for name in s.OrganisationMemberRole.model_fields})
     rows = db.execute(select(m.Identity.id, m.Identity.display_name, m.Identity.disabled).where(
-        member_identities(actor), m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]))
+        member_identities(actor))
         .order_by(func.lower(m.Identity.display_name), m.Identity.id))
     return {'members': [{'id': row.id, 'name': row.display_name, 'disabled': row.disabled, 'roles': held.get(row.id, [])}
                         for row in rows]}

@@ -123,6 +123,7 @@ def _(h, method, path):
     return Send('billing', patches=patches)
 
 
+@route('POST /api/organisation/scim-credential')
 @route('PUT /api/organisation/feature-flags/{flag_key}')
 def _(h, method, path):
     from datetime import date
@@ -131,6 +132,8 @@ def _(h, method, path):
                                  ('b_admin', h.seed['neighbours']['organisation']['department_id'])):
             db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
                                  role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+    if method == 'POST':
+        return Send('admin', {'action': 'issue'})
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
 
 

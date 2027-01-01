@@ -9924,6 +9924,52 @@ def dns_names(values: list[str]) -> list[str]:
     return sorted(set(normalized))
 
 
+class ScimCredentialChange(Schema):
+    action: Literal["issue", "rotate", "revoke"]
+    credential_id: ID | None = None
+
+    @model_validator(mode="after")
+    def match_action(self):
+        if (self.action == "issue") != (self.credential_id is None):
+            raise ValueError("Supply the current credential ID only for rotation or revocation")
+        return self
+
+
+class ScimCredentialStatus(Schema):
+    credential_id: ID | None
+
+
+class ScimCredentialResult(ScimCredentialStatus):
+    token: str | None
+
+
+SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+SCIM_MESSAGE = "urn:ietf:params:scim:api:messages:2.0:"
+SCIM_LIST_SCHEMA = SCIM_MESSAGE + "ListResponse"
+
+
+class ScimUserMeta(Schema):
+    resourceType: Literal["User"]
+    location: str
+
+
+class ScimUser(Schema):
+    schemas: list[Literal[SCIM_USER_SCHEMA]]
+    id: ID
+    userName: str
+    displayName: str
+    active: bool
+    meta: ScimUserMeta
+
+
+class ScimUserList(Schema):
+    schemas: list[Literal[SCIM_LIST_SCHEMA]]
+    totalResults: int
+    startIndex: int
+    itemsPerPage: int
+    Resources: list[ScimUser]
+
+
 class OrganisationSettings(Schema):
     """What an organisation decides for all its departments, with the default of each. Only what differs from the
     default is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.

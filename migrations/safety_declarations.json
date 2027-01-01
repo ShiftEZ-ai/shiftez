@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0219_scim_directory": {
+    "class": "additive",
+    "review": "Creates empty organisation-scoped SCIM credentials and read evidence with forced row security. Only one credential per organisation may retain a digest. No existing rows change.",
+    "sha256": "da7b26ee76fc31d830fd0dbfdddd4d5d090e1941b39fe6dcc9c7708d34c260a0"
   }
 }

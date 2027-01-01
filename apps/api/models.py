@@ -120,6 +120,37 @@ class Organisation(Record, Base):
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
+class ScimCredential(Base):
+    """Retire a credential by clearing its digest and retaining its history."""
+    __tablename__ = "scim_credentials"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    token_hash: Mapped[str | None] = mapped_column(String(64))
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "id"),
+        Index("uq_scim_active", "organisation_id", unique=True,
+              sqlite_where=token_hash.is_not(None), postgresql_where=token_hash.is_not(None)),
+    )
+
+
+class ScimEvent(Base):
+    """The credential acts on directory reads. Only administration has a human actor."""
+    __tablename__ = "scim_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    credential_id: Mapped[str] = mapped_column(String(36))
+    action: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[str | None] = mapped_column(String(36))
+    result_count: Mapped[int | None] = mapped_column(Integer)
+    correlation_id: Mapped[str] = mapped_column(String(64))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "credential_id"], ["scim_credentials.organisation_id", "scim_credentials.id"]),
+        Index("ix_scim_history", "organisation_id", "created_at"),
+    )
+
+
 class OrganisationSettings(Record, Base):
     """The settings one organisation changed from their defaults; no row means none (services/organisation_settings.py).
     Beside the organisation, not on it: that row is a scheduling input everyone reads, and none of these are."""

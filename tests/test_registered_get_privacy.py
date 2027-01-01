@@ -16,6 +16,7 @@ from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
 from . import once_a_minute
+from .api_security_support import assert_scim_refused
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, create_sibling_department
@@ -153,6 +154,8 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             response = client.get(path, params=queries.get(template))
             if template == AGENT_PATH:
                 assert response.status_code == 404 and not response.content and not response.cookies
+            elif template in {"/scim/v2/Users", "/scim/v2/Users/{object_id}"}:
+                assert_scim_refused(response)
             elif template in PUBLIC_V2_MISSING:
                 assert response.status_code == 404
                 assert response.json()['error']['code'] == 'WEB_V2_NOT_BUILT'

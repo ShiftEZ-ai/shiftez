@@ -147,7 +147,9 @@ def test_contract_generator_is_deterministic_and_check_detects_drift(tmp_path):
     assert run_local_command(command + ["--check"], check=False).returncode == 1
     run_local_command(command, check=True)
     assert first == {path.name: path.read_bytes() for path in out.iterdir()}
-    assert "ApiPaths" in (out / "openapi.ts").read_text(encoding="utf-8")
+    api = (out / "openapi.ts").read_text(encoding="utf-8")
+    assert "ApiPaths" in api
+    assert "response: ScimUserList;" in api.split('"/scim/v2/Users": {', 1)[1].split("};", 1)[0]
     assert "COLLECTION_DESCRIPTORS" in (out / "descriptors.ts").read_text(
         encoding="utf-8"
     )

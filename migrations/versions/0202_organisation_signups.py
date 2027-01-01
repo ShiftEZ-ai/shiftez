@@ -3,7 +3,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0202_organisation_signups"
-down_revision = "0198_audit_envelope"
+down_revision = "0199_hierarchical_settings"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 
@@ -24,6 +24,8 @@ def upgrade():
         sa.Column("terms_version", sa.String(80), nullable=False),
         sa.Column("privacy_version", sa.String(80), nullable=False),
         sa.Column("consented_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("trial_plan_id", sa.String(36), nullable=False),
+        sa.Column("trial_terms", sa.JSON(), nullable=False),
         sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
         sa.Column("token_expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("token_used_at", sa.DateTime(timezone=True)),

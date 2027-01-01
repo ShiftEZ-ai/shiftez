@@ -148,8 +148,12 @@ Signup defaults off. Keep it off until the client serves `/verify-email` and can
 fragment before submitting its token in the verification POST body. Use the same settings
 on all API replicas. Set `ROTA_SIGNUP_ENABLED=true` only with these prerequisites in place.
 
-- Configure `PUBLIC_ORIGIN`, a writable managed identity store and an available billing plan with a positive trial.
-  Verification locks and validates the lowest-priced eligible plan again. Signup never creates plans.
+- Configure `PUBLIC_ORIGIN` and a writable managed identity store.
+- Set `ROTA_SIGNUP_TRIAL_PLAN_ID` to the UUID of an available plan with a positive trial.
+  Leave it unset only when exactly one plan qualifies. A blank or malformed ID fails startup validation.
+  A missing, unavailable, ambiguous or invalid offer blocks signup before reservation or mail.
+  Verification rechecks the plan ID and terms under lock. If either changes, request a new link.
+  Signup never creates plans.
 - Publish `ROTA_SIGNUP_TERMS_URL` and `ROTA_SIGNUP_PRIVACY_URL` as HTTPS documents without
   credentials, query or fragment. Set `ROTA_SIGNUP_TERMS_VERSION` and `ROTA_SIGNUP_PRIVACY_VERSION`
   to nonblank version identifiers. Change the corresponding version whenever a document changes.
@@ -168,7 +172,7 @@ on all API replicas. Set `ROTA_SIGNUP_ENABLED=true` only with these prerequisite
 also returns both versions and URLs, `week_start` and `verification_hours`. Both acceptances
 must be explicit. A changed version requires a fresh signup and email, invalidating the old link.
 After the relay accepts the email, `POST /api/signup` returns HTTP 200 with only
-`{"status":"accepted"}`. A repeat request for the same pending address and current consent
+`{"status":"accepted"}`. A repeat request for the same pending address, current consent and unchanged trial
 gets the same response without sending another email. Neither response exposes reservation
 details or guarantees inbox delivery. On recorded failure, resubmit after 30 seconds for a fresh token subject
 to the same limits. If the process stops before recording the outcome, further sends and

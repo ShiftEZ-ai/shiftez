@@ -20,8 +20,12 @@ from .organisations import provision
 INVALID_SIGNUP_LINK = "The signup link is invalid or has expired"
 
 
+def _email(value: str) -> str:
+    return value.strip().casefold()
+
+
 def email_key(value, settings):
-    return login_digest("signup-email:" + value.strip().casefold(), settings)
+    return login_digest("signup-email:" + _email(value), settings)
 
 
 def _audit(db, signup, action, correlation_id, settings, *, organisation_id=None, **detail):
@@ -41,7 +45,7 @@ def policy(engine, settings):
     try:
         published, _ = signup_delivery.configuration(settings)
         with transaction(engine) as db:
-            _trial_plan(db, lock=False)
+            resolve_trial_offer(db, settings, lock=False)
         return published
     except Problem as problem:
         if problem.code not in {"SIGNUP_DISABLED", "TRIAL_UNAVAILABLE"}:
@@ -79,20 +83,16 @@ def record_delivery(db, signup_id, sent, settings, correlation_id):
     _audit(db, signup, "mail_sent" if sent else "mail_failed", correlation_id, settings)
 
 
-def reserve(db, value, settings, correlation_id):
-    _trial_plan(db, lock=False)
-    return request(db, value, settings, correlation_id)
-
-
 def request(db, value, settings, correlation_id):
     """Create one pending request, returning the raw token only to the delivery boundary."""
     _require_consent(value, settings)
-    normalized = value.email.strip().casefold()
+    normalized = _email(value.email)
     _lock_email(db, normalized)
     existing = db.scalar(select(m.OrganisationSignup).where(
         m.OrganisationSignup.email_normalized == normalized,
         m.OrganisationSignup.status == "pending")
-        .with_for_update())
+        .with_for_update().execution_options(populate_existing=True))
+    offer = resolve_trial_offer(db, settings)
     moment = m.now()
     if existing is not None and aware(existing.token_expires_at) > moment:
         delivery = _delivery(db, existing)
@@ -100,13 +100,13 @@ def request(db, value, settings, correlation_id):
         if delivery.action == "mail_failed":
             # Only an explicit failure can be retried, with a new token, after backoff and admission limits.
             require_delivery(moment >= aware(delivery.created_at) + timedelta(seconds=s.EmailSettings().retry_base_seconds))
-        elif _current(existing, settings):
+        elif (delivery.action == "mail_sent" and _current(existing, settings)
+              and (existing.trial_plan_id, existing.trial_terms) == offer):
             return {"signup_id": existing.id, "status": "already_pending",
                     "expires_at": aware(existing.token_expires_at), "verification_token": None}
-        # Supersede stale consent or a failed attempt. Never transfer consent to an older request.
-        existing.token_expires_at = moment
     if existing is not None:
         # Release only this address's pending slot. The worker owns global expiry cleanup.
+        existing.token_expires_at = min(aware(existing.token_expires_at), moment)
         existing.status, existing.revision = "expired", existing.revision + 1
         _audit(db, existing, "expired", correlation_id, settings)
         db.flush()
@@ -115,7 +115,7 @@ def request(db, value, settings, correlation_id):
         organisation_name=value.organisation_name.strip(), department_name=value.department_name.strip(),
         display_name=value.display_name.strip(), timezone=value.timezone, week_start=value.week_start,
         terms_version=value.terms_version, privacy_version=value.privacy_version, consented_at=moment,
-        token_hash=digest(token),
+        trial_plan_id=offer[0], trial_terms=offer[1], token_hash=digest(token),
         token_expires_at=moment + timedelta(hours=settings.signup_verification_hours))
     db.add(signup)
     db.flush()
@@ -148,22 +148,24 @@ def _bootstrap_admin(db, signup, department, settings):
     return link
 
 
-def _trial_plan(db, *, lock=True):
-    """Lock the configured offer and validate its snapshot before provisioning anything."""
+def resolve_trial_offer(db, settings, *, lock=True) -> tuple[str, dict]:
+    """Reserve the operator's choice or the sole eligible trial. Only policy reads may omit the lock."""
     query = select(m.BillingPlan).where(
         m.BillingPlan.available.is_(True),
         m.BillingPlan.trial_days.between(1, s.PLAN_FIELD_LIMITS["trial_days"]))
-    query = query.order_by(m.BillingPlan.price_minor, m.BillingPlan.created_at, m.BillingPlan.id).limit(1)
+    if settings.signup_trial_plan_id is not None:
+        query = query.where(m.BillingPlan.id == settings.signup_trial_plan_id)
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
-    plan = db.scalar(query)
+        query = query.with_for_update(read=True)
+    plans = db.scalars(query.limit(2).execution_options(populate_existing=True)).all()
     unavailable = "No trial plan is available for signup"
-    require(plan is not None, "TRIAL_UNAVAILABLE", unavailable, 409)
+    require(len(plans) == 1, "TRIAL_UNAVAILABLE", unavailable, 409)
+    plan = plans[0]
     try:
         terms = s.PlanTerms.model_validate(plan, from_attributes=True)
     except ValidationError as error:
         raise Problem(409, "TRIAL_UNAVAILABLE", unavailable) from error
-    return plan.id, terms
+    return plan.id, terms.model_dump(mode="json")
 
 
 def promote(db, signup, settings, correlation_id):
@@ -178,13 +180,15 @@ def promote(db, signup, settings, correlation_id):
     _require_consent(signup, settings)
     delivery = _delivery(db, signup)
     require_delivery(delivery is not None and delivery.action == "mail_sent")
-    plan_id, terms = _trial_plan(db)
+    plan_id, terms = resolve_trial_offer(db, settings)
+    require((signup.trial_plan_id, signup.trial_terms) == (plan_id, terms),
+            "TRIAL_UNAVAILABLE", "The trial offer changed. Request a new signup link.", 409)
     organisation, department = provision(db, name=signup.organisation_name, timezone=signup.timezone,
                                          week_start=signup.week_start, department_name=signup.department_name)
     day = today(db, department.id)
     db.add(m.OrganisationSubscription(organisation_id=organisation.id, plan_id=plan_id,
-                                      terms=terms.model_dump(mode="json"), started_on=day,
-                                      trial_ends_on=day + timedelta(days=terms.trial_days)))
+                                      terms=terms, started_on=day,
+                                      trial_ends_on=day + timedelta(days=terms["trial_days"])))
     db.flush()
     admin_invite_link = _bootstrap_admin(db, signup, department, settings)
     signup.organisation_id, signup.status = organisation.id, "promoted"
@@ -202,7 +206,8 @@ def verify(db, token, settings, correlation_id):
     require(signup is not None, "SIGNUP_TOKEN_INVALID", INVALID_SIGNUP_LINK, 404)
     if signup.status == "promoted" or signup.token_used_at is not None:
         require(False, "SIGNUP_TOKEN_USED", "This signup link has already been used", 409)
-    if signup.status == "expired" or aware(signup.token_expires_at) <= m.now():
+    require(signup.status != "expired", "SIGNUP_TOKEN_EXPIRED", INVALID_SIGNUP_LINK, 404)
+    if aware(signup.token_expires_at) <= m.now():
         signup.status, signup.revision = "expired", signup.revision + 1
         _audit(db, signup, "expired", correlation_id, settings)
         require(False, "SIGNUP_TOKEN_EXPIRED", INVALID_SIGNUP_LINK, 404)

@@ -7,6 +7,7 @@ bounded writer wait before housekeeping; the command write budget still applies.
 from dataclasses import dataclass, field
 from functools import cached_property
 import hmac
+import json
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
@@ -15,13 +16,13 @@ import stat
 from typing import Literal
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
 from packages.contracts.release_version import (
     validate_commit_sha,
     validate_release_version,
 )
-from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
+from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, ID, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
                                         valid_feedback_github_repo)
@@ -367,6 +368,9 @@ class Settings:
     memory_reclaim_threshold_mb: int = 512  # Reclaim once RSS grows this much since the last reclaim; 0 disables.
     # Abuse ceilings far above normal use; 0 disables one. Commands/exports per identity per minute, feeds per hour.
     rate_commands_per_minute: int = 120
+    # JSON mapping owned by the deployment.  X-Application selects a key, and
+    # unknown applications fall back to default.  Callers cannot select a tier.
+    public_api_application_tiers: str = '{"default": 120}'
     signup_enabled: bool = False
     signup_terms_version: str = ""
     signup_terms_url: str = ""
@@ -375,7 +379,6 @@ class Settings:
     signup_sender_address: str = ""
     signup_smtp_username: str = ""
     signup_week_start: int = 6
-    signup_verification_hours: int = 24
     signup_address_limit: int = 10
     signup_email_limit: int = 5
     signup_organisation_limit: int = 10
@@ -383,6 +386,8 @@ class Settings:
     signup_verify_address_limit: int = 30
     signup_verify_token_limit: int = 10
     signup_verify_window_seconds: int = 900
+    signup_verification_hours: int = 24
+    signup_trial_plan_id: str | None = None
     agent_access_enabled: bool = False
     agent_clients_file: str = ""
     agent_client_hosts: str = ""
@@ -465,6 +470,8 @@ class Settings:
             oidc_redirect_uri=os.getenv("OIDC_REDIRECT_URI", ""),
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
             agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
+            public_api_application_tiers=os.getenv("ROTA_PUBLIC_API_APPLICATION_TIERS", cls.public_api_application_tiers),
+            signup_trial_plan_id=os.getenv("ROTA_SIGNUP_TRIAL_PLAN_ID"),
             agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),
@@ -560,12 +567,26 @@ class Settings:
         return (self.worker_cpu_cap - self.worker_interactive_slots) // self.worker_long_solve_slots
 
     def check(self, *, require_authentication: bool = True, require_proxy: bool = False) -> None:
+        if self.signup_trial_plan_id is not None:
+            try:
+                TypeAdapter(ID).validate_python(self.signup_trial_plan_id, strict=True)
+            except ValidationError:
+                raise RuntimeError("ROTA_SIGNUP_TRIAL_PLAN_ID must be a plan UUID or unset") from None
         if self.database_url.startswith("sqlite"):
             self.check_sqlite_synchronous()
         if self.legacy_client_prefix and (not LEGACY_CLIENT_PREFIX.fullmatch(self.legacy_client_prefix)
                                           or self.legacy_client_prefix == "rota"):
             raise RuntimeError("ROTA_LEGACY_CLIENT_PREFIX must be 2 to 32 lowercase letters, digits, _ or -, start with a "
                                "letter and differ from rota")
+        try:
+            public_tiers = json.loads(self.public_api_application_tiers)
+        except (TypeError, ValueError):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must be a JSON object") from None
+        if (not isinstance(public_tiers, dict) or not public_tiers or "default" not in public_tiers
+                or any(not isinstance(name, str) or not name.isascii() or not name or len(name) > 64
+                       or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000_000
+                       for name, limit in public_tiers.items())):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must map short ASCII names to limits from 1 to 1000000")
         if self.release_id:
             try:
                 validate_release_version(self.release_id)

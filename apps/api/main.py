@@ -4955,8 +4955,8 @@ def create_app(settings: Settings | None = None, engine=None):
                   undo_revision: int | None = Query(None, ge=1)):
         # The toolbar's target and the draft revision must come from one snapshot.
         postgres = engine.dialect.name == 'postgresql'
-        reuse_stamp = bool(request.headers.getlist('if-none-match'))
-        consistent = undo_revision is not None or reuse_stamp
+        conditional = bool(request.headers.getlist('if-none-match'))
+        consistent = undo_revision is not None or conditional
         reader = engine.execution_options(isolation_level='REPEATABLE READ') if consistent and postgres else engine
         with transaction(reader) as db:
             if consistent and not postgres:
@@ -4968,6 +4968,19 @@ def create_app(settings: Settings | None = None, engine=None):
             operator_only = not actor.permits("coordinator", "approver")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if workspace_id else None
+            if undo_revision is not None:
+                require_role(actor, 'coordinator')
+            if operator_only:
+                # Legacy job and attempt releases can come from heartbeats, independently of job revisions.
+                # Validate exactly the redacted page, including the releases resolved by its one batched lookup.
+                from .services.conditional_reads import conditional_json
+                jobs, has_more = service_operations.operator_job_history(
+                    db, actor, reported_job_status(db, m.now()), workspace_id=workspace_id,
+                    status=status, offset=offset, limit=limit)
+                return conditional_json(request, {
+                    "jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
+                    "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST,
+                }, actor)
             from .services.conditional_reads import conditional_response, revision_etag
             department = db.get(m.Department, actor.department_id)
             organisation = db.get(m.Organisation, department.organisation_id)
@@ -4982,7 +4995,7 @@ def create_app(settings: Settings | None = None, engine=None):
                               m.Job.id, m.Job.revision, m.Job.created_at, m.Job.department_id)
             from .services.generation_sequence import KIND as SEQUENCE_KIND
             now = m.now()
-            job_status = reported_job_status(db, now) if operator_only or status else None
+            job_status = reported_job_status(db, now) if status else None
             history_filters = [m.Job.department_id == actor.department_id, m.Job.kind != SEQUENCE_KIND,
                 or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
                 *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience'])] if workspace_id else []),
@@ -4990,7 +5003,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 *([m.Job.workspace_id == workspace_id] if workspace_id else []),
                 # SW3-D-24: Operations opens the jobs in one state (its failed or cancelled count), newest first.
                 *([job_status == status] if status else [])]
-            conditional = not operator_only and reuse_stamp
             stamp = job_stamp(db, department_id=actor.department_id, now=now,
                               history=(history_filters, offset, limit) if conditional else None)
             if conditional:
@@ -5004,7 +5016,6 @@ def create_app(settings: Settings | None = None, engine=None):
             toolbar = {}
             if undo_revision is not None:
                 from .services.workspace_access import require_edit
-                require_role(actor, 'coordinator')
                 require_permission(actor, 'planning.read')
                 require(workspace is not None, 'SCHEMA_INVALID', 'Choose a draft for Undo', 422)
                 require_edit(db, actor, workspace)
@@ -5018,16 +5029,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 # The rotas of the listed runs and what they are planned from move without the runs themselves.
                 return revision_etag('jobs-page-2', tag, visibility, currency_stamp(
                     db, actor, run_rotas | ({workspace.id} if workspace else set())))
-            if conditional or operator_only:
-                cached = conditional_response(request, tag if operator_only else page_tag())
+            if conditional:
+                cached = conditional_response(request, page_tag())
                 if isinstance(cached, Response):
                     return cached
                 response.headers.update(cached)
-            if operator_only:
-                jobs, has_more = service_operations.operator_job_history(
-                    db, actor, job_status, workspace_id=workspace_id, status=status, offset=offset, limit=limit)
-                return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
-                        "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
             found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now),
                                       result_state_column(db), reconciliation_column(), *([] if conditional else history_versions(db)))
                 .options(load_only(*history_fields)).where(*history_filters)

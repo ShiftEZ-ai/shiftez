@@ -34,7 +34,7 @@ def _job_dict(job: m.BulkJob) -> dict:
 
 def _chunk_safe(value: dict, items: list[dict]) -> bool:
     """Only independent row writes can be split from the atomic bulk path."""
-    if value.get('leave_import_retractions') is not None:
+    if value.get('leave_import_retractions') is not None or value.get('request_import') is not None:
         return False
     from . import bulk
     try:

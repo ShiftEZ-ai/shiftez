@@ -10,8 +10,8 @@ from packages.domain.recurrence import (inactive, occurrence_participants, occur
                                         template_bookings, usual_assignee_fixed, with_series_state)
 from packages.domain.time import aware
 from packages.domain.validation import index_person_rows
-
 from .opening_dates import project_opening_dates as project_opening_dates
+from .series_protection import participant_exceptions, participant_holds
 
 
 def _protected(row):
@@ -49,19 +49,26 @@ def saved_dates(series, rows):
     return saved, conflicts
 
 
-def changed_dates(series, saved, planned):
+def changed_dates(series, saved, planned, *, data, exceptions):
     """Compute the minimal change keyed by the stable series-local day."""
     conflicts, changed = [], {}
+    workspace = data['workspace']
+    approved = workspace.get('base_publication_id') or workspace.get('accepted_issues') or data.get('_opening_approved')
     for day in sorted(saved.keys() | planned.keys()):
         row, occurrence = saved.get(day), planned.get(day)
+        reasons = {'APPROVAL'} if approved else set()
         if row:
             if (occurrence and bool((row.get('series_snapshot') or {}).get('defaults_suspended'))
                     == bool(occurrence.get('defaults_suspended'))):
                 continue
             if code := _protected(row):
-                conflicts.append({'series_id': series['id'], 'shift_id': row['id'],
-                                  'occurrence_on': day.isoformat(), 'code': code})
-                continue
+                reasons.add(code)
+            else:
+                reasons.update(participant_holds(data, row, exceptions))
+        if reasons:
+            conflicts.extend({'series_id': series['id'], 'shift_id': row['id'] if row else None,
+                              'occurrence_on': day.isoformat(), 'code': reason} for reason in sorted(reasons))
+            continue
         changed[day] = occurrence
     return changed, conflicts
 
@@ -104,6 +111,7 @@ def project_series_dates(data, previous_date_sets, set_id, *, can_restore=None):
     for calendar in (old, current):
         calendar['_date_set_cache'] = prepare_date_sets(calendar)
     conflicts, plans = [], []
+    exceptions = participant_exceptions(data)
     for series in data['recurring_series']:
         if (not series['active'] or set_id not in series_date_sets(series['definition'])
                 or series['department_id'] != workspace['department_id']):
@@ -133,7 +141,7 @@ def project_series_dates(data, previous_date_sets, set_id, *, can_restore=None):
             affected.add(day)
         saved = {day: row for day, row in saved.items() if day in affected}
         planned = {day: row for day, row in planned.items() if day in affected}
-        changed, held = changed_dates(series, saved, planned)
+        changed, held = changed_dates(series, saved, planned, data=data, exceptions=exceptions)
         conflicts.extend(held)
         if changed:
             plans.append((series, saved, changed))

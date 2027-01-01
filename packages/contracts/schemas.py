@@ -3353,6 +3353,17 @@ class DutyTiming(Schema):
         return self
 
 
+ParticipationKind = Literal["staff", "trainee", "supervisor"]
+
+
+class MandatoryCompensation(Schema):
+    """Explicitly designate regular placements in this scope as mandatory at the contractual overtime rate."""
+    date_set_id: ID
+    participation: ParticipationKind
+    overtime_rate_bps: int = Field(gt=0, le=2**31 - 1, strict=True,
+                                   description="Total rate in basis points of ordinary pay, including base pay")
+
+
 class TypeDefinition(Schema):
     schema_version: Literal[1] = 1
     purpose: Literal["staffed", "group", "protected"] = "staffed"
@@ -3371,6 +3382,7 @@ class TypeDefinition(Schema):
     resources: list[ResourceRequirement] = Field(default_factory=list, max_length=24)
     supervision: Supervision | None = None
     lead: TeamLead | None = None  # Frozen compatibility input; new leadership is governed in Rules.
+    mandatory_compensation: MandatoryCompensation | None = Field(default=None, exclude_if=lambda value: value is None)
     workload_credit_per_hour: float = Field(default=1, ge=0, le=10)
     session_units: float = Field(default=1, ge=0, le=100)
     session_unit_basis: Literal['fixed', 'proportional'] = 'fixed'
@@ -3379,6 +3391,8 @@ class TypeDefinition(Schema):
 
     @model_validator(mode="after")
     def combinations(self):
+        if self.mandatory_compensation and (self.purpose != "staffed" or self.extra_cover):
+            raise ValueError("Mandatory compensation requires a staffed duty type without extra cover")
         if self.default_timing:
             start, end = (int(t[:2]) * 60 + int(t[3:]) for t in
                           (self.default_timing.start_time, self.default_timing.end_time))
@@ -3795,9 +3809,6 @@ def quota_setting_error(field, message):
 
 
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
-
-
-ParticipationKind = Literal["staff", "trainee", "supervisor"]
 
 
 def _ordered_unique_weekdays(days):
@@ -13582,6 +13593,15 @@ class ReviewStep(Schema):
         if self.escalation_role == self.role:
             raise ValueError("Escalation must designate a different review role")
         return self
+
+
+class ApprovalWarning(Schema):
+    code: Literal["NO_ELIGIBLE_APPROVER"]
+    step_key: StepKey
+    role: ReviewerRole
+    is_next_step: bool
+    message: str
+    suggestion: str | None = None
 
 
 class ReviewRouteDefinition(Schema):

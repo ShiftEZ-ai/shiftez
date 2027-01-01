@@ -38,9 +38,11 @@ from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapsh
 from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
 from .series_dates import changed_dates, date_placements, project_series_dates as project_series_dates, saved_dates
+from .series_protection import participant_exceptions
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
+from .series_selection import clear_omissions, reviewed_occurrences, save_selection, select_following
 from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
@@ -2565,6 +2567,16 @@ def clear_shift_participants(db, ids):
         input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
 
 
+def remove_selected_shifts(db, workspace, rows):
+    removed = defaultdict(list)
+    for row in rows.values():
+        if row.series_id and row.occurrence_on:
+            removed[row.series_id].append(row.occurrence_on)
+    for series_id, days in removed.items():
+        clear_omissions(workspace, series_id, days, manual=True, at=command_time(db))
+    remove_shifts(db, rows)
+
+
 def remove_shifts(db, ids):
     clear_shift_participants(db, ids)
     for chunk in chunks(sorted(set(ids))):
@@ -2853,6 +2865,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         schedule.require_free_days(db, actor, schedule.candidate(
             actor.department_id, value.starts_on, value.ends_on, value.base_publication_id, value.replaces_publication_id))
     workspace = m.Workspace(created_at=command_time(db), department_id=actor.department_id, created_by=actor.identity_id,
+                            series_selection={},
                             last_edited_by=actor.identity_id, **value.model_dump(exclude={
                                 'source_workspace_id', 'source_revision', 'copy_people', 'copy_alignment', 'series_ids', 'generate_assignments',
                                 'fork_from', 'visibility', 'purpose', 'baseline'}))
@@ -3009,14 +3022,18 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
+    selection = {}
     for series in series_rows:
         require(series.active, 'SERIES_INACTIVE', 'Choose active recurring templates')
         definition = stored_series_definition(series.definition)
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
-        occurrences = series_occurrences(template_data, series, definition, start, end)
+        omissions = {}
+        occurrences = series_occurrences(template_data, series, definition, start, end, omissions=omissions)
         if fault := series_left_out(db, actor, series, definition, occurrences):
             left_out.append(fault)
             continue
+        select_following(selection, series, definition, workspace.starts_on, workspace.ends_on,
+                         omissions=omissions, materialised=[row['occurrence_on'] for row in occurrences])
         for occurrence in occurrences:
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision = series.revision
@@ -3024,6 +3041,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             setup['created'] += 1
     require_added(setup['created'], left_out)
+    workspace.series_selection = selection
     saved_rows += snapshots.saved_shift_records(*flush_shift_batch(db, batch))
     require(setup['created'] <= MAX_SHIFTS, 'WORKSPACE_LIMIT', f'A rota supports at most {MAX_SHIFTS} sessions')
     # Keep ordinary unlinked template creation's complete reply.
@@ -3257,7 +3275,8 @@ def target_override(db, actor, command):
     source_rows = [row for row in report.get('rows', []) if row['policy_id'] == policy.id]
     source_targets = [row for row in source_rows if row['comparison'] == 'target']
     require(source_targets or not source_rows,
-            'TARGET_ONLY', 'Only configurable rota targets may be adjusted; mandatory limits remain unchanged')
+            'TARGET_ONLY', 'Only calculated rota targets can be adjusted. Mandatory limits still apply. '
+            'Review the limits in Rules and plan duties within them.')
     targets = [row for row in source_targets if row['person_id'] == value.person_id and row.get('target_calculation') is not None]
     require(targets,
             'TARGET_NOT_APPLICABLE', 'This target does not apply to this employee and rota')
@@ -3965,7 +3984,7 @@ def shift_action(db, actor, command):
     require(value.action == 'unlock' or not any(row.locked for row in rows.values()),
             'ASSIGNMENT_LOCKED', 'Unlock before changing a locked session', 409)
     if value.action == 'remove':
-        remove_shifts(db, rows)
+        remove_selected_shifts(db, workspace, rows)
         return changed(db, actor, workspace, before, value.reason)
     released = {sid for sid, _ in unavailable if sid in rows}
     if value.action == 'release_unavailable':
@@ -4082,10 +4101,7 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
         db, workspace, own_shifts=own_shifts,
         include_objectives=False, include_fairness=False, include_manifest=False,
     )
-    candidates = automatic_closure_candidates(snap, start, end)
-    if shift_ids is not None:
-        allowed = set(shift_ids)
-        candidates = [c for c in candidates if c['shift_id'] in allowed]
+    candidates = automatic_closure_candidates(snap, start, end, shift_ids=shift_ids)
     if not candidates:
         return []
     rows = {
@@ -4117,7 +4133,8 @@ def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, sh
     return applied
 
 
-def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, reason=None, emit_audit=False):
+def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, shift_ids=None,
+                             reason=None, emit_audit=False):
     """Reconcile and persist policy-gated automatic closures on an open draft with ChangeSet + optional AuditEvent."""
     if workspace.status != 'draft' or workspace.archived_at is not None:
         return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
@@ -4130,7 +4147,8 @@ def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=No
     zone = schedule.zone_of(db, workspace.department_id)
     start, end = local_midnight(start_day, zone), local_midnight(end_day, zone)
     before = workspace_content(db, workspace)
-    closed_details = _apply_automatic_closures_to_rows(db, workspace, start=start, end=end, own_shifts=before['shifts'])
+    closed_details = _apply_automatic_closures_to_rows(
+        db, workspace, start=start, end=end, shift_ids=shift_ids, own_shifts=before['shifts'])
     if not closed_details:
         return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
                 'closed_shift_ids': [], 'closure_policy_ids': [], 'closure_provenance': {}}
@@ -4591,6 +4609,7 @@ def put_back(db, actor, workspace, snapshot, current):
     from .workspace_inputs import VALUE_ACTIONS, restore_baseline
     entries_before = [row for row in current['workspace'].get('input_entries') or () if row['action'] in VALUE_ACTIONS]
     workspace.input_entries = copy.deepcopy(prior.get('input_entries')) or None
+    workspace.series_selection = copy.deepcopy(prior.get('series_selection'))
     # Use all defaults recorded the baseline it replaced; this step's own edit is the next revision.
     restored_baseline = (restore_baseline(db, actor, workspace, snapshot['_baseline_id'], revision=workspace.revision + 1)
                          if snapshot.get('_baseline_id') else None)
@@ -4616,6 +4635,7 @@ def put_back(db, actor, workspace, snapshot, current):
     return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
         current['workspace'][key] != restored[key]
         for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id'))
+        or current['workspace'].get('series_selection') != workspace.series_selection
         or entries_before != entries_after or restored_baseline is not None)
 
 
@@ -4794,7 +4814,8 @@ def redo(db, actor, command):
                    defer_assignments=bool(db.info.get('_assignment_reply')))
 
 
-def series_occurrences(snapshot, series, definition, start, end, *, time_issues=None, invalid_choice_dates=None):
+def series_occurrences(snapshot, series, definition, start, end, *, time_issues=None, invalid_choice_dates=None,
+                       omissions=None):
     """Date-set openings filter templates through the same calendar evaluator as validation."""
     from .time_resolution import require_series_times
     if start >= end:
@@ -4803,9 +4824,13 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
     issues = timing['unresolved_times']
     invalid_dates = timing['invalid_duration_dates']
     try:
-        occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates, data=snapshot)
+        omitted = [] if omissions is not None else None
+        occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates,
+                                   data=snapshot, omitted=omitted)
+        if omitted:
+            occurrences.extend(omitted)
         usable = usable_occurrences(snapshot, series.location_id, series.assignment_type_id, definition,
-                                    occurrences, issues, invalid_dates)
+                                    occurrences, issues, invalid_dates, omissions=omissions)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
         if time_issues is None:
             from .series_conflicts import duration_reasons
@@ -4877,6 +4902,7 @@ def expand_series(db, actor, command):
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
     series_ids = {r.id for r in series_rows}
+    selection = dict(workspace.series_selection or {})
     previous_rows = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
         m.Shift.series_id.in_(series_ids)))) if any(r['series_id'] in series_ids for r in before['shifts']) else []
     for series in series_rows:
@@ -4887,14 +4913,19 @@ def expand_series(db, actor, command):
         previous = [r for r in previous_rows if r.series_id == series.id]
         require(all(r.occurrence_on is not None and r.series_revision is not None for r in previous),
                 "SERIES_LINEAGE_UNKNOWN", "Legacy instances have unknown template provenance. Edit them individually; do not infer occurrence identities.", 409)
-        require(all(r.series_revision == series.revision for r in previous),
+        require(all(r.series_revision == series.revision for r in previous)
+                and all(rev == series.revision for rev in selection.get(series.id, {}).get('revisions', {}).values()),
                 "SERIES_CHANGED", "The template changed. Use the reviewed following-occurrence update instead of duplicating old instances.", 409)
         existing = {r.occurrence_on for r in previous}
-        occurrences = [row for row in series_occurrences(template_data, series, definition, start, end)
-                       if row['occurrence_on'] not in existing]
+        omissions = {}
+        planned = series_occurrences(template_data, series, definition, start, end, omissions=omissions)
+        planned, omissions = reviewed_occurrences(template_data, series, previous, planned, omissions)
+        occurrences = [row for row in planned if row['occurrence_on'] not in existing]
         if fault := series_left_out(db, actor, series, definition, occurrences):
             left_out.append(fault)
             continue
+        select_following(selection, series, definition, workspace.starts_on, workspace.ends_on,
+                         omissions=omissions, materialised=existing.union(row['occurrence_on'] for row in occurrences))
         for occurrence in occurrences:
             day = occurrence['occurrence_on']
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
@@ -4903,10 +4934,12 @@ def expand_series(db, actor, command):
             created_ids.append(row.id)
             count += 1
     require_added(count, left_out)
+    selection_changed = save_selection(workspace, selection, command_time(db))
+    require(count or selection_changed, "NO_NEW_OCCURRENCES",
+            "No new occurrences; existing series instances were not duplicated", 409)
     saved = flush_shift_batch(db, batch)
-    require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
     auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=created_ids)
-                   if _department_has_absence_closure_policy(db, actor.department_id) else [])
+                   if created_ids and _department_has_absence_closure_policy(db, actor.department_id) else [])
     # Initial unlinked expansions still return complete findings.
     session_count = len(before['shifts']) + count
     defer_validation = (bool(before['shifts'] or workspace.context_draft_id)
@@ -4982,13 +5015,20 @@ def reconcile_series(db, actor, command):
     definition = stored_series_definition(series.definition)
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = snapshots.take_precondition(db, workspace).get('data') or domain_snapshot(db, workspace)
-    occurrences = series_occurrences(template_data, series, definition, start, end) if series.active else []
+    omissions = {}
+    occurrences = (series_occurrences(template_data, series, definition, start, end, omissions=omissions)
+                   if series.active else [])
+    occurrences, omissions = reviewed_occurrences(template_data, series, previous, occurrences, omissions)
     planned = {row['occurrence_on']: row for row in occurrences}
     # Refuse ambiguity even if a future recurrence definition permits >1 per day.
     require(len(planned) == len(occurrences), "SERIES_AMBIGUOUS", "An occurrence date must have one unambiguous session", 409)
+    selection = dict(workspace.series_selection or {})
+    select_following(selection, series, definition, value.from_on, workspace.ends_on,
+                     omissions=omissions, materialised=planned, replacing=selected)
+    selection_changed = save_selection(workspace, selection, command_time(db))
     if date_driven:
         return _reconcile_series_dates(db, actor, workspace, before, value, series, definition, template_data,
-                                       selected, previous, old_records, planned)
+                                       selected, previous, old_records, planned, selection_changed)
     carried = {}
     for day, occurrence in planned.items():
         row = selected.get(day)
@@ -5067,7 +5107,8 @@ def reconcile_series(db, actor, command):
             for p in current['participants']:
                 bookings.setdefault(p['person_id'], []).append((row.id, aware(p['start']), aware(p['end'])))
         updated += 1
-    require(created or updated or removed, "NO_OCCURRENCES", "There are no existing or proposed occurrences in this slice", 409)
+    require(created or updated or removed or selection_changed, "NO_OCCURRENCES",
+            "There are no existing or proposed occurrences in this slice", 409)
     reconciled_ids = [r.id for r in db.scalars(select(m.Shift).where(
         m.Shift.workspace_id == workspace.id, m.Shift.series_id == series.id, m.Shift.occurrence_on >= value.from_on))]
     return _finish_reconciliation(db, actor, workspace, before, value, series, reconciled_ids, skipped_people,
@@ -5075,18 +5116,21 @@ def reconcile_series(db, actor, command):
 
 
 def _reconcile_series_dates(db, actor, workspace, before, value, series, definition, data,
-                            selected, previous, old_records, planned):
+                            selected, previous, old_records, planned, selection_changed):
     snapshot = record(series)
     saved, conflicts = saved_dates(snapshot, (old_records[row.id] for row in selected.values()))
     if conflicts:
         raise Problem(409, conflicts[0]['code'], "Review the recurring session version before changing its dates. "
                       "No sessions were changed.", {'conflicts': conflicts})
-    changes, conflicts = changed_dates(snapshot, saved, planned)
+    approved = db.scalar(select(m.Approval.id).where(m.Approval.workspace_id == workspace.id,
+        m.Approval.content_revision == workspace.content_revision).limit(1))
+    changes, conflicts = changed_dates(snapshot, saved, planned, data={**data, '_opening_approved': approved},
+                                       exceptions=participant_exceptions(data))
     if conflicts:
         first = conflicts[0]
         require(False, first['code'], f"Review the protected session on {first['occurrence_on']} before changing "
                 "its recurring dates. No sessions were changed.", 409, {'conflicts': conflicts})
-    require(changes, 'NO_NEW_OCCURRENCES', 'The draft already matches these recurring dates', 409)
+    require(changes or selection_changed, 'NO_NEW_OCCURRENCES', 'The draft already matches these recurring dates', 409)
     placements = date_placements(data, [(snapshot, saved, changes)])[series.id]
     removed = [selected[day].id for day, occurrence in changes.items() if not occurrence]
     remove_shifts(db, removed)
@@ -5278,7 +5322,7 @@ def reopen(db, actor, command):
     return result
 
 
-def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
+def lifecycle(db, actor, command, *, validation=None, shared_inputs=None, notify_reviewers=True):
     if command.kind == 'workspace.validate':
         workspace = validation_workspace(db, actor, command, check_revision=validation is None)
         if validation is None:
@@ -5306,6 +5350,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     from . import acknowledged_gaps
     action = command.kind.removeprefix("workspace.")
     review_organisation = None
+    approval_warning = None
     if action == 'approve' and 'rejected_review_item_ids' in value.model_fields_set:
         current_items = acknowledged_gaps.review_items(workspace)
         if any(item['kind'] == 'absence_open_point' for item in current_items):
@@ -5397,7 +5442,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
-        on_reviewed(db, actor, workspace, value.reason, fresh=True)
+        approval_warning = on_reviewed(db, actor, workspace, value.reason, fresh=True,
+                                       notify_reviewers=notify_reviewers)
         # Submission can change preference reservations. Preserve the checked inputs when there are none.
         if data['wishes']:
             data = domain_snapshot(db, workspace)
@@ -5449,7 +5495,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             require_own_roles(db, workspace, data)
             review_organisation = _lock_review_check_inputs(db, actor, data)
         decision = reviews.approve_step(db, actor, workspace, value)
-        on_reviewed(db, actor, workspace, value.recorded_reason)
+        approval_warning = on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
     elif action == "publish":
         require(workspace.status == "approved", "WORKFLOW_STATE", "Only an approved candidate can be published", 409)
@@ -5633,6 +5679,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     projected_validation = redact_validation(db, actor, workspace.validation, cache=cache)
     return {"workspace": record(workspace, exclude=("validation",)), "validation": projected_validation,
             **review_payload(db, workspace, actor),
+            **({'approval_warning': approval_warning} if approval_warning is not None else {}),
             **({'approval_base_revision': command.expected_revision,
                 'review_progress': reviews.viewer_progress(db, actor, workspace, stale_inputs=False)}
                if action == 'approve' else {}),

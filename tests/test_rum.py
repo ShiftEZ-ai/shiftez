@@ -12,6 +12,7 @@ from apps.api.logging_setup import JsonFormatter
 from packages.contracts.schemas import RUM_LIMITS, RumMetric, RumSample
 from packages.web_assets import available_bundle_version
 from tests.clock_support import freeze_clock
+from tests.test_client_submit_save_hold import HELD_REPLIES, run_api
 from tests.test_organisation_isolation import OTHER, tenants  # noqa: F401
 from tests.test_postgres_roles import runtime  # noqa: F401
 from tests.test_session_hardening import expiry, session_of, shift_session
@@ -19,6 +20,26 @@ from tests.test_session_hardening import expiry, session_of, shift_session
 URL = "/api/telemetry/rum"
 LCP = {"name": "lcp", "value": 1200.5, "route": "home"}
 SAMPLE = {"metrics": [LCP]}
+
+
+def test_api_samples_exclude_outcomes_from_a_previous_session(client_modules):
+    got = run_api(client_modules, HELD_REPLIES + r"""
+const samples=[],codes=[];
+const download=()=>api.downloadBlob('/api/export',{method:'POST'}).then(()=>'ok',e=>e.code);
+for(const [send,reply] of [[closure,'ok'],[closure,'lose'],[download,'refuse']]){
+  const old=send();await until('request sent',()=>held.length);
+  api.clearSessionState();await signInAgain();
+  api.observeApi(failed=>samples.push(failed));
+  held.shift()[reply]();codes.push(await old);
+  api.observeApi();
+}
+api.observeApi(failed=>samples.push(failed));
+const save=closure();await until('new closure sent',()=>held.length);
+held.shift().ok();codes.push(await save);
+const file=download();held.shift().refuse();codes.push(await file);
+console.log(JSON.stringify({samples,codes}));
+""")
+    assert got == {"samples": [False, True], "codes": ["SESSION_CHANGED"] * 3 + ["ok", "SYNTHETIC"]}
 
 
 @pytest.mark.parametrize("bad", [

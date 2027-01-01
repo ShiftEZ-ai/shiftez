@@ -9,6 +9,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import defer
 
 from apps.api import live
 from apps.api import models as m
@@ -30,6 +31,7 @@ PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
 PAYMENT = 'organisation.payment.record'
 EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
+WITHOUT_PAUSE_REASON = defer(m.Organisation.paused_reason, raiseload=True)
 
 
 def _first_admins(db, organisation_ids):
@@ -60,7 +62,9 @@ def _rows(db, actor, organisations):
             or_(B.ends_on.is_(None), B.ends_on > today)).group_by(D.organisation_id))}
     admins = _first_admins(db, ids)
     return [s.PlatformOrganisation.model_validate(json_value({
-        **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start', 'paused_reason')},
+        **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start')},
+        # A pause receipt can still have the raw reason in memory. Only the organisation's audit shows it.
+        'paused_reason': None,
         **{key: aware(value) if (value := getattr(row, key)) else None for key in ('created_at', 'paused_at')},
         'departments': departments.get(row.id, 0),
         'sign_ins': sign_ins[row.id].people if row.id in sign_ins else 0,
@@ -79,7 +83,7 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
     limit = limit or s.PLATFORM_ORGANISATION_LIMITS['page']
     require(1 <= limit <= s.PLATFORM_ORGANISATION_LIMITS['page'], 'INVALID_LIMIT', 'Page size is out of range', 422)
     page, next_cursor = name_page(db, m.Organisation, kind='organisations', search=search, cursor=cursor,
-                                  limit=limit, settings=settings, full_rows=True)
+                                  limit=limit, settings=settings, row_loader=WITHOUT_PAUSE_REASON)
     count_query = select(func.count()).select_from(m.Organisation)
     if search:
         count_query = count_query.where(name_matches(m.Organisation.name, search))
@@ -87,7 +91,7 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
 
 
 def _found(db, organisation_id, *, lock=False):
-    query = select(m.Organisation).where(m.Organisation.id == organisation_id)
+    query = select(m.Organisation).options(WITHOUT_PAUSE_REASON).where(m.Organisation.id == organisation_id)
     row = db.scalar(query.with_for_update() if lock else query)
     require(row is not None, 'NOT_FOUND', 'Organisation not found', 404)
     return row
@@ -98,7 +102,7 @@ def detail(db, actor, organisation_id, settings):
     organisation = _found(db, organisation_id)
     E = m.AuditEvent
     first = _first_admins(db, [organisation.id]).get(organisation.id, {}).get('identity_id')
-    events = db.execute(select(E.id, E.action, E.reason, E.created_at)
+    events = db.execute(select(E.id, E.action, E.created_at)
         .join(m.Department, m.Department.id == E.department_id)
         # Only what happened here: an administrator's own resend to a colleague is not the platform's to read.
         .where(m.Department.organisation_id == organisation.id, E.action.in_(EVENTS),
@@ -147,7 +151,7 @@ def create(engine, authorise, value, settings, correlation_id):
     def operation(db, actor):
         from .accounts import invite
         db.info.pop('one_time_link', None)  # a retried attempt starts without the last one's link
-        made = db.get(m.Organisation, value.id)
+        made = db.get(m.Organisation, value.id, options=[WITHOUT_PAUSE_REASON])
         if made is not None:
             # The same request again: say what it made, and change nothing.
             maker = db.scalar(select(m.AuditEvent.actor_id).join(

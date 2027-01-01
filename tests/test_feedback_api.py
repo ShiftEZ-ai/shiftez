@@ -9,12 +9,13 @@ import zlib
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from tests.outbox_support import process_one_after_undo as process_one
-from packages.contracts.schemas import BILLING_ROLE, FEEDBACK_KINDS, FEEDBACK_STATUSES, PERMISSIONS, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, PERMISSIONS, ROLE_NAMES
 from .clock_support import freeze_clock
 from .governance_support import identity
 
@@ -435,19 +436,90 @@ def test_screenshot_validation_rejects_invalid_or_oversized_images(h, image):
 @pytest.mark.parametrize("raw,media_type", ((PNG, "image/png"), (WEBP, "image/webp")))
 def test_screenshot_reads_are_private_bounded_and_audited_without_image_or_message_in_audit(h, raw, media_type):
     result = submit(h, screenshot=screenshot(raw, media_type), message="Fictional private report text")
+    requests = {}
     for role in ("staff", "operator", "auditor"):
-        response = h.client(role).get("/api/feedback/" + result["id"] + "/screenshot")
+        trace = uuid.uuid4().hex
+        response = h.client(role).get("/api/feedback/" + result["id"] + "/screenshot", headers={
+            "traceparent": f"00-{trace}-1234567890abcdef-01", "user-agent": "SyntheticReader",
+            "x-correlation-id": "untrusted-request", "x-support-grant-id": "untrusted-grant",
+            "x-impersonator-id": "untrusted-identity",
+        }, params={"token": "fictional-private-token"})
         assert response.status_code == 200 and response.content == raw
         assert response.headers["content-type"].split(";")[0] == media_type
-        assert "private" in response.headers["cache-control"] or "no-store" in response.headers["cache-control"]
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["content-disposition"] == "inline"
         assert response.headers["x-content-type-options"] == "nosniff"
+        correlation = response.headers["x-correlation-id"]
+        assert correlation and correlation != "untrusted-request"
+        requests[h.seed["identities"][role]] = (correlation, trace)
+    with transaction(h.app.state.engine) as db:
+        reads = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "feedback.screenshot.read")).all()
+        assert len(reads) == len(requests) == 3
+        assert {row.actor_id: (row.request_id, row.trace_id) for row in reads} == requests
+        for row in reads:
+            assert (row.organisation_id, row.department_id) == (h.seed["organisation_id"], h.seed["department_id"])
+            assert row.support_grant_id is row.impersonator_id is None
+            assert (row.target_type, row.target_id) == ("feedback", result["id"])
+            assert (row.outcome, row.schema_version) == ("success", 1)
+            assert row.correlation_id == row.request_id
+            assert row.user_agent == "SyntheticReader"
+            assert row.reason == "Private feedback screenshot read"
+            assert row.detail == {} and row.before_summary is row.after_summary is None
     events = [e for e in h.get("operator", "/api/audit")["events"]
               if e["target_id"] == result["id"] and e["action"] == "feedback.screenshot.read"]
     assert {e["actor_id"] for e in events} == {h.seed["identities"][r] for r in ("staff", "operator", "auditor")}
     assert "Fictional private report text" not in json.dumps(events)
     assert base64.b64encode(raw).decode() not in json.dumps(events)
+    assert "fictional-private-token" not in json.dumps(events)
+
+
+def test_denied_and_missing_screenshots_leave_no_read_event(h):
+    report = submit(h, screenshot=screenshot())
+    path = "/api/feedback/" + report["id"] + "/screenshot"
+    with TestClient(h.app, base_url=h.settings.public_origin) as client:
+        assert client.get(path).status_code == 401
+    assert h.client("coordinator").get(path).status_code == 404
+    assert h.client("operator").get(f"/api/feedback/{uuid.uuid4()}/screenshot").status_code == 404
     empty = submit(h, route="#empty")
     assert h.client("staff").get("/api/feedback/" + empty["id"] + "/screenshot").status_code == 404
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "feedback.screenshot.read")) is None
+
+
+def test_screenshot_expires_before_the_next_cleanup_batch(h, monkeypatch):
+    moment = freeze_clock(monkeypatch)
+    report = submit(h, screenshot=screenshot())
+    cutoff = moment - timedelta(days=FEEDBACK_LIMITS["screenshot_days"])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.FeedbackReport, report["id"]).created_at = cutoff + timedelta(seconds=1)
+    path = "/api/feedback/" + report["id"] + "/screenshot"
+    last_read = h.client("staff").get(path)
+    assert last_read.status_code == 200 and last_read.content == PNG
+    freeze_clock(monkeypatch, moment + timedelta(seconds=1))
+    assert h.client("staff").get(path).status_code == 404
+    assert not detail(h, report)["has_screenshot"]
+    assert not h.get("staff", "/api/feedback")["rows"][0]["has_screenshot"]
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.FeedbackReport, report["id"]).screenshot == PNG
+        reads = db.scalars(select(m.AuditEvent.correlation_id).where(m.AuditEvent.action == "feedback.screenshot.read"))
+        assert reads.all() == [last_read.headers["x-correlation-id"]]
+
+
+def test_failed_screenshot_audit_rolls_back_without_serving_the_image(h):
+    report = submit(h, screenshot=screenshot())
+
+    def abort_read(mapper, connection, row):
+        if row.action == "feedback.screenshot.read":
+            raise Problem(503, "AUDIT_UNAVAILABLE", "Synthetic audit failure")
+
+    event.listen(m.AuditEvent, "after_insert", abort_read)
+    try:
+        response = h.client("staff").get("/api/feedback/" + report["id"] + "/screenshot")
+    finally:
+        event.remove(m.AuditEvent, "after_insert", abort_read)
+    assert response.status_code == 503 and response.json()["error"]["code"] == "AUDIT_UNAVAILABLE"
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "feedback.screenshot.read")) is None
 
 
 def test_rate_limit_is_ten_per_hour_per_person_even_across_accounts(h, monkeypatch):

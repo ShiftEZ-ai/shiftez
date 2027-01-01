@@ -20,6 +20,7 @@ from apps.api.auth import department_person, device_label, held_roles, require_p
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.settings import valid_feedback_github_repo
+from .audit_log import record_event
 from .common import expected, outbox, scoped
 
 
@@ -55,6 +56,11 @@ def _duplicate_counts(db, actor, report_ids, *, mine=False):
     return dict(db.execute(query.group_by(F.duplicate_of)).all())
 
 
+def _screenshot_retained(row):
+    # The cleanup worker may not have reached this report yet.
+    return aware(row.created_at) > m.now() - timedelta(days=s.FEEDBACK_LIMITS["screenshot_days"])
+
+
 def report_record(db, actor, row, has_screenshot=None, reporter_name=None, duplicates_count=None,
                   reporter_person_id=..., reporter_display_name=None):
     if has_screenshot is None:
@@ -74,7 +80,7 @@ def report_record(db, actor, row, has_screenshot=None, reporter_name=None, dupli
     if duplicates_count is None:
         duplicates_count = _duplicate_counts(db, actor, [row.id]).get(row.id, 0)
     return {**record(row, exclude=("department_id", "screenshot", "screenshot_media_type", "github_export_repo")),
-            "has_screenshot": bool(has_screenshot), "reporter_name": reporter_name,
+            "has_screenshot": bool(has_screenshot) and _screenshot_retained(row), "reporter_name": reporter_name,
             "reporter_person_id": reporter_person_id, "reporter_display_name": reporter_display_name,
             "duplicates_count": duplicates_count}
 
@@ -251,10 +257,9 @@ def detail(db, actor, report_id):
 
 def screenshot(db, actor, report_id):
     row = get_report(db, actor, report_id)
-    require(row.screenshot is not None, "NOT_FOUND", "Screenshot not found or its retention period has ended", 404)
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                       action="feedback.screenshot.read", target_id=row.id, reason="Private feedback screenshot read",
-                       detail={}, correlation_id=db.info.get("correlation_id") or "feedback"))
+    require(_screenshot_retained(row) and row.screenshot is not None,
+            "NOT_FOUND", "Screenshot not found or its retention period has ended", 404)
+    record_event(db, actor, "feedback.screenshot.read", target_id=row.id, reason="Private feedback screenshot read")
     return row.screenshot, row.screenshot_media_type
 
 

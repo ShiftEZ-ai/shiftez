@@ -90,7 +90,9 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
     break. That holds for a booking the run may move too: the rota as it stands is a plan. A new placement needs the whole duty."""
     from .generation_scope import population_allows
     check = data.get('_check_budget')
-    indexed = {(row['shift_id'], row['person_id']): row for row in evidence}
+    evidence_by_shift = defaultdict(dict)
+    for row in evidence:
+        evidence_by_shift[row['shift_id']][row['person_id']] = row
     findings = []
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
@@ -136,13 +138,14 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
         start, end = aware(shift['start']), aware(shift['end'])
         existing = {p['person_id'] for p in shift['participants']}
         is_editable = sid in editable
+        evidence_by_person = evidence_by_shift.get(sid, {})
         candidates = []
         available = []
         partial = set()
         for pid in people_ids:
             if check is not None:
                 check()
-            row = indexed.get((sid, pid))
+            row = evidence_by_person.get(pid)
             if row is None:
                 row = candidate_evidence(data, pid, shift)
             in_existing = pid in existing

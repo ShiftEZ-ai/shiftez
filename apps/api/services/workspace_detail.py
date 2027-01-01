@@ -9,6 +9,7 @@ from apps.api.snapshots import (fingerprints, full_shifts, project_draft_type_la
                                 shift_records, shift_select_columns)
 from packages.domain.time import aware
 from .common import local_date_span, neutral_rota_name, visible_rota_name
+from .duty_types import visible_changes, visible_shifts
 from .former_staff import published_check
 from . import approved_rules, reviews
 from .planning import allowed_actions, edit_availability
@@ -41,6 +42,9 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     workspace = scoped(db, m.Workspace, saved['id'], actor)
     name = visible_rota_name(db, actor, workspace.id, saved['name'])
     result = {**result, 'workspace': with_adjustment_names(db, actor, {**saved, 'name': name})}
+    # Approval receipts can outlive the reviewer's team publication access.
+    if diff := result.get('change_diff'):
+        result['change_diff'] = {**diff, 'sessions': visible_changes(actor, diff['sessions'])}
     if result.get('approval_base_revision') is None or workspace.revision != saved['revision']:
         return result
 
@@ -244,6 +248,7 @@ def _labelled(db, actor, workspace, rows, query, timezone):
         planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
                          'wishes': rota_wishes, 'shifts': items}, timezone, outcomes=False)
     start, end = query.start.isoformat(), query.end.isoformat()
+    items = visible_shifts(actor, items)
     return items, [{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in rota_wishes
                    if row['first_day'] < end and row['last_day'] >= start]
 

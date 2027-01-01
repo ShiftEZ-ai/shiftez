@@ -430,6 +430,18 @@ def with_type_defaults(definition, limits, supervised):
                                        if isinstance(supervision, dict) else {})}
 
 
+def _staffing_value(value, current):
+    """Keep explicit clears across proposal replay, including defaults omitted by schema serialization."""
+    proposed = value.model_dump(mode='json')
+    definition = proposed['definition']
+    for key, off in TYPE_DEFAULTS.items():
+        if key in current:
+            definition.setdefault(key, off)
+    if definition.get('supervision') and (current.get('supervision') or {}).get('programme_required'):
+        definition['supervision'].setdefault('programme_required', False)
+    return proposed
+
+
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
                     series_context=None, permission=None, staffing_proposal=None, proposal_only=False):
     payload = CatalogueWrite.model_validate(command.payload)
@@ -631,10 +643,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
 
         staffing_reduction = weakens_type_staffing(row.definition, value.definition.model_dump(mode='json'))
         if staffing_proposal is not None:
-            require(staffing_reduction and staffing_proposal.snapshot['value'] == value.model_dump(mode='json'),
+            require(staffing_reduction and staffing_proposal.snapshot['value'] == _staffing_value(value, row.definition),
                     'STALE_REVISION', 'The proposed staffing change no longer matches this duty type', 409)
         elif staffing_reduction and not preview_only:
-            return duty_staffing.propose(db, actor, row, value, payload.reason)
+            return duty_staffing.propose(db, actor, row, _staffing_value(value, row.definition), payload.reason)
     require(not proposal_only, 'STAFFING_PROPOSAL_NOT_REQUIRED',
             'Save this duty type directly. Its staffing limits are not reduced.', 409)
     changes = {"added": [], "removed": []}

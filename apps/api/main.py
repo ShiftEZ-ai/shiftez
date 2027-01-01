@@ -60,6 +60,7 @@ from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
+from .services.duty_types import visible_type, visible_shifts
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
@@ -1877,6 +1878,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return [{**record(row), 'person_name': person_name} for row, person_name in rows]
         out = ([{**record(person), 'is_test': marked} for person, marked in rows]
                if show_person_classification else [record(r) for r in rows])
+        if kind == 'assignment_types':
+            out = [visible_type(actor, row) for row in out]
         if kind in {'services', 'locations'}:
             from .services.catalogue import with_code
             out = [with_code(kind, row) for row in out]
@@ -2389,6 +2392,9 @@ def create_app(settings: Settings | None = None, engine=None):
                         scope = or_(scope, H.snapshot["programme_id"].as_string().is_(None))
                     query = query.where(scope)
             versions = [record(r) for r in db.scalars(query.order_by(m.DefinitionHistory.object_revision))]
+            if kind == 'assignment_types':
+                for version in versions:
+                    version['snapshot'] = visible_type(actor, version['snapshot'])
             if kind == 'people':
                 from .services.former_staff import person_versions
                 from .services.people import visible_person
@@ -3833,7 +3839,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
                                         issued=workspace.status in ('published', 'superseded'))
-            data['shifts'] = session_actions(db, actor, data['shifts'])
+            data['shifts'] = visible_shifts(actor, session_actions(db, actor, data['shifts']))
             data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
                                                               own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
             from .services.former_staff import published_check

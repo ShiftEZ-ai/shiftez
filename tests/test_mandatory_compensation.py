@@ -9,6 +9,7 @@ from packages.contracts.schemas import TypeDefinition
 from packages.domain.compensation import compensation_rows
 from .test_block_quotas import quota
 from .test_date_sets_api import date_set, entry
+from .test_duty_staffing_approval import PENDING, decide, definition
 from .unit_seed import fast_publish, fast_workspace
 
 
@@ -18,6 +19,27 @@ def contract(dates, rate):
 
 def duty(**definition):
     return {'name': 'Synthetic regular duty', 'starts_on': '2026-01-01', 'definition': definition}
+
+
+@pytest.mark.parametrize('clear', [True, False])
+def test_staffing_approval_preserves_contract_intent(h, clear):
+    terms = contract(date_set(h), 14250)
+    initial = duty(**definition(), programme_required=True, mandatory_compensation=terms)
+    typ = h.configure('assignment_types', initial)['record']
+    changes = {'mandatory_compensation': None, 'programme_required': False} if clear else {}
+    edit = duty(**definition(minimum=1), **changes)
+    saved = h.configure('assignment_types', edit, typ['id'], typ['revision'])
+    pending, = h.get('approver', PENDING)['proposals']
+    assert pending['current'] == typ
+    active = decide(h, saved['staffing_proposal'])['record']
+    assert pending['proposed']['definition']['mandatory_compensation'] == (None if clear else terms)
+    assert active['revision'] == typ['revision'] + 1
+    assert active['definition']['requirements'][0]['minimum'] == 1
+    assert active['definition'].get('programme_required', False) is not clear
+    if clear:
+        assert 'mandatory_compensation' not in active['definition']
+    else:
+        assert active['definition']['mandatory_compensation'] == terms
 
 
 def test_issued_contract_scoped_to_regular_work_and_frozen_at_publication(h):

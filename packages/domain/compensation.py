@@ -1,5 +1,6 @@
 """Scheduled contractual credit from one in-force publication. No attendance or payroll inference."""
 from collections import defaultdict
+from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 from packages.contracts.schemas import InstantInterval, TypeDefinition
@@ -71,6 +72,6 @@ def compensation_rows(snapshot, department_id, person_id=None):
             }
     for spans in intervals.values():
         spans.sort()
-        if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+        if any(a[1] > b[0] for a, b in pairwise(spans)):
             raise ValueError('Overlapping duty credits')
     return [rows[key] for key in sorted(rows)]

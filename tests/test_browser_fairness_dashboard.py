@@ -333,18 +333,20 @@ def test_a_replaced_date_field_cannot_cancel_the_new_measure(browser, published_
     try:
         october(page)
         pause_clock(page)
-        page.route('**/api/fairness/distribution?**metric=weekends**', lambda route: held.append(route))
+        page.route('**/api/fairness/distribution?**metric=hours**', lambda route: held.append(route))
         # A date change without focus queues the check without a blur applying it immediately.
         page.get_by_label('Until (included)', exact=True).evaluate("""field => {
             field.value = '2026-09-01'; field.dispatchEvent(new Event('input', {bubbles: true}));
         }""")
-        page.get_by_label('Measure', exact=True).select_option('weekends')
+        page.get_by_label('Measure', exact=True).select_option('hours')
         wait_held(page, held)
         page.clock.run_for(400)
         page.clock.resume()
         expect(page.locator('[data-section=people]')).to_have_attribute('aria-busy', 'true')
         held[0].continue_()
-        expect(section(page, 'distribution').locator('.fx-drow')).to_have_count(3)
+        rows = section(page, 'distribution').locator('.fx-drow')
+        expect(rows).to_have_count(3)
+        expect(rows.filter(has_text='Staff 01').locator('.fx-val')).to_have_text('12')
         expect(page.get_by_label('Until (included)', exact=True)).to_have_value('Sat 31 Oct 2026')
     finally:
         page.unroute_all(behavior='ignoreErrors')

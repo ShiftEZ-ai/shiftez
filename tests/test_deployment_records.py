@@ -878,3 +878,20 @@ def test_dev_plain_version_skips_tag_lookup_while_dev_tag_requires_annotated_tag
     assert [entry.args[1] for entry in tagged_github.call_args_list] == [
         "tag-ref-read", "tag-object-read", "deployments-read", "deployment-write",
     ]
+
+
+def test_calver_release_tags_are_accepted_verified_and_invalid_rejected(audit_path):
+    prod = records.Deployment("production", REF, DIGEST, "v2026.12.30.1", ATTEMPT)
+    prod_row = deployment_row("production", "v2026.12.30.1")
+    github = Mock(side_effect=[*tag_reads("v2026.12.30.1"), [[]], prod_row])
+    assert records.create_deployment(prod, github, audit_path=audit_path) == 17
+    assert github.call_args_list[:2] == tag_read_calls("v2026.12.30.1")
+
+    for bad_version in ("v2026.02.31.1", "v2026.12.30.0", "2026.12.30.1"):
+        with pytest.raises(ValueError, match="release tag"):
+            records.Deployment("production", REF, DIGEST, bad_version, ATTEMPT)
+
+    dev_calver = records.Deployment("dev", REF, DIGEST, "2026.12.30.1", OTHER_ATTEMPT)
+    assert dev_calver.version == "2026.12.30.1"
+    with pytest.raises(ValueError):
+        records.Deployment("dev", REF, DIGEST, "2026.02.31.1", OTHER_ATTEMPT)

@@ -73,8 +73,8 @@ def submit_of(page):
 
 
 def held_for_check(page, words=WAITS, press=False):
-    """Submit is held in place (focusable, aria-disabled) with one reason (#1436), in its tip and in
-    its screen-reader description, never as words in the bar, and (`press`) in the message a press shows: a check under way "Waits for the rota
+    """Submit is held in place (focusable, aria-disabled) with one reason (#1436), in its tip and its screen-reader
+    description, never as loose words in the bar (the button wears a clock), and (`press`) in the message a press shows: a check under way "Waits for the rota
     check · m:ss" on one clock, one that ended without a result "Needs a complete check". Returns the tip."""
     submit = submit_of(page)
     expect(submit).to_have_attribute('aria-disabled', 'true', timeout=20000)
@@ -82,14 +82,15 @@ def held_for_check(page, words=WAITS, press=False):
     tip = re.compile('^' + reason + '$')
     expect(submit).to_have_attribute('data-tip', tip, timeout=20000)
     expect(submit).to_have_accessible_description(re.compile(reason))
-    # Match the reason and its current ID reference together, since a redraw can replace both.
+    # Match the visible reason and its current ID reference together, since a redraw can replace both.
     why = submit.locator(
         'xpath=following-sibling::*[1][@id and contains('
         'concat(" ", normalize-space(preceding-sibling::*[1]/@aria-describedby), " "), '
         'concat(" ", @id, " "))]'
     ).and_(page.locator('.why-unavailable'))
-    expect(why).to_have_class(re.compile(r'\bsr-only\b'))
     expect(why).to_have_text(tip)
+    expect(submit).to_have_attribute('data-held-why', '')
+    assert max(why.bounding_box()[k] for k in ('width', 'height')) <= 1
     if press:
         submit.click(force=True)  # a real press on the held control (Playwright waits for aria-disabled ones otherwise)
         expect(page.locator('#toast-tray .toast').first).to_have_text(tip)

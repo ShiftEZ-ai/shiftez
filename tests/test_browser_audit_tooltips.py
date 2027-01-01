@@ -583,8 +583,9 @@ def test_side_panel_escape_is_not_blocked_by_outside_or_passive_hover_help(brows
 
 @pytest.mark.parametrize('width', [320, 390])
 def test_a_phone_reads_every_reason_by_tap_and_none_overflows(browser, live_server, width):
-    """A tap shows no tip: a held control says its reason when tapped and does nothing else, one with a way out draws both
-    beside it, and a disabled one draws its reason. Each note wraps inside the page."""
+    """A tap shows no tip: a waiting control wears a clock inside its own edge, says its reason when tapped and does
+    nothing else; one with a way out draws both beside it and no clock; a disabled one draws its reason. Each note wraps
+    inside the page."""
     context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844}, has_touch=True, is_mobile=True)
     try:
         navigate(page, 'requests')
@@ -595,13 +596,24 @@ def test_a_phone_reads_every_reason_by_tap_and_none_overflows(browser, live_serv
           const waits = act('Waiting step'), stuck = act('Stuck step'), send = act('Send form');
           document.querySelector('#main').prepend(el('div', {id: 'reason-fixture'}, el('div', {class: 'actions'}, waits), el('div', {class: 'actions'}, stuck),
             el('div', {class: 'form-footer'}, act('Cancel form'), send)));
-          notYet(waits, 'Needs a complete check');
-          addStepHold(stuck, 'unconfirmed', {why: 'Couldn’t confirm whether your last change was saved.', more: [' ', act('Check the rota')]});
+          notYet(waits, 'Needs a complete check', true);
+          addStepHold(stuck, 'unconfirmed', {why: 'Couldn’t confirm whether your last change was saved.', shown: true, more: [' ', act('Check the rota')]});
           disabledWhy(send, 'Choose the person, the dates and the clinic this synthetic request is for before you send it.');
         }""")
         fixture = page.locator('#reason-fixture')
-        notes = fixture.locator('.why-unavailable:not(.sr-only)')
+        notes = fixture.locator('.why-unavailable:not(.held)')
         expect(notes).to_have_count(2)  # the passive hold draws none
+        assert max(fixture.locator('.why-unavailable.held').bounding_box()[k] for k in ('width', 'height')) <= 1
+        clocks = fixture.locator('[data-held-why]')
+        expect(clocks).to_have_text(['Waiting step'])
+        # The clock is drawn, and stands inside its button: it covers no neighbour and widens nothing.
+        clock = clocks.evaluate("""b => {const c = getComputedStyle(b, '::after'), n = k => parseFloat(c[k]);
+            return {drawn: c.content !== 'none' && n('width') > 0, at: [n('top'), n('right')], fits: n('width') <= b.clientWidth && n('height') <= b.clientHeight,
+                placed: getComputedStyle(b).position};}""")
+        assert clock == {'drawn': True, 'at': [0, 0], 'fits': True, 'placed': 'relative'}
+        page.emulate_media(forced_colors='active')
+        assert clocks.evaluate("b => getComputedStyle(b, '::after').forcedColorAdjust") == 'none'  # its own system colours, not erased
+        page.emulate_media(forced_colors='none')
         for note in notes.all():
             expect(note.locator('.icon').first).to_be_visible()
             assert note.evaluate("""n => {const r = n.getBoundingClientRect();

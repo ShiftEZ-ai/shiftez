@@ -320,7 +320,7 @@ document.body.append(bar);mirror(document.body);
 
 // Simulate fixBar/schedulePage setting a real 'checking' hold before an unconfirmed save arrives.
 submitBtn.dataset.stepTip='Submit tip';
-notYet(submitBtn,'Waits for the rota check · 0:02');submitBtn.dataset.checkHold='100';mirror(document.body);
+notYet(submitBtn,'Waits for the rota check · 0:02',true);submitBtn.dataset.checkHold='100';mirror(document.body);
 saveState={id:'w1',kind:'unconfirmed',words:UNCONFIRMED_CHANGE_MESSAGE};unconfirmedIds=['w1'];
 holdStep(submitBtn,w);
 holdStep(publishBtn,{...w,status:'approved'});
@@ -346,7 +346,7 @@ const afterCheckingRemoved={submitDisabled:submitBtn.getAttribute('aria-disabled
 // 1b. #4120 'redraw' reason composition: adding 'redraw' (plain string) beside 'saving', removing 'saving' keeps 'redraw',
 // removing 'redraw' unlocks open button; adding 'redraw' on an already aria-disabled button preserves 'existing';
 // adding 'redraw' during an in-flight holdPress never permanently sticks as 'existing'.
-addStepHold(submitBtn,'saving',{why:'Wait until your change finishes saving.'});
+addStepHold(submitBtn,'saving',{why:'Wait until your change finishes saving.',shown:true});
 addStepHold(submitBtn,'redraw','The page is being updated. Try again in a moment.');
 const reasonsBoth=stepHoldReasons(submitBtn);
 removeStepHold(submitBtn,'saving');
@@ -521,8 +521,8 @@ const stepSaveBlock=id=>id==='w1'?blockedState:null;
 """ + app_fn(source, 'staleHealth') + app_fn(source, 'sayCheckEnded') + r"""
 const submit=el('button',{'data-tip':'Check it first'},'Submit for review…');
 submit.dataset.step='';submit.dataset.stepTip='Check it first';submit.dataset.checkHold='1';
-addStepHold(submit,'checking',{why:'Waits for the rota check · 1:30'});
-addStepHold(submit,'unconfirmed',{why:UNCONFIRMED_CHANGE_MESSAGE});
+addStepHold(submit,'checking',{why:'Waits for the rota check · 1:30',shown:true});
+addStepHold(submit,'unconfirmed',{why:UNCONFIRMED_CHANGE_MESSAGE,shown:true});
 addStepHold(submit,'redraw','The page is being updated. Try again in a moment.');
 document.body.append(el('div',{class:'rota-decisions'},submit));mirror(document.body);
 const shown={workspace:{id:'w1',revision:5,status:'draft',validation:{findings:[],coverage:[]}},shifts:[],
@@ -576,8 +576,6 @@ const snap=b=>{
     reasons:stepHoldReasons(b),
   };
 };
-// A reason is drawn beside its control only with a way out.
-const wayOut=()=>[' ',el('button',{type:'button'},'Retry')];
 const mk=tip=>{
   const b=el('button',{type:'button','data-tip':tip},'Submit');
   document.body.append(el('div',{class:'rota-decisions'},b));
@@ -589,7 +587,7 @@ const mk=tip=>{
 const b1=mk('Initial tip 1'), o1=[];
 for(const round of [1,2]){
   const plain=`Plain hold R${round}`, rest=`Restored tip R${round}`;
-  notYet(b1,plain,wayOut());
+  notYet(b1,plain,true);
   const s1=snap(b1);
   addStepHold(b1,'redraw',REDRAW);
   const s2=snap(b1);
@@ -604,7 +602,7 @@ for(const round of [1,2]){
 const b2=mk('Initial tip 2'), o2=[];
 for(const round of [1,2]){
   const plain=`Plain hold R${round}`, rest=`Restored tip R${round}`;
-  notYet(b2,plain,wayOut());
+  notYet(b2,plain,true);
   const s1=snap(b2);
   addStepHold(b2,'redraw',REDRAW);
   const s2=snap(b2);
@@ -621,7 +619,7 @@ for(const round of [1,2]){
   const plain=`Later plain R${round}`, rest=`Final tip R${round}`;
   addStepHold(b3,'redraw',REDRAW);
   const s1=snap(b3);
-  notYet(b3,plain,wayOut());
+  notYet(b3,plain,true);
   const s2=snap(b3);
   removeStepHold(b3,'redraw');
   const s3=snap(b3);
@@ -636,7 +634,7 @@ process.exit(0);
     redraw = 'The page is being updated. Try again in a moment.'
     for r in got['o1']:
         plain, rest = f"Plain hold R{r['round']}", f"Restored tip R{r['round']}"
-        assert r['s1'] == {'disabled': 'true', 'tip': plain, 'whyText': plain + ' Retry', 'whyVisible': True, 'reasons': []}
+        assert r['s1'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': []}
         assert r['s2'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['existing', 'redraw']}
         # releaseHold MUST NOT open the button while 'redraw' is active, and MUST drop 'existing' so removing 'redraw' opens cleanly.
         assert r['s3'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['redraw']}
@@ -644,10 +642,10 @@ process.exit(0);
 
     for r in got['o2']:
         plain, rest = f"Plain hold R{r['round']}", f"Restored tip R{r['round']}"
-        assert r['s1'] == {'disabled': 'true', 'tip': plain, 'whyText': plain + ' Retry', 'whyVisible': True, 'reasons': []}
+        assert r['s1'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': []}
         assert r['s2'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['existing', 'redraw']}
         # Removing 'redraw' reveals the plain hold with its visible words & tip intact (even on Round 2!).
-        assert r['s3'] == {'disabled': 'true', 'tip': plain, 'whyText': plain + ' Retry', 'whyVisible': True, 'reasons': ['existing']}
+        assert r['s3'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': ['existing']}
         assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
 
     for r in got['o3']:
@@ -656,7 +654,7 @@ process.exit(0);
         # Plain notYet while 'redraw' is active records 'existing' without displacing higher-priority 'redraw'.
         assert r['s2'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['redraw', 'existing']}
         # Removing 'redraw' keeps button held under the plain notYet with its visible words & tip intact.
-        assert r['s3'] == {'disabled': 'true', 'tip': plain, 'whyText': plain + ' Retry', 'whyVisible': True, 'reasons': ['existing']}
+        assert r['s3'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': ['existing']}
         assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
 
 
@@ -1082,7 +1080,7 @@ const REDRAW='The page is being updated. Try again in a moment.',b=el('button',{
 Object.assign(b.dataset,{step:'',stepRota:'w1',tip:'Submit tip'});
 document.body.append(el('div',{class:'rota-decisions'},b));mirror(document.body);
 const cancel=el('button',{type:'button'},'Cancel merge');
-addStepHold(b,'saving',{why:'Drafts are being merged.',more:[' ',cancel]});mirror(document.body);
+addStepHold(b,'saving',{why:'Drafts are being merged.',shown:true,more:[' ',cancel]});mirror(document.body);
 const words=b.parentElement.querySelector('.why-unavailable'),draw=words.replaceChildren;let drawn=0;
 words.replaceChildren=(...nodes)=>{drawn++;return draw.apply(words,nodes);};
 addStepHold(b,'redraw',REDRAW);const beside=[drawn,b.dataset.tip];

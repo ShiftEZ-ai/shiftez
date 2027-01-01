@@ -2773,7 +2773,7 @@ export function proposeButton(run:()=>unknown):HTMLButtonElement{
  *  reason, and a press or a tap says it. */
 export function syncPropose(b:HTMLButtonElement,n:number,why='',more:Child[]=[]){
   relabel(b,n?`Propose ${plural(n,'change')}`:'Propose');why||=n?'':TERMS.nothingToPropose;
-  if(why)notYet(b,why,more);else releaseHold(b,`Send ${plural(n,'change')} to an approver. Nothing changes until someone else approves.`);}
+  if(why)notYet(b,why,!!more.length,more);else releaseHold(b,`Send ${plural(n,'change')} to an approver. Nothing changes until someone else approves.`);}
 /** A rule's unit in words for a line's number when the line itself names none ("people", "1 person"); '' with no number. */
 export const unitWords=(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited)=>{const n=l.numbers?.max?.value??l.numbers?.min?.value??l.numbers?.target?.value??inh?.max?.value??inh?.min?.value??inh?.target?.value;
   return n==null?'':n===1?ONE[e.unit||'']||e.unit||'':e.unit||'';};

@@ -908,7 +908,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     # Submit waits for it), the background check; the direct check asks the same in its own body.
     assert '!checkObserved(String(w.id),Number(w.revision))&&(request=claimCheckRequest(w)))' in app
     assert 'if(checkObserved(String(rota),Number(w.revision)))return busy();' in app
-    assert 'else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0));' in app
+    assert 'else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0),true);' in app
     assert "kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;" in app
     assert 'if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}' in app
     # Both gate watches pass what their gate is drawn in, so an abandoned watch is dropped (watchGateCheck `root`).

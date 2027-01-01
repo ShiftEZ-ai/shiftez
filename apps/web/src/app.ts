@@ -124,7 +124,7 @@ import {type ProfileParts} from './person_profile.js';
 import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {nextTryDue,noteRunAnswer,runHandedOver,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
-import {decidesStep,notDecider} from './review_facts.js';
+import {decidesStep,notDecider,notifyReview} from './review_facts.js';
 import {canCreateRequest,when as requestWhen} from './request_words.js';
 import {wishKindLabel} from './wishes.js';
 import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
@@ -328,7 +328,7 @@ const sendOnce=<T>(step:Parameters<typeof sending.get>[0],send:()=>Promise<T>):P
 const holdStep=(b:HTMLButtonElement,w:Row)=>{
   if(b.getAttribute('aria-disabled')==='true'&&!hasStepHold(b)){
     const tip=b.dataset.tip||'',since=Number(b.dataset.checkHold||0);
-    addStepHold(b,tip===WHOLE_LOADING?'whole-loading':'checking',{why:tip,checkSince:since,adopt:true});
+    addStepHold(b,tip===WHOLE_LOADING?'whole-loading':'checking',{why:tip,shown:tip!==WHOLE_LOADING,checkSince:since,adopt:true});
   }
   applyStepSaveHolds(b,String(w.id));
   if(!b.matches('[data-rota-step]')||hasStepHold(b))return b;
@@ -1840,7 +1840,10 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
+  // A failed receipt can prompt a healthy pulse. Only a confirmed outage warrants asking again.
+  if(now==='ok')askReceipts(!wasDown);
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;
+    if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background(billingOnly()?'/api/me':'/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -1890,7 +1893,7 @@ function sayFreshness(serial:number,changedPage:boolean,refreshed:boolean){
 /** A rota or its Fix list kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve,
  *  Publish) acts on it as current. The next draw that reads builds new ones. */
 function rotaMayBeOld(){
-  for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.'});
+  for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.',shown:true});
   // The footer of a rota has its pills; published days may have a count only.
   const old=()=>el('span',{class:'health-pill neutral','data-may-be-old':'',role:'status'},icon('clock'),'May be out of date');
   const footer=document.querySelector<HTMLElement>('.app-footer'),pills=footer?.querySelector<HTMLElement>('.health-pills');
@@ -1929,20 +1932,20 @@ function applyStepSaveHolds(b:HTMLElement,rotaId:string){
     const btn=button('Check the rota',act.run,'ghost small check-rota-btn');
     removeStepHold(b,'saving');
     if(stepHoldEntry(b,'checking')?.meta?.speculative)removeStepHold(b,'checking');
-    addStepHold(b,'unconfirmed',{why:'Couldn’t confirm whether your last change was saved.',more:[' ',btn],action:act});
+    addStepHold(b,'unconfirmed',{why:'Couldn’t confirm whether your last change was saved.',shown:true,more:[' ',btn],action:act});
     return;
   }
   removeStepHold(b,'unconfirmed');
   if(block?.kind==='saving'){
     // Drawn once per merge: a repaint must not take the focus from its Cancel.
     const way=block.way;
-    if(!way||stepHoldEntry(b,'saving')?.meta?.way!==way)addStepHold(b,'saving',{why:block.words,
+    if(!way||stepHoldEntry(b,'saving')?.meta?.way!==way)addStepHold(b,'saving',{why:block.words,shown:true,
       ...(way?{more:[' ',button(way.label,way.run,'ghost small')],action:{label:way.label,run:way.run},meta:{way}}:{})});
     if(b.matches('[data-step]')&&(deferringSaveCount.get(rotaId)||0)>0){
       const existing=stepHoldEntry(b,'checking');
       if(!existing||existing.meta?.speculative){
         const since=saveCheckClock.start(rotaId,Date.now());
-        addStepHold(b,'checking',{why:checkWait(since),checkSince:since,meta:{speculative:true}});
+        addStepHold(b,'checking',{why:checkWait(since),shown:true,checkSince:since,meta:{speculative:true}});
       }
     }
     return;
@@ -1955,7 +1958,7 @@ const holdCheckSteps=(rota=checkViewDraft()||workspaceId)=>{const since=saveChec
     if(rota&&id&&id!==rota)continue;
     if(hasStepHold(b,'checking'))continue;
     if(!hasStepHold(b))b.dataset.stepTip=b.dataset.tip||'';  // under another reason the tip is that reason's words
-    addStepHold(b,'checking',{why:checkWait(since),checkSince:since});}};
+    addStepHold(b,'checking',{why:checkWait(since),shown:true,checkSince:since});}};
 const holdSteps=()=>{
   const fallback=checkViewDraft()||workspaceId;
   for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS)){
@@ -1980,8 +1983,9 @@ const endSaveRefusal=()=>{if(saveUnconfirmed&&ownUnconfirmedNow())return;
   saveError=ownUnconfirmedNow()?unconfirmedSaid:'';saveUnconfirmed=!!saveError;saveErrorIn=null;paintSave();};
 /** Asks for the receipts of the saves in doubt (api.ts settleUnconfirmed). One that is stored is announced there as any
  *  save, and the page reads again. True: nothing is in doubt any more, and the footer and the rota steps say so. */
-async function settleDoubts(){
-  const {unsaved}=await settleUnconfirmed();
+async function settleDoubts(onlyNew=false){
+  const session=sessionKey(),{unsaved}=await settleUnconfirmed(onlyNew);
+  if(session!==sessionKey())return false;
   if(unsaved&&!hasUnconfirmedSaving())notify('Your change was not saved. Make it again if you still need it.','warning');
   if(ownUnconfirmedNow())return false;
   if(saveUnconfirmed){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
@@ -2076,10 +2080,8 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   settleRefusal();
   if((e as CustomEvent).detail?.replayed)void refresh(true);});
 window.addEventListener('rota-recheck',()=>void checkRotaAfterUnconfirmed());
-// Another page opened, or the server reached again: a save still in doubt is asked about without waiting for a press.
-const askReceipts=()=>{if(me&&unconfirmedReceipts())void settleDoubts();};
-for(const type of ['hashchange','online'])window.addEventListener(type,askReceipts);
-window.addEventListener('server-health',e=>{if((e as CustomEvent).detail==='ok')askReceipts();});
+function askReceipts(onlyNew=false){if(me&&unconfirmedReceipts(onlyNew))void settleDoubts(onlyNew);}
+for(const type of ['hashchange','online'])window.addEventListener(type,()=>askReceipts());
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
 let saveErrorIn:Element|null=null;
 window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail||{};
@@ -3799,7 +3801,7 @@ const tickCheck=()=>{const held=document.querySelectorAll<HTMLElement>('[data-ch
   for(const b of held){
     const entry=stepHoldEntry(b,'checking');
     if(entry)addStepHold(b,'checking',{...entry,why:checkWait(Number(b.dataset.checkHold))});
-    else notYet(b,checkWait(Number(b.dataset.checkHold)));
+    else notYet(b,checkWait(Number(b.dataset.checkHold)),true);
   }};
 const startTick=()=>{if(!checkTicker)checkTicker=window.setInterval(tickCheck,1000);};
 /** Someone is mid-task (a dialog, a popover, a field, a session panel): a redraw would rebuild it under them. */
@@ -3916,11 +3918,11 @@ function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<
     if(waiting&&proof==='current'&&b.closest('.rota-decisions')){
       if(hasStepHold(b))removeStepHold(b,'checking');
       else if(!blocked)releaseHold(b,b.dataset.stepTip||'');
-      else notYet(b,blocked.words);
+      else notYet(b,blocked.words,true);
     }else if(hasStepHold(b)){
       // Scope #4137's ended check words strictly to the 'checking' reason (never overwriting 'saving'/'unconfirmed'/'redraw').
-      if(hadCheck||!waiting)addStepHold(b,'checking',{why:wait});
-    }else notYet(b,blocked?.words||wait);}
+      if(hadCheck||!waiting)addStepHold(b,'checking',{why:wait,shown:true});
+    }else notYet(b,blocked?.words||wait,true);}
   return true;
 }
 /** Set while an ended check's redraw waits for someone mid-task: asked at each mount (drawPage), before it is painted. */
@@ -5794,7 +5796,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const kind=footerCheck({stalled,checking:!!checking,provisional:!!provisional,checked:hasCheck(read?.workspace||w),counts:!!fixSum,current:holds,
       partial:unproven,jobsRead:!!heldJobs,ended:checkIsOver({draft,live:!!heldJob||toCome,stopped:!!unfinished||cancelled}),whole:!!draftData,draft,
       refreshing:!!results,refreshFailed:!!results?.failed});  // a window knows its freshness
-    const health=(s:FixSummary)=>fixHealth(w.id,s,data,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
+    const health=(s:FixSummary)=>fixHealth(w.id,s,data,undefined,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
     const activeSummary=(status?:string):FixSummary=>({...fixSum!,checking:true,stale:false,...(status?{check_status:status}:{})}) as FixSummary;
     const idleSummary=(stale=false):FixSummary=>({...fixSum!,checking:false,stale}) as FixSummary;
     const needsCheck=()=>el('span',{class:'health-pill warn','data-tip':'The rota or its rules changed since the last check.'},icon('clock'),TERMS.needsCheck);
@@ -5815,12 +5817,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       press.footer=rotaHealth&&(kind==='counts'||kind==='checked')&&fresh&&w.validation_current===true&&!serverChecking(w.validation)&&
         (!fixSum||summaryMatchesCheck(fixSum,w))?{serial:mySerial,root:rotaHealth,workspace:w}:undefined;
     // #1436: a draft's Submit and Merge into rota… (data-step; Approve and Publish keep the stale-input path) wait while the latest revision has no
-    // complete check: held in place (D59 notYet), the reason in their tip, description and press, never as words in the bar: the footer shows the state. A check under way "Waits for the rota check ·
+    // complete check: held in place (D59 notYet) with a clock, the reason in their tip, description and press. A check under way "Waits for the rota check ·
     // m:ss" on the one clock; one that stopped, was cancelled or never ran "Needs a complete check".
     const pending=serverChecking(w.validation),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
     const waiting=['checking','provisional','waiting'].includes(kind)||kind!=='stalled'&&!cancelled&&!unfinished&&owned;
     const checkHold=reading||!draft||fresh&&!pending?'':waiting?checkWait(since):results?CHECK_RESULTS_WAIT:CHECK_INCOMPLETE;
-    if(checkHold){for(const b of workflow.querySelectorAll<HTMLElement>('[data-step]')){b.dataset.stepTip=b.dataset.tip||'';addStepHold(b,'checking',{why:checkHold,checkSince:waiting?since:0});}}
+    if(checkHold){for(const b of workflow.querySelectorAll<HTMLElement>('[data-step]')){b.dataset.stepTip=b.dataset.tip||'';addStepHold(b,'checking',{why:checkHold,shown:true,checkSince:waiting?since:0});}}
     // Overlaps: an archived published rota that keeps its days (nothing goes on until it is restored), an undecided
     // published rota on them, or competing drafts. All open the same overlap panel.
     const overlap=w.overlap||named?.overlap||work.find(r=>r.id===w.id)?.overlap;
@@ -7895,7 +7897,12 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
       if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
       if(choice){const v=choice.value();if(v?.choice==='amend'){await applyOverlap(w,v);return;}await applyOverlap(w,v);w=(await rotaMeta(w.id)).workspace;}
       const why=routineReason(reason.input.value);
-      if(!approved){const gaps=review.payload();await command('workspace.submit',{reason:why,...gaps},w.id,w.revision);notify(review.ack?`Submitted for review with ${plural(review.gaps,'acknowledged gap')}`:'Submitted for review');await refresh();return;}
+      if(!approved){
+        const gaps=review.payload();
+        const submitted=await command('workspace.submit',{reason:why,...gaps},w.id,w.revision);
+        notifyReview(submitted.approval_warning,review.ack?`Submitted for review with ${plural(review.gaps,'acknowledged gap')}`:'Submitted for review');
+        await refresh();return;
+      }
       const result=await command('workspace.publish',{reason:why},w.id,w.revision);
       let discarded=0;
       for(const {d,discard} of competing)if(discard?.input.checked)await command('workspace.archive',{reason:`Not used: ${w.name} was published`},d.id,(await rotaMeta(d.id)).workspace.revision).then(()=>{discarded++;},reportError);
@@ -7942,7 +7949,7 @@ const readyStep=(w:Row|null|undefined,data:Pick<WorkspaceData,'review_progress'>
   if(w.status==='draft')return w.purpose!=='sandbox'&&permits(CAPABILITY.COORDINATOR)?'submit':null;
   if(w.status==='submitted')return decidesStep(data)?'approve':null;
   return w.status==='approved'&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?'publish':null;};
-function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace,step:FixStep=readyStep(w,data),
+function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,pageList?:FixList,w:Row|null|undefined=data?.workspace,step:FixStep=readyStep(w,data),
   loadWhole?:(replay:()=>void)=>Promise<boolean>,displayData=data){
   // maintenance: with scheduling groups the footer counts the group shown ("Consultants · ⚠ 3 must fix"), the server's per-group
   // numbers; the score is the whole rota's, so it waits for All groups.
@@ -7957,8 +7964,15 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   }:undefined;
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
-  const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id),held:()=>{const h=freshFix(fixCache.get(id)?.list);return h&&agrees(h,s)?h:freshFix(heldFixList(id,s))||null;},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  const held=()=>{
+    const cached=fixCache.get(id),list=freshFix(cached?.list);
+    // The page read the list after the draft. Its own result may supersede that draft's check at the same revision.
+    if(pageList&&w&&s.checked_at&&!summaryWaits(s))
+      return list===pageList&&cached?.key===fixKey(w.revision,w.validation)?heldFixList(id,s,w,pageList):null;
+    return list&&agrees(list,s,w)?list:freshFix(heldFixList(id,s,w))||null;
+  };
+  const added=g?0:held()?.causes.filter(c=>c.level==='must'&&c.new).length??0;
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id,w),held,open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
   const problem=ruleProblemPill(id,rotaNotices(id),openNotice);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
@@ -8253,7 +8267,7 @@ const fixCache=new Map<string,{key:string;list:FixList}>(),fixChipsOpen=new Set<
 const fixInputs=new WeakMap<FixList,number>(),inputsNow=()=>me?.organisation.input_revision??0;
 /** `l` unless the rules changed since it was read, or it is not known when it was read: then it is read again, never shown. */
 const freshFix=(l:FixList|null|undefined)=>l&&(fixInputs.get(l)??-1)>=inputsNow()?l:undefined;
-const readFix=(id:string)=>{const inputs=inputsNow();return readFixList(id).then(l=>{fixInputs.set(l,inputs);return l;});};
+const readFix=(id:string,w?:Row|null)=>{const inputs=inputsNow();return readFixList(id,undefined,w).then(l=>{fixInputs.set(l,inputs);return l;});};
 const planOnDesk=()=>!phoneQuery.matches&&permits(CAPABILITY.COORDINATOR);
 const openIssuesPage=(workspace:string)=>navigate(routeHash('schedule',['issues'],{draft:workspace}).slice(1));
 function openIssues(workspace:string,focus:{cause?:string;shift?:string;only?:string[];chosen?:boolean}={}){
@@ -8374,7 +8388,7 @@ function settleDone(id:string,l:FixList){
 }
 /** A Fix list's cache key: the rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's
  *  sessions were checked). */
-const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.evaluated_at??null,v?.scope??null]);
+const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.fingerprint??null,v?.evaluated_at??null,v?.scope??null]);
 /** The summary (or the lean list) describes exactly the draft's stored check, idle: no job queued or running (`waiting`:
  *  one still queued is allowed). The lean list says Z for the same UTC instant (edit_delta.ts compareCheckedAt keeps the
  *  microseconds). */
@@ -8496,7 +8510,7 @@ async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise
   const now=fixCache.get(id),inputs=inputsNow();if(now?.key===key&&!force&&freshFix(now.list))return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
   const pending=fixReading.get(id);if(pending?.key===key&&pending.inputs>=inputs&&!force)return pending.read;
-  const read=readFix(id).then(l=>{
+  const read=readFix(id,data?.workspace).then(l=>{
     if(fixReading.get(id)?.read!==read)return freshFix(fixCache.get(id)?.list)||l;
     fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
@@ -8543,7 +8557,7 @@ async function drawFixPanel(force=false){
 
   if(n!==fixDraws||fixPanelRota!==id)return;
   // The footer said other counts (drawn before this read): draw it again from this list, once per list.
-  {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
+  {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could||f?.score!==l.summary.score)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
   const list=l;
   const shown=!!document.querySelector('.dock-panel.fix-side');
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
@@ -8719,14 +8733,14 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
   const submit=steps?compact(formButton('Submit for review…',()=>openStep(w,async open=>open(await knownDraft(data))),'secondary',{'data-busy':'Checking…','data-step':'','data-rota-step':'','data-step-rota':String(w.id)}),'send'):null;
   if(submit&&serverChecking(w.validation)){
     const running=autoChecking&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)&&!checkStalled(),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
-    notYet(submit,running?checkWait(since):CHECK_INCOMPLETE);
+    notYet(submit,running?checkWait(since):CHECK_INCOMPLETE,true);
     if(running){submit.dataset.checkHold=String(since);startTick();}}
   // #3846: a save checked in full whose results are still being read: Submit waits for them (it would check again).
-  else if(submit&&resultsLoading(w,true,w.validation_current===true))notYet(submit,CHECK_RESULTS_WAIT);
+  else if(submit&&resultsLoading(w,true,w.validation_current===true))notYet(submit,CHECK_RESULTS_WAIT,true);
   // A check of the draft already going without a partial stored check (the automatic check, a job the rota's list holds
   // or this page follows: checkObserved, such as another tab's whole-rota check): Submit waits for it, never asking for
   // a second one beside it (publishDialog).
-  else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0));
+  else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0),true);
   // A check of the draft on its way (Check again, or another Submit): Submit would ask for a second one.
   if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}
   const planning=planningOf(data);
@@ -8812,7 +8826,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   if(press?.id===id&&press.surface.startsWith('issues:')&&manualAccess(press,data?.workspace))
     press.mounted=data&&!closureReadError&&pageGate.kind==='idle'?{serial:mySerial,root:column,workspace:data.workspace,list}:undefined;
   const pageActive=gateBusy(pageGate.kind),jobActive=pageActive&&pageGate.kind!=='results';
-  const summary=checkSummary({...list.summary,checking:pageActive,...(jobActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:gateWarns(pageGate.kind)?{stale:true}:{})} as FixSummary),health=fixHealth(id,summary,data),retry=summary.check_stop?.tryAgain;
+  const summary=checkSummary({...list.summary,checking:pageActive,...(jobActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:gateWarns(pageGate.kind)?{stale:true}:{})} as FixSummary),health=fixHealth(id,summary,data,list),retry=summary.check_stop?.tryAgain;
   if(!health.childElementCount&&!retry)health.append(el('span',{class:'health-pill neutral',role:'status'},icon('clock'),summary.checking?waitingWord(summary.check_status||undefined)||'Checking…':TERMS.needsCheck));
   target.append(footerStatus(retry?staleHealth(health,button(CHECK_AGAIN,retry,'secondary small',{'data-check-request':''})):health));
   // A mandatory shortfall can prevent submission. The approver can still inspect the closes on the Fix list.
@@ -12567,7 +12581,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // A3/A4: the run in Fix-list terms (autoschedule_result.ts) once the result carries the Fix list; the clash and a
   // rota that changed during the run are said in either layout.
   // `applied`: the run is history; what the draft did after it is said beside the saved draft (savedDraft).
-  const facts=runFacts(job),saved=s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
+  const facts=runFacts(job),saved=r.score_completed===false?null:s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
   const retained=data&&o.panel&&absence?runIssueCard(data,absence,byId.get(absence.shift_id),close,o.strict):undefined;
   const clash=isClash(facts)&&now?clashCard(facts.conflict!,clashHooks(now,close,!applied&&!(data&&o.strict!==false))):'';
   // Everything the review counts and lists is the run's own; the saved draft has its own place after it (savedDraft).
@@ -14135,6 +14149,8 @@ function openNoteTarget(n:Row){
     navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
   else if(l.publication_id){publicationId=l.publication_id;navigate('published');}
+  // A shortage asks the coordinator to check the rota, even if they could decide an earlier step.
+  else if(l.workspace_id&&l.blocked_step&&canReadPhoneRota())navigate('schedule?rota='+encodeURIComponent(l.workspace_id));
   // A rota review notice opens the review as Home's "Review" does (D25), so a phone keeps it (paths.schedule.phone).
   else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate(n.kind==='review'&&canReadPhoneReview()?'schedule?approve='+encodeURIComponent(l.workspace_id):'schedule');}
   else if(l.swap_id||l.request_id)navigate('requests?open='+encodeURIComponent(l.swap_id||l.request_id));else if(n.kind==='availability')navigate('requests');

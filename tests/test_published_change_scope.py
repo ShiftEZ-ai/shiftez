@@ -241,3 +241,26 @@ def test_without_a_published_rota_beneath_nothing_is_older_and_no_edit_is_excuse
     """An exchange in one step is offered only for a change to a published rota; everywhere else the finding counts as before."""
     from apps.api.services.published_changes import exchange_may_pass
     assert exchange_may_pass(rota, [{'code': 'MAX_HOURS', 'severity': 'error'}]) is False
+
+
+@pytest.mark.parametrize('issued_mode,current_mode,affected', [
+    ('any', 'regular', True), ('regular', 'any', True), ('overtime', 'any', False), ('any', 'overtime', False)])
+def test_unchanged_overtime_checks_both_issued_and_current_grants(issued_cover_scope, issued_mode, current_mode, affected):
+    from packages.domain.validation import cover_role_context
+
+    db, workspace, data = issued_cover_scope
+    duty, earlier = data['shifts']
+    duty['participants'][0]['overtime'] = True
+    issued = deepcopy([duty, earlier])
+    issued[0]['participants'].reverse()
+    data['eligibilities'][0]['duty_mode'] = current_mode
+    previous = deepcopy(data)
+    previous['eligibilities'][0]['duty_mode'] = issued_mode
+    evidence = {'publication': db.get(None, 'pub'), 'issued': {
+        'shifts': issued, 'input_revision': 1, 'fairness_qualification': {'cover': {}}},
+        'previous': cover_role_context(previous, []), 'lines': []}
+    assert changes.validation_scope(db, workspace, data, evidence=evidence)
+    # The earlier regular booking also loses coverage when either grant is overtime-only.
+    expected = {'copy'} if affected else {'earlier-copy'}
+    assert data['_published_session_checks'] == expected
+    assert data['person_rule_subjects'] == {'first'}

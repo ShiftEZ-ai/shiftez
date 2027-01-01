@@ -40,7 +40,7 @@ const {{proposeButton,syncPropose}}=await import({json.dumps((client_modules / '
 let ran=0;const b=proposeButton(()=>{{}});body.append(b);const states=[];
 // The button's own action, added after the hold (Node's EventTarget has no capture phase).
 b.addEventListener('click',()=>ran++);
-const press=say=>{{b.click();states.push({{held:b.getAttribute('aria-disabled')==='true',disabled:!!b.disabled,tip:b.dataset.tip,ran,
+const press=say=>{{b.click();states.push({{held:b.getAttribute('aria-disabled')==='true',disabled:!!b.disabled,clock:b.hasAttribute('data-held-why'),tip:b.dataset.tip,ran,
   said:body.querySelectorAll('.toast').map(t=>t.querySelector(':scope>span:not(.spinner)').textContent)}});}};
 press();syncPropose(b,2,'1 line refused: change or remove it first.');press();syncPropose(b,2);press();syncPropose(b,0);press();
 console.log(JSON.stringify(states));process.exit(0);
@@ -49,38 +49,57 @@ console.log(JSON.stringify(states));process.exit(0);
     assert out.returncode == 0, out.stderr
     nothing, refused, open_, again = json.loads(out.stdout)
     none_yet, refusal = 'Nothing to propose yet: change a line first.', '1 line refused: change or remove it first.'
-    assert nothing == {'held': True, 'disabled': False, 'tip': none_yet, 'ran': 0, 'said': [none_yet]}
+    assert nothing == {'held': True, 'disabled': False, 'clock': False, 'tip': none_yet, 'ran': 0, 'said': [none_yet]}
     assert refusal in refused.pop('said')
-    assert refused == {'held': True, 'disabled': False, 'tip': refusal, 'ran': 0}
+    assert refused == {'held': True, 'disabled': False, 'clock': False, 'tip': refusal, 'ran': 0}
     assert (open_['held'], open_['disabled'], open_['ran']) == (False, False, 1)
     assert open_['tip'] == 'Send 2 changes to an approver. Nothing changes until someone else approves.'
     assert (again['held'], again['tip'], again['ran']) == (True, none_yet, 1)
 
 
-def test_a_held_step_draws_its_reason_only_with_a_way_out(client_modules):
-    """A passive reason (Submit's "Needs a complete check") is never words in the bar: it is the tip, the description and
-    the message of a press. One with a button that ends the wait is one contained note: an icon, the words, the button."""
+def test_a_held_control_wears_a_clock_only_while_it_waits_and_draws_words_only_with_a_way_out(client_modules):
+    """A step that waits (`shown`) wears a clock and no words; one with a button that ends the wait is one contained note (an
+    icon, the words, the button) and no clock; any other held control has neither mark. The words are always its tip and its
+    description. Each change of reason leaves only its own mark, and a released control none, so a later note can be seen."""
     script = FAKE_DOM + SELECTORS + AFTER + f"""
 const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
-const snap=b=>{{const id=b.getAttribute('aria-describedby'),n=body.querySelector('#'+id);
-  return {{tip:b.dataset.tip,words:n.textContent,drawn:!n.hidden&&!n.classList.contains('sr-only'),
-    icon:!!n.querySelector('svg'),button:!!n.querySelector('button')}};}};
-const make=()=>{{const b=document.createElement('button');body.append(b);return b;}},way=()=>[' ',dom.button('Retry',()=>{{}})];
-const plain=make(),step=make(),acted=make(),row=make();
-dom.notYet(plain,'Needs a complete check');dom.addStepHold(step,'checking',{{why:'Needs a complete check'}});
-dom.addStepHold(acted,'unconfirmed',{{why:'Not confirmed.',more:way()}});
-const drawn=snap(acted);dom.removeStepHold(acted,'unconfirmed');dom.addStepHold(acted,'checking',{{why:'Waits'}});
-const held=dom.roleAction(row,false,true,'Only approvers change this',[],undefined,true);
-console.log(JSON.stringify({{plain:snap(plain),step:snap(step),drawn,after:snap(acted),row:{{...snap(row),same:held===row,held:row.getAttribute('aria-disabled'),disabled:!!row.disabled}},
-  empty:dom.reasonNote?.('').childNodes.length}}));process.exit(0);
+const snap=b=>{{const id=b.getAttribute('aria-describedby'),n=id&&body.querySelector('#'+id),has=c=>!!n?.classList.contains(c);
+  return {{held:b.getAttribute('aria-disabled')==='true',clock:b.hasAttribute('data-held-why'),tip:b.dataset.tip||'',words:n?n.textContent:'',
+    drawn:!!n&&!n.hidden&&!has('sr-only')&&!has('held'),icon:!!n?.querySelector('svg'),button:!!n?.querySelector('button')}};}};
+const make=()=>{{const b=document.createElement('button');b.dataset.tip='Send it';body.append(b);return b;}},way=()=>[' ',dom.button('Retry',()=>{{}})];
+const plain=make(),waits=make(),step=make(),row=make(),seen={{}};
+dom.notYet(plain,'Nothing to send');seen.plain=snap(plain);
+dom.notYet(waits,'Needs a check',true);seen.waits=snap(waits);
+dom.notYet(waits,'Nothing to send');seen.waitsNoMore=snap(waits);
+const check=why=>dom.addStepHold(step,'checking',{{why,shown:true}});
+check('Waits 0:01');seen.checking=snap(step);check('Waits 0:02');seen.ticked=snap(step);
+dom.addStepHold(step,'unconfirmed',{{why:'Not confirmed.',shown:true,more:way()}});seen.wayOut=snap(step);
+dom.removeStepHold(step,'unconfirmed');seen.checkingAgain=snap(step);
+dom.addStepHold(step,'redraw','Updating');dom.removeStepHold(step,'checking');seen.redraw=snap(step);
+check('Waits 0:03');dom.removeStepHold(step,'redraw');dom.removeStepHold(step,'checking');seen.released=snap(step);
+dom.disabledWhy(step,'Pick a date first.');seen.disabled=snap(step);
+const same=dom.roleAction(row,false,true,'Only approvers change this',[],undefined,true)===row;seen.row=snap(row);
+console.log(JSON.stringify({{seen,same,rowDisabled:!!row.disabled,empty:dom.reasonNote('').childNodes.length}}));process.exit(0);
 """
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
-    quiet = {'tip': 'Needs a complete check', 'words': 'Needs a complete check', 'drawn': False, 'icon': False, 'button': False}
-    assert got['plain'] == quiet and got['step'] == quiet
-    assert got['drawn'] == {'tip': 'Not confirmed.', 'words': 'Not confirmed. Retry', 'drawn': True, 'icon': True, 'button': True}
-    assert got['after'] == {'tip': 'Waits', 'words': 'Waits', 'drawn': False, 'icon': False, 'button': False}
-    assert got['row'] == {'tip': 'Only approvers change this', 'words': 'Only approvers change this', 'drawn': False,
-                          'icon': False, 'button': False, 'same': True, 'held': 'true', 'disabled': False}
+
+    def held(words, clock):
+        return {'held': True, 'clock': clock, 'tip': words, 'words': words, 'drawn': False, 'icon': False, 'button': False}
+
+    assert got['seen'] == {
+        'plain': held('Nothing to send', False),
+        'waits': held('Needs a check', True),
+        'waitsNoMore': held('Nothing to send', False),
+        'checking': held('Waits 0:01', True),
+        'ticked': held('Waits 0:02', True),
+        'wayOut': {'held': True, 'clock': False, 'tip': 'Not confirmed.', 'words': 'Not confirmed. Retry', 'drawn': True, 'icon': True, 'button': True},
+        'checkingAgain': held('Waits 0:02', True),
+        'redraw': held('Updating', False),
+        'released': {'held': False, 'clock': False, 'tip': 'Send it', 'words': '', 'drawn': False, 'icon': False, 'button': False},
+        'disabled': {'held': False, 'clock': False, 'tip': 'Send it', 'words': 'Pick a date first.', 'drawn': True, 'icon': True, 'button': False},
+        'row': held('Only approvers change this', False),
+    }
+    assert got['same'] is True and got['rowDisabled'] is False  # held in place: the keyboard still reaches it
     assert got['empty'] == 0

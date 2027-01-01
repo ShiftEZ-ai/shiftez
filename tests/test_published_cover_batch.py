@@ -8,17 +8,21 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import planning, published_changes as changes
+from apps.api.snapshots import project_series_shifts, workspace_shifts
 from packages.contracts.schemas import PublicationChangeInput
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity, other_department_person
 from .test_added_person_has_own_role import own_places
+from .test_item6_capacity_slot_absence_closure import close
+from .test_overtime_extra_cover import extra_type
 from .test_published_change_single_edit_perf import _seed_published_rota
 from .test_published_changes import issued
 from .test_published_pairing import assignment, handing, paired_publication
-from .test_reason_stays_with_its_person import send
+from .test_published_replace_hands_over import booked, colleague, published
+from .test_reason_stays_with_its_person import SECOND, send
 from .test_timeline_data import actor_for
-from .unit_seed import SqliteScenarioPool
+from .unit_seed import SqliteScenarioPool, fast_publish, fast_shift, fast_workspace, restore_scenario
 
 PRIVATE = 'Synthetic private workbook note'
 both = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -48,6 +52,86 @@ def cover(shift, person=None, kind='replace', **options):
 def stage(h, pub, values, revision=None, role='coordinator'):
     with transaction(h.app.state.engine, write=True) as db:
         return changes.stage_cover_batch(db, actor_for(h, db, role), pub, values, expected_revision=revision)
+
+
+def _with_closed_session(h):
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    w = fast_shift(h, w, *SECOND, people=[h.seed['people'][1]])['workspace']
+    close(h, h.detail(w)['shifts'][1], h.seed['people'][1])
+    pub = fast_publish(h, h.detail(w)['workspace'])['publication_id']
+    return pub, h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']
+
+
+@pytest.mark.parametrize('path', ['single', 'batch', 'prepared'])
+def test_recorded_closure_on_another_session_does_not_block_cover(h, path):
+    pub, (first, closed) = restore_scenario(h, 'closed', _with_closed_session)
+    assert closed['closed']
+    proposal = cover(first, h.seed['people'][2], absence_reason='')
+    if path == 'single':
+        result = h.command('coordinator', 'publication.change', proposal.model_dump(mode='json'), target=pub)
+    else:
+        revision = None
+        if path == 'prepared':
+            ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Review cover'}, target=pub)
+            revision = ready['workspace']['revision']
+        result = stage(h, pub, [proposal], revision)
+    assert not result['stopping']
+    edit, = result['change_diff']['sessions']
+    assert edit['before']['id'] == first['id']
+    assert h.snapshot(result['workspace'])['shifts'][1]['closed']
+
+
+@pytest.mark.parametrize('edit', ['closure', 'lock'])
+def test_real_change_elsewhere_in_empty_prepared_list_blocks_batch(h, edit):
+    pub, (first, _) = issued(h)
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Review cover'}, target=pub)
+    other = ready['shifts'][1]
+    workspace = ready['workspace']
+    if edit == 'closure':
+        close(h, other, h.seed['people'][1])
+    else:
+        # Simulate an inconsistent copy even with a matching list revision.
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Shift, other['id']).locked = True
+    with pytest.raises(Problem) as exc:
+        stage(h, pub, [cover(first, h.seed['people'][2], absence_reason='')], workspace['revision'])
+    assert exc.value.code == 'CHANGE_SESSION_AMBIGUOUS'
+    assert not h.get('coordinator', f'/api/publications/{pub}/pending-changes')['changes']
+
+
+def _mixed_overtime(h):
+    leaving, staying, _ = sorted(h.seed['people'])
+    extra = colleague(h, 'Synthetic extra')
+    typ = extra_type(h, requirements=[{'minimum': 1}])
+    pub, shift = published(h, typ['id'], booked(leaving, overtime=True), booked(staying))
+    return pub, shift, extra
+
+
+@pytest.mark.parametrize('batch', [False, True])
+def test_add_after_replace_keeps_the_same_overtime_and_stored_states(h, batch, monkeypatch):
+    pub, shift, extra = restore_scenario(h, 'mixed', _mixed_overtime)
+    _, staying, coming = sorted(h.seed['people'])
+    values = [cover(shift, coming, absence_reason=''), cover(shift, extra, 'add')]
+    if batch:
+        def project(db, *args, **kwargs):
+            db.flush()
+            return project_series_shifts(db, *args, **kwargs)
+
+        monkeypatch.setattr(changes, 'project_series_shifts', project)
+        stage(h, pub, values)
+    else:
+        revision = None
+        for value in values:
+            result = h.command('coordinator', 'publication.change', value.model_dump(mode='json'), target=pub, revision=revision)
+            revision = result['workspace']['revision']
+    with transaction(h.app.state.engine) as db:
+        row = changes.change_list(db, pub)
+        replaced, added = row.changes
+        saved, = workspace_shifts(db, row.workspace_id)
+        assert [(p['person_id'], p['overtime']) for p in saved['participants']] == sorted([
+            (staying, False), (coming, True), (extra, False)])
+        assert replaced['after'] == added['before']
+        assert added['after'] == [saved]
 
 
 @both
@@ -238,7 +322,6 @@ def test_prepared_revision_and_pending_changes_are_not_absorbed(h):
 
 
 def test_locked_started_and_ended_are_not_future_cover(h, monkeypatch):
-    from .unit_seed import fast_publish, fast_shift, fast_workspace
     saved = fast_shift(h, fast_workspace(h))
     locked = h.command('coordinator', 'shift.action', {'workspace_id': saved['workspace']['id'],
         'shift_ids': [saved['shift_id']], 'action': 'lock', 'reason': 'Keep this duty'},

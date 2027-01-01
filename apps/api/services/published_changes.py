@@ -1,7 +1,7 @@
 """Publication deltas share the draft validator and the ordinary independent review workflow."""
 import copy
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -97,9 +97,13 @@ def pairs(before, after):
     yield from ((None, r) for r in new)
 
 
-def _duty_changed(a, b):
+def _stored_duty_changed(a, b):
     return (a is None or b is None or not swaps.same_semantic_shift(a, b)
-            or a.get('series_snapshot') != b.get('series_snapshot') or a.get('closed', False) != b.get('closed', False))
+            or a.get('series_snapshot') != b.get('series_snapshot'))
+
+
+def _duty_changed(a, b):
+    return _stored_duty_changed(a, b) or a.get('closed', False) != b.get('closed', False)
 
 
 def delta(before, after):
@@ -1263,6 +1267,8 @@ def changed_sessions(db, change, kept, seats, data, origin):
                 # Nobody chose their role, so none is saved as chosen; the change itself still names it.
                 p.update(origin, role_on_duty=p['participation'], participation=stored_role(
                     p['participation'], origin['source'], {'participation': p['participation'], 'source': 'swap'}))
+        # A following edit must see the same first place for overtime as a workspace_shifts read.
+        sh['participants'].sort(key=lambda p: p['person_id'])
         # A recurring session that a change touched is its own from then on.
         sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
         if change.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
@@ -1446,6 +1452,14 @@ def stage_cover_batch(db, actor, publication_id: str, changes: Sequence[s.Public
         return result
 
 
+def _recorded_closures(shift):
+    # Copies get new IDs and may sort differently. The private reason never enters a snapshot.
+    if not (rows := shift.get('capacity_slot_closures')):
+        return None
+    return Counter(tuple(row[key] for key in s.CapacitySlotAbsenceClosureInput.model_fields
+                         if key not in {'shift_id', 'reason'}) for row in rows)
+
+
 def _reviewed_sources(rows, issued_shifts):
     """Only an unedited copy of the in-force rota can take a reviewed batch. Never guess between twins."""
     by_lineage = {swaps.session_of(sh): sh for sh in rows}
@@ -1454,7 +1468,9 @@ def _reviewed_sources(rows, issued_shifts):
     sources = {}
     for issued in issued_shifts:
         source = by_lineage.get(swaps.session_of(issued))
-        require(source is not None and not _duty_changed(issued, source) and issued['id'] not in sources,
+        # Only the publication has a derived 'closed' flag. Compare the evidence on both stored duties.
+        require(not _stored_duty_changed(issued, source) and issued['id'] not in sources
+                and _recorded_closures(issued) == _recorded_closures(source),
                 'CHANGE_SESSION_AMBIGUOUS', 'The duties changed. Review the current rota again', 409)
         sources[issued['id']] = source
     return sources
@@ -1525,13 +1541,18 @@ def _stage(db, actor, draft, values):
     lo_edit = min(aware(sh['start']) for sh in saved_changed)
     hi_edit = max(aware(sh['end']) for sh in saved_changed)
     window_shifts = [sh for sh in after_rows if aware(sh['start']) < hi_edit and aware(sh['end']) > lo_edit]
+    previous = row.changes
     with db.no_autoflush:
-        row.changes = [*row.changes, *changes]
+        row.changes = [*previous, *changes]
         states = {sh['id']: sh for sh in project_series_shifts(db, workspace, window_shifts, window=(lo_edit, hi_edit))}
-        for change in reversed(changes):
-            # Move and swap list both sessions in saved chronological order.
-            ordered = sorted(change['after'], key=lambda sh: (aware(sh['start']), sh['id']))
-            change['after'] = [states.pop(sh['id'], sh) for sh in ordered]
+    # Assign new records so the projected states survive a flush during projection.
+    projected = []
+    for change in changes:
+        # Move and swap list both sessions in saved chronological order.
+        ordered = sorted(change['after'], key=lambda sh: (aware(sh['start']), sh['id']))
+        after = [states[sh['id']] if edited[sh['id']] is sh else sh for sh in ordered]
+        projected.append({**change, 'after': after})
+    row.changes = [*previous, *projected]
     reason = values[0].reason
     row.revision += 1
     # Record the final change-list revision before the check captures catalogue currency.

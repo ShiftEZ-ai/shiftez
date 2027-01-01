@@ -12,6 +12,7 @@ from packages.contracts import schemas as s
 
 from . import billing
 from .access import live_role_holder, require_sign_in, sign_in_identities
+from .audit_log import record_event
 from .common import history_many
 from .independence import person_key, today
 from .leave_types import seed as seed_leave_types
@@ -121,6 +122,6 @@ def create(db, actor, command, settings):
         ('department.create', department, {'target_label': department.name, 'first_admin_binding_id': binding.id}),
         ('role.grant', binding, {'target_label': identity.display_name, 'roles': [binding.role]}),
     ):
-        db.add(m.AuditEvent(department_id=department.id, actor_id=actor.identity_id, action=action, target_id=row.id,
-            reason=value.reason, detail={**detail, 'receipt_id': db.info['receipt_id']}, correlation_id=db.info['receipt_id']))
+        record_event(db, department_actor, action, target_id=row.id, reason=value.reason,
+                     detail={**detail, 'receipt_id': db.info['receipt_id']})
     return {'department': record(department), 'first_admin_binding': record(binding), 'created': True}

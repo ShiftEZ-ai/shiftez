@@ -195,14 +195,18 @@ assert.deepEqual(copy(),rows.slice(0,2).map(r=>r.display_name));assert.match(doc
 WINDOW = FORM + r"""{
 // The fake page reads button[type=submit] as any button.
 const plain=N.prototype.matches;N.prototype.matches=function(s){return s==='button[type=submit]'?this.tagName==='BUTTON'&&this.getAttribute('type')==='submit':plain.call(this,s);};
-const {pasteDialog}=await mod('sheet_paste.js');
-let staged=[];
+const {pasteDialog,fold}=await mod('sheet_paste.js'),{pasteLayout}=await mod('sheet_mapping.js');
+const me={identity_id:'owner',roles:['coordinator'],organisation:{id:'org'},department:{id:'dept'}};
+const scope={collection:'people',me,read:async()=>[]};
+const fields=[{key:'staff_number',label:'Staff number',kind:'text',editable:false},{key:'pager',label:'Pager',kind:'text',editable:true}];
+let staged=[],reviewed=[];
 const rows=['1','2','3'].map(n=>({id:'p'+n,revision:1,staff_number:n,pager:'10'+n}));
-pasteDialog({noun:['person','people'],title:r=>'Person '+r.staff_number,candidates:async()=>rows,text:(r,k)=>String(r[k]??''),
-  fields:[{key:'staff_number',label:'Staff number',kind:'text',editable:false},{key:'pager',label:'Pager',kind:'text',editable:true}],
+const add={fields:[{...fields[1],required:true}],create:async items=>{reviewed=items;}};
+pasteDialog({scope,fields,add,noun:['person','people'],title:r=>'Person '+r.staff_number,candidates:async()=>rows,text:(r,k)=>String(r[k]??''),
   differs:(r,k,v)=>(r[k]??null)!==(v??null),stage:list=>{staged=list.map(e=>[e.row.id,e.value]);}});
 await settle();const dialog=document.querySelector('form'),stage=()=>dialog.querySelector('button[type=submit]');
-const fill=async text=>{const box=dialog.querySelector('textarea');box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);await settle();};
+const startPaste=async text=>{const box=dialog.querySelector('textarea');box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);await settle();};
+const fill=async text=>{await startPaste(text);await until(()=>!dialog.textContent.includes('Checking saved columns'));};
 const send=async()=>{dialog.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();};
 """
 
@@ -234,3 +238,110 @@ assert.match(dialog.textContent,/2 lines give one record different values/);
 assert.match(dialog.textContent,/Person 1 · Pager: 201 or 301/);
 await send();assert.deepEqual(staged,[['p2','202']]);
 }""")
+
+
+def test_mapping_binds_scope_schema_mode_and_unambiguous_heading_set(client_modules):
+    run(client_modules, WINDOW + r"""
+const headers=['Badge','Synthetic phone','Unused'];
+const layout=(opts={})=>pasteLayout({...scope,...opts},!!opts.adding,opts.fields||fields,opts.header||headers,fold);
+const first=await layout(),paste=first.encode(['staff_number','pager',''],['match','value','']);
+assert.deepEqual(paste,{roles:['coordinator'],columns:[{field:0,use:'match'},{field:1,use:'value'},null]});
+const view={scope:'personal',name:first.name,definition:{paste}};
+assert.match(first.name,/^[a-f0-9]{64}$/);
+assert.deepEqual((await layout({header:['Unused',' Synthetic  phone ','BADGE']})).restore(view),
+  {goes:['','pager','staff_number'],uses:['','value','match']});
+for(const header of [['','Phone'],['Badge','badge'],['Café','#Cafe'],['X',' X '],[]])
+  assert.equal(await layout({header}),undefined);
+for(const opts of [{collection:'grants'},{adding:true},{header:['Badge','Phone','Unused']},{header:['Badge','Synthetic phone']},
+  {header:headers.concat('New')},{fields:[fields[0],{...fields[1],editable:false}]},{fields:[fields[0],{...fields[1],kind:'number'}]},
+  ...[{roles:['staff']},{identity_id:'other'},{department:{id:'other'}},{organisation:{id:'other'}}].map(change=>({me:{...me,...change}}))])
+  assert.equal((await layout(opts)).restore(view),undefined,JSON.stringify(opts));
+assert.equal(first.restore({...view,scope:'department'}),undefined);
+for(const columns of [[null],[{field:0,use:'value'},{field:1,use:'match'},null],
+  [{field:0,use:'match'},{field:999,use:'value'},null],[{field:1,use:'match'},{field:1,use:'value'},null]])
+  assert.equal(first.restore({...view,definition:{paste:{...paste,columns}}}),undefined);
+const addLayout=await layout({adding:true,fields:[fields[1]]});
+const added=addLayout.encode(['','pager',''],['','value','']);
+assert.deepEqual(addLayout.restore({...view,name:addLayout.name,definition:{paste:added}}),{goes:['','pager',''],uses:['','value','']});
+}""")
+
+
+def test_mapping_is_a_preview_and_only_the_latest_read_can_propose(client_modules):
+    run(client_modules, WINDOW + r"""
+const layout=await pasteLayout(scope,false,fields,['Badge','Extension'],fold);
+const view={scope:'personal',name:layout.name,definition:{paste:layout.encode(['staff_number','pager'],['match','value'])}};
+let reads=0;const earlier=hold();
+scope.read=async key=>{assert.equal(key,'paste-change-people');return ++reads===1?earlier.promise:[view];};
+await startPaste('Badge\tExtension\n1\t999');await until(()=>reads===1);
+assert.ok(stage().disabled);
+await fill('Staff number\tUnknown\n1\t777');
+earlier.send([view]);await settle();
+assert.equal(stage().textContent,'Stage 0 changes');assert.doesNotMatch(dialog.textContent,/Saved columns/);
+await fill('Extension\tBadge\n201\t1\n202\t4');
+assert.match(dialog.textContent,/Saved columns/);assert.match(dialog.textContent,/1 not found/);
+assert.equal(stage().textContent,'Stage 1 change');assert.deepEqual(staged,[]);
+change(named(dialog,'Extension goes to'),'');await settle();
+assert.equal(stage().textContent,'Stage 0 changes');assert.deepEqual(staged,[]);
+change(named(dialog,'Extension goes to'),'pager');await settle();
+await send();assert.deepEqual(staged,[['p1','201']]);
+}""")
+
+
+def test_duplicate_missing_and_extra_columns_stay_manual_and_failed_read_still_previews(client_modules):
+    run(client_modules, WINDOW + r"""
+let reads=0;scope.read=async()=>{reads++;throw new Error('read failed');};
+for(const text of ['Staff number\t\n1\t200','Staff number\tPager\tpager\n1\t200\t201','Staff number\tPager\n1\t200\textra']){
+  await fill(text);assert.equal(reads,0);assert.doesNotMatch(dialog.textContent,/Remember columns/);}
+await fill('Staff number\tPager\n1\t200');
+assert.equal(reads,1);assert.match(dialog.textContent,/Saved columns unavailable/);
+assert.equal(stage().textContent,'Stage 1 change');assert.deepEqual(staged,[]);
+}""")
+
+
+def test_saved_add_columns_recheck_required_values_and_wait_for_review(client_modules):
+    run(client_modules, WINDOW + r"""
+const layout=await pasteLayout(scope,true,add.fields,['Extension','Other'],fold);
+const view={scope:'personal',name:layout.name,definition:{paste:layout.encode(['pager',''],['value',''])}};
+scope.read=async key=>key==='paste-add-people'?[view]:[];
+await fill('Extension\tOther\n201\tx\n\ty');
+assert.equal(stage().textContent,'Stage 0 changes');assert.doesNotMatch(dialog.textContent,/Saved columns/);
+change(named(dialog,'Mode'),'add');await until(()=>dialog.textContent.includes('Saved columns'));
+assert.equal(stage().textContent,'Review 1 new row');assert.match(dialog.textContent,/1 not read/);
+assert.deepEqual(staged,[]);assert.deepEqual(reviewed,[]);
+await send();assert.deepEqual(reviewed,[{pager:'201'}]);assert.deepEqual(staged,[]);
+}""")
+
+
+def test_surplus_cells_do_not_reset_manual_choices_in_either_direction(client_modules):
+    run(client_modules, WINDOW + r"""
+const text='Staff number\tExtension\n1\t201';
+await fill(text);
+change(named(dialog,'Extension goes to'),'pager');await settle();
+await fill(text+'\textra');
+assert.equal(named(dialog,'Extension goes to').value,'pager');
+assert.doesNotMatch(dialog.textContent,/Remember columns/);
+change(named(dialog,'Extension used for'),'match');await settle();
+const layout=await pasteLayout(scope,false,fields,['Staff number','Extension'],fold);
+scope.read=async()=>[{scope:'personal',name:layout.name,definition:{paste:layout.encode(['staff_number','pager'],['match','value'])}}];
+await fill(text);
+assert.equal(named(dialog,'Extension goes to').value,'pager');
+assert.equal(named(dialog,'Extension used for').value,'match');
+assert.equal(stage().textContent,'Stage 0 changes');
+assert.match(dialog.textContent,/Saved columns edited/);
+change(named(dialog,'Extension used for'),'value');await settle();
+assert.match(dialog.textContent,/Forget columns/);
+await send();assert.deepEqual(staged,[['p1','201']]);
+}""")
+
+
+def test_mapping_undo_names_the_columns_and_keeps_view_wording_for_real_views(client_modules):
+    run(client_modules, r"""
+for(const paste of [true,false]){
+  const previous_view={definition:paste?{paste:{columns:[]}}:{}};
+  globalThis.fetch=async()=>json({previous_view,view:{id:'test',revision:2,...previous_view}});
+  await api.command('table_view.update',previous_view,'test',1);
+  assert.equal(api.takeUndo().said,paste?'Saved columns updated':'View updated');
+  await api.command('table_view.delete',{},'test',2);
+  assert.equal(api.takeUndo().said,paste?'Columns forgotten':'View deleted');
+}
+""")

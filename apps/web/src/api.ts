@@ -842,7 +842,7 @@ export const STILL_UNCONFIRMED='Couldn’t confirm whether your earlier save wen
 /** How many of the person's own saves this page has sent: one press that sends several has no single receipt. */
 let ownSent=0;
 export const ownSavesSent=()=>ownSent;
-const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+export const sha256Text=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 // Commands on their way or waiting for their turn: a live update that would redraw the page waits for them (see onPulse),
 // never for a merge's worker job (`way`), which can last as long as no worker runs.
 let inFlight=0;
@@ -1227,7 +1227,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   // Declined: nothing is sent, and the empty message tells forms and reportError there is nothing to say (PAGE_LEFT).
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
-  const body=JSON.stringify(value),id=await bodyId(body);
+  const body=JSON.stringify(value),id=await sha256Text(body);
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.
@@ -1505,8 +1505,10 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
     undo:x?.previous_version_id?[{kind:'notification.policy.undo',payload:{department_id:p.department_id,version_id:x.previous_version_id,reason:'Undo'},expected_revision:x.revision} as Command]:[]}),
   // A view made of a built-in one stands in its place: Undo brings the built-in one back.
   'table_view.create':(_,x)=>x?.view?.definition?.look?.replaces?{said:'View saved',undo:back('table_view.delete',{},x.view)}:{said:'',undo:[]},
-  'table_view.update':(_,x)=>({said:'View updated',undo:x?.previous_view?back('table_view.update',x.previous_view,x.view):[]}),
-  'table_view.delete':(_,x)=>({said:'View deleted',undo:x?.previous_view?[{kind:'table_view.create',payload:x.previous_view}]:[]}),
+  'table_view.update':(_,x)=>({said:x?.previous_view?.definition?.paste?'Saved columns updated':'View updated',
+    undo:x?.previous_view?back('table_view.update',x.previous_view,x.view):[]}),
+  'table_view.delete':(_,x)=>({said:x?.previous_view?.definition?.paste?'Columns forgotten':'View deleted',
+    undo:x?.previous_view?[{kind:'table_view.create',payload:x.previous_view}]:[]}),
   'table_view.set_default':(_,x)=>({said:'Default saved',undo:x?.previous_default?back('table_view.set_default',x.previous_default,x.default):[]}),
   // Department settings are checked against the organisation's revision; the previous values carry the department's.
   'department.settings':(p,x)=>({said:p?.generation_defaults||p?.generation_controls?'Auto-schedule defaults saved':'Department settings saved',undo:x?.previous?back('department.settings',{...x.previous,reason:'Undo'},x.organisation&&{id:x.department.id,revision:x.organisation.revision}):[]}),

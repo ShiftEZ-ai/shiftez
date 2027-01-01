@@ -14331,7 +14331,22 @@ class ViewLook(Schema):
     rules: RulesLook | None = None
 
 
+PASTE_COLUMN_LIMIT = 256
+
+
+class PasteColumn(Schema):
+    # Index in the fingerprinted field schema. Never a header, name, sample cell or record id.
+    field: int = Field(strict=True, ge=0)
+    use: Literal["match", "value"]
+
+
+class PasteMapping(Schema):
+    roles: list[RoleName] = Field(min_length=1, max_length=len(ROLE_NAMES))
+    columns: list[PasteColumn | None] = Field(min_length=1, max_length=PASTE_COLUMN_LIMIT)
+
+
 class TableViewDefinition(Schema):
+    paste: PasteMapping | None = Field(default=None, exclude_if=lambda value: value is None)
     label: PersonLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     search_options: SearchOptions | None = Field(default=None, exclude_if=lambda value: value is None)
     schema_version: Literal[1] = 1
@@ -14413,6 +14428,19 @@ class TableViewInput(Schema):
 
     @model_validator(mode="after")
     def valid_definition(self):
+        paste = self.definition.paste
+        if paste or self.table_key.startswith("paste-"):
+            mode, _, collection = self.table_key.removeprefix("paste-").partition("-")
+            if (not self.table_key.startswith("paste-") or mode not in {"add", "change"}
+                    or collection not in BULK_COLLECTIONS or self.scope != "personal" or not paste
+                    or not re.fullmatch("[0-9a-f]{64}", self.name)
+                    or self.definition != TableViewDefinition(paste=paste)):
+                raise ValueError("Save only a personal column mapping for this list and layout")
+            mapped = [column for column in paste.columns if column]
+            uses = {column.use for column in mapped}
+            if (len({column.field for column in mapped}) != len(mapped)
+                    or uses != ({"value"} if mode == "add" else {"match", "value"})):
+                raise ValueError("Choose each field once and include the columns needed for this mode")
         if self.definition.widths:
             allowed_widths = {field['key'] for field in table_condition_definitions(self.table_key)}
             if self.definition.widths.keys() - allowed_widths:
@@ -14689,7 +14717,7 @@ BULK_REVERSE_KINDS = {
 }
 BULK_ITEM_KINDS: tuple[str, ...] = tuple(BULK_REVERSE_KINDS)
 BulkItemKind = Literal[tuple(BULK_ITEM_KINDS)]
-BULK_LIMITS = {'payload_bytes': 4 * 1024 * 1024, 'resolve_candidates': BULK_RESOLVE_MAX,
+BULK_LIMITS = {'paste_columns': PASTE_COLUMN_LIMIT, 'payload_bytes': 4 * 1024 * 1024, 'resolve_candidates': BULK_RESOLVE_MAX,
                'sample_rows': 100, 'max_items_ceiling': BULK_MAX_ITEMS, 'page_size_max': 5_000}
 
 

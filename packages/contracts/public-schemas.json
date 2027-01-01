@@ -75119,6 +75119,78 @@
         "title": "LookSort",
         "type": "object"
       },
+      "PasteColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "minimum": 0,
+            "title": "Field",
+            "type": "integer"
+          },
+          "use": {
+            "enum": [
+              "match",
+              "value"
+            ],
+            "title": "Use",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "use"
+        ],
+        "title": "PasteColumn",
+        "type": "object"
+      },
+      "PasteMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin",
+                "billing"
+              ],
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Roles",
+            "type": "array"
+          },
+          "columns": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PasteColumn"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "roles",
+          "columns"
+        ],
+        "title": "PasteMapping",
+        "type": "object"
+      },
       "PeoplePanelLook": {
         "additionalProperties": false,
         "properties": {
@@ -77963,6 +78035,17 @@
     },
     "additionalProperties": false,
     "properties": {
+      "paste": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PasteMapping"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "label": {
         "anyOf": [
           {
@@ -79361,6 +79444,78 @@
           "dir"
         ],
         "title": "LookSort",
+        "type": "object"
+      },
+      "PasteColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "minimum": 0,
+            "title": "Field",
+            "type": "integer"
+          },
+          "use": {
+            "enum": [
+              "match",
+              "value"
+            ],
+            "title": "Use",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "use"
+        ],
+        "title": "PasteColumn",
+        "type": "object"
+      },
+      "PasteMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin",
+                "billing"
+              ],
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Roles",
+            "type": "array"
+          },
+          "columns": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PasteColumn"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "roles",
+          "columns"
+        ],
+        "title": "PasteMapping",
         "type": "object"
       },
       "PeoplePanelLook": {
@@ -81826,6 +81981,17 @@
       "TableViewDefinition": {
         "additionalProperties": false,
         "properties": {
+          "paste": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PasteMapping"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "label": {
             "anyOf": [
               {

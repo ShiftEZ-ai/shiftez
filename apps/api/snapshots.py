@@ -1159,10 +1159,11 @@ def _issued_ends(db, sources):
     matching draft period can supply a replacement, even on a longer publication.
     """
     from sqlalchemy import values
-    from .services.common import chunked_ids, local_date_span, sql_in_read_chunk_size
+    from .services.common import chunked_ids, sql_in_read_chunk_size
 
     P, S = m.Publication, m.Shift
-    periods = [(r.id, r.department_id, r.starts_on, r.ends_on, *local_date_span(r.starts_on, r.ends_on, r.issued_zone))
+    periods = [(r.id, r.department_id, r.starts_on, r.ends_on,
+                local_midnight(r.starts_on, r.issued_zone), local_midnight(r.ends_on, r.issued_zone))
                for r in sources if r.issued_zone is not None]
     ends = {}
     for batch in chunked_ids(periods, sql_in_read_chunk_size(db)):
@@ -2169,7 +2170,6 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None, quota_context=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
-    from .services.common import local_date_span
     from .services.schedule import counted_publications, in_force_clause, until
     publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
@@ -2187,7 +2187,7 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
         periods = []
         for draft in reversed(contexts):
             first, last = (date.fromisoformat(draft[key]) for key in ('starts_on', 'ends_on'))
-            start, end = local_date_span(first, last, zone)
+            start, end = local_midnight(first, zone), local_midnight(last, zone)
             days = _starts_in_period(start, end)
             draft_id = draft['id']
             own = and_(m.Shift.workspace_id == draft_id, days)

@@ -1330,6 +1330,7 @@ def planned(data, policy, who=None, partners=None):
             shift for shift in data['shifts'] if counts_in_workload_targets(data, shift, policies=closure_policies)])
     metric = rule['metric']
     check_budget = data.get('_check_budget')
+    measured_view = None
     for shift in counted_shifts:
         if check_budget is not None:
             check_budget()
@@ -1345,7 +1346,9 @@ def planned(data, policy, who=None, partners=None):
             day = a.astimezone(tz).date()
             if not periods[pid][0] <= day < periods[pid][1]:
                 continue
-            if not goal_applies(data, policy, pid, shift, a, b):
+            if measured_view is None:
+                measured_view = measurement_context(data)
+            if not goal_applies(data, policy, pid, shift, a, b, measured=measured_view):
                 continue
             if metric == 'weekends':
                 days[pid].update(participant_weekends(p, zone, rule))

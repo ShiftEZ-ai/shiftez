@@ -88,6 +88,25 @@ def test_linked_third_week_counts_both_predecessors_once(monkeypatch, comparison
         assert checked['valid'] is (not expected)
 
 
+@pytest.mark.parametrize('changed', [None, 'revision', 'history', 'incomplete'])
+def test_quota_activation_compares_linked_inputs_independently_of_window(monkeypatch, changed):
+    from packages.domain.feasibility import check
+
+    proposed, hint = third(monkeypatch, days=7)
+    baseline = {**proposed, 'policies': [], **snapshots._quota_context_hint(hint, None)}
+    baseline.pop('quota_context')
+    if changed == 'revision':
+        proposed['context_draft']['content_revision'] += 1
+    if changed == 'history':
+        proposed['context_draft']['history'] = hint['context_draft']['history']
+    if changed == 'incomplete':
+        proposed['quota_context']['complete'] = False
+    result = check({'baseline': baseline, 'proposed': proposed, 'bindings': [],
+                    'check_seconds': 10, 'fingerprint': proposed['fingerprint']})
+    assert result['comparison_complete'] is (changed is None)
+    assert result['no_new_problems'] is (changed is None)
+
+
 def test_short_window_keeps_one_hop_currency(monkeypatch):
     before, _ = third(monkeypatch, days=7)
     outside, hint = third(monkeypatch, days=7, added=(6,))

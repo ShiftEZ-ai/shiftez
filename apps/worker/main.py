@@ -25,11 +25,11 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
-from apps.api.auth import Actor, current_roles, department_roles, roles_of
+from apps.api.auth import Actor, current_roles, department_roles, effective_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
-from apps.api.services.common import may_name_swap
+from apps.api.services.common import chunked_ids, may_name_swap, query_in_chunks, sql_in_read_chunk_size
 from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
 from apps.api.services.notifications import answer_due, asks_answer
 from apps.api.services.organisation_pause import not_paused
@@ -489,13 +489,40 @@ def swaps_summary(publication, assignment_id):
     return summary(publication, assignment_id)
 
 
+_COVER_ROLE = 'coordinator'
+_COVER_GRANTS = tuple(role for role in s.ROLE_NAMES if _COVER_ROLE in effective_roles({role}))
+
+
+def _enabled_values(db, ids, projection):
+    query = select(projection).where(m.Identity.disabled.is_(False))
+    for batch in chunked_ids(ids, size=sql_in_read_chunk_size(db)):
+        yield from db.scalars(query.where(m.Identity.id.in_(batch)))
+
+
+def _enabled_identities(db, ids):
+    return {i.id: i for i in _enabled_values(db, ids, m.Identity)}
+
+
+def _notice_recipients(db, department_id, *, cover_only):
+    if not cover_only:
+        roles = department_roles(db, department_id)
+        return roles, _enabled_identities(db, roles)
+    # Only narrow the input. The usual local date, revocation and inheritance checks still decide access.
+    bindings = db.scalars(select(m.RoleBinding).where(
+        m.RoleBinding.department_id == department_id, m.RoleBinding.role.in_(_COVER_GRANTS)))
+    roles = department_roles(db, department_id, bindings=bindings)
+    # Bound the ID list even when everyone qualifies, without retaining full sign-in records.
+    enabled = select(m.Identity.id, m.Identity.person_id).where(m.Identity.disabled.is_(False))
+    return roles, {i.id: i for i in query_in_chunks(db, enabled, m.Identity.id, roles)}
+
+
 def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
     if event.kind == published_cover_alerts.KIND:
-        return {iid for iid, held in roles.items() if 'coordinator' in held and (identities is None or iid in identities)}
+        return {iid for iid, held in roles.items() if _COVER_ROLE in held and (identities is None or iid in identities)}
     if event.kind == "bulk_review":
         from apps.api.services.bulk_staged import reviewers
         row = _get(db, m.BulkStaged, event.payload.get("staged_id"))
@@ -536,21 +563,18 @@ def recipients_of(db, event, publication, roles, identities=None):
             warning = review_approver_warning(db, workspace)
             if not warning or warning["step_key"] != event.payload["blocked_step"]:
                 return set()
-        active = set(db.scalars(select(m.Identity.id).where(
-            m.Identity.id.in_(roles), m.Identity.disabled.is_(False)))) if identities is None else set(identities)
+        active = set(_enabled_values(db, roles, m.Identity.id)) if identities is None else set(identities)
         return {iid for iid, held in roles.items() if iid in active and "coordinator" in held}
 
     if event.kind == "review":
         if "step_key" not in event.payload:
-            active = set(db.scalars(select(m.Identity.id).where(
-                m.Identity.id.in_(roles), m.Identity.disabled.is_(False))))
+            active = set(_enabled_values(db, roles, m.Identity.id))
             targets = {iid for iid, held in roles.items()
                        if iid in active and held & {"coordinator", "approver", "programme_lead"}}
             return targets if identities is None else targets.intersection(identities)
         workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
         if workspace is None:
-            active = set(db.scalars(select(m.Identity.id).where(
-                m.Identity.id.in_(roles), m.Identity.disabled.is_(False))))
+            active = set(_enabled_values(db, roles, m.Identity.id))
             return {iid for iid, held in roles.items()
                     if iid in active and held & {"coordinator", "approver", "programme_lead"}
                     and (identities is None or iid in identities)}
@@ -598,7 +622,7 @@ def recipients_of(db, event, publication, roles, identities=None):
     elif event.kind == "swap" and event.payload.get("notice") == "ended_earlier":
         # Only this person: planners were not waiting for it.
         if identities is None:
-            identities = {i.id: i for i in db.scalars(select(m.Identity).where(m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
+            identities = _enabled_identities(db, roles)
         return {iid for iid, identity in identities.items() if "staff" in roles[iid] and identity.person_id in event.payload["person_ids"]}
     elif event.kind == "swap":
         people = set(event.payload.get("person_ids", []))
@@ -611,7 +635,7 @@ def recipients_of(db, event, publication, roles, identities=None):
                 people |= change_people(db, request)
     people.discard(None)  # sign-ins without a staff profile are not "the person" of an event
     if identities is None:
-        identities = {i.id: i for i in db.scalars(select(m.Identity).where(m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
+        identities = _enabled_identities(db, roles)
     staff_cache = None
     if event.kind == "swap" and event.payload.get("open_offer_step"):
         from apps.api.auth import _local_today
@@ -676,8 +700,7 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     labels = publication_labels(db, publication) if publication and remaining else None
     review_workspace = _get(db, m.Workspace, event.payload.get("workspace_id")) if event.kind == "review" else None
     if identities is None and remaining:
-        identities = {identity.id: identity for identity in db.scalars(
-            select(m.Identity).where(m.Identity.id.in_(remaining), m.Identity.disabled.is_(False)))}
+        identities = _enabled_identities(db, remaining)
     notices = []
     for identity_id in remaining:
         identity = identities.get(identity_id)
@@ -884,6 +907,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
         m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
     cover_duties = cover_alerts.prepare(db, events)
+    # A later notice in the same department must never reuse a cover-only audience.
+    non_cover_departments = {event.department_id for event in events if event.kind != published_cover_alerts.KIND}
     recipients, departments = {}, set(reconciled)
     for event in events:
         try:
@@ -917,10 +942,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                             m.Identity.id == iid, m.Identity.disabled.is_(False)))}, cover_duty=cover_duty)
                 else:
                     if event.department_id not in recipients:
-                        roles = department_roles(db, event.department_id)
-                        identities = {i.id: i for i in db.scalars(select(m.Identity).where(
-                            m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
-                        recipients[event.department_id] = (roles, identities)
+                        recipients[event.department_id] = _notice_recipients(
+                            db, event.department_id, cover_only=event.department_id not in non_cover_departments)
                     roles, identities = recipients[event.department_id]
                     last_word.settle(db, event)
                     deliver_notifications(db, event, roles=roles, identities=identities, cover_duty=cover_duty)

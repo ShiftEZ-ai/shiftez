@@ -21,7 +21,9 @@ export const STATUS_GROUPS:readonly {key:string;name:string;icon:WbIcon}[]=[{key
   {key:'improve',name:'Could improve',icon:'info'},{key:'closed',name:'Closed',icon:'door-closed'},{key:'staffed',name:'Staffed',icon:'check'}];
 /** The quick filters, in the order they are offered. */
 export const STATUS_FILTERS:readonly {key:WbStatus;name:string;icon:WbIcon}[]=[{key:'breaks',name:'Breaks a rule',icon:'triangle-alert'},{key:'open',name:'Open places',icon:'plus'},
-  {key:'improve',name:'Could improve',icon:'info'},{key:'away',name:'Someone is away',icon:'palmtree'},{key:'overtime',name:'Overtime',icon:'clock-plus'},{key:'locked',name:'Locked',icon:'lock'},{key:'staffed',name:'Fully staffed',icon:'check'}];
+  {key:'improve',name:'Could improve',icon:'info'},{key:'away',name:'Someone is away',icon:'palmtree'},{key:'overtime',name:'Overtime',icon:'clock-plus'},{key:'lead',name:'Team lead',icon:'star'},{key:'locked',name:'Locked',icon:'lock'},{key:'staffed',name:'Fully staffed',icon:'check'}];
+/** The quick filters that say something of one person on a session: where rows are people, whoever it is not true of is left out. */
+export const STATUS_OF_PERSON:Partial<Record<WbStatus,'overtime'|'team_lead'>>={overtime:'overtime',lead:'team_lead'};
 /** Whether a person dimension has no value because nobody is on the place, not because the person has none. */
 export const OPEN_NAMED=new Set<WbDim>(['person','rank']);
 /** The dimensions a view may still choose for `slot`: rows, columns, the group and Then by are never the same one. */

@@ -1,12 +1,17 @@
 """Organisation usage: totals reconcile to each organisation's own jobs and carry no job content."""
 from datetime import UTC, datetime, timedelta
 import json
+import sys
+
+import pytest
+from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.organisation_usage import organisation_usage
 from packages.domain.usage import JobUsage, summarise_usage
 
+from .test_backend_scale import measure
 from .test_postgres_roles import runtime  # noqa: F401 (runtime role for the PostgreSQL fixture)
 from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 
@@ -42,6 +47,7 @@ def add_job(db, department_id, identity_id, status, attempts, *, started=None, h
                  result=result, error_code=error_code,
                  read_metadata={"attempt_history": history} if history else {},
                  created_at=created_at, started_at=created_at + timedelta(seconds=started) if started is not None else None))
+    return workspace.id
 
 
 def test_each_organisation_reads_only_its_own_jobs(tenants):
@@ -87,6 +93,70 @@ def test_each_organisation_reads_only_its_own_jobs(tenants):
     assert sum(page["retries"] for page in pages) == 3
     assert pages[-1]["by_kind_status"] == {} and pages[-1]["queue_seconds"]["total"] is None
     assert SECRET not in json.dumps([usage, other_usage, pages])
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("tenants", ["postgres"], indirect=True)
+def test_large_billing_period_keeps_page_totals_and_sql_bounded(tenants, capfd):
+    h, owner, other, _sibling = tenants
+    department, admin = h.seed["department_id"], h.seed["identities"]["admin"]
+    generated, failed, limit = 2500, 37, 100
+    total = generated + failed
+    with transaction(owner, write=True) as db:
+        workspace = add_job(db, department, admin, "succeeded", 1, created_at=CREATED - timedelta(days=1))
+        add_job(db, other["department_id"], other["identities"]["b_admin"], "succeeded", 8, started=99)
+        rows = []
+        for i in reversed(range(total)):
+            created = CREATED + timedelta(minutes=15 * i)
+            retry = i < generated
+            history = [{"attempt": n, "started_at": (created + timedelta(seconds=delay)).isoformat(),
+                        "status": "failed", "worker_id": SECRET} for n, delay in ((1, 3), (2, 60))]
+            rows.append({
+                "id": f"usage-{i}", "department_id": department, "workspace_id": workspace, "requested_by": admin,
+                "kind": "generation" if retry else "validation", "status": "succeeded" if retry else "failed",
+                "input_fingerprint": "0" * 64, "input_snapshot": {"note": SECRET}, "created_at": created,
+                "attempts": 3 if retry else 1, "started_at": created + timedelta(seconds=120 if retry else 9),
+                "read_metadata": {"attempt_history": history} if retry else {},
+                "result": {"phase_timings": {"request_preparation_seconds": 0.5}, "search_elapsed_seconds": 7}
+                          if retry else {},
+            })
+        db.execute(insert(m.Job), rows)
+
+    def expected(successes, failures):
+        count = successes + failures
+        kinds = {}
+        if successes:
+            kinds["generation"] = {"succeeded": successes}
+        if failures:
+            kinds["validation"] = {"failed": failures}
+
+        def metric(measured, seconds):
+            return {"measured": measured, "missing": count - measured, "estimated": 0,
+                    "total": seconds if measured else None, "estimated_total": None}
+
+        return {"jobs": count, "retries": 2 * successes, "by_kind_status": kinds,
+                "queue_seconds": metric(count, 3 * successes + 9 * failures),
+                "preparation_seconds": metric(successes, 0.5 * successes),
+                "search_seconds": metric(successes, 7 * successes)}
+
+    client = h.client("billing")
+    path = "/api/billing/usage"
+    small, baseline = measure(h, "usage-single", lambda: client.get(path, params={"from": "2026-09-01"}))
+    assert small.status_code == 200 and small.json()["jobs"] == 1
+    for name, offset, page in (("first", 0, expected(limit, 0)), ("late", generated, expected(0, failed)),
+                               ("empty", total, expected(0, 0))):
+        params = {"from": "2026-10-01", "to": "2026-11-01", "offset": offset, "limit": limit}
+        response, timing = measure(h, f"usage-{name}", lambda: client.get(path, params=params))
+        # Keep individual GET measurements visible in hosted pytest logs under xdist.
+        with capfd.disabled():
+            print(f"billing-usage jobs={total} page={name} {timing}", file=sys.stderr, flush=True)
+        assert response.status_code == 200, response.text
+        assert 0 < timing["sql"]["SELECT"] <= baseline["sql"]["SELECT"]
+        assert response.json() == {
+            **page, "period_totals": expected(generated, failed),
+            "period": {"starts_on": params["from"], "ends_on": params["to"]},
+            "pagination": {"limit": limit, "offset": offset, "total": total, "has_more": offset == 0},
+        }
 
 
 def test_terminal_entitlement_rejections_do_not_consume_usage_or_quota(tenants):

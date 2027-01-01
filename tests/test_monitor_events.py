@@ -23,7 +23,7 @@ from migrations import safety
 from packages.contracts import schemas as s
 from scripts import manage
 from .clock_support import freeze_clock
-from .migration_support import historical_seed
+from .migration_support import historical_audit, historical_seed
 from .test_feedback_storage import snapshot
 
 REASON = 'Configure a synthetic external monitor'
@@ -59,9 +59,9 @@ def test_monitor_migration_is_additive_and_preserves_existing_rows_and_audit(tmp
     try:
         with transaction(engine, write=True) as db:
             seed = historical_seed(db)
-            db.add(m.AuditEvent(department_id=seed['department_id'], actor_id=seed['identities']['staff'],
+            historical_audit(db, department_id=seed['department_id'], actor_id=seed['identities']['staff'],
                                 action='test.evidence', reason='Synthetic evidence before monitors',
-                                detail={'revision': 1}, correlation_id='synthetic-monitor-migration'))
+                                detail={'revision': 1}, correlation_id='synthetic-monitor-migration')
     finally:
         engine.dispose()
     before = snapshot(path)

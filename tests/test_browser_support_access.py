@@ -218,13 +218,16 @@ def test_sign_out_ends_the_session_that_leaving_support_has_just_given(approved,
     try:
         page.route("**/api/events**", lambda route: route.abort())  # the live stream would tell the page by itself
         open_support(page)
+        reads_settled(page)
         before, answered = context.storage_state(), []
         page.route(LEAVE, lambda route: answered.append(route.fetch()))
-        press_leave(page)
-        wait_held(page, answered)
-        assert answered[0].ok
-        start_sign_out(page)
-        signed_out_for_good(page, browser, live_server, before)
+        with holding(page) as held:
+            held.hold(re.compile("/api/pulse"))  # and so would its own check
+            press_leave(page)
+            wait_held(page, answered)
+            assert answered[0].ok
+            start_sign_out(page)
+            signed_out_for_good(page, browser, live_server, before)
     finally:
         context.close()
 
@@ -247,21 +250,85 @@ def test_sign_out_in_another_tab_clears_a_support_page_that_is_leaving(approved,
         context.close()
 
 
-@pytest.mark.parametrize("how", ["withdrawn", "expired"])
-def test_support_that_ends_while_it_is_being_left_clears_the_page(approved, browser, live_server, how):
+def told_by_a_read(page):
+    page.evaluate("location.hash = '#requests'")
+
+
+def told_by_the_stream(page):
+    page.evaluate("dispatchEvent(new CustomEvent('session-expired'))")  # app.ts listen(), when the server sends `expired`
+
+
+def covered(page):
+    """Nothing of the organisation is left, though Leave has no answer yet and nobody was signed out."""
+    cover = page.get_by_role("main").filter(has=page.get_by_role("heading", name="Leaving support access…", exact=True))
+    expect(cover.get_by_role("button", name="Sign out", exact=True)).to_be_visible()
+    expect(page.get_by_role("region", name="Support access")).to_have_count(0)
+    expect(page.locator("dialog, nav")).to_have_count(0)
+    assert "(test)" not in page.evaluate("document.body.innerText + document.title")
+    return cover
+
+
+@pytest.fixture
+def leaving(approved, browser, live_server):
+    """A support page whose Leave is held, its requests to sign out, and the cookies it had."""
     context, page = sign_in(browser, live_server, "operator")
+    signed_out = []
+    context.on("request", lambda r: signed_out.append(r.url) if r.url.endswith("/auth/logout") else None)
     try:
         open_support(page)
+        reads_settled(page)
+        before = context.storage_state()
         with holding(page) as held:
             held.hold(LEAVE)
             press_leave(page)
             wait_held(page, held[LEAVE])
-            approved[how]()
-            page.clock.fast_forward(20_000)  # api.ts SIGN_OUT_TIMEOUT_MS: Leave had its time
-            expect(page.get_by_text(re.compile("Support access to that organisation has ended"))).to_be_visible()
-            expect(page.get_by_text("Night warehouse (test)")).to_have_count(0)
+            yield page, held[LEAVE], signed_out, before
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("how, told", [("withdrawn", told_by_a_read), ("expired", told_by_a_read), ("withdrawn", told_by_the_stream)],
+                         ids=["withdrawn", "expired", "stream"])
+def test_support_that_ends_while_it_is_being_left_clears_the_page_at_once(approved, leaving, how, told):
+    page, leave, signed_out, _ = leaving
+    approved[how]()
+    told(page)
+    covered(page)
+    page.evaluate("location.hash = '#home'")  # Back, a link or an update draws nothing over it
+    reads_settled(page, leave)
+    covered(page)
+    assert not signed_out
+
+
+@pytest.mark.parametrize("answer", ["refused", "lost"])
+def test_a_leave_that_then_fails_says_that_support_has_ended(approved, leaving, answer):
+    page, leave, _, _ = leaving
+    approved["withdrawn"]()
+    told_by_a_read(page)
+    covered(page)
+    route = leave.pop()
+    route.continue_() if answer == "refused" else route.abort()
+    expect(page.get_by_text(re.compile("Support access to that organisation has ended"))).to_be_visible()
+    expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
+
+
+def test_a_late_answer_to_leave_still_returns_the_operator_to_their_console(leaving):
+    page, leave, signed_out, _ = leaving
+    route = leave.pop()
+    reply = route.fetch()  # the server has ended the support session; the page waits for its answer
+    told_by_a_read(page)
+    covered(page)
+    route.fulfill(response=reply)
+    expect(page.get_by_role("button", name=CONSOLE)).to_have_count(1)
+    assert not signed_out
+
+
+def test_sign_out_on_the_cover_signs_out(approved, leaving, browser, live_server):
+    page, _, _, before = leaving
+    approved["withdrawn"]()
+    told_by_a_read(page)
+    covered(page).get_by_role("button", name="Sign out", exact=True).click()
+    signed_out_for_good(page, browser, live_server, before)
 
 
 def test_a_paused_organisations_sign_in_screen_can_sign_out(harbour, browser, live_server, h):  # noqa: F811

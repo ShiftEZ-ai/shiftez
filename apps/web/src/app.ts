@@ -3044,7 +3044,7 @@ function warmPages(){
 /** `denied`: a read of this refresh was refused before its draw (refreshOnce); told as one refused in the draw. */
 function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
 async function drawPage(live=false,readsBefore?:number,denied?:unknown){
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
+  if(!me||booting||leavingCover?.isConnected&&leavingSupport())return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
   if(againStep!==pageStep()){againStep=pageStep();againAnew();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage)configNavScroll=null;
@@ -15113,8 +15113,19 @@ function selfApprovedPanel(){
 // drops counts lost connections and lost roles: an answer to a read started before the last one says neither Connected
 // nor what the roles are (onPulse).
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
+/** A support page that is being left, refused before Leave has its answer: nothing of that organisation stays on it. This is
+ *  no sign-out: the answer still moves the page on, and Sign out goes ahead of it. */
+let leavingCover:HTMLElement|null=null;
+const leavingSupport=()=>!!me?.support&&sessionMoving()&&signingOutNow();
+function coverLeaving(){
+  if(!leavingSupport()||leavingCover?.isConnected)return;
+  renderSerial++;dropHoverCard();closePopover();closeDialogs();closeDock();clearOfflineDuties();document.querySelector('#toast-tray')?.replaceChildren();
+  leavingCover=bootScreen(el('h1',{},'Leaving support access…'),el('div',{class:'actions'},button('Sign out',()=>void signOut())));
+  root.replaceChildren(leavingCover);leavingCover.focus();documentTitle('Leaving support access');
+}
+window.addEventListener('session-refused-moving',coverLeaving);
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
-  refusedSession=sessionKey();
+  refusedSession=sessionKey();coverLeaving();
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(!me||signingOutNow())return;
   // However a support session ends, nothing of that organisation stays on the page.

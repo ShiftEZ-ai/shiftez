@@ -292,6 +292,14 @@ def test_a_sign_out_ends_a_support_move_without_an_answer(client_modules):
                    'asked': ['/api/support-access/leave', '/auth/logout'], 'expired': []}
 
 
+def test_a_read_or_download_refused_during_a_support_move_covers_the_page_and_ends_no_session(client_modules):
+    got = run(client_modules, MOVE + "document.createElement=()=>({setAttribute(){},classList:{contains:()=>true,add(){},remove(){}}});"  # the download's progress line
+              "let covered=0;const heard=window.dispatchEvent;window.dispatchEvent=e=>{if(e.type==='session-refused-moving')covered++;return heard(e);};"
+              "await read();const first=covered;await m.downloadBlob('/api/exports/x').catch(()=>{});const second=covered;"
+              "reply(new Response('{}',{status:200}));return {first,second,expired,move:await move};")
+    assert got == {'first': 1, 'second': 2, 'expired': [], 'move': 'moved'}
+
+
 def test_refusals_count_again_once_a_support_move_had_its_time_and_a_late_answer_still_moves(client_modules):
     got = run(client_modules, MOVE + "await read();const during=expired.length;timers.shift()();await read();const late=expired.length;"
               "reply(new Response('{}',{status:200}));return {during,late,move:await move,quiet:m.signingOutNow()};")

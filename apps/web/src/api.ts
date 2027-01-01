@@ -591,6 +591,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
       throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
+    refusedWhileMoving(response.status);
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const ux=apiErrorUX(response.status,error.code);
     if(!quiet)apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
@@ -2266,6 +2267,8 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;id
 let moving:AbortController|null=null;
 /** Support access is being opened or left: unlike a sign-out under way, a sign-out goes ahead of it (logout ends it). */
 export const sessionMoving=()=>!!moving;
+/** A read refused meanwhile ends no session, but what the page shows is no longer the reader's to see (app.ts coverLeaving). */
+const refusedWhileMoving=(status:number)=>{if(moving&&signingOut&&status===401)window.dispatchEvent(new CustomEvent('session-refused-moving'));};
 /** Support access opened or left (`run`): the server ends this session and gives the browser another one, and the page loads
  *  again. A read of the ended one that is still on its way is refused then, which is no sign-out: acted on, it would end the
  *  new session. If the move fails, or has no answer within SIGN_OUT_TIMEOUT_MS, refusals count again; those not heard
@@ -2365,6 +2368,7 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
       throw new ApiError(error.code,unsure?RENEWAL_UNAVAILABLE:'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
     }
+    refusedWhileMoving(response.status);
     if(!signingOut&&!unsure&&response.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const retryAfter=response.headers.get('Retry-After');
     const details=retryAfter?{...(error.details&&typeof error.details==='object'&&!Array.isArray(error.details)?error.details:{}),retry_after:retryAfter}:error.details;

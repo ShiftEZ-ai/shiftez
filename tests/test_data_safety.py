@@ -144,6 +144,28 @@ OWNER_POLICY = ("CREATE POLICY owner ON items AS PERMISSIVE FOR ALL USING (EXIST
                 "WHERE g.id = items.group_id AND g.organisation_id = current_setting('rota.organisation_id', true)))")
 OWNER_POLICY_SQL = f'op.execute({OWNER_POLICY!r})\n'
 OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_id', 'kind'], ['id', 'kind'])\n"
+NEW_LINKS = OWNER_KEY.replace(")\n", ", postgresql_not_valid=True)\n")
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    (postgres_upgrade(NEW_LINKS), "additive"),
+    (postgres_upgrade(NEW_LINKS.replace("True)", "True, deferrable=True, initially='DEFERRED')")), "additive"),
+    (postgres_upgrade(OWNER_KEY), "destructive"),
+    (postgres_upgrade(NEW_LINKS.replace("True", "False")), "destructive"),
+    (postgres_upgrade(NEW_LINKS.replace("True", "1")), "destructive"),
+    (postgres_upgrade(NEW_LINKS.replace("True", "get_flag()")), "destructive"),
+    (postgres_upgrade(NEW_LINKS.replace("True)", "True, ondelete='CASCADE')")), "destructive"),
+    (postgres_upgrade(NEW_LINKS.replace("'items'", "get_table()")), "destructive"),
+    (postgres_upgrade(NEW_LINKS.replace("'group_id'", "get_column()")), "destructive"),
+    (postgres_upgrade(NEW_LINKS + OWNER_POLICY_SQL), "destructive"),
+    (postgres_upgrade(NEW_LINKS + "op.drop_table('items')\n"), "destructive"),
+    (postgres_upgrade(NEW_LINKS) + "else:\n    op.execute('SELECT 1')\n", "destructive"),
+    (postgres_upgrade(NEW_LINKS).replace("'postgresql'", "'sqlite'"), "destructive"),
+])
+def test_postgres_foreign_keys_only_check_new_links(tmp_path, body, expected):
+    path = check_revision(tmp_path, "current", None, body, kind=expected)
+    assert safety.analyze(path)["class"] == expected
+    assert not safety.declaration_errors(path)
 
 
 @pytest.mark.parametrize(('body', 'expected'), [

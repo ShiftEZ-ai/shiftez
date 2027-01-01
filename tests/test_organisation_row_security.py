@@ -7,16 +7,19 @@ from contextlib import closing, contextmanager
 import json
 from datetime import date, datetime, timedelta
 import importlib
+from io import StringIO
 import re
 import uuid
 
 import pytest
 from alembic import command
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
 from fastapi.testclient import TestClient
 from sqlalchemy import column, func, select, table, text
 from sqlalchemy.exc import DBAPIError
 
-from apps.api import models as m, schema
+from apps.api import models as m
 from apps.api.auth import PASSWORDS
 from apps.api.db import OrganisationContextError, bind_organisation, make_engine, retry_write, transaction
 from apps.api.settings import Settings
@@ -25,10 +28,11 @@ from . import once_a_minute
 from .conftest import Harness, ROLES, TEST_PASSWORD, postgres_database, seed_demo
 from .test_agent_transport import call, install_grant
 from .test_organisation_isolation import OTHER, second_organisation
+from .test_schema_compatibility import Release, add_session, draft, image
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 SLICE = importlib.import_module("migrations.versions.0170_published_rota_ownership")
-EXPAND = importlib.import_module("migrations.versions.0197_published_rota_composite_ownership")
+EXPAND = importlib.import_module("migrations.versions.0199_rota_department_links")
 KEYS = {"workspaces": "id", "publications": "id", "shifts": "id", "assignments": "id",
         "publication_people": "publication_id"}
 START, END = "2026-10-05T08:00:00+00:00", "2026-10-05T12:00:00+00:00"
@@ -110,7 +114,8 @@ def owned(pg, runtime):  # noqa: F811
         second.update(_rows(db, second))
     # Exercise the real FK first; the later RLS matrix can reject the same
     # write before the database reaches its referential integrity checks.
-    composite_keys_without_row_security(runtime, first, second)
+    for engine in (runtime.app.state.engine, runtime.worker_engine):
+        composite_keys_without_row_security(engine, first, second)
     with owner.begin() as db:
         for table in SLICE.TABLES:
             db.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -391,48 +396,75 @@ def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     worker_serves_each_organisation(h, first, second)
 
 
-def composite_keys_without_row_security(h, first, second):
+LINKS = {
+    "fk_workspaces_department_context": ("workspaces", "context_draft_id", "workspaces"),
+    "fk_workspaces_department_base": ("workspaces", "base_publication_id", "publications"),
+    "fk_workspaces_department_replaces": ("workspaces", "replaces_publication_id", "publications"),
+    "fk_publications_department_supersedes": ("publications", "supersedes_id", "publications"),
+    "fk_publications_department_workspace": ("publications", "workspace_id", "workspaces"),
+}
+
+
+def test_expansion_only_adds_unvalidated_department_keys():
+    # Compile with the installed Alembic/SQLAlchemy dialect, without a database.
+    for dialect in ("postgresql", "sqlite"):
+        output = StringIO()
+        context = MigrationContext.configure(dialect_name=dialect, opts={"as_sql": True, "output_buffer": output})
+        with Operations.context(context):
+            EXPAND.upgrade()
+        statements = [line for line in output.getvalue().splitlines() if line]
+        expected = []
+        if dialect == "postgresql":
+            for name, (child, key, parent) in LINKS.items():
+                timing = " DEFERRABLE INITIALLY DEFERRED" if key == "workspace_id" else ""
+                expected.append(f"ALTER TABLE {child} ADD CONSTRAINT {name} FOREIGN KEY(department_id, {key}) "
+                                f"REFERENCES {parent} (department_id, id){timing} NOT VALID;")
+        assert sorted(statements) == sorted(expected)
+
+
+def composite_keys_without_row_security(engine, first, second):
     def refused(statement, constraint, **params):
         with pytest.raises(DBAPIError) as error, db.begin_nested():
-            db.execute(text(statement) if isinstance(statement, str) else statement, params)
+            db.execute(statement, params)
+            db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
         assert error.value.orig.sqlstate == "23503"
         assert error.value.orig.diag.constraint_name == constraint
 
-    with transaction(h.app.state.engine) as db:
+    insert = text("""INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence,
+        starts_on, ends_on, current, supersedes_id, calendar_lineage, published_by, snapshot, validation,
+        fingerprint, effective_until) SELECT :id, revision, created_at, department_id, :workspace,
+        sequence + 1000, starts_on, ends_on, false, :supersedes, calendar_lineage, published_by,
+        snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source""")
+    with transaction(engine) as db:
         assert not db.scalar(text("""SELECT bool_or(relrowsecurity OR relforcerowsecurity)
                                      FROM pg_class WHERE relnamespace = current_schema()::regnamespace
                                      AND relname = ANY(:tables)"""), {"tables": list(KEYS)})
         bind_organisation(db, first["id"])
-        for key, target in (("context_draft_id", "draft"), ("base_publication_id", "publication"),
-                            ("replaces_publication_id", "publication")):
-            workspaces = m.Workspace.__table__
-            refused(workspaces.update().where(workspaces.c.id == first["draft"]).values({key: second[target]}),
-                    f"fk_workspaces_org_{key}")
-        for key in ("person_id", "supervisor_person_id", "shift_id"):
-            assignments = m.Assignment.__table__
-            other = second["draft_shift"] if key == "shift_id" else second["people"][1]
-            refused(assignments.update().where(assignments.c.shift_id == first["draft_shift"]).values({key: other}),
-                    f"fk_assignments_org_{key}")
-        refused("UPDATE shifts SET workspace_id = :other WHERE id = :shift", "fk_shifts_org_workspace_id",
-                other=second["draft"], shift=first["draft_shift"])
-        refused("INSERT INTO publication_people (publication_id, person_id) VALUES (:pub, :person)",
-                "fk_publication_people_org_person_id", pub=first["publication"], person=second["people"][1])
-        refused("INSERT INTO publication_people (publication_id, person_id) VALUES (:pub, :person)",
-                "fk_publication_people_org_publication_id", pub=second["publication"], person=first["people"][1])
+        workspaces = m.Workspace.__table__
+        for constraint, (child, key, parent) in LINKS.items():
+            if child == "workspaces":
+                other = second["draft"] if parent == "workspaces" else second["publication"]
+                refused(workspaces.update().where(workspaces.c.id == first["draft"]).values({key: other}), constraint)
         for workspace, supersedes, constraint in (
-            (first["draft"], second["publication"], "fk_publications_org_supersedes_id"),
+            (first["draft"], second["publication"], "fk_publications_department_supersedes"),
             (first["sibling"], None, "fk_publications_department_workspace"),
+            (second["draft"], None, "fk_publications_department_workspace"),
         ):
-            refused("""INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence,
-                       starts_on, ends_on, current, supersedes_id, calendar_lineage, published_by, snapshot, validation,
-                       fingerprint, effective_until) SELECT :id, revision, created_at, department_id, :workspace,
-                       sequence + 1000, starts_on, ends_on, false, :supersedes, calendar_lineage, published_by,
-                       snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source""",
-                    constraint, id=str(uuid.uuid4()), workspace=workspace, supersedes=supersedes, source=first["publication"])
+            refused(insert, constraint, id=str(uuid.uuid4()), workspace=workspace,
+                    supersedes=supersedes, source=first["publication"])
+        # A legacy unit of work can finish the workspace move after inserting the publication.
+        with db.begin_nested() as probe:
+            assert db.execute(insert, {"id": str(uuid.uuid4()), "workspace": first["sibling"],
+                                       "supersedes": first["publication"], "source": first["publication"]}).rowcount == 1
+            assert db.execute(text("""UPDATE workspaces SET department_id =
+                (SELECT department_id FROM publications WHERE id = :source) WHERE id = :workspace"""),
+                {"source": first["publication"], "workspace": first["sibling"]}).rowcount == 1
+            db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+            probe.rollback()
 
 
 @pytest.mark.postgres
-def test_expand_preserves_published_evidence_and_protects_new_writes(postgres_worker_url, monkeypatch):
+def test_expand_preserves_published_evidence_and_protects_new_writes(postgres_worker_url):
     with postgres_database(postgres_worker_url, "rota_test_" + uuid.uuid4().hex) as url:
         config = alembic_config(url)
         command.upgrade(config, EXPAND.down_revision)
@@ -440,48 +472,40 @@ def test_expand_preserves_published_evidence_and_protects_new_writes(postgres_wo
         try:
             with transaction(engine, write=True) as db:
                 seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
-            # Exercise the previous application's schema check against its
-            # actual predecessor database, then restore the current release.
-            with monkeypatch.context() as old:
-                old.setattr(schema, "supported_revision", lambda: EXPAND.down_revision)
+            with image(Release(EXPAND.down_revision, None)):
                 h = Harness(url, seed)
                 try:
                     h.publish(h.shift(h.workspace())["workspace"])
+                    start, pending = draft(h, 2)
+                    snapshots = {}
+                    for name, key in KEYS.items():
+                        rows = table(name, column(key))
+                        snapshots[name] = select(func.to_jsonb(rows.table_valued())).order_by(rows.c[key])
+                    with engine.connect() as db:
+                        before = {name: list(db.scalars(query)) for name, query in snapshots.items()}
+                        assert all(before.values())
+                    command.upgrade(config, EXPAND.revision)
+                    with engine.begin() as db:
+                        for name, query in snapshots.items():
+                            assert list(db.scalars(query)) == before[name]
+                        for statement in ("UPDATE publications SET sequence = sequence + 1",
+                                          "UPDATE shifts SET locked = NOT locked",
+                                          "UPDATE assignments SET fixed = NOT fixed"):
+                            with pytest.raises(DBAPIError, match="immutable"), db.begin_nested():
+                                db.execute(text(statement))
+                    # The old release has no knowledge of this revision. It must read the database
+                    # compatibility note and be able to finish its draft across the upgrade.
+                    assert h.publish(add_session(h, start, pending))["publication_id"]
                 finally:
                     for client in h.clients.values():
                         client.close()
                     h.app.state.engine.dispose()
             with engine.begin() as db:
-                snapshots = {}
-                for name, key in KEYS.items():
-                    rows = table(name, column(key))
-                    snapshots[name] = select(func.to_jsonb(rows.table_valued())).order_by(rows.c[key])
-                before = {name: list(db.scalars(query)) for name, query in snapshots.items()}
-                assert all(before.values())
-            command.upgrade(config, EXPAND.revision)
-            with engine.begin() as db:
-                for name, query in snapshots.items():
-                    assert list(db.scalars(query)) == [
-                        {**row, "organisation_id": seed["organisation_id"]} for row in before[name]]
-                for statement in ("UPDATE publications SET sequence = sequence + 1",
-                                  "UPDATE shifts SET locked = NOT locked",
-                                  "UPDATE assignments SET fixed = NOT fixed"):
-                    with pytest.raises(DBAPIError, match="immutable"), db.begin_nested():
-                        db.execute(text(statement))
-                # Legacy writes omit the new column and have no transaction setting.
-                assert db.scalar(text("""INSERT INTO workspaces
-                    (id, revision, created_at, department_id, name, starts_on, ends_on, status,
-                     content_revision, created_by, last_edited_by)
-                    SELECT :id, 1, created_at, department_id, name, starts_on, ends_on, 'draft',
-                           1, created_by, last_edited_by FROM workspaces LIMIT 1 RETURNING organisation_id"""),
-                                 {"id": str(uuid.uuid4())}) == seed["organisation_id"]
-            # A later transaction can validate every constraint on clean history.
-            with engine.begin() as db:
-                pending = db.execute(text("""SELECT conrelid::regclass::text, conname FROM pg_constraint
-                    WHERE contype = 'f' AND NOT convalidated AND connamespace = current_schema()::regnamespace
-                    AND conrelid::regclass::text = ANY(:tables)"""), {"tables": list(KEYS)}).all()
-                assert len(pending) == 14
-                for relation, name in pending:
+                query = text("""SELECT conname FROM pg_constraint WHERE contype = 'f' AND NOT convalidated
+                    AND connamespace = current_schema()::regnamespace AND conname = ANY(:names)""")
+                assert set(db.scalars(query, {"names": list(LINKS)})) == LINKS.keys()
+                for name, (relation, _, _) in LINKS.items():
                     db.exec_driver_sql(f"ALTER TABLE {relation} VALIDATE CONSTRAINT {name}")
+                assert not db.scalars(query, {"names": list(LINKS)}).all()
         finally:
             engine.dispose()

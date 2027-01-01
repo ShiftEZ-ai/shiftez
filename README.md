@@ -113,7 +113,7 @@ PostgreSQL integration tests (`-m postgres`) create and drop databases, schemas 
 
 A hardened production Compose definition is provided in [infra/compose.yml](infra/compose.yml), running:
 
-- `db` — PostgreSQL. Create the roles `rota_migrator`, `rota_app` and `rota_worker` yourself, and apply the grants in `infra/database-roles.sql` after every migration
+- `db` — PostgreSQL. Create separate logins for `rota_migrator`, `rota_app` and `rota_worker`. Before upgrading, check that both runtime logins have `NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`. The grants and runtime preflight reject unsafe attributes. Apply `infra/database-roles.sql` after every migration.
 - `api` — FastAPI application (`apps.api.main:app`), plus optional `api-next` (`swap` profile) for rolling restarts
 - `worker` — Background scheduling and notification worker (`apps.worker.main`)
 - `migration` — One-shot migration runner (`ops` profile). By default it only checks (`check-migrations`); run it with `python scripts/manage.py migrate` to upgrade

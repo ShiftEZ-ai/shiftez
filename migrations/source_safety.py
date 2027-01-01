@@ -466,6 +466,27 @@ class Analyzer(ast.NodeVisitor):
                 return guard
         return None
 
+    def new_write_foreign_key(self, statement):
+        """Only literal, non-cascading Alembic FKs that leave historical rows unscanned."""
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            return False
+        call = statement.value
+        if self.name(call.func) != 'alembic.op.create_foreign_key' or len(call.args) != 5:
+            return False
+        local, remote = call.args[3:]
+        if not (isinstance(local, ast.List) and isinstance(remote, ast.List)
+                and len(local.elts) == len(remote.elts) > 0):
+            return False
+        for name in (*call.args[:3], *local.elts, *remote.elts):
+            if not (isinstance(name, ast.Constant) and isinstance(name.value, str)
+                    and name.value.isascii() and name.value.isidentifier()):
+                return False
+        options = {key.arg: key.value.value for key in call.keywords if isinstance(key.value, ast.Constant)}
+        if len(options) != len(call.keywords) or options.pop('postgresql_not_valid', None) is not True:
+            return False
+        return not options or (options.keys() == {'deferrable', 'initially'}
+                               and options['deferrable'] is True and options['initially'] == 'DEFERRED')
+
     def visit_If(self, node):
         test = node.test
         if (self.dialect == 'postgresql' and isinstance(test, ast.Compare) and len(test.ops) == 1
@@ -482,6 +503,12 @@ class Analyzer(ast.NodeVisitor):
             self.issue(node, 'unproved conditional execution')
             return
         dialect_name = self.value(test.comparators[0])
+        # PostgreSQL can enforce new links without validating retained data.
+        # Keep mixed blocks, validation and referential actions on the normal review path.
+        if (self.function == 'upgrade' and self.dialect is None and dialect_name == 'postgresql'
+                and not node.orelse and all(self.new_write_foreign_key(stmt) for stmt in node.body)):
+            clear_execution_proofs(self.schema)
+            return
         if guard := self.nullable_update_guard(node, dialect_name):
             self.needs_schema = True
             if guard[0] != 'publications' or 'retained_publication_guard' not in self.schema:

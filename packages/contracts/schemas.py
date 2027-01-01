@@ -2398,7 +2398,10 @@ class AuditRow(Schema):
     department_id: ID
     actor_id: ID
     action: str
+    target_type: str | None = None
     target_id: ID | None
+    outcome: Literal["success", "denied", "failure"] | None = None
+    schema_version: int | None = None
     reason: str
     detail: dict[str, Any]
     correlation_id: str

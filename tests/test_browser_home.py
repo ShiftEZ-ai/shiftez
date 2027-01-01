@@ -1110,6 +1110,30 @@ def test_open_home_updates_when_a_review_delegation_starts_and_expires(browser, 
         context.close()
 
 
+def test_open_home_and_schedule_badge_refresh_when_a_review_escalates(browser, h, delegation_test_server):
+    live_server, set_clock = delegation_test_server
+    route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead',
+               'deadline_hours': 1, 'escalation_role': 'approver'}])
+    rota = submitted(h)
+    due = m.now() + timedelta(hours=1)
+    set_clock(due - timedelta(minutes=1))
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        navigate(page, 'home')
+        card = page.locator('.home-needs')
+        expect(card).to_be_visible()
+        expect(card.locator('[aria-busy="true"]')).to_have_count(0)
+        review = card.locator('[data-need="reviews"]')
+        expect(review).to_have_count(0)
+        set_clock(due)
+        page.clock.fast_forward(60_050)
+        expect(review).to_contain_text(rota['name'])
+        expect(page.locator('#department-nav [data-route=schedule]')).to_have_accessible_description(
+            '1 rota waiting for review')
+    finally:
+        context.close()
+
+
 def test_home_swap_has_one_action_and_each_review_button_names_its_item(browser, live_server, h):
     h.command('staff', 'request.create', {
         'person_id': h.seed['people'][0], 'start': '2026-10-07T09:00:00+02:00', 'end': '2026-10-07T12:00:00+02:00',

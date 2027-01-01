@@ -55,7 +55,7 @@ def _recent_change_groups(db, scope, limit):
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 27
+_HOME_PROJECTION_VERSION = 28
 
 
 def _pending_acknowledgements(actor, today):
@@ -99,7 +99,7 @@ def _home_stamp(db, actor, now):
             W.status == 'submitted', W.archived_at.is_(None), D.delegation_id.is_not(None))
         # A completed interval has a different stamp from the time before it started.
         edge = case((G.expires_at <= now, G.expires_at), (G.starts_at <= now, G.starts_at))
-        # Viewers may know their own grant times. Other used grants only invalidate the cache here.
+        # Other grants invalidate the stamp, but only refresh the page for an actionable review.
         future = case((G.delegate_id != actor.identity_id, None),
                       (G.starts_at > now, G.starts_at), (G.expires_at > now, G.expires_at))
         delegation_edge, review_refresh_at = db.execute(
@@ -391,19 +391,14 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             from apps.api.auth import held_roles
             if any(w.status == 'submitted' and w.id not in outdated for w in live):
                 approval_context['held'] = held_roles(db, actor.identity_id, actor.department_id, day=today)
-            used_delegations = set()
+            approval_context['review_deadlines'] = []
             for w in live:
                 if w.status != 'submitted' or w.id in outdated:
                     continue
                 progress = reviews.viewer_progress(db, actor, w, stale_inputs=False, context=approval_context)
                 if progress['can_decide']:
                     mine.append(w)
-                    used_delegations.update(reviewer['delegation_id'] for step in progress['steps']
-                                            for reviewer in step['reviewers'] if reviewer.get('delegation_id'))
-            if used_delegations:
-                G = m.ReviewDelegation
-                review_expires_at = db.scalar(select(func.min(G.expires_at)).where(
-                    G.department_id == dept, G.id.in_(used_delegations), G.expires_at > now))
+            review_expires_at = min(approval_context['review_deadlines'], default=None)
             review_workspace_id = mine[0].id if mine else None
             # ME-28: an amendment says what it is (its changes and their reasons), read from its one change list.
             amendment = {}
@@ -563,6 +558,13 @@ def home(db, actor, *, settings=None):
         return _home_uncached(db, actor, max_days=max_days, now=now,
                               has_pending_acknowledgements=has_pending_acknowledgements)
 
+    def current(value):
+        # An escalation changes the viewer's seats without advancing any stored revision.
+        if not isinstance(value, dict):
+            return False
+        deadline = value.get('_review_expires_at')
+        return deadline is None or now < aware(deadline)
+
     def response(value):
         data = dict(value)
         deadlines = (review_refresh_at, data.pop('_review_expires_at', None))
@@ -575,11 +577,11 @@ def home(db, actor, *, settings=None):
     audience = department_audience(db, actor, ('home', max_days))
     if (anchor := department_anchor(db, actor.department_id)) is not None:
         return response(cached_department(db, actor, 'home', digest([stamp, max_days]), build,
-                                          anchor=anchor, audience=audience))
+                                          anchor=anchor, audience=audience, value_current=current))
     key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
         cached = _HOME_CACHE.get(key)
-        if cached is not None:
+        if cached is not None and current(cached):
             _HOME_CACHE.move_to_end(key)
             return response(deepcopy(cached))
     value = build()

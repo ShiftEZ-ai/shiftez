@@ -81,6 +81,29 @@ def test_stamp_change_forces_fresh_projection_query_and_build(h):
         assert len(selects) == 2
 
 
+@pytest.mark.parametrize('activation', [False, True])
+def test_expired_value_is_rebuilt_once_even_with_a_matching_memo_stamp(h, activation):
+    wid = h.workspace('Review deadline')['id']
+    builds = []
+
+    def build(_wid):
+        builds.append(now)
+        return {'expires': now + 1}
+
+    with transaction(h.app.state.engine) as db:
+        db.info['_activation_read'] = activation
+
+        def read():
+            return read_projections.cached(db, [wid], 'timed', {wid: 'unchanged'}, build,
+                                           value_current=lambda value: now < value['expires'])[wid]
+
+        now = 1
+        assert read() == read() == {'expires': 2}
+        now = 2
+        assert read() == read() == {'expires': 3}
+        assert builds == [1, 2]
+
+
 def test_memo_isolates_caller_mutations_from_subsequent_hits(h):
     w1 = h.workspace('Memo mutation isolation')['id']
     engine = h.app.state.engine

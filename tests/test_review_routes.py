@@ -142,10 +142,89 @@ def test_deadline_opens_only_configured_escalation_role_and_never_autoapproves(h
 def test_missing_escalation_never_grants_approver_programme_authority(h):
     route(h, [{"key": "programme", "label": "No escalation", "role": "programme_lead", "deadline_hours": 1}])
     w = submitted(h)
+    assert 'review_refresh_in_ms' not in h.get('approver', '/api/home')
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, w["id"]).submitted_at = m.now() - timedelta(days=5)
     assert not h.detail(w)["review_progress"]["pending_step"]["escalated"]
     h.lifecycle(w, "approve", "approver", status=403)
+
+
+def home_reviews(h, role):
+    home = h.get(role, '/api/home')
+    assert '_review_expires_at' not in home
+    reviews = []
+    for item in home['attention']:
+        if item['key'] == 'reviews':
+            assert item['rota_id'] == item['rota_ids'][0]
+            reviews.append((item['count'], item['rota_ids']))
+    return reviews, home.get('review_refresh_in_ms')
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_cached_home_opens_review_at_escalation_without_a_write(h, monkeypatch):
+    from apps.api.services import home
+    from .test_organisation_isolation import second_organisation
+
+    clock = datetime(2026, 10, 4, 8, tzinfo=UTC)
+    freeze_clock(monkeypatch, lambda: clock)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+        h.seed['identities'].update(other['identities'])
+    identity(h, 'programme', ['programme_lead'])
+    route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead',
+               'deadline_hours': 1, 'escalation_role': 'approver'}])
+    w = submitted(h)
+    path = f"/api/workspaces/{w['id']}?view=compact"
+    assert home_reviews(h, 'programme') == ([(1, [w['id']])], None)
+    for role in ('coordinator', 'staff', 'b_approver'):
+        assert home_reviews(h, role) == ([], None)
+    assert not h.get('approver', path)['review_progress']['can_decide']
+    builds, build = [], home._home_uncached
+
+    def counted(*args, **kwargs):
+        builds.append(clock)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(home, '_home_uncached', counted)
+    start = clock
+    before = home_reviews(h, 'approver')
+    clock += timedelta(minutes=59)
+    warm = home_reviews(h, 'approver')
+    assert builds == [start]
+    clock += timedelta(minutes=1)
+    assert h.get('approver', path)['review_progress']['can_decide']
+    assert home_reviews(h, 'approver') == ([(1, [w['id']])], None)
+    assert builds == [start, clock]
+    clock += timedelta(minutes=1)
+    assert home_reviews(h, 'approver') == ([(1, [w['id']])], None)
+    assert len(builds) == 2
+    assert before == ([], 3_600_000)
+    assert warm == ([], 60_000)
+    assert home_reviews(h, 'b_approver') == ([], None)
+
+
+def test_escalation_refresh_only_for_an_independent_unused_reviewer(h, monkeypatch):
+    clock = datetime(2026, 10, 4, 8, tzinfo=UTC)
+    freeze_clock(monkeypatch, lambda: clock)
+    person = h.seed['people'][2]
+    identity(h, 'first', ['approver'], person)
+    identity(h, 'same_person', ['approver'], person)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, h.seed['identities']['coordinator']).person_id = h.seed['people'][1]
+    identity(h, 'editor', ['approver'], h.seed['people'][1])
+    route(h, [{'key': 'first', 'label': 'First review', 'role': 'approver'},
+              {'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead',
+               'deadline_hours': 1, 'escalation_role': 'approver'}])
+    w = submitted(h)
+    clock += timedelta(minutes=15)
+    h.lifecycle(w, 'approve', 'first')
+    for role in ('first', 'same_person', 'editor'):
+        assert home_reviews(h, role) == ([], None)
+    assert home_reviews(h, 'approver') == ([], 3_600_000)
+    clock += timedelta(hours=1)
+    assert home_reviews(h, 'approver') == ([(1, [w['id']])], None)
+    for role in ('first', 'same_person', 'editor'):
+        assert home_reviews(h, role) == ([], None)
 
 
 def delegation(h, row, delegate="approver", delegator="programme", step="programme"):
@@ -202,23 +281,28 @@ def test_home_review_card_follows_delegation_start_and_expiry(h, monkeypatch):
     check_access(False, active)
 
 
-def test_home_refresh_uses_another_delegation_only_for_an_actionable_review(h):
+@pytest.mark.parametrize('deadline_hours', [None, 1, 24])
+def test_home_refresh_uses_another_delegation_only_for_an_actionable_review(h, monkeypatch, deadline_hours):
+    clock = datetime(2026, 10, 4, 8, tzinfo=UTC)
+    freeze_clock(monkeypatch, lambda: clock)
     identity(h, 'programme', ['programme_lead'])
     identity(h, 'next_approver', ['approver'])
     identity(h, 'other_programme', ['programme_lead'])
-    review = route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead'},
-                       {'key': 'clinical', 'label': 'Clinical review', 'role': 'approver'}])
+    clinical = {'key': 'clinical', 'label': 'Clinical review', 'role': 'approver'}
+    if deadline_hours is not None:
+        clinical.update(deadline_hours=deadline_hours, escalation_role='programme_lead')
+    review = route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead'}, clinical])
     grant = delegation(h, review)
     rota = submitted(h)
     h.command('approver', 'workspace.approve', {'reason': 'Delegated review', 'delegation_id': grant['id']},
               rota['id'], rota['revision'])
 
-    actionable = h.get('next_approver', '/api/home')
-    assert any(item['key'] == 'reviews' and item['rota_id'] == rota['id'] for item in actionable['attention'])
-    assert actionable['review_refresh_in_ms'] > 0
-    unrelated = h.get('other_programme', '/api/home')
-    assert not any(item['key'] == 'reviews' for item in unrelated['attention'])
-    assert 'review_refresh_in_ms' not in unrelated
+    assert home_reviews(h, 'next_approver') == ([(1, [rota['id']])], 86_400_000)
+    # A grant expiring at the deadline invalidates the earlier decision before this seat could open.
+    assert home_reviews(h, 'other_programme') == ([], 3_600_000 if deadline_hours == 1 else None)
+    clock += timedelta(hours=1)
+    expected = ([(1, [rota['id']])], 82_800_000) if deadline_hours == 1 else ([], None)
+    assert home_reviews(h, 'other_programme') == expected
 
 
 def test_scoped_delegation_is_real_authority_and_remains_revocable(h):

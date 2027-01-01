@@ -596,6 +596,9 @@ def validate_existing(db, workspace, *, now=None, contributors_keys=None, contex
             delegation = validate_delegation(db, workspace, step, decision.delegation_id, decision.approved_by, now=now)
             require(delegation.delegator_id == decision.authority_id and decision.authority_role == step["role"],
                     "DELEGATION_SCOPE", "Represented authority changed", 409)
+            if context is not None and 'review_deadlines' in context:
+                expiry = aware(delegation.expires_at)
+                context['prior_expiry'] = min(context.get('prior_expiry', expiry), expiry)
         else:
             require(decision.approved_by == decision.authority_id and decision.authority_role in {step["role"], step["escalation_role"]}
                     and decision.authority_role in live_roles(db, decision.approved_by, workspace.department_id),
@@ -866,6 +869,18 @@ def decision_access(db, actor, workspace, progress, *, context=None):
                 except Problem:
                     continue
         delegations.sort(key=lambda row: row['id'])
+        # Home needs only boundaries that can change this person's actionable count. A prior
+        # delegated decision must still be valid when the escalation would open the seat.
+        if 'review_deadlines' in ctx:
+            expiry = ctx.get('prior_expiry')
+            if own or delegations:
+                if expiry is not None:
+                    ctx['review_deadlines'].append(expiry)
+            elif (can_review_own and actor_key not in used and not pending['escalated']
+                  and pending.get('escalation_role') in actor.roles and pending.get('due_at')):
+                due = aware(pending['due_at'])
+                if expiry is None or due < expiry:
+                    ctx['review_deadlines'].append(due)
         return {**result, 'can_decide': bool(own or delegations), 'can_decide_as_self': bool(own),
             'delegation_ids': [row['id'] for row in delegations], 'decision_delegations': delegations,
             'decision_reason': None if own or delegations else 'SELF_APPROVAL' if not can_review_own else 'REVIEW_STEP_ROLE'}

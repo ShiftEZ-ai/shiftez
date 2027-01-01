@@ -123,23 +123,27 @@ def test_home_and_end_stay_in_the_row(browser, live_server, many, view):
     w, person, day, _ = many
     context, page = opened(browser, live_server, w, day, view)
     try:
-        # A row whose name is its only control: the browser's own End would scroll the grid to its last row.
-        name = page.locator(f'{GRID}>.person-group').nth(9).locator('.pg-name')
+        # Nobody here has a duty: the name is the row's first control, and its last one too where no total follows it (People).
+        # The browser's own End would scroll the grid to its last row.
+        row = page.locator(f'{GRID}>.person-group').nth(9)
+        name, total = row.locator('.pg-name'), row.locator('.wg-tot')
+        assert (total.count() > 0) == (view != 'People')
+        ends = {'Home': name, 'End': total.last if total.count() else name}
         name.focus()
         top = "n => n.closest('.week-scroller').scrollTop"
         still = '''async n => {for (let k = 0; k < 15; k++) await new Promise(requestAnimationFrame);
-          return document.activeElement === n && n.closest('.week-scroller').scrollTop}'''
+          return [document.activeElement === n, n.closest('.week-scroller').scrollTop]}'''
         for key in ('End', 'Home', 'End'):
             at = name.evaluate(top)
             page.keyboard.press(key)
-            assert name.evaluate(still) == at, key
+            assert ends[key].evaluate(still) == [True, at], key
         # Scrolled under the heading, the row is still its own.
         for key in ('Home', 'End'):
             name.evaluate('''n => {const s = n.closest('.week-scroller'), head = s.querySelector('.pg-head .pg-name');
               s.scrollTo({top: s.scrollTop + n.getBoundingClientRect().top - head.getBoundingClientRect().top - 10, behavior: 'instant'});}''')
             page.keyboard.press(key)
-            assert name.evaluate('n => document.activeElement === n'), key
-            expect(name).to_be_in_viewport()
+            assert ends[key].evaluate('n => document.activeElement === n'), key
+            expect(ends[key]).to_be_in_viewport()
     finally:
         context.close()
 

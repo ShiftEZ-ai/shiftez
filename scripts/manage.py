@@ -622,7 +622,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
                         "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
-                        "check-rule-dates", "sync-release-notes"])
+                        "check-rule-dates", "sync-release-notes",
+                        "publish-release-notes"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
@@ -637,6 +638,34 @@ def main():
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
+    parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help=(
+            "Read a single JSON payload (<= 256 KiB) from stdin for "
+            "publish-release-notes"
+        ),
+    )
+    parser.add_argument(
+        "--release-id",
+        help="Runtime release version (CalVer or SemVer) for publish-release-notes",
+    )
+    parser.add_argument(
+        "--commit-sha", help="40-hex Git commit SHA for publish-release-notes"
+    )
+    parser.add_argument("--title", help="Release title for publish-release-notes")
+    parser.add_argument(
+        "--summary", default="", help="Optional summary for publish-release-notes"
+    )
+    parser.add_argument(
+        "--items-json",
+        type=Path,
+        help="JSON items list or release note object for publish-release-notes",
+    )
+    parser.add_argument(
+        "--published-at",
+        help="Optional ISO-8601 UTC timestamp for publish-release-notes",
+    )
     parser.add_argument("--weekend", type=int, nargs="+", choices=range(7), metavar="DAY",
                         help="The department's weekend days, Monday=0 through Sunday=6 (without it: 4 5, Friday and Saturday)")
     args = parser.parse_args()
@@ -710,6 +739,107 @@ def main():
             with transaction(engine) as db:
                 require_current_schema(db)
             print(json.dumps(sync_bundled_notes_for_engine(engine), sort_keys=True))
+        finally:
+            engine.dispose()
+        return
+    if args.action == "publish-release-notes":
+        from apps.api.schema import require_current_schema
+        from apps.api.services.releases import publish_release_notes_for_engine
+
+        max_stdin_bytes = 256 * 1024
+        allowed_keys = frozenset({
+            "release_id", "commit_sha", "title", "summary", "items", "published_at",
+        })
+        if args.stdin:
+            if any((
+                args.release_id,
+                args.commit_sha,
+                args.title,
+                args.summary,
+                args.items_json,
+                args.published_at,
+            )):
+                parser.error(
+                    "publish-release-notes --stdin cannot be combined with "
+                    "--release-id, --commit-sha, --title, --summary, "
+                    "--items-json or --published-at"
+                )
+            raw_bytes = sys.stdin.buffer.read(max_stdin_bytes + 1)
+            if len(raw_bytes) > max_stdin_bytes:
+                parser.error(
+                    f"publish-release-notes --stdin payload exceeds "
+                    f"{max_stdin_bytes} bytes"
+                )
+            try:
+                payload = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                parser.error(f"Could not parse --stdin JSON payload: {exc}")
+            if not isinstance(payload, dict):
+                parser.error("--stdin payload must be a JSON object")
+            extra_keys = sorted(set(payload) - allowed_keys)
+            if extra_keys:
+                parser.error(
+                    f"Unexpected keys in --stdin payload: {', '.join(extra_keys)}"
+                )
+            release_id = payload.get("release_id")
+            commit_sha = payload.get("commit_sha")
+            title = payload.get("title", "")
+            summary = payload.get("summary", "")
+            items = payload.get("items")
+            published_at = payload.get("published_at")
+            if not isinstance(release_id, str) or not isinstance(commit_sha, str):
+                parser.error(
+                    "--stdin payload requires string 'release_id' and 'commit_sha'"
+                )
+            if not isinstance(title, str) or not isinstance(summary, str):
+                parser.error("--stdin payload 'title' and 'summary' must be strings")
+            if not isinstance(items, list):
+                parser.error("--stdin payload requires list 'items'")
+            if published_at is not None and not isinstance(published_at, str):
+                parser.error("--stdin payload 'published_at' must be a string or null")
+        else:
+            if not (
+                args.release_id and args.commit_sha and args.title and args.items_json
+            ):
+                parser.error(
+                    "publish-release-notes requires --stdin or --release-id, "
+                    "--commit-sha, --title and --items-json"
+                )
+            try:
+                raw_items = json.loads(args.items_json.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                parser.error(f"Could not read --items-json: {exc}")
+            if isinstance(raw_items, dict) and isinstance(raw_items.get("items"), list):
+                items = raw_items["items"]
+            elif isinstance(raw_items, list):
+                items = raw_items
+            else:
+                parser.error(
+                    "--items-json must contain a JSON list or an object with 'items'"
+                )
+            release_id = args.release_id
+            commit_sha = args.commit_sha
+            title = args.title
+            summary = args.summary or ""
+            published_at = args.published_at
+
+        engine = make_engine(args.database_url)
+        try:
+            if items:
+                with transaction(engine) as db:
+                    require_current_schema(db)
+            result = publish_release_notes_for_engine(
+                engine,
+                release_id=release_id.strip(),
+                commit_sha=commit_sha.strip(),
+                title=title,
+                summary=summary,
+                items=items,
+                published_at=published_at,
+            )
+            print(json.dumps(result, sort_keys=True))
+        except (ValueError, ValidationError) as exc:
+            parser.error(str(exc))
         finally:
             engine.dispose()
         return

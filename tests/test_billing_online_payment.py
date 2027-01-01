@@ -1,4 +1,5 @@
 """Paying online: the provider's answer is the only proof of a payment, and it counts once."""
+from datetime import timedelta
 import json
 
 import httpx
@@ -11,13 +12,14 @@ from apps.api.db import transaction
 from apps.api.services import checkouts, payment_providers
 from apps.worker import main as worker
 from .api_command_cases import DATA_KEY_ATTR
-from .test_billing_invoices import REASON, account, run_worker, set_up
+from .test_billing_invoices import REASON, account, pay, run_worker, set_up
 from .test_billing_plans import SELLER, choose, save_plan
 from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 KEY = "sk_test_synthetic_key"
 LIVE_KEY = "sk_live_synthetic_key"
+OTHER_KEY = "sk_test_alternate_key"
 
 
 class FakeMoyasar:
@@ -25,6 +27,7 @@ class FakeMoyasar:
 
     def __init__(self):
         self.pages, self.asked, self.down, self.key = {}, [], False, KEY
+        self.during_open = None
 
     def request(self, method, url, *, json=None, auth=None, timeout, follow_redirects):
         assert auth == (self.key, "") and timeout and not follow_redirects
@@ -35,6 +38,9 @@ class FakeMoyasar:
             page = {"id": f"00000000-0000-4000-8000-{len(self.pages):012d}", "status": "initiated", "payments": [], **json}
             page["url"] = "https://pay.example.test/" + page["id"]
             self.pages[page["id"]] = page
+            if self.during_open:
+                change, self.during_open = self.during_open, None
+                change()
             return httpx.Response(201, json=page)
         page = self.pages.get(url.rsplit("/", 1)[1])
         return httpx.Response(200, json=page) if page else httpx.Response(404, json={"type": "record_not_found"})
@@ -217,6 +223,24 @@ def test_paid_without_its_payment_is_asked_again(h, provider):
     assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 0
 
 
+def test_all_attempts_are_confirmed_before_recording_a_payment(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    provider.pay(page, "failed")
+    attempt = page["payments"][-1]
+    attempt["invoice_id"] = "00000000-0000-4000-8000-000000000002"
+    assert notify(h, page).status_code == 502
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == owed and seen["payments"] == []
+    attempt["invoice_id"] = page["id"]
+    assert [notify(h, page).status_code for _ in range(2)] == [204, 204]
+    seen = account(h)
+    assert not seen["checkout_open"] and seen["balance_minor"] == 0 and len(seen["payments"]) == 1
+
+
 def test_a_test_key_settles_nothing_on_a_real_deployment(h, provider):
     owed = owing(h)
     saved = connect(h)["record"]
@@ -281,3 +305,103 @@ def test_the_worker_stops_asking_when_its_time_is_up(h, provider, monkeypatch):
     monkeypatch.setattr(worker, "PAYMENT_LOOKUP_SECONDS", -1)
     run_worker(h)
     assert len(provider.asked) == asked
+
+
+def test_new_settings_open_their_own_page_and_restored_settings_find_late_payment(h, provider):
+    owed = owing(h)
+    saved = connect(h)["record"]
+    first = open_page(h)["url"]
+    original, = provider.pages.values()
+    changed = connect(h, saved["revision"], secret_key=OTHER_KEY)["record"]
+    assert changed["key_hint"] == saved["key_hint"]
+    provider.key = OTHER_KEY
+    assert account(h)["checkout_open"]
+    second = open_page(h)["url"]
+    assert first != second and open_page(h)["url"] == second
+    assert len(provider.pages) == 2
+    replacement = {**original, "callback_url": original["callback_url"] + "x", "payments": []}
+    provider.pages[original["id"]] = replacement
+    provider.pay(replacement)
+    assert notify(h, original).status_code == 502
+    assert account(h)["balance_minor"] == owed
+    connect(h, changed["revision"], secret_key=KEY)
+    provider.key = KEY
+    provider.pages[original["id"]] = original
+    provider.pay(original)
+    notice = {"callback_url": original.pop("callback_url")}
+    assert [notify(h, notice).status_code for _ in range(2)] == [204, 204]
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and len(seen["payments"]) == 1
+
+
+@pytest.mark.parametrize("omit_callback", [False, True])
+def test_legacy_page_is_reconciled_but_only_a_new_page_is_handed_out(h, provider, omit_callback):
+    owed = owing(h)
+    connect(h)
+    first = open_page(h)["url"]
+    original, = provider.pages.values()
+    legacy = "v1" + "s" * 41  # a previous, unversioned 43-character token
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.BillingCheckout)).token = legacy
+    original["callback_url"] = original["callback_url"].rsplit("/", 1)[0] + "/" + legacy
+    assert open_page(h)["url"] != first
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.token == legacy)).expires_at = m.now() - timedelta(days=1)
+    notice = {"callback_url": original["callback_url"]}
+    if omit_callback:
+        del original["callback_url"]
+    provider.pay(original)
+    url = original["url"]
+    original["url"] = url + "-other"
+    assert notify(h, notice).status_code == 502 and account(h)["balance_minor"] == owed
+    original["url"] = url
+    assert notify(h, notice).status_code == 204 and account(h)["balance_minor"] == 0
+    assert notify(h, notice).status_code == 204 and len(account(h)["payments"]) == 1
+
+
+@pytest.mark.parametrize("change,code", [
+    ("replace", "CHECKOUT_CHANGED"), ("disable", "PAYMENT_PROVIDER_OFF"), ("partial", "CHECKOUT_CHANGED"),
+    ("settle", "NOTHING_TO_PAY"), ("sign_out", "SESSION_EXPIRED"),
+])
+def test_account_changes_while_the_provider_opens_a_page(h, provider, change, code):
+    owed = owing(h)
+    saved = connect(h)["record"]
+
+    def update():
+        if change == "replace":
+            connect(h, saved["revision"], secret_key=OTHER_KEY)
+            provider.key = OTHER_KEY
+        elif change == "disable":
+            connect(h, saved["revision"], enabled=False, secret_key=None)
+        elif change == "sign_out":
+            with transaction(h.app.state.engine, write=True) as db:
+                db.scalar(select(m.Session).where(m.Session.identity_id == h.seed["identities"]["billing"])).revoked = True
+        else:
+            pay(h, owed if change == "settle" else 1)
+
+    provider.during_open = update
+    assert open_page(h, 401 if change == "sign_out" else 409)["error"]["code"] == code
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.BillingCheckout)) is None
+    if change in {"partial", "replace"}:
+        new = open_page(h)["url"]
+        fresh = list(provider.pages.values())[-1]
+        assert new == fresh["url"] and fresh["amount"] == (owed - 1 if change == "partial" else owed)
+        assert fresh["currency"] == "SAR" and open_page(h)["url"] == new
+
+
+def test_a_notice_can_settle_the_account_while_a_new_page_opens(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    first, = provider.pages.values()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.BillingCheckout)).expires_at = m.now() + timedelta(minutes=5)
+    provider.pay(first)
+    provider.during_open = lambda: notify(h, first).raise_for_status()
+    assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
+    assert notify(h, first).status_code == 204
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and not seen["checkout_open"] and len(seen["payments"]) == 1
+    with transaction(h.app.state.engine) as db:
+        assert list(db.scalars(select(m.BillingCheckout.reference))) == [first["id"]]

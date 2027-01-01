@@ -17,7 +17,8 @@ from sqlalchemy import JSON, Date, DateTime, Text, and_, case, cast, column, fal
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, TYPED_LEAVE_TEXT, _record_fields, json_array_rows, json_strings, json_value,
+from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, ORGANISATION_ACCESS_FIELDS, TYPED_LEAVE_TEXT,
+                            _record_fields, json_array_rows, json_strings, json_value,
                             record, records_many, rows_many, shift_link_rows, active_closure_links)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
@@ -191,9 +192,10 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Live stages that are part of the domain input even though they are not
     # copied into the shared catalogue projection above.
     SnapshotInputSpec('organisation', m.Organisation, 'general', 'organisation', None,
-        frozenset({'revision', 'input_revision', 'availability_revision', 'paused_at', 'paused_reason', 'pause_billed'}),
+        frozenset({'revision', 'input_revision', 'availability_revision', *ORGANISATION_ACCESS_FIELDS}),
         SnapshotInputBaseline('live', fields=dict.fromkeys((
-            'paused_at', 'paused_reason', 'pause_billed', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+            *ORGANISATION_ACCESS_FIELDS, 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start',
+            'input_revision', 'availability_revision',
             'share_people_between_departments',
         ), ()))),
     SnapshotInputSpec('organisation_compliance_floors', m.OrganisationComplianceFloor, 'general', 'organisation', None, frozenset(),

@@ -8,6 +8,7 @@ from apps.api import models as m, snapshots
 from apps.api import db as database
 from apps.api.db import snapshot_input_listener_classes, transaction
 from apps.api.errors import Problem
+from apps.api.serialization import record
 from packages.contracts.schemas import AGENT_GRANT_LIMITS, GENERATION_RUNTIME_OPTIONS, DisplaySettingsInput, GenerationOptions
 from tests.test_fix_list_performance import backend
 from .test_email_migration import migration_url  # noqa: F401
@@ -58,6 +59,17 @@ def test_every_snapshot_input_and_settings_column_is_classified():
         missing = columns - fields.keys()
         assert not missing, f'Unclassified {model.__name__} columns: {sorted(missing)}'
         assert fields.keys() <= columns
+
+
+def test_organisation_access_state_stays_out_of_records_and_scheduling_inputs():
+    org = m.Organisation(name='Synthetic organisation', paused_at=m.now(), paused_reason='Synthetic pause',
+                         pause_billed=True, closed_at=m.now(), closed_reason='Synthetic closure')
+    private = {'paused_at', 'paused_reason', 'pause_billed', 'closed_at', 'closed_reason'}
+    public = record(org)
+    assert public['name'] == org.name and private.isdisjoint(public)
+    spec = next(spec for spec in snapshots.snapshot_input_specs() if spec.model is m.Organisation)
+    assert private <= spec.exclusions
+    assert all(spec.baseline.fields[key] == () for key in private)
 
 
 def test_general_input_moves_once_per_transaction_and_non_input_does_not(backend):

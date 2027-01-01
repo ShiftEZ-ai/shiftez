@@ -102,6 +102,54 @@ def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
     assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
 
 
+@pytest.mark.parametrize("captured,owed,status", [(300, 200, "open"), (500, 0, "paid")])
+def test_notice_records_only_the_capture_and_refresh_does_not_repeat_it(h, provider, captured, owed, status):
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, price_minor=500, person_price_minor=0))
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    assert page["amount"] == 500
+    provider.pay(page, "authorized")
+    attempt, = page["payments"]
+    assert notify(h, page).status_code == 204
+    assert account(h)["payments"] == []
+
+    attempt.update(status="captured", captured=captured)
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == owed
+    # Replay the same reference while the page can still be queried, then close it.
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 0}
+    page["status"] = "paid"
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    payment, = seen["payments"]
+    invoice, = seen["invoices"]
+    assert (payment["source"], payment["reference"], payment["amount_minor"]) == ("moyasar", attempt["id"], captured)
+    assert (invoice["paid_minor"], invoice["status"], seen["balance_minor"]) == (captured, status, owed)
+    assert not seen["checkout_open"]
+
+
+def test_missing_capture_keeps_the_page_open_for_sync(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page, "captured")
+    page["status"] = "paid"
+    assert notify(h, page).status_code == 502
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == owed and seen["payments"] == []
+
+    page["payments"][0]["captured"] = 300
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 1}
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert [payment["amount_minor"] for payment in seen["payments"]] == [300]
+    assert seen["balance_minor"] == owed - 300 and not seen["checkout_open"]
+
+
 def test_a_notice_is_never_believed(h, provider):
     owed = owing(h)
     connect(h)

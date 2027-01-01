@@ -134,6 +134,7 @@ def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
     provider = providers.Moyasar(KEY)
     invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, current)
     payment = {"id": "payment", "status": status, "amount": 500, "currency": "SAR",
+               "captured": 500 if status == "captured" else 0,
                "callback_url": "https://pay.example.test/payer-return"}
     response = {"id": REFERENCE, "url": URL, "amount": 500, "currency": "SAR", "status": "paid",
                 "payments": [{"id": "attempt", "status": "failed", "invoice_id": REFERENCE}, payment]}
@@ -146,6 +147,52 @@ def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
     assert error.value.code == "PAYMENT_PAGE_UNCONFIRMED"
     payment["invoice_id"] = REFERENCE
     assert provider.look_up(invoice) == expected
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({"status": "paid"}, 500), ({"status": "paid", "captured": 0}, 500),
+    ({"status": "captured", "captured": 500}, 500), ({"status": "captured", "captured": 300}, 300),
+    ({"status": "captured", "captured": 1}, 1), ({"status": "authorized", "captured": 0}, None),
+])
+def test_only_settled_amounts_are_received(monkeypatch, fields, expected):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    payment = {"id": "payment", "amount": 500, "currency": "SAR", **fields}
+    response = {"id": REFERENCE, "status": "initiated", "payments": [payment]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    payments = () if expected is None else (providers.Received("payment", expected, "SAR"),)
+    assert provider.look_up(invoice) == providers.Outcome(payments, False)
+
+
+@pytest.mark.parametrize("amounts", [
+    {"amount": 500}, {"captured": 300}, {"amount": 500, "captured": 501},
+    *({"amount": 500, "captured": value} for value in (None, "300", True, 300.0, 0, -1)),
+    *({"amount": value, "captured": 1} for value in (None, "500", True, 500.0, 0, -1)),
+])
+def test_invalid_capture_prevents_payment_and_closure(monkeypatch, amounts):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    response = {"id": REFERENCE, "status": "paid", "payments": [
+        {"id": "sale", "status": "paid", "amount": 200, "currency": "SAR"},
+        {"id": "capture", "status": "captured", "currency": "SAR", **amounts},
+    ]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert (error.value.status, error.value.code) == (502, "PAYMENT_PROVIDER_UNAVAILABLE")
+
+
+def test_repeated_capture_must_agree_on_the_amount(monkeypatch):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    payment = {"id": "payment", "status": "captured", "amount": 500, "captured": 300, "currency": "SAR"}
+    response = {"id": REFERENCE, "status": "paid", "payments": [payment, payment.copy()]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    assert provider.look_up(invoice) == providers.Outcome((providers.Received("payment", 300, "SAR"),), True)
+    response["payments"][1]["captured"] = 500
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert error.value.code == "PAYMENT_PROVIDER_UNAVAILABLE"
 
 
 @pytest.mark.parametrize("payments", [

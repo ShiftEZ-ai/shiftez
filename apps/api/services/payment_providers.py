@@ -132,6 +132,18 @@ class Moyasar:
         except ValueError:
             return False
 
+    @staticmethod
+    def settled_amount(payment: dict) -> int:
+        """A direct sale can report captured=0. A capture can settle less than the authorization."""
+        amount = payment['amount']
+        if payment['status'] == 'paid':
+            return int(amount)
+        captured = payment.get('captured')
+        if (payment['status'] != 'captured' or type(amount) is not int
+                or type(captured) is not int or not 0 < captured <= amount):
+            raise ValueError('Unconfirmed capture amount')
+        return captured
+
     def look_up(self, invoice: Invoice) -> Outcome:
         data = self._call('GET', f'/invoices/{invoice.reference}')
         attempts = data.get('payments', [])
@@ -140,14 +152,18 @@ class Moyasar:
                 or any(not isinstance(row, dict) or row.get('invoice_id', invoice.reference) != invoice.reference
                        for row in attempts)):
             raise Problem(502, 'PAYMENT_PAGE_UNCONFIRMED', 'The provider could not confirm this payment page. Try again later.')
+        payments: dict[str, Received] = {}
         try:
-            payments = tuple(Received(str(row['id']), int(row['amount']), str(row['currency']))
-                             for row in attempts if row['status'] in self.PAID)
+            for row in attempts:
+                if row['status'] in self.PAID:
+                    paid = Received(str(row['id']), self.settled_amount(row), str(row['currency']))
+                    if payments.setdefault(paid.reference, paid) != paid:
+                        raise unavailable()
         except (KeyError, TypeError, ValueError):
             raise unavailable() from None
         if data.get('status') == 'paid' and not payments:  # not the whole answer yet: asked again later
             raise unavailable()
-        return Outcome(payments, data.get('status') in self.CLOSED)
+        return Outcome(tuple(payments.values()), data.get('status') in self.CLOSED)
 
 
 PROVIDERS = {'moyasar': Moyasar}

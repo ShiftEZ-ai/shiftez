@@ -205,6 +205,19 @@ def _dual_enrolment():
     return view
 
 
+def test_readiness_reports_the_other_programmes_gap_in_both_duty_orders():
+    from tests.rota_strategies import CLINIC, uid
+
+    view = _dual_enrolment()
+    covered, missing = view["shifts"]
+    assert record_completeness_issues(view, [covered]) == []
+    [issue] = record_completeness_issues(view, [missing])
+    assert (issue["code"], issue["service_id"], issue["sample_person_ids"]) == (
+        "ELIGIBILITY_MISSING", CLINIC, [uid("p0")])
+    for order in ([covered, missing], [missing, covered]):
+        assert record_completeness_issues(view, order) == [issue]
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("overtime", [False, True])
 def test_booked_mode_keeps_the_direct_grant_separate_from_the_other_programme(reverse, overtime):

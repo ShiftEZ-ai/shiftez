@@ -18,6 +18,14 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 - **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
 - **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or npm dependencies.
 
+### Planned contractual compensation
+
+An administrator can set `definition.mandatory_compensation` on a staffed duty type through the catalogue API. Choose a department `date_set_id`, a `participation` role and the contract's total overtime-equivalent rate in `overtime_rate_bps` (basis points of ordinary pay, including base pay). This designates regular placements in that role on matching local duty start dates as mandatory. Extra cover and voluntary overtime are excluded. Omission preserves an existing setting on edit. Explicit `null` clears it.
+
+Administrators and team publication readers can see current and historical terms in the catalogue. Only team publication readers can see those terms alongside assignments. A staffing reduction and an explicit rate removal take effect together after independent approval.
+
+`GET /api/reports/{publication_id}?format=compensation` returns planned presence and the equivalent hours at ordinary pay using the issued duty type and date set revisions. Staff see their own rows. Team publication readers may filter by `person_id`. Replace the report on amendment or cancellation, matching a duty by `duty_lineage_id` and `person_id`. Repeated reads create no credits. Only current, unarchived publications qualify. The report makes no changes to offers, eligibility, quotas, hours or safety checks and processes no attendance, money or payroll.
+
 ## Stack
 
 - **Backend & Worker:** Python (`>=3.12,<3.14`), FastAPI, SQLAlchemy, Alembic, OR-Tools CP-SAT (`apps/api`, `apps/worker`, `packages/domain`, `packages/contracts`)

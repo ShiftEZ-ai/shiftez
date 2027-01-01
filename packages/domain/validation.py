@@ -111,8 +111,9 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
-# 149: bind rotation service grants to the current cohort and programme (#6248).
-ENGINE_VERSION = "manual-core-149"
+# 150: check lead nominations and handovers in each attendee's booked mode (#6256).
+# 161: bind rotation service grants to the current cohort and programme (#6248).
+ENGINE_VERSION = "manual-core-161"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1603,39 +1604,47 @@ def _completeness_peers(data, shifts):
     """Group duties whose qualification answer is the same for every person: (first duty, definition, a, b, duties).
 
     Qualification compares a duty's times only with whole-day record dates, so two duties lying between the same
-    dates get the same answer for the same duty type, clinics and required records.
+    dates get the same answer for the same duty type, eligibility mode, clinics and required records.
     """
     zone = data['organisation']['timezone']
     people = data.get('people') or {}
-    dated = [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes') for row in (data.get(name) or {}).values()]
-    dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships')
+    dated = [row for pid in people for row in person_rows(data, 'eligibilities', pid)]
+    mode_specific = any(row.get('duty_mode', 'any') != 'any' for row in dated)
+    dated += [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes')
+              for row in (data.get(name) or {}).values()]
+    dated += [row for name in ('memberships', 'programme_memberships')
               for pid in people for row in person_rows(data, name, pid)]
     from .role_equivalence import effective_points
-    # Scoped rotations need their boundaries as peer split points. A legacy
-    # single-service row still carries service_id, while department-only rotations
-    # have no service scope and must not add completeness work.
-    dated += [row for pid in people for row in person_rows(data, 'rotations', pid)
-              if (row.get('service_id')
-                  or bool(row.get('exclude_service_ids'))
-                  or len(row.get('include_service_ids') or ()) > 1)]
+    # Even a department-only rotation can grant services at duty start.
+    # Keep unrelated rotation types out of the shared date boundaries.
+    grants = data.get('rotation_type_service_grants') or ()
+    grant_types = {grant.get('rotation_type_id') for grant in grants}
+    mode_specific_types = {grant.get('rotation_type_id') for grant in grants if grant.get('duty_mode', 'any') != 'any'}
+    cohort_ids = set()
+    for pid in people:
+        for row in person_rows(data, 'rotations', pid):
+            rotation_type = row.get('rotation_type_id')
+            if grant_types and row.get('department_available', True) and rotation_type in grant_types:
+                mode_specific = mode_specific or rotation_type in mode_specific_types
+                cohort_ids.add(row.get('cohort_id'))
+                dated.append(row)
+            elif row.get('service_id') or row.get('exclude_service_ids') or len(row.get('include_service_ids') or ()) > 1:
+                dated.append(row)
+    # A cohort or rotation type can expire before its grant-bearing placement.
+    if grant_types:
+        for key, ids in (('rotation_types', grant_types), ('cohorts', cohort_ids)):
+            catalogue = data.get('_duty_' + key, data.get(key)) or {}
+            dated.extend(catalogue[ident] for ident in ids if ident in catalogue)
     days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}
     days.update(effective_points(data))
     days |= {str(person['inactive_from'])[:10] for person in people.values() if person.get('inactive_from')}
-    # A cohort or rotation type can expire before its grant-bearing placement.
-    grant_types = {grant.get('rotation_type_id') for grant in data.get('rotation_type_service_grants') or ()}
-    if grant_types:
-        cohort_ids = {row.get('cohort_id') for row in data.get('rotations', ())
-                      if row.get('rotation_type_id') in grant_types}
-        for key, ids in (('rotation_types', grant_types), ('cohorts', cohort_ids)):
-            for ident in ids:
-                definition = (data.get('_duty_' + key, data.get(key)) or {}).get(ident, {})
-                days.update(definition[field] for field in ('starts_on', 'ends_on') if definition.get(field))
     points = sorted({_midnight(day, zone) for day in days})
     peers = {}
     for shift in shifts:
         a, b = aware(shift['start']), aware(shift['end'])
         definition = _effective_type_definition_view(data, shift)
         key = (shift['assignment_type_id'], shift.get('location_id'), tuple(shift['service_ids']),
+               eligibility_mode(shift, definition) if mode_specific else None,
                tuple(definition.get('allowed_category_ids') or ()), *_programme_key(definition, shift),
                bisect_right(points, a), bisect_left(points, b))
         peers.setdefault(key, (shift, definition, a, b, []))[-1].append(shift)
@@ -6080,7 +6089,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     for participant in shift_participants)
         )
         if simple_full_duty:
-            bounds.update((start, end))
+            # Staffing trials still need the cuts where a different lead tier becomes eligible.
+            if has_lead_shift:
+                bounds.update(leadership.lead_order_boundaries(data, shift, boundary_inputs=boundary_inputs))
         else:
             bounds.update(coverage_boundaries(data, shift, start, end, presence=presence, inputs=boundary_inputs,
                                               restriction_cuts=participant_restriction_cuts, definition=definition))
@@ -6343,8 +6354,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         # makes it a must, whichever of them reports it.
                         optional = all(is_open_extra_cover(definitions[duty['id']]) and not duty['participants']
                                        for duty, _ in group['duties'])
+                        # A protected gap keeps its identity when generation orders the same duties by ID.
                         extra = {'lead_sources': [leadership.source(requirement)],
-                                 'affected_shift_ids': [duty['id'] for duty, _ in group['duties']]}
+                                 'affected_shift_ids': sorted(duty['id'] for duty, _ in group['duties'])}
                     else:
                         scheduled_count = lead['scheduled']
                         extra = {'lead_sources': [leadership.source(requirement)]}

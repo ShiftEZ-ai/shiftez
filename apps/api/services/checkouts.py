@@ -4,31 +4,37 @@ A person opens the page and types the card there; nothing is ever charged by its
 notice only makes the server ask the provider, so a forged, repeated or late one records nothing that was not paid,
 and nothing twice.
 """
+import base64
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+import hmac
 import secrets
 import time
 from types import SimpleNamespace
+from typing import Literal
 import uuid
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
+from sqlalchemy.orm import undefer
 
 from apps.api import models as m
-from apps.api.auth import require_permission
+from apps.api.auth import purpose_key, require_permission
 from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
 from apps.api.request_context import RequestContext, get_request_context, reset_request_context, set_request_context
 from packages.contracts import schemas as s
 from .audit_log import record_event
+from .billing import _subscription
 from .departments import is_test_deployment
-from .invoices import _invoices, _settings, add_payment, balance
-from .payment_providers import PROVIDERS, Page, PageRequest
+from .invoices import _settings, add_payment, balance
+from .payment_providers import PROVIDERS, Invoice, Page, PageRequest
 
 SECRET_CONTEXT = 'payment-provider'
 PAGE_LIFE = timedelta(hours=24)
+MIN_REMAINING = timedelta(minutes=30)
 # How long after a page expires the provider is still asked about it.
 LATE = timedelta(days=7)
 
@@ -36,16 +42,24 @@ LATE = timedelta(days=7)
 @dataclass(frozen=True)
 class Prepared:
     organisation_id: str
+    department_id: str
+    identity_id: str
+    session_id: str
     provider: str
     live: bool
-    key: str
-    token: str
-    page: PageRequest
-    expires_at: object
+    key: str = field(repr=False)
+    token: str = field(repr=False)
+    page: PageRequest = field(repr=False)
+    expires_at: datetime
 
 
-def _provider(db):
-    return db.scalar(select(m.PaymentProviderSettings))
+def _provider(db, *, lock: Literal['share', 'update'] | None = None, with_key=False):
+    query = select(m.PaymentProviderSettings)
+    if with_key:  # Read the key and its revision together, even on a read-only reconciliation pass.
+        query = query.options(undefer(m.PaymentProviderSettings.secret_ciphertext))
+    if lock:
+        query = query.with_for_update(read=lock == 'share').execution_options(populate_existing=True)
+    return db.scalar(query)
 
 
 def provider_view(db):
@@ -55,7 +69,7 @@ def provider_view(db):
 
 
 def _aware(value):
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)  # SQLite keeps no zone
+    return value if value.tzinfo else value.replace(tzinfo=UTC)  # SQLite keeps no zone
 
 
 def _key(row, settings):
@@ -71,20 +85,21 @@ def _usable(row, settings):
     return row is not None and (row.live or is_test_deployment(settings))
 
 
-def open_checkouts(db, organisation_id):
+def open_checkouts(db, organisation_id, provider=None):
     """The pages the saved key can still be asked about: one opened with a test key is unknown to a live one."""
-    provider = _provider(db)
+    provider = provider or _provider(db)
     if provider is None:
         return []
     rows = db.scalars(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
         m.BillingCheckout.provider == provider.provider, m.BillingCheckout.live.is_(provider.live),
-        m.BillingCheckout.closed.is_(False)).order_by(m.BillingCheckout.created_at))
-    return [row for row in rows if _aware(row.expires_at) + LATE > m.now()]
+        m.BillingCheckout.closed.is_(False), m.BillingCheckout.expires_at > m.now() - LATE
+    ).order_by(m.BillingCheckout.created_at))
+    return list(rows)
 
 
 def save_provider(db, actor, command, settings):
     require_permission(actor, 'billing.plans')
-    value, row = s.PaymentProviderInput.model_validate(command.payload), _provider(db)
+    value, row = s.PaymentProviderInput.model_validate(command.payload), _provider(db, lock='update')
     require((row.revision if row is not None else None) == command.expected_revision, 'STALE_REVISION',
             'Another session changed these settings; reload and try again', 409)
     if value.secret_key:
@@ -108,24 +123,64 @@ def save_provider(db, actor, command, settings):
     return {'record': provider_view(db)}
 
 
-def prepare(db, actor, settings):
-    """What to ask the provider for, or the address of a page that is still open for the same amount."""
+def _generation(row, key, organisation_id, settings):
+    context = f'{organisation_id}:{row.id}:{row.revision}:{row.provider}:{row.live}:{key}'
+    return hmac.digest(purpose_key(settings, b'checkout:v1'), context.encode(), 'sha256')
+
+
+def _token(generation, nonce):
+    # 63 characters including all 32 random bytes. No stable merchant identifier in the callback.
+    tag = hmac.digest(generation, nonce.encode(), 'sha256')[:12]
+    return f'v1.{nonce}.{base64.urlsafe_b64encode(tag).decode()}'
+
+
+def _current(token, generation):
+    nonce = token.partition('.')[2].partition('.')[0]
+    return len(nonce) == 43 and token.isascii() and secrets.compare_digest(token, _token(generation, nonce))
+
+
+def _notice_path(organisation_id, token):
+    return f'/api/billing/notices/{organisation_id}/{token}'
+
+
+def prepare(db, actor, settings, *, prepared=None) -> Prepared | str:
+    """Both sides of the provider call take the same locks as invoice, payment and settings writers."""
     require_permission(actor, 'billing.manage')
-    row, organisation_id = _provider(db), actor.organisation_id
+    organisation_id = actor.organisation_id
+    if prepared is not None:
+        require((organisation_id, actor.department_id, actor.identity_id, actor.session_id)
+                == (prepared.organisation_id, prepared.department_id, prepared.identity_id, prepared.session_id),
+                'FORBIDDEN', 'The signed-in session changed; try again', 403)
+    subscription = _subscription(db, organisation_id, lock=True)
+    row = _provider(db, lock='share', with_key=True)
     require(_usable(row, settings) and row.enabled, 'PAYMENT_PROVIDER_OFF', 'Online payment is not set up', 409)
     owed = balance(db, organisation_id)
-    require(owed > 0, 'NOTHING_TO_PAY', 'Nothing is owed', 409)
-    currency, now = _invoices(db, organisation_id)[-1].currency, m.now()
-    for page in open_checkouts(db, organisation_id):
-        if (page.amount_minor, page.currency) == (owed, currency) and _aware(page.expires_at) > now + timedelta(minutes=30):
+    require(subscription is not None and owed > 0, 'NOTHING_TO_PAY', 'Nothing is owed', 409)
+    currency = db.scalar(select(m.BillingInvoice.currency).where(
+        m.BillingInvoice.organisation_id == organisation_id).order_by(
+        m.BillingInvoice.agreement.desc(), m.BillingInvoice.period_starts_on.desc()).limit(1))
+    require(currency, 'NOTHING_TO_PAY', 'There is no invoice to pay', 409)
+    key = _key(row, settings)
+    generation = _generation(row, key, organisation_id, settings)
+    cutoff = m.now() + MIN_REMAINING
+    if prepared is not None:
+        require(_current(prepared.token, generation)
+                and (prepared.page.amount_minor, prepared.page.currency) == (owed, currency)
+                and prepared.expires_at > cutoff,
+                'CHECKOUT_CHANGED', 'Payment details changed. Refresh the account and try again', 409)
+    for page in open_checkouts(db, organisation_id, row):
+        if ((page.amount_minor, page.currency) == (owed, currency)
+                and _aware(page.expires_at) > cutoff and _current(page.token, generation)):
             return page.url
-    token, expires_at = secrets.token_urlsafe(32), now + PAGE_LIFE
+    if prepared is not None:
+        return prepared
+    token, expires_at = _token(generation, secrets.token_urlsafe(32)), m.now() + PAGE_LIFE
     back = settings.public_origin + '/#configuration/plan-and-billing'
     seller = _settings(db)
-    return Prepared(organisation_id, row.provider, row.live, _key(row, settings), token,
+    return Prepared(organisation_id, actor.department_id, actor.identity_id, actor.session_id, row.provider, row.live, key, token,
         PageRequest(owed, currency, f'{seller.name}: balance of {db.get(m.Organisation, organisation_id).name}', back, back,
-                    f'{settings.public_origin}/api/billing/notices/{organisation_id}/{token}',
-                    expires_at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at)
+                    settings.public_origin + _notice_path(organisation_id, token),
+                    expires_at.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at)
 
 
 def open_page(prepared) -> Page:
@@ -145,11 +200,13 @@ def _checkout_audit_context(checkout_id):
         reset_request_context(previous)
 
 
-def keep(db, actor, prepared, page):
-    require_permission(actor, 'billing.manage')
-    require(actor.organisation_id == prepared.organisation_id, 'FORBIDDEN', 'The signed-in department changed; try again', 403)
-    checkout = m.BillingCheckout(id=m.uid(), organisation_id=prepared.organisation_id, provider=prepared.provider, live=prepared.live,
-        token=prepared.token, reference=page.reference, url=page.url, amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
+def keep(db, actor, prepared, page, settings):
+    offer = prepare(db, actor, settings, prepared=prepared)
+    if isinstance(offer, str):  # Another request already opened a matching page.
+        return offer
+    checkout = m.BillingCheckout(id=m.uid(), organisation_id=actor.organisation_id, provider=prepared.provider, live=prepared.live,
+        token=prepared.token, reference=page.reference, url=page.url,
+        amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
         expires_at=prepared.expires_at, opened_by=actor.identity_id)
     db.add(checkout)
     with _checkout_audit_context(checkout.id):
@@ -176,24 +233,31 @@ def sync(engine, organisation_id, settings, token=None, until=None):
     (time.monotonic) leaves the pages not reached by then to the next pass."""
     with transaction(engine) as db:
         bind_organisation(db, organisation_id)
-        row = _provider(db)
-        pages = [(page.id, page.reference, page.currency) for page in open_checkouts(db, organisation_id)
+        row = _provider(db, with_key=True)
+        if not _usable(row, settings):
+            return 0
+        pages = [page for page in open_checkouts(db, organisation_id, row)
                  if token is None or secrets.compare_digest(page.token, token)]
-        if not pages or not _usable(row, settings):
+        if not pages:
             return 0
         name, key = row.provider, _key(row, settings)
+        generation = _generation(row, key, organisation_id, settings)
     received, problem = 0, None
-    for page_id, reference, currency in pages:
+    for opened in pages:
         if until is not None and time.monotonic() > until:
             break
         try:
-            outcome = PROVIDERS[name](key).look_up(reference)
+            outcome = PROVIDERS[name](key).look_up(Invoice(
+                opened.reference, opened.url, opened.amount_minor, opened.currency,
+                _notice_path(organisation_id, opened.token), _current(opened.token, generation)))
         except Problem as exc:
             problem = problem or exc
             continue
 
-        def record(db, page_id=page_id, currency=currency, outcome=outcome):
+        def record(db, page_id=opened.id, currency=opened.currency, outcome=outcome):
             bind_organisation(db, organisation_id)
+            if not outcome.payments:  # add_payment takes this lock for every other terminal response.
+                _subscription(db, organisation_id, lock=True)
             page, zone, new = (db.get(m.BillingCheckout, page_id),
                                ZoneInfo(db.get(m.Organisation, organisation_id).timezone), 0)
             for paid in outcome.payments:

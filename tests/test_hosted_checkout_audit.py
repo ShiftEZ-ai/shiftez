@@ -60,6 +60,25 @@ def test_opening_a_saved_page_once_and_reusing_it(h, provider):
     assert not events(h, PAID)
 
 
+def test_only_the_page_saved_during_competing_opens_is_audited(h, provider):
+    owing(h)
+    revision = connect(h)["record"]["revision"]
+    provider.during_open = lambda: connect(h, revision)
+    assert open_page(h, 409)["error"]["code"] == "CHECKOUT_CHANGED"
+    assert not events(h, OPEN)
+
+    provider.during_open = lambda: open_page(h)
+    reply = open_page(h)
+    stale, discarded, saved = provider.pages.values()
+    assert reply["url"] == saved["url"] != discarded["url"]
+    with transaction(h.app.state.engine) as db:
+        checkout = db.scalars(select(m.BillingCheckout)).one()
+    assert checkout.reference == saved["id"] != stale["id"]
+    opened, = events(h, OPEN)
+    assert opened.target_id == checkout.id
+    check_envelope(h, opened, checkout.id)
+
+
 def test_notice_records_only_new_confirmed_payments_with_the_original_opener(h, provider):
     owing(h)
     connect(h)

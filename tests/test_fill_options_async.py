@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import delete, event
 
 from packages.contracts import schemas as s
 from apps.api import models as m
@@ -33,6 +33,95 @@ def completed_options(h, workspace, shift_id, **extra):
     detail = h.get('coordinator', f'/api/jobs/{job_id}')['job']
     assert detail['status'] == 'succeeded'
     return detail['result']
+
+
+def test_fill_options_one_off_snapshot_is_not_retained_by_the_writer(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api import snapshots
+
+    workspace = m.Workspace(id=str(uuid.uuid4()), revision=1, status='draft', base_publication_id=str(uuid.uuid4()))
+    value = s.FillOptionsInput(workspace_id=workspace.id, shift_id=str(uuid.uuid4()), expected_revision=1)
+    actor = SimpleNamespace(permits=lambda *roles: True)
+    db = SimpleNamespace(info={}, flush=lambda: None,
+                         connection=lambda: SimpleNamespace(info={'rota_write': {'snapshot_epoch': 1}}))
+    monkeypatch.setattr(staffing, 'scoped', lambda *args, **kwargs: workspace)
+    source = {'fingerprint': 'f' * 64, 'shifts': [
+        {'id': value.shift_id, 'workspace_id': workspace.id, 'locked': False, 'cancelled': False}]}
+    monkeypatch.setattr(snapshots, '_gather_snapshot', lambda *args, **kwargs: source)
+    assert staffing.fill_options_job_scope(db, actor, value, reuse_projection=True) == (workspace, source['fingerprint'])
+    assert not db.info.get('write_domain_snapshots')
+
+
+def test_queued_fingerprint_requires_a_matching_whole_check(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api import snapshots
+    from packages.domain import input_manifest
+    from tests.test_read_latency_guards import _CurrencyDB
+
+    department = SimpleNamespace(id=str(uuid.uuid4()), organisation_id=str(uuid.uuid4()))
+    organisation = SimpleNamespace(id=department.organisation_id, input_revision=3, availability_revision=7)
+    draft = m.Workspace(id=str(uuid.uuid4()), department_id=department.id, status='draft', content_revision=2)
+    db = _CurrencyDB(department, organisation)
+    db.get_bind = lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
+    read_revisions = db.execute
+    token = 'b' * 64
+    manifest = {'format': input_manifest.FORMAT, 'token': token,
+                'components': {'toolchain': snapshots.current_toolchain_digest()},
+                'dirty_hint': {'input_revision': 3, 'availability_revision': 7, 'content_revision': 2,
+                               'department_revisions': [[department.id, 1, 1]], 'baseline': [None, None],
+                               **snapshots.draft_policy_hint(draft), **input_manifest.advice_cache_hint('draft')}}
+    monkeypatch.setattr(staffing, 'fingerprints', lambda *args, **kwargs: {})
+
+    def read(fingerprint=token, scope=None):
+        def execute(query):
+            if query.column_descriptions[0]['entity'] is m.Workspace:
+                return SimpleNamespace(one_or_none=lambda: (manifest, fingerprint, scope))
+            return read_revisions(query)
+
+        db.execute = execute
+        return staffing._queued_fingerprint(db, draft)
+
+    assert read() == token
+    assert read(fingerprint='c' * 64) is None
+    assert read(scope='command_changes') is None
+    draft.content_revision += 1
+    assert read() is None
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_queue_without_projection_reuses_only_a_current_check(h, monkeypatch):
+    from apps.api.services import planning
+
+    workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
+    shift, = h.detail(workspace)['shifts']
+    request = {'replace_assignment_id': shift['participants'][0]['id'], 'person_id': h.seed['people'][1]}
+    with transaction(h.app.state.engine, write=True) as db:
+        draft = db.get(m.Workspace, workspace['id'])
+        planning.revalidate(db, draft)
+        db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.workspace_id == draft.id))
+    expected = h.snapshot(workspace)['fingerprint']
+    reads = []
+    snapshot = staffing.domain_snapshot
+
+    def counted(*args, **kwargs):
+        result = snapshot(*args, **kwargs)
+        reads.append(result['fingerprint'])
+        return result
+
+    monkeypatch.setattr(staffing, 'domain_snapshot', counted)
+    first = enqueue(h, workspace, shift['id'], **request)
+    assert first['source_fingerprint'] == expected
+    assert reads == []
+
+    h.command('coordinator', 'availability.record', {'person_id': request['person_id'],
+              'start': shift['start'], 'end': shift['end'], 'kind': 'actual_absence',
+              'private_reason': 'Synthetic absence'})
+    current = h.snapshot(workspace)['fingerprint']
+    assert current != expected
+    second = enqueue(h, workspace, shift['id'], **request)
+    assert reads == [current]
+    assert second['source_fingerprint'] == current
+    assert not second['joined'] and first['job']['id'] != second['job']['id']
 
 
 def test_async_fill_options_finishes_with_exact_envelope_and_status_fallback(h):

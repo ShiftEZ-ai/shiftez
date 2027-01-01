@@ -3717,7 +3717,8 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=N
     return value
 
 
-def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
+def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None,
+                            cache_write=True, **kwargs):
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
@@ -3780,6 +3781,9 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
     if not supported or not (writer or state and not state['replay']):
         return _domain_snapshot(db, workspace, *args, **kwargs)
     db.flush()
+    if not cache_write and not state:
+        # Single-use reads need no serialized copy. Preparation and replay still share their own snapshots.
+        return _domain_snapshot(db, workspace, *args, **kwargs)
     key = snapshot_hash({'workspace': record(workspace, exclude=('validation', 'review_snapshot')), 'options': kwargs,
                          **context_draft_hint(db, workspace)})
     if state and not state['replay']:

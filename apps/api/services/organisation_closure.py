@@ -43,13 +43,29 @@ def _closure(organisation_id):
     return select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == organisation_id)
 
 
+def _writers_ready():
+    """A separate release must verify all writers and hold integrations before activation."""
+    return False
+
+
+def _exact_schema(db):
+    return list(db.scalars(text('SELECT version_num FROM alembic_version'))) == [supported_revision()]
+
+
+def _require_writer(db, actor):
+    require_editor(db, actor)
+    require(_writers_ready() is True and _exact_schema(db), 'CLOSURE_DISABLED',
+            'New organisation closures and exports are unavailable', 409)
+
+
 def status(db, actor):
+    require_editor(db, actor)
     row = db.scalar(_closure(actor.organisation_id))
     return _status(row) if row else None
 
 
 def request(db, actor, value, settings):
-    require_editor(db, actor)
+    _require_writer(db, actor)
     require(value.confirmation is True, 'CONFIRMATION_REQUIRED', 'Confirm organisation closure to continue', 409)
     existing = db.scalar(_closure(actor.organisation_id).with_for_update())
     if existing is not None and existing.state != 'cancelled':
@@ -153,7 +169,7 @@ def _snapshot(db, organisation_id, moment):
 
 
 def export(db, actor):
-    require_editor(db, actor)
+    _require_writer(db, actor)
     row = db.scalar(_closure(actor.organisation_id).with_for_update())
     require(row is not None and row.state in {'pending', 'blocked'}, 'CLOSURE_NOT_PENDING',
             'Schedule closure before requesting the final export', 409)
@@ -180,8 +196,7 @@ def _cleared(db, organisation_id, guard, *scope):
         return False
     bind_organisation(db, organisation_id)
     # Rolling compatibility is sufficient for normal traffic, never for erasure.
-    return (list(db.scalars(text('SELECT version_num FROM alembic_version'))) == [supported_revision()]
-            and guard(db, organisation_id, *scope) is True)
+    return _exact_schema(db) and guard(db, organisation_id, *scope) is True
 
 
 def _fence(db):

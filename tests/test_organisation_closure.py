@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
 from apps.api.db import organisation_engine, transaction
+from apps.api.errors import Problem
 from apps.api.services import organisation_closure
 from apps.api.services.organisation_closure import PurgeIncomplete, purge_one
 
@@ -16,7 +17,12 @@ from .conftest import grant_branding_editor
 
 
 @pytest.fixture
-def cleared(monkeypatch):
+def writers_ready(monkeypatch):
+    monkeypatch.setattr(organisation_closure, '_writers_ready', lambda: True)
+
+
+@pytest.fixture
+def cleared(monkeypatch, writers_ready):
     def guard(db, organisation_id):
         assert db.info['rota_organisation_id'] == organisation_id
         return True
@@ -43,6 +49,66 @@ def test_disabled_closure_does_no_io_even_from_direct_helpers():
 
 def test_person_clearance_alone_cannot_start_retained_expiry(cleared):
     assert not organisation_closure._expire_retained(object(), m.uid(), now=m.now())
+
+
+def test_closure_authorises_before_status_or_rollout_lookup():
+    actor = SimpleNamespace(agent_grant_id='synthetic')
+    for action, args in ((organisation_closure.status, ()), (organisation_closure.request, (None, None)),
+                         (organisation_closure.export, ()), (organisation_closure.cancel, ())):
+        with pytest.raises(Problem) as denied:
+            action(object(), actor, *args)
+        assert (denied.value.status, denied.value.code) == (403, 'ORGANISATION_ADMIN_REQUIRED')
+
+
+def test_disabled_writers_do_not_access_storage(monkeypatch):
+    monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_: None)
+    for action, args in ((organisation_closure.request, (None, None)), (organisation_closure.export, ())):
+        with pytest.raises(Problem) as disabled:
+            action(object(), object(), *args)
+        assert (disabled.value.status, disabled.value.code) == (409, 'CLOSURE_DISABLED')
+
+
+@pytest.mark.parametrize('mixed_schema', [False, True])
+def test_disabled_posts_preserve_export_and_allow_authorised_cancellation(h, monkeypatch, mixed_schema):
+    grant_branding_editor(h)
+    admin, staff = h.client('admin'), h.client('staff')
+    org = h.seed['organisation_id']
+    bound = organisation_engine(h.app.state.engine, org)
+    path = '/api/organisation/closure'
+    body = {'confirmation': True, 'reason': 'Synthetic rollout test'}
+    if mixed_schema:
+        monkeypatch.setattr(organisation_closure, '_writers_ready', lambda: True)
+        monkeypatch.setattr(organisation_closure, 'supported_revision', lambda: 'other_schema')
+
+    def refused(response, status=409, code='CLOSURE_DISABLED'):
+        assert response.status_code == status
+        assert response.json()['error']['code'] == code
+
+    refused(admin.post(path, json=body))
+    artifact = b'synthetic retained bytes'
+    digest = hashlib.sha256(artifact).hexdigest()
+    query = select(m.OrganisationClosure).filter_by(organisation_id=org)
+    events = select(m.OrganisationClosureEvent.action).filter_by(organisation_id=org)
+    with transaction(bound, write=True) as db:
+        assert db.scalar(query) is None and db.scalar(events) is None
+        db.add(m.OrganisationClosure(organisation_id=org, requested_by=h.seed['identities']['admin'],
+                                     reason=body['reason'], state='pending', purge_at=m.now() + timedelta(days=1),
+                                     retention_until=m.now() + timedelta(days=2), exported_at=m.now(),
+                                     export_sha256=digest, export_artifact=artifact))
+    for response in (staff.get(path), staff.post(path, json=body), staff.post(path + '/export'),
+                     staff.post(path + '/cancel')):
+        refused(response, 403, 'ORGANISATION_ADMIN_REQUIRED')
+        assert digest not in response.text
+    assert admin.get(path).json()['export_sha256'] == digest
+    refused(admin.post(path + '/export'))
+    with transaction(bound) as db:
+        assert db.scalar(query).revision == 1 and db.scalar(events) is None
+    assert admin.post(path + '/cancel').json()['state'] == 'cancelled'
+    refused(admin.post(path, json=body))
+    with transaction(bound) as db:
+        row = db.scalar(query)
+        assert (row.state, row.revision, row.export_artifact, row.export_sha256) == ('cancelled', 2, artifact, digest)
+        assert list(db.scalars(events)) == ['cancelled']
 
 
 def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, cleared):
@@ -226,7 +292,7 @@ def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch, cle
 
 
 @pytest.fixture
-def isolated_closure(h, monkeypatch):
+def isolated_closure(h, monkeypatch, writers_ready):
     """A tenant without immutable history, beside the migrated synthetic tenant."""
     engine, org = h.app.state.engine, m.uid()
     actor = SimpleNamespace(identity_id=m.uid(), organisation_id=org)

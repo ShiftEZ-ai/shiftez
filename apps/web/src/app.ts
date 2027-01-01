@@ -14221,9 +14221,9 @@ let inboxPulseKey:{activity:number|null;unread:number}|null=null;
 let inboxPending:NotificationList|null=null;
 /** How many notifications the bell's menu lists; the inbox page reads the server's page (100) and the next on request. */
 const NOTE_MENU=8;
-// What the inbox's first page holds, independent of the order equal-time rows come back in: a background check
-// (which reads that page) redraws only on a real change, and keeps the pages read with Show more.
-const inboxSig=(list:Row[])=>JSON.stringify([...list].sort((a,b)=>String(a.id).localeCompare(String(b.id))));
+// A read on a later page may change only the totals. Ignore reordering of equal-time rows.
+const inboxSig=(page:NotificationList,first:Row[]=page.notifications)=>JSON.stringify([
+  page.total,page.unread_total,[...first].sort((a,b)=>String(a.id).localeCompare(String(b.id)))]);
 /** Whether the active Inbox filter asks for unread notices only (sent to the server before pagination). */
 const inboxUnreadOnly=(filters=tableFilters('inbox'))=>filters.read?.length===1&&filters.read[0]==='Unread';
 const inboxSearchQuery=()=>{const q=tableSearch('inbox').trim(),so=searchParam(tableSearchOptions('inbox'));
@@ -14260,7 +14260,7 @@ async function inboxPage(target:HTMLElement){
   inboxPulseKey={activity:seenActivity,unread};
   // `totals`: the server's counts for the latest read (maintenance); `messages`: every page read so far.
   const messages:Row[]=[...page.notifications];let totals=page;
-  let first:Row[]=page.notifications;inboxSnapshot=inboxSig(first);
+  let firstSize=page.limit??page.notifications.length;inboxSnapshot=inboxSig(page);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
@@ -14274,9 +14274,16 @@ async function inboxPage(target:HTMLElement){
   sayMore();
   let loadedPath=readPath,requestedPath=readPath,reading=0,latestRead=0,loadingMore=false;
   let inflight:Promise<unknown>|null=null;
-  const loadMore=async()=>{if(loadingMore)return;const path=inboxPath(messages.length),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();loadingMore=true;
-    try{const r=await get<NotificationList>(path);if(path!==inboxPath(messages.length)||!target.isConnected)return;
+  const loadMore=async()=>{if(loadingMore||reading||loadedPath!==inboxPath())return;
+    const path=inboxPath(messages.length),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();
+    const mine=latestRead,serial=renderSerial,session=sessionKey();loadingMore=true;
+    try{const r=await get<NotificationList>(path);
+      if(mine!==latestRead||serial!==renderSerial||session!==sessionKey()||path!==inboxPath(messages.length)||!target.isConnected)return;
+      // Offsets may have shifted. Restart at page one without joining a check from before the change.
+      if(r.total!==totals.total||r.unread_total!==totals.unread_total){forgetInflight(loadedPath);await renderPage();return;}
+      const fillingFirst=messages.length<firstSize;
       const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
+      if(fillingFirst)inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
       rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
     catch(e){if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
     finally{loadingMore=false;}};
@@ -14287,7 +14294,7 @@ async function inboxPage(target:HTMLElement){
     const run=inboxRead(path).then(r=>{if(reading===mine)reading=0;
       if(!r||path!==inboxPath()||!target.isConnected)return;
       loadedPath=path;messages.splice(0,messages.length,...r.notifications);totals=r;
-      rememberTotals(unreadOnly,r,q);first=r.notifications;inboxSnapshot=inboxSig(first);sayMore();table.refresh(true);},
+      rememberTotals(unreadOnly,r,q);firstSize=r.limit??r.notifications.length;inboxSnapshot=inboxSig(r);sayMore();table.refresh(true);},
       e=>{if(reading===mine)reading=0;if(requestedPath===path)requestedPath=loadedPath;sayMore();
         if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('notifications')+' ');return false;})
       .finally(()=>{if(inflight===run)inflight=null;});
@@ -14320,9 +14327,10 @@ async function inboxPage(target:HTMLElement){
   function marked(n:Row,saved:Row){
     const row=saved.notification as Row|undefined,at=messages.findIndex(x=>x.id===n.id),left=saved.unread_total;
     if(!row||at<0||reading||loadingMore||!left||Number(totals.unread_total)-left!==(noteRead(n)?0:1)){void refresh();return;}
-    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n),changed=(list:Row[])=>list.flatMap(x=>x.id!==n.id?[x]:gone?[]:[row]);
-    first=changed(first);inboxSnapshot=inboxSig(first);messages.splice(0,messages.length,...changed(messages));
+    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n);
+    if(gone)messages.splice(at,1);else messages[at]=row;
     totals={...totals,unread_total:left,total:totals.total===undefined?undefined:totals.total-(gone?1:0)};
+    inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
     for(const key of [...countCache.keys()])if(key.startsWith('true:'))countCache.delete(key);
     rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh();
     if(!document.activeElement||document.activeElement===document.body){
@@ -15859,14 +15867,15 @@ async function onPulse(given?:Row){
     else if(view==='inbox'&&!changes&&(!given||pulse.activity!==inboxPulseKey?.activity||pulse.unread!==inboxPulseKey?.unread)){
       if(editing||savingNow()||document.querySelector('dialog[open]'))hold(pulse);
       else{
-        inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
-        const serial=renderSerial,identity=me.identity_id;
+        const serial=renderSerial,identity=me.identity_id,before=inboxSnapshot;
         const latestPath=inboxPath();
         const latest=await background<NotificationList>(latestPath);
-        if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity)return;
+        if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity||session!==sessionKey())return;
         deferredPulse=null;see();
-        // Compare the same view: an older filter's reply can replace the list while Show more is loading.
-        if(latestPath===inboxPath()&&inboxSig(latest.notifications)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        // A filter change or a local read can overtake the check.
+        if(latestPath!==inboxPath()||before!==inboxSnapshot)return;
+        inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
+        if(inboxSig(latest)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
       }
     }
     else if(seenActivity===null)see();  // boot could not read the baseline: start from here

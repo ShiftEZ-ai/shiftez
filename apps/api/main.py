@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 import secrets
 import time
 import traceback
@@ -44,6 +44,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
+from .request_context import request_context_from_request, reset_request_context, set_request_context
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -374,6 +375,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
+        request_context_token = set_request_context(request_context_from_request(request, correlation))
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -502,6 +504,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
+        reset_request_context(request_context_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -1120,6 +1123,7 @@ def create_app(settings: Settings | None = None, engine=None):
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
+            build_info = build()
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
@@ -1148,8 +1152,13 @@ def create_app(settings: Settings | None = None, engine=None):
                         .where(m.AssignmentType.department_id == actor.department_id))],
                     "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
-                    "version": __version__, "release": build()["release"],
-                    "latest_release_version": releases.latest_published_version_from(published_releases)}  # the web client compares its own build at start
+                    "version": __version__, "release": build_info["release"],
+                    "deployed_release_id": build_info["deployed_release_id"],
+                    "deployed_release_commit": build_info["deployed_release_commit"],
+                    "latest_release_version": releases.latest_published_version_from(
+                        published_releases,
+                        current_version=build_info["deployed_release_id"],
+                    )}  # the web client compares its own build at start
 
     @app.get("/api/about")
     def about(request: Request):
@@ -1415,20 +1424,18 @@ def create_app(settings: Settings | None = None, engine=None):
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
-        from .services.calendar import calendar, calendar_etag
+        from .services.calendar import prepare_calendar
         from .services.conditional_reads import conditional_json, conditional_response
         with duty_reader() as db:
             actor = actor_for(request, db)
-            tag = calendar_etag(
+            tag, project = prepare_calendar(
                 db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                 service_id, location_id, mode)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 cached.headers["Vary"] = "Cookie, Accept-Encoding"
                 return cached
-            value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
-                             service_id, location_id, mode)
-            return conditional_json(request, value, actor, tag=tag)
+            return conditional_json(request, project(), actor, tag=tag)
 
     @app.get("/api/schedule/overlaps")
     def schedule_overlaps(request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None,
@@ -3576,7 +3583,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                             limit: int = Query(100, ge=1, le=500),
                                             offset: int = Query(0, ge=0),
                                             source_family: str | None = Query(None, max_length=80),
-                                            mode: str | None = Query(None, max_length=40)):
+                                            mode: str | None = Query(None, max_length=40),
+                                            page_token: str | None = Query(None, max_length=128)):
         """Page the immutable row-level evidence for the draft's current baseline."""
         from .baseline_manifest import dependencies_page
         from .workspace_baselines import latest as latest_baseline
@@ -3588,7 +3596,8 @@ def create_app(settings: Settings | None = None, engine=None):
             baseline = latest_baseline(db, workspace.id, include_payload=False)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
             return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
-                                     source_family=source_family, mode=mode)
+                                     source_family=source_family, mode=mode,
+                                     page_token=page_token, settings=settings)
 
     @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)
     def get_workspace_baseline_refresh_preview(workspace_id: str, request: Request):
@@ -5435,6 +5444,20 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return score_check_ai.choices(db, score_actor_for(request, db))
 
+    @app.get("/api/score-imports/template.xlsx")
+    def score_import_template(request: Request, starts_on: date | None = None, ends_on: date | None = None,
+                              workspace_id: str | None = None, publication_id: str | None = None):
+        from .services import score_check_template
+        with transaction(engine) as db:
+            actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
+            require(starts_on is not None and ends_on is not None, 'SCHEMA_INVALID',
+                    'Choose starts_on and ends_on dates for the template', 422)
+            content = score_check_template.build_template(db, actor, starts_on, ends_on,
+                                                          workspace_id=workspace_id, publication_id=publication_id)
+            return Response(content=content, media_type=XLSX_MEDIA,
+                            headers={'Content-Disposition': 'attachment; filename="score-check-template.xlsx"'})
+
     @app.get("/api/score-imports/{import_id}")
     def score_import_detail(import_id: str, request: Request):
         from .services import score_check_api
@@ -5639,6 +5662,21 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return billing.overview(db, actor_for(request, db))
 
+    @app.get("/api/billing/usage", response_model=s.OrganisationUsage)
+    def billing_usage(request: Request, start: Annotated[date | None, Query(alias="from")] = None,
+                      end: Annotated[date | None, Query(alias="to")] = None,
+                      limit: Annotated[int, Query(ge=1, le=100)] = 100,
+                      offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0):
+        from .services import organisation_usage
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, 'billing.manage')
+            try:
+                return organisation_usage.organisation_usage(
+                    db, actor.organisation_id, starts=start, ends=end, limit=limit, offset=offset)
+            except ValueError as error:
+                raise Problem(422, 'USAGE_PERIOD_INVALID', str(error)) from None
+
     @app.get("/api/billing/plans", response_model=s.BillingPlanList)
     def billing_plans(request: Request):
         from .services import billing
@@ -5824,7 +5862,11 @@ def create_app(settings: Settings | None = None, engine=None):
         return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
 
     @app.put("/api/releases/{version}", response_model=s.ReleaseNoteEntry)
-    def save_release_note(version: s.ReleaseVersion, data: s.ReleaseNoteInput, request: Request):
+    def save_release_note(
+        version: s.WritableReleaseVersion,
+        data: s.ReleaseNoteInput,
+        request: Request,
+    ):
         from .services import releases
         return save_release(request, lambda db, actor: releases.save_note(
             db, actor, version, data, request.state.correlation_id))
@@ -6183,7 +6225,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 position = {ident: index for index, ident in enumerate(chosen)}
                 events = sorted(db.execute(query.add_columns(reason)), key=lambda row: position[row[0].id]) if chosen else []
                 last = events[limit - 1][0] if len(events) > limit else None
-                page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
+                page = {"events": [{**audit_log.public_event(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
                                     "actor_display_name": display_name, "actor_person_id": actor_pid}
                                    for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
@@ -6352,7 +6394,7 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = list(db.execute(query.add_columns(reason)))
             require(len(rows) == 1, "NOT_FOUND", "Audit event not found", 404)
             event, display_name, actor_pid, visible_reason = rows[0]
-            projected = [{**record(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
+            projected = [{**audit_log.public_event(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
                           "actor_display_name": display_name, "actor_person_id": actor_pid}]
             audit_log.mask_balance_details(db, actor, projected)
             audit_log.mask_absence_category(db, actor, projected)

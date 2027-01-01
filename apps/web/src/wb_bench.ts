@@ -296,7 +296,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
         void ask.assign(c,result).then(saved=>{
           // The next open place of the same session, or everyone again: never a place that is filled now.
           if(saved)done={workspace:w.id,shift:shift.id,person:c.person_id,who:name,replaced:leaving?fullNameOf(people.get(leaving.person_id)):undefined,duty:leaving?undefined:shift.type_snapshot.name,issues:saved.issues,revision:saved.revision};
-          if(saved&&place?.shift===shift.id&&(place.replace||place.more||c.fills===true&&openPlaces(coverOf(h.data).get(shift.id))<=1)){place=null;find='';}
+          if(saved&&place?.shift===shift.id&&(place.replace||place.more||c.fills===true&&openPlaces(coverOf(live()).get(shift.id))<=1)){place=null;find='';}
           // Drawn again at once, so the same place is never offered twice; a list still on the page asks afresh.
           busy='';grid.removeAttribute('aria-busy');redraw();kept();}).catch(e=>{busy='';reportError(e);});});
       return b;};

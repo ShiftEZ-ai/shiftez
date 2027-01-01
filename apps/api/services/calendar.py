@@ -162,10 +162,10 @@ def _calendar_runtime_stamp(db, actor, context):
     )
 
 
-def calendar_etag(
+def prepare_calendar(
         db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
         service_id=None, location_id=None, mode=None):
-    """Return a revision-backed validator after applying calendar access checks."""
+    """Return the validator and a lazy projection bound to this authorized read snapshot."""
     context = _calendar_scope(
         db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode)
     from .conditional_reads import revision_etag
@@ -186,7 +186,7 @@ def calendar_etag(
     draft_stamp = ((draft.id, draft.revision, draft.content_revision, draft.status,
                     draft.starts_on, draft.ends_on) if draft else None)
     runtime_stamp = _calendar_runtime_stamp(db, actor, context)
-    return 'W/' + revision_etag(
+    tag = 'W/' + revision_etag(
         'calendar-v1', actor_scope, start, end, workspace_id, programme_id, category_id,
         context['person_id'], service_id, location_id, mode, context['restricted'],
         tuple(sorted(context['ids'])), timezone, local_today,
@@ -201,12 +201,23 @@ def calendar_etag(
         runtime_stamp,
     )
 
+    def project():
+        return _project_calendar(db, actor, context, start, programme_id, category_id,
+                                 service_id, location_id, mode)
+
+    return tag, project
+
 
 def calendar(
         db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
         service_id=None, location_id=None, mode=None):
     context = _calendar_scope(
         db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode)
+    return _project_calendar(db, actor, context, start, programme_id, category_id,
+                             service_id, location_id, mode)
+
+
+def _project_calendar(db, actor, context, start, programme_id, category_id, service_id, location_id, mode):
     team = context['team']
     restricted = context['restricted']
     person_id = context['person_id']

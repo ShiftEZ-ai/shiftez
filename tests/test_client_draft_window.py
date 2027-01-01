@@ -99,6 +99,84 @@ const ROTA_CHANGED_WORDS='The rota changed while it loaded. Try again.';
     )
 
 
+def week_return(client_modules, scenario):
+    """Hold the second whole read across the list and published reads of a dated navigation."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    page = app_function(client_modules, 'schedulePage')
+    reads = cut(page, r'\n    (const bareSchedule = .*?const initialViews = await savedViewsOutcome;)')
+    draft = cut(page, r'\n    (const cached = workspaceId .*?let pre = [^\n]+;)')
+    published = cut(page, r'\n    (const sideBySide = layerMode .*?)\n    const issued = ')
+    return node(whole_state(client_modules)
+                + ''.join(app_function(client_modules, name) for name in ('wholeRota', 'readAhead', 'takeAhead'))
+                + cut(source, r'\n(const latestDuties = .*?\nasync function currentDutyReads\(.*?\n\})\n')
+                + cut(source, r'\n(const colleaguesNow = .*?\nconst publishedDaysPath = .*?\n\};)\n')
+                + f"\nconst scenario={json.dumps(scenario)};\n" + r"""
+const initial=wholeRota('w');answers.shift().resolve(rota(1));await initial;sent.length=0;
+scheduleCache.windows=new Map();
+const view='schedule',routeParts=['week','2026-10-06'],routeQuery=new URLSearchParams('edit=w'),
+  me={organisation:{week_start:6,input_revision:2,availability_revision:1}},ws=6,weekView={},viewDays={},
+  routeView='',routeShift='',layerMode='edit',sourcePublication='',phoneLite=()=>false,phoneQuery={matches:false},
+  CAPABILITY={},permits=()=>true,planner=true,schedSubPage=()=>false,wb=null,workspaceListOffset=0,
+  canBrowsePublishedDuties=()=>true,SCHEDULE_SESSIONS_MAX_DAYS=92,
+  sessionPieces=(a,b)=>[[a,b]],addDays=day=>day==='2026-10-10'?'2026-10-11':'2026-10-18',
+  periodNow=day=>({days:day===routeParts[1]?['2026-10-04','2026-10-10']:['2026-10-11','2026-10-17']}),
+  plannerViewsLast=[],readViews=async()=>({status:'empty',data:[]}),panelWakes=0,generationApplyEpoch=0,
+  keptPanelJobs=(_,reuse)=>reuse,remoteDrafts=new WeakSet(),plannerMemo={offset:0,page:{workspaces:[{id:'w'}]},views:[]},
+  document={querySelector:()=>null},sessionChanged=e=>e.code==='SESSION_CHANGED',couldntLoad=()=>'',notify=()=>{},
+  fresh=[],pageReadSignal=()=>null,request=async path=>{fresh.push(path);return duties('fresh');},
+  duties=(id,revision=2)=>({id,current_input_revision:revision,current_availability_revision:1});
+let staffAllDuties=scenario==='colleagues',workspaceId=routeQuery.get('edit'),planDay=routeParts[1],planDayFromRoute=true,rotaRows=[],ahead=null,
+  renderSerial=2,reuseFor=0,lostRota,jobsEarly,drawFailure;
+async function draw(mySerial){
+""" + reads + r"""
+const selectedData=undefined,source=null;
+""" + draft + r"""
+const period=periodNow(planDay,ws),earlyPubCache=new Map(),w=draftData.workspace;
+""" + published + r"""
+return win?.id||drawFailure?.cause.message;
+}
+const paths=()=>sent.map(x=>x.path),pending=draw(renderSerial),before=paths();
+const whole=before.indexOf('/api/workspaces/w?view=schedule'),sessions=before.findIndex(p=>p.startsWith('/api/schedule/sessions?'));
+for(const [i,answer] of answers.entries()){
+  if(i===whole||i===sessions)continue;
+  answer.resolve(plannerMemo.page);
+}
+if(sessions>=0){
+  if(scenario==='reject')answers[sessions].reject(new Error('offline'));
+  else if(scenario!=='session')answers[sessions].resolve(duties('early',scenario==='stale'?1:2));
+}
+await new Promise(setImmediate);
+if(scenario==='epoch')scheduleEpoch++;
+if(scenario==='range')planDay='2026-10-13';
+if(scenario==='scope')staffAllDuties=true;
+answers[whole].resolve(rota(2));
+await new Promise(setImmediate);
+if(scenario==='session'){dutyRevisions=latestDuties([]);answers[sessions].resolve(duties('old'));}
+for(const more of answers.slice(before.length))more.resolve(duties('later'));
+const shown=await pending.catch(e=>e.code),after=paths();
+if(scenario==='normal'){reuseFor=++renderSerial;planDayFromRoute=false;await draw(renderSerial);}
+console.log(JSON.stringify({before,after,shown,fresh,extra:paths().slice(after.length),windows:scheduleCache.windows.size}));
+""")
+
+
+@pytest.mark.parametrize('scenario', ['normal', 'colleagues', 'reject', 'stale', 'epoch', 'range', 'scope', 'session'])
+def test_dated_week_return_reads_only_matching_published_days_alongside_whole(client_modules, scenario):
+    got = week_return(client_modules, scenario)
+    path = '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'
+    if scenario == 'colleagues':
+        path += '&include_colleagues=true'
+    assert sorted(got['before']) == sorted([path, '/api/workspaces/w?view=schedule', '/api/jobs?workspace_id=w',
+                                            '/api/workspaces?limit=50&offset=0'])
+    replacement = {'epoch': [path], 'scope': [path + '&include_colleagues=true'],
+                   'range': ['/api/schedule/sessions?start=2026-10-11&end=2026-10-18']}
+    assert got['after'] == got['before'] + replacement.get(scenario, [])
+    assert got['fresh'] == ([path] if scenario == 'stale' else [])
+    expected = {'reject': 'offline', 'stale': 'fresh', 'session': 'SESSION_CHANGED'}
+    assert got['shown'] == expected.get(scenario, 'later' if scenario in replacement else 'early')
+    assert got['windows'] == (0 if scenario == 'reject' else 1)
+    assert got['extra'] == []
+
+
 def test_whole_reads_coalesce_until_answered_and_keep_the_newer_draft(client_modules):
     got = node(whole_state(client_modules) + app_function(client_modules, 'wholeRota') + r"""
 const a=wholeRota('w'),b=wholeRota('w');const same=a===b;

@@ -833,19 +833,39 @@ class SeriesResourceUnknown(ValueError):
         self.pool_id = pool_id
 
 
-def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
-    """Filter resolved dates before materialisation and apply explicit opening overrides."""
-    from .date_sets import prepare_date_sets
-    from .resources import date_set_closes, explicit_override_intervals, resource_intervals
-    from .time import configured_duration_matches, within_duty_duration_limit
-    from .validation import ancestor_ids, maximum_duration_minutes
+def opening_calendar_ids(snapshot, location_id, service_ids):
+    """The department, services and place hierarchy jointly govern each session."""
+    from .validation import ancestor_ids
 
-    owners = [snapshot['services'][sid] for sid in definition.service_ids]
+    owners = [snapshot['services'][sid] for sid in service_ids]
     owners += [snapshot['locations'][lid] for lid in ancestor_ids(snapshot, location_id)]
     department_calendar_id = (snapshot.get('department') or {}).get('operating_calendar_id')
     if department_calendar_id:
         owners.append({'calendar_id': department_calendar_id})
-    calendar_ids = {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
+    return {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
+
+
+def opening_intervals(snapshot, occurrence, type_definition, calendars):
+    from .resources import resource_intervals
+
+    for calendar in calendars:
+        yield calendar, aware(occurrence['start']), aware(occurrence['end'])
+    for demand, a, _, b in resource_intervals(occurrence, type_definition, snapshot['organisation']['timezone']):
+        pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
+        if pool is None:
+            raise SeriesResourceUnknown(demand['resource_pool_id'])
+        if a < b and (calendar := snapshot.get('operating_calendars', {}).get(pool.get('calendar_id'))):
+            yield calendar, a, b
+
+
+def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
+    """Filter resolved dates before materialisation and apply explicit opening overrides."""
+    from .date_sets import prepare_date_sets
+    from .resources import date_set_closes, explicit_override_intervals
+    from .time import configured_duration_matches, within_duty_duration_limit
+    from .validation import maximum_duration_minutes
+
+    calendar_ids = opening_calendar_ids(snapshot, location_id, definition.service_ids)
     opening_calendars = snapshot.get('operating_calendars', {})
     calendars = [opening_calendars[cid] for cid in calendar_ids
                  if cid in opening_calendars and (
@@ -854,13 +874,7 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     type_definition = snapshot['types'][assignment_type_id]['definition']
 
     def closed(occurrence):
-        intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
-        for demand, a, _, b in resource_intervals(occurrence, type_definition, snapshot['organisation']['timezone']):
-            pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
-            if pool is None:
-                raise SeriesResourceUnknown(demand['resource_pool_id'])
-            if a < b and pool.get('calendar_id') in opening_calendars:
-                intervals.append((opening_calendars[pool['calendar_id']], a, b))
+        intervals = list(opening_intervals(snapshot, occurrence, type_definition, calendars))
         return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
                    for calendar, a, b in intervals)
 

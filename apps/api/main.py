@@ -2636,6 +2636,11 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/planner/preview")
     def planner_preview(command: s.Command, request: Request, async_preview: bool = Query(False)):
+        from .services import opening_dates
+        if opening_dates.is_opening(command):
+            # This bounded projection needs neither a queued job nor a rolled-back trial mutation.
+            with transaction(engine) as db:
+                return opening_dates.reconcile(db, actor_for(request, db, write=True), command, preview=True)
         # Roll out the durable path explicitly.  Existing clients keep the old
         # response until they send Prefer: respond-async (or async_preview=1).
         asynchronous = async_preview or 'respond-async' in request.headers.get('prefer', '').lower()

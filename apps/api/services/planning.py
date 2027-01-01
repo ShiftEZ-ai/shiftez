@@ -4954,6 +4954,9 @@ def reconcile_series(db, actor, command):
     Occurrence identity is the stored series-local date, not an inferred start
     instant. Earlier dates and historical publications are never rewritten.
     """
+    from . import opening_dates
+    if opening_dates.is_opening(command):
+        return opening_dates.reconcile(db, actor, command)
     value = s.SeriesReconcile.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     series = scoped(db, m.RecurringSeries, value.series_id, actor)

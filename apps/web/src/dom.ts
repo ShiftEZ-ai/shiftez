@@ -794,6 +794,8 @@ export const statusTone=(state:string):Tone=>STATUS_TONES[state]||'neutral';
  *  exception and a swap in review all read "Waiting for approval". Other states keep their own word. */
 const STATUS_LABELS:Record<string,string>={submitted:'Waiting for approval',proposed:'Waiting for approval',reviewing:'Waiting for approval',outdated:'Needs resubmitting'};
 export const statusLabel=(state:string)=>STATUS_LABELS[state]||state.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+/** The kind of a job in the words of the pages: a "generation" is an auto-schedule run. */
+export const jobKindWords=(job:Record<string,unknown>)=>job.kind==='generation'?'Auto-schedule':statusLabel(String(job.kind));
 /** one verdict per rota. A detail read (compact, window or whole) carries the server's review_progress.stale_inputs
  *  and decides; only a rota list row with no detail read falls back to the list's own `outdated`. */
 export const rotaOutdated=(w:Record<string,unknown>,detail?:{review_progress?:{stale_inputs?:boolean}|null}|null)=>

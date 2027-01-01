@@ -27,6 +27,7 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
     assert 'sign_in' in signed_out
     assert signed_out.isdisjoint({'app', 'home', 'table_view', 'conditions', 'generated_tables'})
     assert len(signed_out) <= 40, sorted(signed_out)
+    assert 'console_jobs' not in app | reached(edges, 'platform_organisations')
     # Each of these opens from a press or a page of its own: page_code.ts and openers.ts.
     assert app.isdisjoint({
         'forms', 'leave_forms', 'bulk_change', 'rule_review', 'draft_impact', 'configuration_impact',

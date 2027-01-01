@@ -199,7 +199,7 @@ import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › control
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
-import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,typedWords,showTyped,closeDialog} from './dom.js';  // a failed read's words (DL-045)
+import {jobKindWords,couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,typedWords,showTyped,closeDialog} from './dom.js';  // a failed read's words (DL-045)
 import {sessionBack,notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {ruleChangeLines} from './rule_changes.js';
@@ -14520,8 +14520,6 @@ let opsBusy=false;
 /** Who may open a run's details, as GET /api/jobs/{id} checks (main.py job_detail): a coordinator, and an approver
  *  for a feasibility or catalogue-proof run. Never offered to an operator, whom the server refuses. */
 const mayReadJob=(j:Row)=>permits(CAPABILITY.COORDINATOR)||['feasibility','catalogue_proof'].includes(String(j.kind))&&permits(CAPABILITY.APPROVER);
-/** The kind of a job in the words of the pages: a "generation" is an auto-schedule run. */
-const jobKindWords=(job:Row)=>job.kind==='generation'?'Auto-schedule':String(job.kind).replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 /** The attempts of a job as an operator reads them (a coordinator's answer has none): when, how each ended, on which version. */
 function attemptsOf(job:Row):HTMLElement|''{
   const attempts=(job.attempt_history||[]) as Row[];

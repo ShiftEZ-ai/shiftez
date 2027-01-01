@@ -9,6 +9,7 @@ import {command,get,request,sessionChanged} from './api.js';
 import {accountParts,recordPayment} from './billing_account.js';
 import {linkDialog,signInNameField} from './accounts.js';
 import {platformSupport} from './support_access.js';
+import {consoleJobsPanel} from './openers.js';
 import {skeleton} from './loading.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {dataTable,type Column} from './table_view.js';
@@ -94,6 +95,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
       const x=detail.organisation,admin=x.first_admin,path='/'+encodeURIComponent(x.id);
       const change=async(step:string,reason:string,more={})=>{const changed=await post(path+step,{reason,...more});await o.refresh();await load();return changed;};
       const actions=[
+        button('Scheduling jobs',()=>consoleJobsPanel(d.body,x.id,x.name,o.zone)),
         x.paused_at?formButton('Reactivate',()=>confirmAction(`Reactivate ${x.name}?`,'Everyone who had access has it again, and waiting work continues.',async reason=>{
             await change('/reactivate',reason);notify(`${x.name} is active again.`);},'Reactivate'),'primary')
           :x.own?null:formButton('Pause',()=>{const billed=check('Bill it for the days it is paused',detail.pause_billed,'If not, reactivating it takes the full days in between off its invoices. The day you pause it and the day you reactivate it count as used.');

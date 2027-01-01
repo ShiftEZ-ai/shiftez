@@ -68,6 +68,8 @@ def test_due_checks_keep_department_and_lead_order_and_skip_settled_publications
     assert worker.due_cover_checks(engine, NOW, 10) == {org: due[1:]}
     with transaction(bound, write=True) as db:
         cover_alerts.enqueue(db, due)
-    with transaction(bound) as db, statements(engine) as reads:
-        assert cover_alerts.due_checks(db, org, NOW, 10) == []
+    with transaction(bound) as db:
+        db.connection()  # Set PostgreSQL's organisation context before counting discovery reads.
+        with statements(engine) as reads:
+            assert cover_alerts.due_checks(db, org, NOW, 10) == []
     assert len(reads) == 2  # Departments, then their current publications with a possible unchecked duty.

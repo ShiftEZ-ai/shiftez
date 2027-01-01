@@ -38,6 +38,7 @@ from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapsh
 from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
 from .series_dates import changed_dates, date_placements, project_series_dates as project_series_dates, saved_dates
+from .series_protection import participant_exceptions
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
@@ -5081,7 +5082,10 @@ def _reconcile_series_dates(db, actor, workspace, before, value, series, definit
     if conflicts:
         raise Problem(409, conflicts[0]['code'], "Review the recurring session version before changing its dates. "
                       "No sessions were changed.", {'conflicts': conflicts})
-    changes, conflicts = changed_dates(snapshot, saved, planned)
+    approved = db.scalar(select(m.Approval.id).where(m.Approval.workspace_id == workspace.id,
+        m.Approval.content_revision == workspace.content_revision).limit(1))
+    changes, conflicts = changed_dates(snapshot, saved, planned, data={**data, '_opening_approved': approved},
+                                       exceptions=participant_exceptions(data))
     if conflicts:
         first = conflicts[0]
         require(False, first['code'], f"Review the protected session on {first['occurrence_on']} before changing "

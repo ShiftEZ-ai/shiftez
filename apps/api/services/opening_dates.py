@@ -11,7 +11,6 @@ from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
 from packages.domain.candidate_evidence import candidate_eligible
-from packages.domain.generation_scope import protects_existing
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.recurrence import (
     MAX_PREVIEW_DAYS, SeriesResourceUnknown, absence_closure_policy_for, active_absence_closure_policies,
@@ -19,10 +18,11 @@ from packages.domain.recurrence import (
     stored_series_definition, usual_assignee_fixed,
 )
 from packages.domain.resources import closed_intervals, closed_opening_days
-from packages.domain.time import aware, local_midnight, overlaps
+from packages.domain.time import aware
 from packages.domain.validation import (authority_intervals, effective_type_definition, evaluate,
                                         prepare_assignment_trials, qualified_supervisor, supervision_commitments)
 from .common import scoped
+from .series_protection import participant_exceptions, participant_holds
 
 
 def is_opening(command):
@@ -91,16 +91,6 @@ def _targets(data, row, set_id, calendar_id):
     return key[0], key in sources, other, proof
 
 
-def _exceptions(data):
-    zone = data['organisation']['timezone']
-    exceptions = defaultdict(list)
-    for exc in data.get('exceptions', []):
-        if exc['status'] in ('approved', 'proposed'):
-            exceptions[exc['person_id']].append((local_midnight(date.fromisoformat(exc['starts_on']), zone),
-                local_midnight(date.fromisoformat(exc['ends_on']), zone), exc['status']))
-    return exceptions
-
-
 def _holds(data, row, series, lineage, proof, other, exceptions, policies):
     from .series_dates import _protected
 
@@ -126,12 +116,7 @@ def _holds(data, row, series, lineage, proof, other, exceptions, policies):
         yield code
     if data['workspace'].get('base_publication_id') or data.get('_opening_approved') or data['workspace'].get('accepted_issues'):
         yield 'APPROVAL'
-    for person in row['participants']:
-        if protects_existing(data, row, person) or person.get('override_reason'):
-            yield 'EXCEPTION'
-        for a, b, status in exceptions[person['person_id']]:
-            if overlaps(aware(person['start']), aware(person['end']), a, b):
-                yield 'APPROVAL' if status == 'approved' else 'EXCEPTION'
+    yield from participant_holds(data, row, exceptions)
     policy = absence_closure_policy_for(data, active, policies=policies)
     if policy and not policy['allow_closure']:
         yield 'CLOSURE_DISALLOWED_BY_POLICY'
@@ -176,7 +161,7 @@ def restoration_holds(data, added_ids):
     if not added_ids:
         return {}
     held = _placement_holds(data, added_ids)
-    exceptions = _exceptions(data)
+    exceptions = participant_exceptions(data)
     policies = active_absence_closure_policies(data)
     series = {r['id']: r for r in data['recurring_series'] if r['department_id'] == data['workspace']['department_id']}
     for row in data['shifts']:
@@ -327,7 +312,7 @@ def _project_dates(data, set_id, *, calendar_id=None, from_on=None, until_on=Non
     context = {**data, **data.get('_preview_openings', {})}
     context['_date_set_cache'] = prepare_date_sets(context)
     zone = context['organisation']['timezone']
-    exceptions = _exceptions(context)
+    exceptions = participant_exceptions(context)
     series = {r['id']: r for r in context['recurring_series'] if r['department_id'] == workspace['department_id']}
     policies = active_absence_closure_policies(context)
     focus = set(context['focus_ids'])

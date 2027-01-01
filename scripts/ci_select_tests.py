@@ -604,6 +604,30 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     return chosen
 
 
+@cache
+def integration_module(source):
+    """Only an explicit module marker proves there is no unit layer, even with missing or stale history."""
+    if "pytest.mark.integration" not in source:
+        return False
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets):
+            marks = node.value.elts if isinstance(node.value, ast.List) else [node.value]
+            return any(ast.unparse(mark) == "pytest.mark.integration" for mark in marks)
+    return False
+
+
+def without_empty_unit_layers(selection, repository):
+    # Filter only after relevance ranking and escalation so an affected integration guard always runs in full.
+    omitted = {path for path, depth in selection.items()
+               if depth == "unit" and integration_module(repository.text[path])}
+    if not omitted:
+        return selection
+    note = "No unit tests in these integration modules: " + ", ".join(sorted(omitted))
+    print(note)
+    write_summary("Integration guards outside this change", note)
+    return {path: depth for path, depth in selection.items() if path not in omitted}
+
+
 def git(*arguments, check=True):
     errors = None if check else subprocess.DEVNULL
     return subprocess.run(["git", *arguments], cwd=ROOT, check=check, stdout=subprocess.PIPE, stderr=errors,
@@ -912,6 +936,7 @@ def main():
         workers = full_web_worker_limit(full_web_workers)
         # Thousands of browser tests spend roughly 261s in collection before xdist starts.
         packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
+    selection = without_empty_unit_layers(selection, repository)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
                        read=repository.text.__getitem__)
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.

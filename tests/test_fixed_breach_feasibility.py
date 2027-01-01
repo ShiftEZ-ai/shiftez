@@ -11,9 +11,9 @@ from packages.domain.validation import evaluate, finding_observations
 from .test_approval_completeness import use_checked_activation
 from apps.worker.main import process_one
 
-pytestmark = pytest.mark.invariant(guards=(
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=(
     'tests/conftest.py', 'requirements/', 'pyproject.toml', 'packages/domain/', 'packages/contracts/',
-    'apps/api/services/policies.py', 'apps/api/services/rule_effects.py', 'apps/api/services/generation_reconciliation.py'))
+    'apps/api/services/policies.py', 'apps/api/services/rule_effects.py', 'apps/api/services/generation_reconciliation.py'))]
 
 DAY = ('2026-10-04T08:00:00+02:00', '2026-10-04T16:00:00+02:00')
 LATE = ('2026-10-04T14:00:00+02:00', '2026-10-04T22:00:00+02:00')

@@ -983,6 +983,25 @@ def test_a_docs_or_ci_change_starts_no_browser(planned, tmp_path, source):
     assert workers == 16 and plan["browser"] == []
 
 
+def test_the_plan_omits_only_proven_empty_unit_layers(planned, small, tmp_path):
+    integration = "tests/test_integration.py"
+    mixed = "tests/test_mixed.py"
+    guard = "pytest.mark.invariant(guards=('apps/api/service.py',))"
+    add(small, {
+        integration: f"pytestmark = [pytest.mark.integration, {guard}]\ndef test_api(): pass",
+        mixed: f"pytestmark = {guard}\n@pytest.mark.integration\ndef test_one(): pass\ndef test_two(): pass",
+    })
+    summary = tmp_path / "summary"
+    _, _, docs = planned(tmp_path, ["README.md"], small, tmp_path, GITHUB_STEP_SUMMARY=str(summary))
+    assert (mixed, "unit") in files_of(docs["tests"])
+    assert integration not in {path for path, _ in files_of(docs["tests"])}
+    note = summary.read_text(encoding="utf-8")
+    assert integration in note and mixed not in note
+    for changed in ([integration], ["apps/api/service.py"]):
+        _, _, plan = planned(tmp_path, changed, small, tmp_path)
+        assert (integration, "full") in files_of(plan["tests"])
+
+
 @pytest.mark.parametrize("name,value,expected", [
     ("CI_PR_WEB_MAX_WORKERS", "48", 48), ("CI_PR_WEB_MAX_WORKERS", " 1 ", 1), ("CI_PR_WEB_MAX_WORKERS", "256", 256),
     ("CI_PR_BROWSER_FLOOR", "0.125", 0.125), ("CI_PR_BROWSER_FLOOR", "0", 0), ("CI_PR_BROWSER_FLOOR", "0.5", 0.5),

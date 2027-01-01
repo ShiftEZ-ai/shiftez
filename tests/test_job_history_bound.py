@@ -1,5 +1,5 @@
 """Retaining old runs never expands the jobs panel beyond its existing history bound."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 import re
 from hashlib import sha256
 from types import SimpleNamespace
@@ -11,7 +11,7 @@ from apps.api import models as m
 from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.services.conditional_reads import revision_etag
-from apps.api.services.job_reads import currency_stamp
+from apps.api.services.job_reads import currency_stamp, history_versions
 from apps.api.services.job_slots import expired_validation
 from apps.api.version import build
 from apps.worker.main import process_one
@@ -102,6 +102,36 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
     assert len(cached_statements) == 1
     assert not re.search(r'\bSELECT\s+(?:DISTINCT\s+)?jobs\.', cached_statements[0], re.I)
     assert cached.headers['etag'] == response.headers['etag']
+
+
+def test_fresh_history_hashes_only_the_page_but_checks_all_newer_runs(h, monkeypatch):
+    workspace = h.workspace()
+    first = datetime(2026, 1, 1, tzinfo=UTC)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Job), [{
+            'id': f'run-{i}', 'department_id': h.seed['department_id'], 'workspace_id': workspace['id'],
+            'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation', 'status': 'succeeded',
+            'input_fingerprint': 'history', 'input_snapshot': {'generation_engine': 'cp_sat'},
+            'result': {'status': 'candidate_feasible'}, 'created_at': first + timedelta(minutes=i // 2),
+            'supersedes': ['run-5'] if i == 11 else [],
+        } for i in range(12)])
+        hashes_per_run = len(history_versions(db))
+
+    # Count SQLite's actual version hashes, independent of its chosen query plan.
+    hashes = 0
+
+    def count_hash(value):
+        nonlocal hashes
+        hashes += 1
+        return sha256(value)
+
+    monkeypatch.setattr('apps.api.db.sha256', count_hash)
+    page = h.get('coordinator', f"/api/jobs?workspace_id={workspace['id']}&limit=2&offset=6")
+    assert [job['id'] for job in page['jobs']] == ['run-5', 'run-4']
+    assert page['has_more']
+    assert page['jobs'][0]['currency'] == 'superseded'
+    assert page['jobs'][1]['currency'] != 'superseded'
+    assert 0 < hashes <= (page['limit'] + 1) * hashes_per_run
 
 
 def test_jobs_list_etag_tracks_worker_create_and_finish(jobs_backend):

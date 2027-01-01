@@ -5028,10 +5028,15 @@ def create_app(settings: Settings | None = None, engine=None):
                     db, actor, job_status, workspace_id=workspace_id, status=status, offset=offset, limit=limit)
                 return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
                         "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
+            # Page before projecting results and versions. Newer runs outside the page still count for supersession.
+            seq = m.Job.seq
+            page = (select(m.Job.id, m.Job.created_at, seq).where(*history_filters)
+                    .order_by(m.Job.created_at.desc(), seq.desc()).offset(offset).limit(limit + 1).subquery())
             found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now),
                                       result_state_column(db), reconciliation_column(), *([] if conditional else history_versions(db)))
-                .options(load_only(*history_fields)).where(*history_filters)
-                .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
+                .options(load_only(*history_fields)).join(page, page.c.id == m.Job.id)
+                .where(m.Job.department_id == actor.department_id)
+                .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
             # A conditional miss shares the page stamp's snapshot, including same-revision repairs.
             if not conditional:
                 visibility = [(row.id, row.revision, row.attempts, *versions)

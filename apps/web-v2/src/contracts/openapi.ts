@@ -668,6 +668,9 @@ export interface ApiPaths {
   "/api/bulk/settings": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
   };
+  "/api/bulk/sheet-file": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
   "/api/bulk/staged": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };

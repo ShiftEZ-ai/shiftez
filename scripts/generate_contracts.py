@@ -346,6 +346,7 @@ def render():
     content += "export type BulkItemKind = typeof BULK_ITEM_KINDS[number];\n"
     content += "export const TAG_LIMITS = " + json.dumps(s.TAG_LIMITS) + " as const;\n"
     content += "export const MAX_APPROVALS_REQUIRED = " + json.dumps(s.MAX_APPROVALS_REQUIRED) + ";\n"
+    content += "export const BULK_EDIT_ACTIONS = " + json.dumps(s.BULK_EDIT_ACTIONS) + " as const;\n"
     content += "export const BULK_LIMITS = " + json.dumps(s.BULK_LIMITS) + " as const;\n"
     # Every change reason's bounds (`Reason`), so a reason field counts from the contract.
     reason = typing.get_args(s.Reason)[1]

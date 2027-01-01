@@ -1,41 +1,27 @@
 """Read spreadsheet leave and check proposed additions without changing availability."""
 from collections import defaultdict
-from pathlib import PurePath
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import department_person, require_permission
-from apps.api.errors import Problem, require
+from apps.api.errors import require
 from packages.domain.leave_types import matching_type
 from packages.domain.time import aware, overlaps
 
 from . import availability, leave_types
 from .common import chunked_ids
 from .leave_disclosure import display
-from .score_check_parser import (
-    EmptySpreadsheet, ScoreCheckParseError, SPREADSHEET_EXTENSIONS,
-    day_grid_ranges, prepare_score_check_file, spreadsheet_days, spreadsheet_table,
-)
+from .score_check_parser import day_grid_ranges, spreadsheet_days
+from .sheet_import import read_table
 
 
 def read_file(data, filename, sheet=None, person_column=None):
-    suffix = PurePath(filename).suffix.casefold()
-    require(suffix in SPREADSHEET_EXTENSIONS, 'LEAVE_FILE_FORMAT', 'Choose a .csv, .tsv or .xlsx file.', 400)
-    try:
-        prepared = prepare_score_check_file(data, filename, times=False)
-    except EmptySpreadsheet as error:
-        raise Problem(400, 'LEAVE_FILE_HEADER', 'This file has no header row.') from error
-    except ScoreCheckParseError as error:
-        message = 'This workbook could not be read.' if suffix == '.xlsx' else str(error)
-        raise Problem(400, 'LEAVE_FILE_INVALID', message) from error
-    sheets = list(prepared.sheets)
-    selected = sheet if sheet is not None else sheets[0]
-    require(selected in prepared.sheets, 'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
-    header, rows = spreadsheet_table(prepared, selected)
+    reply = read_table(data, filename, sheet, leave=True)
+    header, rows = reply['header'], reply['rows']
     days = spreadsheet_days(header)
-    reply = {'sheets': sheets, 'sheet': selected, 'header': header, 'rows': rows, 'date_columns': sorted(days)}
+    reply['date_columns'] = sorted(days)
     if not header:
         reply['findings'] = ['This file has no header row.']
     elif person_column is not None:

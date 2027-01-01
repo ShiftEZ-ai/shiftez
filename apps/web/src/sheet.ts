@@ -1,7 +1,7 @@
 import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {request,instant,onSessionReset,sessionChanged} from './api.js';
+import {request,instant,onSessionReset,sessionChanged,sessionKey,requireSession} from './api.js';
 import {canShareView,fetchViewList,dataTable,type SheetLayout,tableAsOf,tableAsOfReady,tableFilters,tableFiltered,tableSearch,tableSort,tableServerConditions,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
@@ -694,16 +694,18 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     return {fields:a.fields,named:a.named,leaveFile,
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],
       create:async (records,retractions)=>{
+        const session=sessionKey();
         // A day is sent as the department's start of that day (Until: the start of the day after the last one).
         const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`,true));return at.get(d)!;};
         const items=await Promise.all(records.map(async r=>{const v={...r};if(!retractions)for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
           return {payload:a.catalogue?{value:v}:v};}));
+        requireSession(session);
         const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,
           ...(retractions?{leave_import_retractions:retractions}:{}),reason:retractions?'Leave spreadsheet import':'Added in the Bulk editor'} as unknown as BulkBody;
         // The paste dialog closes first; its review opens next.
-        window.setTimeout(()=>void runBulk({collection:key,noun:nounOf(key),body,review:true,title:`Review ${plural(items.length,'new row')}`,
+        window.setTimeout(()=>{if(session===sessionKey())void runBulk({collection:key,noun:nounOf(key),body,review:true,title:`Review ${plural(items.length,'new row')}`,
           ...(retractions?{reviewNote:LEAVE_IMPORT_NOTE}:{}),
-          message:'Rows added: {n}',onDone:()=>load()}));}};
+          message:'Rows added: {n}',onDone:()=>load()});});}};
   }
   void load();
 }

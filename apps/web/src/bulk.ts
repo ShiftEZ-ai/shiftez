@@ -4,7 +4,7 @@ import {selectionBar} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {conditionBuilder,isTyped,type ConditionField} from './conditions.js';
 import {BULK_COLLECTIONS} from './generated_tables.js';
-import {BULK_DEFAULTS,BULK_LIMITS,type Conditions} from './generated.js';
+import {BULK_DEFAULTS,BULK_EDIT_ACTIONS,BULK_LIMITS,type Conditions} from './generated.js';
 import type {ContactTypeLabelSource} from './contacts.js';
 
 /** One bulk action on the selected records. `run` gets the ids and a callback that clears the selection once done.
@@ -94,7 +94,7 @@ export function bulkBodyConfirmation(collection:string,body?:{item_kind?:string|
   return combineConfirmations(specs);
 }
 /** The command a field edit of this type runs (the type's own update; a governed type proposes). */
-export const editAction=(key:string)=>{const a=registry(key)?.actions||{};return ['edit','update','update_dates','propose'].map(n=>a[n]).find(Boolean);};
+export const editAction=(key:string)=>{const a=registry(key)?.actions||{};return BULK_EDIT_ACTIONS.map(n=>a[n]).find(Boolean);};
 /** The roles that may change a record of this type: its edit command's own roles (the server's command_roles), the one
  *  source for the Sheet and every single edit; undefined for a type without one. Lives here, not in sheet.ts, so
  *  logic-only modules (requests.ts → home.ts) never load the Sheet's page listeners. */

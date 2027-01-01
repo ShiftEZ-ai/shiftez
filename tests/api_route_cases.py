@@ -412,6 +412,12 @@ def _(h, method, path):
 
 # ---- Bulk selections and files ----
 
+@route('POST /api/bulk/sheet-file')
+def _(h, method, path):
+    return Send('coordinator', params={'collection': 'rotations', 'mode': 'change'},
+                options={'files': {'file': ('Rows.csv', b'Staff number,Last day\n10423,31/12/2026\n')}})
+
+
 @route('POST /api/bulk/leave-file')
 def _(h, method, path):
     return Send('coordinator', options={'files': {'file': ('Leave.csv', b'Person,Leave type\n10423,Annual leave\n')}})

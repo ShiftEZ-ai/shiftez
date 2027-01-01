@@ -25,7 +25,7 @@ SHARED = {**INSTALLATION, 'allowed': OPERATOR}
 LEFT_OUT = {'neighbours': dict.fromkeys(NEIGHBOURS, (200, None)), 'single': dict.fromkeys(('people', 'leave_types'), (200, None))}
 EXPECTED = {
     **dict.fromkeys((('HEAD', '/auth/session'), ('POST', '/auth/refresh'), ('POST', '/auth/logout'), ('POST', '/api/feedback'),
-                     ('POST', '/api/bulk/leave-file'), ('POST', '/api/conditions/parse-date'),
+                     ('POST', '/api/bulk/leave-file'), ('POST', '/api/bulk/sheet-file'), ('POST', '/api/conditions/parse-date'),
                      ('POST', '/api/conditions/resolve-operand'), ('POST', '/api/conditions/resolve-operands'),
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),

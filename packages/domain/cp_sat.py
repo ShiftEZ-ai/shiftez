@@ -3119,14 +3119,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 shift_staffing = []
         else:
             shift_staffing = []
+        # Within a duty, ordered person IDs identify the exact choice terms. Keep each
+        # interval's constraints and weights, but let both identity caches reuse the sum.
+        previous_present = previous_available = None
+        total = cover = 0
         for a, b in duty_intervals:
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
             available = present_at(shift, a, b, True)
-            total = cp_model.LinearExpr.sum([choices[sid, pid] for pid in present]) if present else 0
+            if present != previous_present:
+                total = cp_model.LinearExpr.sum([choices[sid, pid] for pid in present]) if present else 0
             # Availability filters the ordered present list, so equal length means the same terms.
-            cover = total if len(available) == len(present) else (
-                cp_model.LinearExpr.sum([choices[sid, pid] for pid in available]) if available else 0)
+            if len(available) == len(present):
+                cover = total
+            elif available != previous_available:
+                cover = cp_model.LinearExpr.sum([choices[sid, pid] for pid in available]) if available else 0
+            previous_present, previous_available = present, available
             capability_by_person = None
             selector_throughout_cache = {}
             for policy, selector, skey in shift_staffing:

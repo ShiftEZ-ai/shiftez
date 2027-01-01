@@ -112,13 +112,15 @@ def test_a_pressed_reload_waits_first_and_its_answer_covers_only_that_reload(cli
     the page, without a question; the next press reloads. Two buttons pressed while it waits ask once."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     press = cut(source, r'\n(let reloadPressed = null;\nconst reloadToUpdate = .*?;)\nconst WEB_RELEASE')
+    unsaved = cut(source, r'\n(const unsavedNow = [^\n]+;)\n')
     leaving = cut(source, r"\n(let reloadAgreed = false;.*?window\.addEventListener\('beforeunload'.*?\n?.*?\}\);)\n")
     got = node(r"""
 let open=false,typed='',leaveCheck=()=>!!typed,ended=null,question=null,close;const log=[],sheetStagedCount=()=>0;
-const window={addEventListener:(_,run)=>{close=run;}},openSaveNow=()=>open,reloadLoses=()=>!!typed;
+let dirtyPanel=false;const dockDirty=()=>dirtyPanel;
+const window={addEventListener:(_,run)=>{close=run;}},openSaveNow=()=>open,reloadLoses=()=>unsavedNow();
 const afterSaves=()=>new Promise(done=>{ended=(well=true)=>{open=false;done(well);};}),leaveGuard=(_,go)=>{log.push('asks about '+typed);question=go;};
 const closing=()=>{let asks=false;close({preventDefault(){asks=true;}});return asks;},turn=()=>new Promise(r=>setTimeout(r));
-""" + press + leaving + r"""
+""" + press + unsaved + leaving + r"""
 const reload=()=>{log.push('reloads, browser asks: '+closing());},failing=()=>{throw new Error('Synthetic');};
 open=true;typed='first';reloadToUpdate(reload);log.push('waits');typed='second';ended();await turn();
 open=true;question();log.push('waits again');typed='third';ended();await turn();question();
@@ -127,11 +129,15 @@ reloadToUpdate(failing);try{question();}catch(e){log.push(e.message);}log.push('
 typed='';open=true;reloadToUpdate(reload);ended(false);await turn();log.push('stays');
 reloadToUpdate(reload);
 const ends=[];open=true;typed='fourth';for(const press of [1,2]){reloadToUpdate(reload);ends.push(ended);}open=false;for(const end of new Set(ends))end();await turn();
-console.log(JSON.stringify(log));
+typed='';dirtyPanel=true;const restored=closing();
+let agreed;reloadAgreedOnce(()=>{agreed=closing();});
+const again=closing();dirtyPanel=false;
+console.log(JSON.stringify({log,restored,agreed,again,discarded:closing()}));
 """)
-    assert got == ['waits', 'asks about second', 'waits again', 'asks about third', 'reloads, browser asks: false',
-                   'next closing asks: true', 'asks about third', 'Synthetic', 'closing after a failure asks: true',
-                   'stays', 'reloads, browser asks: false', 'asks about fourth']
+    assert got['log'] == ['waits', 'asks about second', 'waits again', 'asks about third', 'reloads, browser asks: false',
+                          'next closing asks: true', 'asks about third', 'Synthetic', 'closing after a failure asks: true',
+                          'stays', 'reloads, browser asks: false', 'asks about fourth']
+    assert (got['restored'], got['agreed'], got['again'], got['discarded']) == (True, False, True, False)
 
 
 def test_a_save_that_outlives_its_session_stays_open_until_it_is_answered(client_modules):

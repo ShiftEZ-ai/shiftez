@@ -2345,11 +2345,11 @@ function leaving(then?:()=>void,where='another page'){
   if(then)leaveGuard(where,()=>{leaveCheck=null;then();},typeof dirty==='string'?dirty:'',typeof dirty==='string');
   return false;
 }
-// Staged Sheet cells (the Bulk editor's and every list's Sheet) live only in this tab: a reload or close asks first.
+// After “Open again” the docked form takes over from heldChanges until its edits are saved or discarded.
 // `reloadAgreed`: Discard changes already answered for this one reload (reloadToUpdate); not for a later one if it fails.
 let reloadAgreed=false;
 const reloadAgreedOnce=(reload:()=>void)=>{reloadAgreed=true;try{reload();}catch(e){reloadAgreed=false;throw e;}};
-window.addEventListener('beforeunload',e=>{const agreed=reloadAgreed;reloadAgreed=false;if(!agreed&&(leaveCheck?.()||sheetStagedCount()))e.preventDefault();});
+window.addEventListener('beforeunload',e=>{const agreed=reloadAgreed;reloadAgreed=false;if(!agreed&&unsavedNow())e.preventDefault();});
 /** Closing or leaving the tab would drop an own save, or its "Check the rota": asked only while there is one. The listener
  *  exists only then, so it never keeps the page out of the browser's back/forward cache. */
 const askBeforeLeaving=(e:BeforeUnloadEvent)=>{if(me)e.preventDefault();};  // signed out, it is nobody's here

@@ -111,28 +111,76 @@ def linked(h, earlier):
         hydrate_validation=False)['workspace']
 
 
+def copy_dates(row):
+    return {'kind': 'date_set.copy_next_year', 'target_id': row['id'], 'expected_revision': row['revision'],
+            'payload': {'year': 2025, 'reason': 'Plan next year'}}
+
+
+@pytest.mark.parametrize('copy', [False, True])
 @pytest.mark.parametrize(('op', 'changes'), [('empty', 'resolved'), ('not_empty', 'introduced')])
-def test_first_set_changes_all_set_restrictions_and_binds_linked_drafts(h, op, changes):
+def test_new_set_changes_all_set_restrictions_and_binds_linked_drafts(h, op, changes, copy):
+    source = date_set(h, entries=[entry(first_day='2025-10-04', last_day='2025-10-04')]) if copy else None
     duty = fast_shift(h, fast_workspace(h))
     h.policy({'kind': 'restriction'}, {'person_id': h.seed['people'][0], 'conditions': {
         'conditions': [{'field': 'date_set_ids', 'op': op}]}})
     later = linked(h, duty['workspace'])
-    cmd = create_dates()
-    h.client('admin')
+    cmd = copy_dates(source) if copy else create_dates()
+    original = h.get('admin', '/api/date-sets')
     with read_only_preview(h):
         result = preview(h, cmd)
     assert result['before'] is None and not result['partial']
     impact = next(i for i in result['impacts'] if i['workspace_id'] == duty['workspace']['id'])
+    assert impact['introduced_count'] == (2 if changes == 'introduced' else 0)
+    assert impact['resolved_count'] == (2 if changes == 'resolved' else 0)
     assert {(f['code'], f['shift_id']) for f in impact[changes]} == {
         ('RESTRICTION', duty['shift_id']), ('COVERAGE_GAP', duty['shift_id'])}
     assert result['source_fingerprint'] == preview(h, cmd)['source_fingerprint']
     fast_shift(h, later, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', people=[h.seed['people'][1]])
     assert apply(h, cmd, result['source_fingerprint'], 409)['error']['code'] == 'STALE_PREVIEW'
-    assert not h.get('admin', '/api/date-sets')['date_sets']
+    assert h.get('admin', '/api/date-sets') == original
     reviewed = preview(h, cmd)
     saved = apply(h, cmd, reviewed['source_fingerprint'])['record']
     assert saved['id'] != reviewed['proposed']['id']
     assert saved['name'] == reviewed['proposed']['name']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_copy_checks_source_and_destination_and_creates_once_without_unrelated_draft_reads(h):
+    source = date_set(h, entries=[entry(first_day='2025-10-04', last_day='2025-10-05'),
+                                  entry(repeat='yearly_gregorian', first_day='2025-12-01', last_day='2025-12-01')])
+    h.policy({'kind': 'restriction'}, {'conditions': {'conditions': [
+        {'field': 'date_set_ids', 'values': [source['id']]}]}})
+    fast_shift(h, fast_workspace(h))
+    cmd = copy_dates(source)
+    h.client('coordinator')
+    original = state(h)
+    with read_only_preview(h, no_rotas=True):
+        assert preview(h, cmd, 'coordinator', 403)['error']['code'] == 'FORBIDDEN'
+        assert preview(h, {**cmd, 'target_id': str(uuid4())}, status=404)['error']['code'] == 'NOT_FOUND'
+        result = preview(h, cmd)
+    assert state(h) == original
+    assert result['copy_source'] == {'id': source['id'], 'revision': source['revision'], 'year': 2025}
+    assert result['before'] is None and result['inventory_only'] and result['impacts'] == []
+    proposed = DateSetRecord.model_validate(result['proposed'])
+    assert proposed.id != source['id'] and proposed.revision == 1 and proposed.name == 'Public holidays 2026'
+    assert [(e.first_day, e.last_day) for e in proposed.entries] == [('2026-10-04', '2026-10-05')]
+    token = result['source_fingerprint']
+    for change in ({'name': 'Different destination'}, {'year': 2024}):
+        altered = {**cmd, 'payload': {**cmd['payload'], **change}}
+        assert apply(h, altered, token, 409)['error']['code'] == 'STALE_PREVIEW'
+    source = h.configure('date_sets', value(source, name='Renamed'), source['id'], source['revision'])['record']
+    assert apply(h, cmd, token, 409)['error']['code'] == 'STALE_PREVIEW'
+    assert preview(h, cmd, status=409)['error']['code'] == 'STALE_REVISION'
+    cmd = copy_dates(source)
+    token = preview(h, cmd)['source_fingerprint']
+    key = str(uuid4())
+    copied = apply(h, cmd, token, key=key)['record']
+    assert apply(h, cmd, token, key=key)['record'] == copied
+    assert apply(h, cmd, token, 409)['error']['code'] == 'STALE_PREVIEW'
+    assert copied['name'] == 'Renamed 2026' and copied['entries'][0]['first_day'] == '2026-10-04'
+    listed = h.get('admin', '/api/date-sets')['date_sets']
+    assert [DateSetRecord.model_validate(row) for row in listed] == [
+        DateSetRecord.model_validate(row) for row in (source, copied)]
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -244,9 +292,10 @@ def test_actor_target_and_linked_context_are_bound_and_inaccessible_drafts_fail_
     for target in (row['id'], foreign_id):
         denied = preview(h, {**cmd, 'target_id': target}, 'coordinator', 403)
         assert denied['error']['code'] == 'FORBIDDEN' and 'Confidential' not in str(denied)
-    for target in (foreign_id, str(uuid4())):
-        hidden = preview(h, {**cmd, 'target_id': target}, status=404)
-        assert hidden['error']['code'] == 'NOT_FOUND' and 'Confidential' not in str(hidden)
+    for edit in (cmd, copy_dates(row)):
+        for target in (foreign_id, str(uuid4())):
+            hidden = preview(h, {**edit, 'target_id': target}, status=404)
+            assert hidden['error']['code'] == 'NOT_FOUND' and 'Confidential' not in str(hidden)
     result = preview(h, cmd)
     assert result['workspace_count'] == 1 and result['impacts'][0]['workspace_id'] == later['id']
     assert private['id'] not in str(result) and 'Confidential' not in str(result)

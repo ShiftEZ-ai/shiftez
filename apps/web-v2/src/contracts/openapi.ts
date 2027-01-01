@@ -8,7 +8,7 @@ export type AccountOnboarding = { "reason": string; "rows": Array<AccountOnboard
 export type AccountOnboardingApply = { "expected_fingerprint": string; "reason": string; "rows": Array<AccountOnboardingRow>; };
 export type AccountOnboardingRow = { "email": string; "person_id": string; "username": string; };
 export type AdjustmentEffectInput = { "adjustment": RuleAdjustmentInput; "cause_id"?: string | null; "expected_revision": number; "finding_keys"?: Array<string>; "fit_person_ids"?: Array<string>; };
-export type AgentCallList = { "calls": Array<AgentCallRow>; "has_more": boolean; "limit": number; "offset": number; "total": number; };
+export type AgentCallList = { "calls": Array<AgentCallRow>; "has_more": boolean; "limit": number; "next_cursor"?: string | null; "offset": number; "total": number; };
 export type AgentCallRow = { "client_host": string | null; "client_id": string; "client_name": string; "correlation_id": string; "created_at": string; "grant_id": string; "id": string; "identity_display_name": string | null; "outcome": string; "tool": string; };
 export type AgentConsentDecision = { "allow": boolean; };
 export type AgentConsentDetails = { "client_host": string | null; "client_name": string; "department_name": string; "display_name": string; "redirect_host": string; "redirect_loopback": boolean; "scopes": Array<string>; };
@@ -90,7 +90,8 @@ export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
 export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
 export type ContinuationPreviewInput = { "earlier_revision": number; "later_revision": number; "later_workspace_id": string; "proposal": GenerationApply; };
-export type DateSetEntry = { "first_day": string; "fixed_duration"?: boolean; "id"?: string; "last_day": string; "last_day_of_month"?: boolean; "name": string; "overrides"?: Array<DateSetOverride>; "repeat"?: "once" | "yearly_gregorian" | "yearly_hijri"; "start_year"?: number | null; };
+export type DateSetCancellation = { "cancelled": true; "year": number; };
+export type DateSetEntry = { "first_day": string; "fixed_duration"?: boolean; "id"?: string; "last_day": string; "last_day_of_month"?: boolean; "name": string; "overrides"?: Array<DateSetOverride | DateSetCancellation>; "repeat"?: "once" | "yearly_gregorian" | "yearly_hijri"; "start_year"?: number | null; };
 export type DateSetMarker = { "entry_id": string; "name": string; "set_id": string; "set_name": string; };
 export type DateSetOverride = { "first_day": string; "last_day": string; "year": number; };
 export type DateSetRecord = { "active"?: boolean; "created_at": string; "department_id": string; "entries"?: Array<DateSetEntry>; "id": string; "name": string; "revision": number; };
@@ -182,7 +183,7 @@ export type HomeRotaList = { "has_more": boolean; "limit": number; "offset": num
 export type HomeRotaRow = { "base_publication_id"?: string | null; "ends_on": string; "health": { [key: string]: unknown; }; "id": string; "name": string; "outdated": boolean; "proposal"?: HomeProposal | null; "starts_on": string; "status": string; };
 export type IdentifierInput = { "identifier": string; };
 export type IdentifierResponse = { "method": "password" | "institutional"; };
-export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic"; "location_id"?: string | null; "matched": CheckSuggested; "source_id": string; };
+export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic" | "location"; "location_id"?: string | null; "location_required"?: boolean; "matched": CheckSuggested; "source_id": string; };
 export type ImportMatches = { "has_more": boolean; "import_id": string; "items": Array<ImportMatch>; "limit": number; "offset": number; "revision": number; "total": number; };
 export type InputChangeActor = { "display_name"?: string | null; "id": string; };
 export type InstantInterval = { "end": string; "start": string; };
@@ -246,6 +247,7 @@ export type OrganisationPolicyBlueprintAdoptInput = { "ends_on"?: string | null;
 export type OrganisationPolicyBlueprintInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationPolicyBlueprintUpdateInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "expected_revision"?: number | null; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationSettings = { "clear_leaver_absence_notes"?: boolean; "invitation_days"?: number; "invitation_email_domains"?: Array<string>; "password_reset_hours"?: number; };
+export type OrganisationUsage = { "by_kind_status": { [key: string]: { [key: string]: number; }; }; "jobs": number; "pagination": { [key: string]: number | boolean; }; "period": { [key: string]: string; }; "preparation_seconds": UsageMetric; "queue_seconds": UsageMetric; "retries": number; "search_seconds": UsageMetric; };
 export type OverlapCancelAction = { "expected_revision"?: number | null; "kind": "shift.action" | "series.occurrence.cancel"; "label": "Cancel this occurrence" | "Cancel the other occurrence"; "payload": { [key: string]: unknown; }; "side": "this" | "other"; "target_id"?: string | null; };
 export type ParticipantInput = { "end": string; "fixed"?: boolean; "overtime"?: boolean; "participation"?: "staff" | "trainee" | "supervisor"; "person_id": string; "segments"?: Array<InstantInterval>; "start": string; "supervisor_person_id"?: string | null; "team_lead"?: boolean; };
 export type ParticipationInterval = { "end": string; "fixed"?: boolean; "overtime"?: boolean; "participation"?: "staff" | "trainee" | "supervisor"; "segments"?: Array<InstantInterval>; "start": string; "supervisor_person_id"?: string | null; "team_lead"?: boolean; };
@@ -290,7 +292,7 @@ export type PersonWorkloadLimit = { "actual": number; "end": string; "group"?: s
 export type PersonWorkloadPeriod = { "complete": boolean; "ends_on": string; "key": "this_week" | "this_month" | "this_rota" | "rolling_12_weeks"; "limits": Array<PersonWorkloadLimit>; "quotas": Array<{ [key: string]: unknown; }>; "starts_on": string; "totals": PersonWorkloadTotals; "weekends": Array<PersonWorkloadWeekend>; };
 export type PersonWorkloadTotals = { "duties": number; "hours": number; "lead_turns": number; "nights"?: null; "overtime_duties": number; "overtime_hours": number; "overtime_offered_hours": number; "reserved_hours": number; "session_units": number; };
 export type PersonWorkloadWeekend = { "value": number; "weekend_days": number; "weekend_start": number; };
-export type PlanLimitValues = { "departments"?: number | null; "people"?: number | null; };
+export type PlanLimitValues = { "ai_jobs"?: number | null; "api_jobs"?: number | null; "departments"?: number | null; "people"?: number | null; "solver_jobs"?: number | null; };
 export type PlanTerms = { "currency": string; "description"?: string; "interval": "month" | "year"; "limits"?: PlanLimitValues; "name": string; "person_price_minor"?: number; "price_minor": number; "trial_days"?: number; };
 export type PlanUsage = { "limit": number | null; "used": number; };
 export type PlanUsages = { "departments": PlanUsage; "people": PlanUsage; };
@@ -475,6 +477,7 @@ export type TimelineResponse = { "can_note"?: boolean; "can_plan": boolean; "cho
 export type TimelineRotationInput = { "action": "create" | "move" | "resize" | "copy" | "template"; "cohort_id"?: string | null; "department_available"?: boolean; "ends_on"?: string | null; "exclude_service_ids"?: Array<string>; "expected_revision"?: number | null; "include_service_ids"?: Array<string>; "mentor_id"?: string | null; "person_id": string; "reason": string; "rotation_id"?: string | null; "rotation_type_id"?: string | null; "service_id"?: string | null; "starts_on": string; "template_id"?: string | null; };
 export type TimelineSegment = { "areas"?: Array<TimelineArea>; "clinics"?: Array<TimelineClinic>; "ends_on": string; "id": string; "kind": "outside" | "leave" | "academic" | "protected" | "away" | "work" | "home"; "label": string; "leave_colour"?: string | null; "leave_short_name"?: string | null; "leave_type"?: string | null; "leave_type_id"?: string | null; "reason"?: "not_started" | "left" | "gap" | null; "rota"?: string | null; "rotas"?: Array<string>; "rotation_type_id"?: string | null; "short_label": string; "source": "published" | "draft" | "usual"; "starts_on": string; "status"?: string | null; };
 export type UiPreferenceInput = { "ui": "v1" | "v2" | "auto"; };
+export type UsageMetric = { "estimated": number; "estimated_total": number | null; "measured": number; "missing": number; "total": number | null; };
 export type ValidationError = { "ctx"?: { [key: string]: unknown; }; "input"?: unknown; "loc": Array<string | number>; "msg": string; "type": string; };
 export type VisibleContact = { "can_edit": boolean; "contact_type_id": string; "dial_parts"?: Array<ContactDialPart> | null; "dial_target"?: string | null; "icon": string; "id"?: string | null; "kind": string; "legacy_field"?: string | null; "name": string; "revision"?: number | null; "sort_order": number; "value": string; };
 export type WeeklyRequestItem = { "can_decide": boolean; "created_at": string; "created_by": string; "decided_at": string | null; "decided_by": string | null; "department_id": string; "end_time": string; "ends_on": string | null; "id": string; "impact"?: Array<RequestImpact>; "impact_count"?: number; "note": string; "person_id": string; "person_name": string; "revision": number; "schedule_impact"?: RequestScheduleImpact | null; "self_approved"?: boolean; "source": "pattern"; "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired" | "unresolved"; "start_time": string; "starts_on": string; "status": string; "type": "weekly"; "weekdays": Array<number>; };
@@ -628,6 +631,9 @@ export interface ApiPaths {
   };
   "/api/billing/settings": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: InvoiceSettingsReply; };
+  };
+  "/api/billing/usage": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: OrganisationUsage | HTTPValidationError; };
   };
   "/api/branding": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BrandingPublic; };
@@ -1231,6 +1237,9 @@ export interface ApiPaths {
   };
   "/api/score-imports/providers": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+  };
+  "/api/score-imports/template.xlsx": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/score-imports/{import_id}": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

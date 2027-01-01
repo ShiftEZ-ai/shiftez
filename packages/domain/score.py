@@ -25,7 +25,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
 # v15: weight overtime shares by locally observable, eligible offer hours that a live offer still holds (v14 is retired).
-VERSION = 'score-v15'
+# v16: count trainee places using the booked modes of both participants (#6254).
+VERSION = 'score-v16'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}
@@ -813,13 +814,22 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     rules, shapes and goals depend on the assignment. One baseline plus one shared scoring pass per candidate;
     the caller bounds the work. No stability baseline is invented for saved rotas.
     `trial_cache`: the caller's own, when it scores several sessions of the same rota (see `evaluate`)."""
+    from .conditions import EvaluationSnapshot
+    from .date_sets import prepare_date_sets
+    from .fairness import rota_dates
+    from .generation import allocation_index
     from .validation import evaluate, prepare_assignment_trials, supervision_commitments
     from .validation_scope import edit_scope
     # Retained assignments keep their times/segments throughout these add/remove trials.
-    data = {**prepare_assignment_trials(data), '_participation_cache': {}, '_assignment_presence_cache': {},
-            '_categories_cache': {}, '_capabilities_cache': {}, '_scope_matches_cache': {},
-            '_restriction_interval_cache': {}}
+    data = EvaluationSnapshot(prepare_assignment_trials(data))
+    data.update(_participation_cache={}, _assignment_presence_cache={}, _categories_cache={},
+                _capabilities_cache={}, _scope_matches_cache={}, _restriction_interval_cache={})
     shift_idx, shift = next((i, s) for i, s in enumerate(data['shifts']) if s['id'] == shift_id)
+    if data.get('_date_set_cache') is None:
+        data['_date_set_cache'] = prepare_date_sets(data)
+    # Index the same approved overtime inputs once. Each seat still checks its own dates and permissions.
+    if data.get('workspace') and any(p['definition']['rule']['kind'] == 'allocation_overtime' for p in data['policies']):
+        allocation_index(data, *rota_dates(data))
     base_commitments = (data['_supervision_commitments'] if '_supervision_commitments' in data
                         else supervision_commitments(data))
     granted_out = {}
@@ -828,7 +838,7 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
         granted = granted_out if granted_out or not data.get('wishes') else wish_outcomes(data)
     else:
         base = base_score
-        granted = wish_outcomes(data)
+        granted = wish_outcomes(data) if data.get('wishes') else {}
     wishes = defaultdict(list)
     for wish in data.get('wishes') or []:
         wishes[wish['person_id']].append(wish)
@@ -844,9 +854,9 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
                   else shift['participants'] + [added])
         trial_shifts = list(data['shifts'])
         trial_shifts[shift_idx] = {**shift, 'participants': people}
-        trial = {**data, 'shifts': trial_shifts,
-                 '_supervision_commitments': _trial_supervision_commitments(base_commitments, shift, pid, on, added),
-                 '_reuse_supervision_commitments': True}
+        # The dated facts stay fixed. Each view owns just its changed seats and commitments.
+        commitments = _trial_supervision_commitments(base_commitments, shift, pid, on, added)
+        trial = data.view(shifts=trial_shifts, _supervision_commitments=commitments, _reuse_supervision_commitments=True)
         if (data.get('_partial') or {}).get('assignment_only'):
             trial['_partial'] = {**data['_partial'], **edit_scope(data, [shift], [trial_shifts[shift_idx]], {pid})}
         moved_out = {}

@@ -449,9 +449,15 @@ def check(snapshot, *, progress=None, cancelled=None):
                 comparison.update(comparison_complete=False, no_new_problems=False)
         # Fair share history, earlier supervision and the alternate safety selector view are derived from each rule set.
         # Compare the actual inputs, including both location ancestries and the underlying input stamps.
-        non_rules = lambda data: {k: v for k, v in data.items() if k not in {
-            'policies', 'scheduling_facts', 'quota_context', 'fingerprint', 'input_manifest', 'fairness_history',
-            'continuity_history', '_current_safety_scope_inputs'}}
+        def non_rules(data):
+            inputs = {k: v for k, v in data.items() if k not in {
+                'policies', 'scheduling_facts', 'quota_context', 'fingerprint', 'input_manifest', 'fairness_history',
+                'continuity_history', '_current_safety_scope_inputs'}}
+            # The quota determines the read window. Still compare every linked draft and revision it loaded.
+            if context := inputs.get('context_draft'):
+                inputs['context_draft'] = {k: v for k, v in context.items() if k != 'quota_since'}
+            return inputs
+
         baseline_inputs, proposed_inputs = (snapshot[phase] for phase in ('baseline', 'proposed'))
         scope_key = '_current_safety_scope_inputs'
         scope_changed = (scope_key in baseline_inputs and scope_key in proposed_inputs

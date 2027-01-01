@@ -63,7 +63,7 @@ def test_a_worker_started_after_the_page_opened_is_said_from_the_job_it_queued(c
 
 
 def test_a_missed_job_wake_is_recovered_by_the_bounded_poll(client_modules):
-    """A lost LISTEN/SSE wake uses an anchored validation cadence that never accumulates read latency."""
+    """A lost LISTEN/SSE wake still delivers validation and candidate results on their fallback schedules."""
     out = run(client_modules, r"""
 let now=0, seq=0, timers=[];
 const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout, origNow=Date.now;
@@ -71,18 +71,19 @@ Date.now=()=>1e12+now;
 globalThis.window.setTimeout=globalThis.setTimeout=(fn,ms)=>{const id=++seq;timers.push({id,at:now+(ms||0),fn,ms:ms||0});return id;};
 globalThis.window.clearTimeout=globalThis.clearTimeout=id=>{timers=timers.filter(t=>t.id!==id);};
 const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();await new Promise(r=>origSet(r,0));};
-async function simulate(initialJob, endMs, returnedKind='validation', latency=0){
+async function simulate(initialJob, endMs, returnedKind='validation', latency=0, wakes=[], startMs=0){
   now=0; timers=[];
   const reads=[], delays=[];
   let settled=null;
   globalThis.fetch=async path=>{
     if(!String(path).includes('/status'))return {ok:true};
     reads.push(now);
-    const status=now>=endMs?'succeeded':'running';
+    const status=now>=endMs?'succeeded':now<startMs?'queued':'running';
     if(latency)await new Promise(r=>window.setTimeout(r,latency));
     return new Response(JSON.stringify({job:{id:initialJob.id,kind:returnedKind,status}}),{status:200});
   };
   const wait=a.awaitJob(initialJob);
+  for(const [at,id] of wakes)window.setTimeout(()=>window.dispatchEvent(new CustomEvent('jobs-changed',{detail:[id]})),at);
   wait.then(j=>{settled={at:now,status:j?.status};});
   await flush();
   while(settled===null&&now<80_000){
@@ -99,6 +100,13 @@ async function simulate(initialJob, endMs, returnedKind='validation', latency=0)
 out.fourSecond = await simulate({id:'v1',kind:'validation',status:'queued'}, 4000);
 out.longValidation = await simulate({id:'v2',kind:'validation',status:'queued'}, 20_000);
 out.withoutKind = await simulate({id:'v3',status:'queued'}, 1500);
+// Opening the private stream and receiving progress used to spend the entire backoff before completion.
+const picker={id:'p',kind:'fill_options',status:'queued'};
+const progress=[[200,'p'],[500,'p'],[900,'p'],[1400,'p'],[2600,'other']];
+out.pickerMissed = await simulate(picker, 2400, picker.kind, 0, progress);
+out.pickerLive = await simulate(picker, 2400, picker.kind, 0, [...progress,[2700,'p']]);
+out.pickerQuiet = await simulate(picker, 16000, picker.kind);
+out.pickerQueued = await simulate(picker, 16000, picker.kind, 0, [], 14000);
 // Sweep completion times 0..40s at 0 ms latency: strict superset -> zero regressions anywhere.
 const durations = new Set([0, 500, 800, 1000, 2000, 3000, 4000, 5000, 7000, 10000, 14000, 15000, 18000, 24000, 25000, 35000, 40000]);
 for (let t = 0; t <= 40_000; t += 500) durations.add(t);
@@ -134,6 +142,12 @@ for (const latency of [200, 400, 600]) {
 }
 Date.now=origNow; globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
 """)
+    assert out['pickerMissed']['reads'] == [200, 500, 900, 1400, 3400]
+    assert out['pickerMissed']['settled'] == {'at': 3400, 'status': 'succeeded'}
+    assert out['pickerLive']['reads'] == [200, 500, 900, 1400, 2700]
+    assert out['pickerQuiet']['reads'] == list(range(1000, 17001, 2000))
+    assert out['pickerQueued']['reads'] == [1000, 3000, 7000, 15000, 17000]
+    assert all(out[key]['pendingTimers'] == 0 for key in ('pickerMissed', 'pickerLive', 'pickerQuiet', 'pickerQueued'))
     assert out['fourSecond'] == {
         'settled': {'at': 4000, 'status': 'succeeded'},
         'reads': [500, 1000, 1750, 2500, 3000, 4000],

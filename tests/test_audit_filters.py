@@ -1638,6 +1638,10 @@ def test_operator_reads_its_own_sign_ins_but_no_one_elses(h, role):
     # (actor, session owner or None, action, owned by the operator)
     rows = [(ids['operator'], ids['operator'], 'auth.sign_in', True),
             (ids['operator'], None, 'account.first_sign_in', True),
+            (ids['operator'], ids['operator'], 'auth.mfa_enroll', True),
+            (ids['operator'], ids['operator'], 'auth.mfa_verify', True),
+            (ids['staff'], ids['staff'], 'auth.mfa_enroll', False),
+            (ids['staff'], ids['staff'], 'auth.mfa_verify', False),
             (ids['admin'], ids['operator'], 'auth.session_revoke', True),
             (ids['staff'], ids['staff'], 'auth.sign_in', False),
             (ids['staff'], None, 'account.first_sign_in', False),

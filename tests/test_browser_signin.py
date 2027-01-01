@@ -1017,7 +1017,8 @@ def test_wrong_password_error_sits_between_password_field_and_remember_me(browse
 
 @pytest.fixture
 def mfa_key(h):
-    h.server_env = {**getattr(h, "server_env", {}), "ROTA_DATA_KEY": "ab" * 32}
+    h.server_env = {**getattr(h, "server_env", {}), "ROTA_DATA_KEY": "ab" * 32,
+                    "ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY": "false"}
 
 
 def test_password_mfa_required_continues_without_restarting_signin(mfa_key, browser, live_server):
@@ -1047,7 +1048,13 @@ def test_password_mfa_required_continues_without_restarting_signin(mfa_key, brow
             form.get_by_role("button", name="Sign in", exact=True).click()
         challenge = refused.value.json()["error"]["details"]["challenge"]
         expect(form.get_by_role("heading", name="Additional verification required")).to_be_visible()
-        form.get_by_label("Verification code", exact=True).fill(recovery)
+        verification = form.get_by_label("Verification code", exact=True)
+        verification.fill("INVALID")
+        form.get_by_role("button", name="Verify and continue").click()
+        expect(verification).to_have_attribute("aria-invalid", "true")
+        expect(verification).to_be_focused()
+        expect(form.get_by_label("Remember me")).to_be_checked()
+        verification.fill(recovery)
         with page.expect_request("**/auth/login") as sent:
             form.get_by_role("button", name="Verify and continue").click()
         assert sent.value.post_data_json == {"username": "staff", "password": TEST_PASSWORD,

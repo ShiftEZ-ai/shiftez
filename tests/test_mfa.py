@@ -82,6 +82,23 @@ def test_billing_setup_replacement_and_fresh_signin(h, monkeypatch):
         assert login(client, "billing_only", mfa_challenge=challenge, mfa_code=replacement.json()["codes"][0]).is_success
 
 
+def test_repeating_first_factor_does_not_reset_mfa_budget(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    settings = replace(h.settings, fmuc_data_key=KEY, password_login_account_limit=2,
+                       password_login_progressive_delay=False)
+    with client_for(h, settings) as client:
+        _, _, codes = setup(client)
+        client.cookies.clear()
+        challenge = login(client).json()["error"]["details"]["challenge"]
+        for _ in range(2):
+            assert login(client).json()["error"]["details"]["challenge"] == challenge
+            rejected = login(client, mfa_code="INVALID", mfa_challenge=challenge)
+            assert rejected.json()["error"]["code"] == "MFA_INVALID"
+        limited = login(client, mfa_code=codes[0], mfa_challenge=challenge)
+        assert limited.status_code == 429 and limited.json()["error"]["code"] == "RATE_LIMITED"
+        assert not client.cookies
+
+
 def test_no_key_cannot_enroll_or_lock_out_the_admin(branding_editor):
     h = branding_editor
     assert h.client("admin").post(SETUP + "enroll").status_code == 503

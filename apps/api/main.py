@@ -841,7 +841,9 @@ def create_app(settings: Settings | None = None, engine=None):
     def limit_proof(data):
         # A new first-factor prompt must never clear the budget for guessing a live challenge.
         if data.mfa_code and data.mfa_challenge:
-            enforce(engine, "mfa-proof", [data.mfa_challenge], settings.password_login_account_limit,
+            # Bound pre-authentication storage even for arbitrary well-formed challenge strings.
+            bucket, _ = auth_clock.login_account_bucket_keys(data.mfa_challenge, settings)
+            enforce(engine, "mfa-proof", [bucket], settings.password_login_account_limit,
                     settings.password_login_window_seconds, "Too many verification attempts. Try again later.")
 
     @app.post("/auth/login")

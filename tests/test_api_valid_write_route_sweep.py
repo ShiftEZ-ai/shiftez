@@ -49,6 +49,8 @@ EXPECTED = {
     ('POST', '/api/v1/commands'): ELSEWHERE,
     ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit
     ('POST', '/api/schedule/export'): {'limited': frozenset({'staff'})},  # a draft; staff download published rotas
+    # The publication ID lives inside the file, outside the JSON and URL record inventory.
+    ('POST', '/api/schedule/continuity/preview'): {'own_scope': dict.fromkeys(NEIGHBOURS, (404, 'NOT_FOUND'))},
     ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme
     # A staged change is its author's.
     ('POST', '/api/bulk/staged/{staged_id}/reopen'): {'limited': ALL},

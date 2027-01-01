@@ -11,6 +11,7 @@ from uuid import uuid4
 from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, WrapValidator, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
+from .continuity import ContinuityAction, ContinuityStatus, ContinuityTiming
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
@@ -16128,6 +16129,8 @@ class ScheduleWindow(ReadProjection):
 
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
+CONTINUITY_DOWNLOAD_PATH = "/api/schedule/continuity/download"
+CONTINUITY_PREVIEW_PATH = "/api/schedule/continuity/preview"
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
 SCHEDULE_EXPORT_MAX_ROWS = 25_000
 SCHEDULE_EXPORT_FILTERED_MAX = 300
@@ -16182,6 +16185,53 @@ class ContinuityStaged(Schema):
     receipt_id: ID | None = None
     activity: int | None = None
     inputs_moved: bool | None = None
+
+
+class ContinuityUpload(Schema):
+    file: bytes = Field(min_length=1, max_length=SCORE_CHECK_LIMITS["file_bytes"], repr=False)
+
+
+class ContinuityRow(Schema):
+    row: int
+    reference: str
+    action: ContinuityAction
+    status: ContinuityStatus
+    required_decision: Literal["absence_or_not_absent", "absence_category"] | None
+    code: str
+    message: str | None
+    timing: ContinuityTiming | None
+    date: date
+    start: AwareDatetime
+    end: AwareDatetime
+    duty: str
+    location: str
+    services: str
+    before: str | None
+    after: str | None
+    changed: list[str]
+    related_rows: list[int]
+
+
+class ContinuityIssue(Schema):
+    row: int | None
+    code: str
+    message: str
+
+
+class ContinuityPreview(Schema):
+    source: ScheduleExportPublished
+    source_name: str
+    starts_on: date
+    ends_on: date
+    target: ScheduleExportPublished | None
+    timezone: str
+    unchanged: int = Field(ge=0)
+    fingerprint: Sha256
+    stage_blocker: Literal["no_current_publication", "pending_review", "unsent_changes"] | None
+    changed: list[ContinuityRow]
+    recorded: list[ContinuityRow]
+    held: list[ContinuityRow]
+    issues: list[ContinuityIssue]
 
 
 class ScheduleExportRange(Schema):

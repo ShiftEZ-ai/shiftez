@@ -90,6 +90,9 @@ export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
 export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
 export type ContinuationPreviewInput = { "earlier_revision": number; "later_revision": number; "later_workspace_id": string; "proposal": GenerationApply; };
+export type ContinuityIssue = { "code": string; "message": string; "row": number | null; };
+export type ContinuityPreview = { "changed": Array<ContinuityRow>; "ends_on": string; "fingerprint": string; "held": Array<ContinuityRow>; "issues": Array<ContinuityIssue>; "recorded": Array<ContinuityRow>; "source": ScheduleExportPublished; "source_name": string; "stage_blocker": "no_current_publication" | "pending_review" | "unsent_changes" | null; "starts_on": string; "target": ScheduleExportPublished | null; "timezone": string; "unchanged": number; };
+export type ContinuityRow = { "action": "replace" | "absent" | "extra"; "after": string | null; "before": string | null; "changed": Array<string>; "code": string; "date": string; "duty": string; "end": string; "location": string; "message": string | null; "reference": string; "related_rows": Array<number>; "required_decision": "absence_or_not_absent" | "absence_category" | null; "row": number; "services": string; "start": string; "status": "ready" | "hold" | "correction" | "recorded" | "pending" | "duplicate" | "decision" | "blocked"; "timing": "future" | "in_progress" | "ended" | null; };
 export type ContinuityStaged = { "absence_can_publish_uncovered": boolean; "absence_open_points": Array<{ [key: string]: unknown; }>; "activity"?: number | null; "changes": Array<{ [key: string]: unknown; }>; "held_rows": Array<number>; "inputs_moved"?: boolean | null; "issue_rows": Array<number | null>; "publication_id": string; "receipt_id"?: string | null; "staged_rows": Array<number>; "stopping": Array<{ [key: string]: unknown; }>; "unselected_rows": Array<number>; "urgent_route": { [key: string]: unknown; }; "workspace": { [key: string]: unknown; }; };
 export type DateSetEntry = { "first_day": string; "fixed_duration"?: boolean; "id"?: string; "last_day": string; "last_day_of_month"?: boolean; "name": string; "overrides"?: Array<DateSetOverride>; "repeat"?: "once" | "yearly_gregorian" | "yearly_hijri"; "start_year"?: number | null; };
 export type DateSetMarker = { "entry_id": string; "name": string; "set_id": string; "set_name": string; };
@@ -1207,6 +1210,12 @@ export interface ApiPaths {
   };
   "/api/rules/duty-staffing-proposals": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/schedule/continuity/download": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: ScheduleExportPublished; response: HTTPValidationError; };
+  };
+  "/api/schedule/continuity/preview": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ContinuityPreview; };
   };
   "/api/schedule/continuity/stage": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ContinuityStaged; };

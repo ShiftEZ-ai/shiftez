@@ -33,16 +33,9 @@ def partial_quota(h, selected, severity='mandatory'):
     return policy, person, proration
 
 
-def reconciled_minimum(proration, remaining):
-    return {**proration, 'window': {'mode': 'open_window_carryover', 'source': 'system',
-        'planned_through': proration['ends_on'], 'planned_working_days': 5, 'full_window_working_days': 5,
-        'remaining_tail_capacity': 0, 'required_now': 2, 'carryover_remaining': remaining,
-        **({'code': 'MIN_NOT_MET', 'shortfall': remaining} if remaining else {})}}
-
-
 def partial_rota(h, selected=True, severity='mandatory'):
     policy, person, proration = partial_quota(h, selected, severity)
-    workspace = h.workspace('Partial week quota API', '2026-10-01', proration['ends_on'])
+    workspace = h.workspace('Partial week quota API', proration['starts_on'], proration['ends_on'])
     return workspace, policy, person, proration
 
 
@@ -67,8 +60,8 @@ def test_prorated_amount_display_and_calculation_agree_across_check_preview_and_
     rows = rows_for(check, policy)
     minimum, maximum = rows['minimum'], rows['maximum']
     assert (minimum['actual'], minimum['amount'], minimum['difference'], minimum['status']) == (2, 2, 0, 'met')
-    assert minimum['display'] == '2 of 2 (prorated: 1 of 5 days) (2 required now)'
-    assert minimum['proration'] == reconciled_minimum(proration, 0)
+    assert minimum['display'] == '2 of 2 (prorated: 1 of 5 days)'
+    assert minimum['proration'] == proration
     assert (maximum['actual'], maximum['amount'], maximum['status']) == (2, 6, 'met')
     assert not maximum.get('proration') and maximum['display'] == '2 of 6'
     assert not [finding for finding in check['findings'] if finding['rule_id'] == policy['id']]
@@ -92,13 +85,12 @@ def test_prorated_amount_display_and_calculation_agree_across_check_preview_and_
 def test_empty_partial_rota_retains_proration_cause_in_typed_summary_and_never_scales_maximum(request, backend, selected_calendar):
     h = request.getfixturevalue(backend)
     workspace, policy, person, proration = partial_rota(h, selected_calendar)
-    proration = reconciled_minimum(proration, 2)
     workspace = h.lifecycle(workspace, 'validate')['workspace']
     check = h.detail(workspace)['workspace']['validation']
     rows = rows_for(check, policy)
     assert (rows['minimum']['actual'], rows['minimum']['amount'], rows['minimum']['status']) == (0, 2, 'below_minimum')
     assert rows['minimum']['proration'] == proration
-    assert rows['minimum']['display'] == '0 of 2 (prorated: 1 of 5 days) (2 required now)'
+    assert rows['minimum']['display'] == '0 of 2 (prorated: 1 of 5 days)'
     assert rows['maximum']['amount'] == 6 and rows['maximum']['status'] == 'met'
     assert not rows['maximum'].get('proration')
     [finding] = [row for row in check['findings'] if row['rule_id'] == policy['id']]

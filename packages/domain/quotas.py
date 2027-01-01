@@ -32,10 +32,10 @@ from .conditions import (HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, 
                          ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import (
-    aware, dated_span, local_midnight, local_stamp, overlaps, union_hours,
+    aware, dated_span, local_midnight, local_stamp, merge_intervals, overlaps, union_hours,
     duration_hours, week_start_of, zone_info,
 )
-from .session_units import participant_session_units
+from .session_units import participant_session_units_exact
 from .window_proration import (
     HumanAvailabilityEvent, ProratedQuotaBounds, WindowRange, compute_duty_unit_gcd,
     evaluate_open_window_quota, prorate_accounting_window, resolve_open_window_min_mode,
@@ -588,6 +588,7 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
     from .fairness import AWAY
     from .validation import category_scope_ids, person_rows, rotation_active_on
     data = safety_scope_inputs(data, scope)
+    inactive_from = data.get('people', {}).get(person_id, {}).get('inactive_from')
     ranks = category_scope_ids(scope)
     programme_id = scope.get('programme_id')
     tree, zone = scope_tree(scope), data['organisation']['timezone']
@@ -636,15 +637,14 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
             day_text = day.isoformat()
             day_start = local_midnight(day, zone)
             day_end = local_midnight(day + timedelta(days=1), zone)
+            if inactive_from and day_text >= str(inactive_from):
+                exclude('not_a_member', day)
+                continue
             if not any(m['department_id'] == data['workspace']['department_id']
                        and m['category_id'] in categories
                        and (not ranks or m['category_id'] in ranks)
                        and m['starts_on'] <= day_text and (not m.get('ends_on') or day_text < m['ends_on'])
                        for m in memberships):
-                exclude('not_a_member', day)
-                continue
-            inactive = data.get('people', {}).get(person_id, {}).get('inactive_from')
-            if inactive and day_text >= str(inactive):
                 exclude('not_a_member', day)
                 continue
             if any(not r.get('department_available', True)
@@ -1279,6 +1279,20 @@ def _date_lines(node):
             yield line
 
 
+def _partial_absence_days(data, pid, reasons):
+    """A noon absence can remove a proration day without ruling out every possible duty."""
+    from .validation import unavailability_overlaps
+
+    zone = data['organisation']['timezone']
+    for day, reason in reasons.items():
+        if reason not in {'leave', 'off_duty'} or str(day) < data['workspace']['ends_on']:
+            continue
+        start, end = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+        blocked = merge_intervals((a, b) for _, a, b in unavailability_overlaps(data, pid, start, end))
+        if blocked != [(start, end)]:
+            yield day
+
+
 def _quota_days(data, policy, pid, cache, budget):
     """Counted and full working/session days of the accounting period, shared by both bounds of one line."""
     rule = policy['definition']['rule']
@@ -1313,6 +1327,8 @@ def _quota_days(data, policy, pid, cache, budget):
     left = None
     if freed:
         present, left = freed
+    # Proration weekdays select a denominator, not the dates on which a future duty can count.
+    available = present.union(_partial_absence_days(data, pid, reasons))
     if session_based:
         working, calendar_id, excluded = None, None, []
         if weekdays is not None:
@@ -1349,7 +1365,7 @@ def _quota_days(data, policy, pid, cache, budget):
         excluded.extend((day, reasons.get(day, 'out_of_scope')) for day in full_dates - counted)
         cache[key] = (counted, full_dates,
                       [{'date': str(day), 'reason': reason} for day, reason in sorted(excluded)],
-                      calendar_id, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None, present)
+                      calendar_id, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None, present, available)
         return cache[key]
     # A calendar that resolves to no working days is a verified zero-day period; a missing one stays unresolved.
     working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=explicit_proration(rule))
@@ -1369,7 +1385,7 @@ def _quota_days(data, policy, pid, cache, budget):
         counted = working & present
     excluded.extend((day, reasons.get(day, 'out_of_scope')) for day in working - counted)
     cache[key] = (counted, working, [{'date': str(day), 'reason': reason} for day, reason in sorted(excluded)],
-                  calendar_id, None, facts, left, present)
+                  calendar_id, None, facts, left, present, available)
     return cache[key]
 
 
@@ -1424,7 +1440,7 @@ def _tail_capacity(data, policy, pid, days, cache):
         units = [row['definition'].get('session_units', 1) for key, row in types.items()
                  if row['department_id'] == data['workspace']['department_id']
                  and (not rule['assignment_type_ids'] or key in rule['assignment_type_ids'])]
-        return sum(ceilings) * max(units) if units else None
+        return sum(ceilings) * Decimal(str(max(units))) if units else None
     return sum(ceilings)
 
 
@@ -1449,6 +1465,8 @@ def _decision(data, policy, pid, amount, earned, working, available, cache, mode
                 'planned_through': end,
                 'planned_working_days': planned, 'full_window_working_days': full}
     evaluation = _evaluate_requirement(amount, earned, decision, _quota_quantum(data, rule), account, plan)
+    if isinstance(capacity, Decimal):
+        decision['remaining_tail_capacity'] = float(capacity)
     decision.update(required_now=float(evaluation.required_now),
                     carryover_remaining=float(evaluation.carryover_remaining))
     if evaluation.pacing_min is not None:
@@ -1493,7 +1511,7 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
     first, last = full_window(policy)
     lo, hi = map(date.fromisoformat, (first, last))
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
-    counted, working, excluded, calendar_id, horizon, facts, freed, present = _quota_days(
+    counted, working, excluded, calendar_id, horizon, facts, freed, present, available = _quota_days(
         data, policy, pid, cache, budget)
     quantum = _quota_quantum(data, rule)
     metric = rule.get('metric', 'duties')
@@ -1527,7 +1545,8 @@ def window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adju
     decision = None
     if side == 'minimum' and not (adjust and rule.get('adjust_mode') == 'skip'):
         duty = quota_duty_dates(data, policy['definition']['scope'], lo, hi, cache)
-        available = present if duty is None else present & duty
+        if duty is not None:
+            available = available & duty
         if events:
             available = {day for day in available if not any(
                 event.starts_on <= day < event.ends_on and not event.fte_ratio for event in events)}
@@ -1784,7 +1803,7 @@ def _credit_amounts(data, rule, definition, shift, participant, presence, start,
     else:
         windows = [(max(lo, x), min(hi, y)) for lo, hi in bounds for x, y in presence if overlaps(lo, hi, x, y)]
     units = (sum(
-        participant_session_units(shift, participant, start=lo, end=hi)
+        participant_session_units_exact(shift, participant, start=lo, end=hi)
         for lo, hi in bounds
     ) if metric == 'session_units' else 0)
     intervals = ([(lo if lo >= start else start, hi if hi <= end else end)
@@ -1795,7 +1814,7 @@ def _credit_amounts(data, rule, definition, shift, participant, presence, start,
                if metric in {'workload_credit', 'training_credit'} else 0)
     weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
                 if metric == 'weekends' else ())
-    return {'duty': duty, 'session_units': units, 'spans': bounds, 'intervals': intervals,
+    return {'duty': duty, 'session_units': float(units), 'exact_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}
 
 
@@ -2099,7 +2118,7 @@ def _contributions(data, policy, pid, pairs, members, a, b):
         decided = decided or contribution['decides']()
         if contribution['duty']:
             duties.add((shift['id'], p['id']))
-        session_units[(shift['id'], p['id'])] = contribution['session_units']
+        session_units[(shift['id'], p['id'])] = contribution['exact_units']
         intervals.extend(contribution['intervals'])
         credits += contribution['credits']
         weekends.update(contribution['weekends'])
@@ -2176,7 +2195,7 @@ def session_contributes(data, periods, pid, session, start, end):
 
 def _measured(metric, duties, weekends, session_units, credits, intervals):
     return (len(duties) if metric in {"duties", "lead_turns"} else len(weekends) if metric == "weekends"
-            else sum(session_units.values()) if metric == "session_units"
+            else float(sum(session_units.values())) if metric == "session_units"
             else credits if metric.endswith("credit") else union_hours(intervals))
 
 

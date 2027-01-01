@@ -164,6 +164,8 @@ def quantize_to_gcd(
     value: Decimal | int | Fraction,
     quantum: Decimal | int | Fraction,
     rounding: Literal["down", "up", "nearest", "half_up"] = "nearest",
+    *,
+    ceiling: Decimal | int | Fraction | None = None,
 ) -> Decimal:
     """Round a bound to an exactly realizable multiple of ``quantum``."""
     step = _as_fraction(quantum)
@@ -181,6 +183,10 @@ def quantize_to_gcd(
         index = -((-units.numerator) // units.denominator)
     else:
         index = (units.numerator * 2 + units.denominator) // (2 * units.denominator)
+    if ceiling is not None:
+        if ceiling < 0:
+            raise ValueError("ceiling cannot be negative")
+        index = min(index, _as_fraction(ceiling) // step)
     return _as_decimal(step * index)
 
 
@@ -224,6 +230,10 @@ def prorate_accounting_window(
     days = _working_day_dates(accounting_window, working_days)
     if not days:
         raise ValueError("accounting_window must contain at least one working day")
+    full_days = len(days)
+    if eligible_days is not None and (extra := eligible_days.difference(days)):
+        # Rotation calendars can exchange a department weekday for a different working date.
+        days += _working_day_dates(accounting_window, tuple(extra))
     events = tuple(human_events)
     if any(not isinstance(event, HumanAvailabilityEvent) for event in events):
         raise TypeError("human_events must contain HumanAvailabilityEvent values")
@@ -267,7 +277,7 @@ def prorate_accounting_window(
             factor *= next(iter(fte_ratios))
         factors.append(factor)
     # Keep the fraction exact until quantization (3 * (1 / 3) must still be one).
-    ratio = Fraction(sum(factors, Decimal(0))) * retained_share / len(days)
+    ratio = min(Fraction(sum(factors, Decimal(0))) / full_days, Fraction(1)) * retained_share
     effective_ratio = _as_decimal(ratio)
     changed_events = tuple(
         ProrationSource(event.kind, event.source_id, event.starts_on, event.ends_on)
@@ -288,7 +298,7 @@ def prorate_accounting_window(
             return None
         if not applied:
             return _as_decimal(value)
-        return min(_as_decimal(value), quantize_to_gcd(_as_fraction(value) * ratio, quantum, rounding))
+        return quantize_to_gcd(_as_fraction(value) * ratio, quantum, rounding, ceiling=value)
 
     prorated_min, prorated_max = scaled(base_min), scaled(base_max)
     if prorated_min is not None and prorated_max is not None and prorated_min > prorated_max:
@@ -335,7 +345,7 @@ def evaluate_open_window_quota(
         pacing_min = None
         if open_window_min_mode == "eager_proportional_pacing":
             share = Fraction(planned_working_days, full_window_working_days)
-            pacing_min = min(minimum, quantize_to_gcd(Fraction(minimum) * share, prorated_bounds.quantum, "up"))
+            pacing_min = quantize_to_gcd(Fraction(minimum) * share, prorated_bounds.quantum, "up", ceiling=minimum)
         # An unknown ceiling cannot prove a shortfall. Pacing and hard maxima still bind.
         required = pacing_min or Decimal(0)
         if capacity is not None:

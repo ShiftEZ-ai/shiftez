@@ -8,7 +8,7 @@ from apps.api.db import transaction
 
 from packages.contracts.schemas import PersonFairness, PersonWorkload
 from packages.domain.validation import evaluate
-from .test_quota_proration_api import partial_quota, reconciled_minimum, rows_for
+from .test_quota_proration_api import partial_quota, rows_for
 
 
 def test_month_workload_reconciles_the_full_published_quota_window(h):
@@ -61,7 +61,7 @@ def test_person_workload_and_fairness_keep_shared_partial_week_amounts(request, 
     target = h.policy({**{key: rule[key] for key in (
         'kind', 'starts_on', 'ends_on', 'window_alignment', 'metric', 'amount')}, 'comparison': 'target'},
         {'person_id': person}, severity='advisory')
-    workspace = h.workspace('Partial week workload', '2026-10-01', proration['ends_on'])
+    workspace = h.workspace('Partial week workload', proration['starts_on'], proration['ends_on'])
     for start, end in [('08:00', '10:00'), ('13:00', '15:00')]:
         workspace = h.shift(workspace, start=f'2026-10-01T{start}:00+02:00',
                             end=f'2026-10-01T{end}:00+02:00', people=[person])['workspace']
@@ -82,8 +82,8 @@ def test_person_workload_and_fairness_keep_shared_partial_week_amounts(request, 
     projection = lambda row: {key: row[key] for key in columns if key in row}
     assert {key: projection(row) for key, row in rows.items()} == {
         key: projection(row) for key, row in reference.items()}
-    assert rows['minimum']['proration'] == reconciled_minimum(proration, 0)
-    assert rows['minimum']['display'] == '2 of 2 (prorated: 1 of 5 days) (2 required now)'
+    assert rows['minimum']['proration'] == proration
+    assert rows['minimum']['display'] == '2 of 2 (prorated: 1 of 5 days)'
     assert not rows['maximum'].get('proration') and rows['maximum']['display'] == '2 of 6'
     workload_target = next(row for row in rota.quotas if row['policy_id'] == target['id'])
     assert projection(workload_target) == projection(target_row)

@@ -10,7 +10,6 @@ from .conditions import both_readings, numbers_beside, reported_rule_id
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
                      quota_loss_terms, quota_window_amount, adjusted_amount, adjustment_selector, adjusts_quota,
                      required_quota_amount)
-from .session_units import participant_session_units_exact
 from .fairness import quota_target_key
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware, overlaps
@@ -254,8 +253,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if metric in {'duties', 'lead_turns'}:
                 weight = Fraction(int(contribution['duty']))
             elif metric == 'session_units':
-                weight = sum((participant_session_units_exact(shift, participant, start=lo, end=hi)
-                              for lo, hi in contribution['spans']), Fraction(0))
+                weight = contribution['exact_units']
             else:
                 presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))

@@ -14275,17 +14275,18 @@ async function inboxPage(target:HTMLElement){
   let loadedPath=readPath,requestedPath=readPath,reading=0,latestRead=0,loadingMore=false;
   let inflight:Promise<unknown>|null=null;
   const loadMore=async()=>{if(loadingMore||reading||loadedPath!==inboxPath())return;
-    const path=inboxPath(messages.length),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();
+    const offset=messages.length,path=inboxPath(offset),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();
     const mine=latestRead,serial=renderSerial,session=sessionKey();loadingMore=true;
+    const current=()=>mine===latestRead&&serial===renderSerial&&session===sessionKey()&&target.isConnected&&path===inboxPath(offset);
     try{const r=await get<NotificationList>(path);
-      if(mine!==latestRead||serial!==renderSerial||session!==sessionKey()||path!==inboxPath(messages.length)||!target.isConnected)return;
+      if(!current()||messages.length!==offset)return;
       // Offsets may have shifted. Restart at page one without joining a check from before the change.
       if(r.total!==totals.total||r.unread_total!==totals.unread_total){forgetInflight(loadedPath);await renderPage();return;}
       const fillingFirst=messages.length<firstSize;
       const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
       if(fillingFirst)inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
       rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
-    catch(e){if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
+    catch(e){if(current()&&!sessionChanged(e)&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
     finally{loadingMore=false;}};
   // Changing Unread/All or search reads from the server and refills this list in place; an older answer is dropped.
   const reload=()=>{const path=inboxPath();
@@ -15873,9 +15874,10 @@ async function onPulse(given?:Row){
         if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity||session!==sessionKey())return;
         deferredPulse=null;see();
         // A filter change or a local read can overtake the check.
-        if(latestPath!==inboxPath()||before!==inboxSnapshot)return;
-        inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
-        if(inboxSig(latest)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        if(latestPath===inboxPath()&&before===inboxSnapshot){
+          inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
+          if(inboxSig(latest)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
+        }
       }
     }
     else if(seenActivity===null)see();  // boot could not read the baseline: start from here

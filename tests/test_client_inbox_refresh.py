@@ -5,10 +5,12 @@ from .test_client_app_fragments import cut, node
 def run_inbox(client_modules, scenario):
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
     page = cut(app, r'\n(let inboxSnapshot = .*?async function inboxPage\(target\) \{.*?\n\})\n')
-    check = cut(app, r"else (if \(view === 'inbox' && !changes .*?\n        \})\n        else if \(seenActivity === null\)")
+    check = cut(app, r"else (if \(view === 'inbox' && !changes .*?showConnection\(true\);)")
     return node(r"""
 import assert from 'node:assert/strict';
 const me={identity_id:'staff'},view='inbox',seenActivity=1,seenUnread=525,changes=null,editing=false;
+const busy=true,held=false,remote=[],drop=0,drops=0,completed=[],
+  forgetting=()=>completed.push('forget'),showConnection=ok=>completed.push(ok);
 let filters={read:['Unread']},query='',table,pager,target,renderSerial=0,deferredPulse=null,account=1;
 const tableFilters=()=>filters,tableSearch=()=>query,tableSearchOptions=()=>({}),searchParam=()=>'',newest=f=>f,
   openFiltered=(_,next)=>{filters=next;},sessionKey=()=>account,savingNow=()=>false,see=()=>{},
@@ -43,7 +45,8 @@ const background=get,renderPage=async()=>{
   renderSerial++;target={isConnected:true,append(){}};await inboxPage(target);
 },refresh=renderPage;
 const more=async()=>{pager.onMore();await new Promise(setImmediate);};
-const holdRead=()=>{const {promise,resolve}=Promise.withResolvers();holdNext=promise;return resolve;};
+const holdRead=(fail=false)=>{const {promise,resolve,reject}=Promise.withResolvers();holdNext=promise;
+  return fail?()=>reject(Error('offline')):resolve;};
 """ + page + """
 async function check(given=false){
   const session=sessionKey(),pulse={activity:seenActivity,unread:unread()};
@@ -105,6 +108,7 @@ const n=table.rows[175];
 rows[175].read_at=sameTime;
 table.columns[0].cell(n)({notification:rows[175],unread_total:unread()});
 release();await earlier;
+assert.deepEqual(completed,['forget',true]);
 await check();
 assert.equal(table,original);
 assert.equal(pager.status,'Showing 199 of 524 notifications.');
@@ -114,17 +118,36 @@ rows[180].read_at=sameTime;
 await check();
 finish();await pending;
 assert.equal(pager.status,'Showing 100 of 523 notifications.');
+completed.length=0;
 const stale=holdRead(),oldQuery=check();
 query='duty';await table.onSearch();
 const searched=table;
 stale();await oldQuery;
+assert.deepEqual(completed,['forget',true]);
 assert.equal(table,searched);
 assert.equal(pager.status,'Showing 100 of 298 notifications.');
 rows[200].read_at=sameTime;
+completed.length=0;
 const later=holdRead(),oldAccount=check();
 account++;later();await oldAccount;
+assert.deepEqual(completed,[]);
 assert.equal(table,searched);
 assert.equal(pager.status,'Showing 100 of 298 notifications.');
+""")
+
+
+def test_inbox_superseded_show_more_failures_stay_with_the_old_view(client_modules):
+    assert run_inbox(client_modules, r"""
+const fail=holdRead(true),oldFilter=more();
+filters={};await table.onFilter();
+filters={read:['Unread']};await table.onFilter();
+fail();await oldFilter;
+assert.deepEqual(errors,[]);
+const dropRead=holdRead(true),oldSession=more();
+account++;dropRead();await oldSession;
+assert.deepEqual(errors,[]);
+failNext=true;await more();
+assert.deepEqual(errors,['offline']);
 """)
 
 

@@ -8,6 +8,7 @@ from packages.contracts.schemas import (valid_timezone, COVER_ALERT_LEAD_TIMES, 
                                         DraftConfigEditors, DraftConfigApproval, DraftConfigSource,
                                         DraftDefaultChange, DraftConfigReason, DraftSettingsStatus,
                                         MAX_APPROVALS_REQUIRED, MAX_WISH_POINTS, ROLE_NAMES, SWAP_KINDS, TAG_KINDS, WISH_KINDS,
+                                        MEMBERSHIP_INVITATION_ROLES,
                                         AGENT_GRANT_LIMITS, SESSION_IDLE_MINUTES_MIN, SESSION_MAX_HOURS_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT)
 from packages.domain.time import DEFAULT_TIME_ZONE, now as clock_now
@@ -786,6 +787,33 @@ class LeaveType(Record, DepartmentRecord, Base):
     counts_as_unavailable: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     __table_args__ = (UniqueConstraint("department_id", "name"), UniqueConstraint("department_id", "short_code"),
                      CheckConstraint("sort_order BETWEEN 0 AND 100000"))
+
+
+class MembershipInvitation(Record, Base):
+    """Private consent for one proposed grant. The recipient proof is never a presented credential."""
+    __tablename__ = "membership_invitations"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    department_id: Mapped[str] = mapped_column(String(36))
+    created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    recipient_digest: Mapped[str] = mapped_column(String(64))
+    role: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decision: Mapped[str | None] = mapped_column(String(12))
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"],
+                             name="fk_membership_invitation_department"),
+        Index("ix_membership_invitation_scope", "organisation_id", "department_id", "expires_at"),
+        CheckConstraint("role IN (" + ",".join(f"'{r}'" for r in MEMBERSHIP_INVITATION_ROLES) + ")",
+                        name="ck_membership_invitation_role"),
+        CheckConstraint("expires_at > created_at", name="ck_membership_invitation_expiry"),
+        CheckConstraint("(decision IS NULL AND decided_at IS NULL AND decided_by IS NULL) OR "
+                        "(decision IS NOT NULL AND decision IN ('accepted','declined','revoked') "
+                        "AND decided_by IS NOT NULL AND decided_at IS NOT NULL "
+                        "AND decided_at >= created_at AND decided_at < expires_at)",
+                        name="ck_membership_invitation_decision"),
+    )
 
 
 class AccountLink(InsertionOrdered, Record, DepartmentRecord, Base):

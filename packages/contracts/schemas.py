@@ -10057,6 +10057,51 @@ class AccountInvite(Schema):
     reason: Reason
 
 
+# A new role must opt in. Even ordinary grant authority can include the recovery administrator.
+MEMBERSHIP_INVITATION_ROLES: tuple[RoleName, ...] = tuple(
+    role for role in ("staff", "coordinator", "approver", "credentialer", "programme_lead")
+    if ROLE_GRANT_PERMISSIONS[role] == "role.grant" and role not in EXPLICIT_ROLES
+)
+MembershipInvitationRole = Literal[*MEMBERSHIP_INVITATION_ROLES]
+
+
+class MembershipInvitationInput(Schema):
+    email: Email
+    role: MembershipInvitationRole
+    reason: Reason
+
+
+class MembershipInvitationKey(Schema):
+    organisation_id: ID
+    invitation_id: ID
+
+
+class MembershipInvitationRef(MembershipInvitationKey):
+    expires_at: AwareDatetime
+
+
+class MembershipInvitationPreview(Schema):
+    organisation_name: Name
+    department_name: Name
+    role: MembershipInvitationRole
+    expires_at: AwareDatetime
+
+
+class MembershipInvitationResult(Schema):
+    status: Literal["accepted", "declined", "revocation_requested"]
+
+
+MEMBERSHIP_INVITATION_POLICY = {
+    "roles": list(MEMBERSHIP_INVITATION_ROLES),
+    "issue_permission": "role.grant",
+    "revoke_permission": "role.revoke",
+    "id_pattern": get_args(ID)[1].pattern,
+    "reason_min": get_args(Reason)[1].min_length,
+    "reason_max": get_args(Reason)[1].max_length,
+    "email_max": get_args(Email)[1].max_length,
+}
+
+
 PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'page': 50, 'max_search': 80, 'events': 100}
 
 

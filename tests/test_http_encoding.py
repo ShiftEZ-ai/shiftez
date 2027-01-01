@@ -301,8 +301,33 @@ def test_api_negotiates_after_admission(monkeypatch, path):
     asyncio.run(scenario())
 
 
-def test_gzip_only_validator_never_revalidates_a_stale_fallback():
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("coding", [b"gzip, identity;q=0", b"identity"])
+@pytest.mark.parametrize("metadata", [{"X-FMUC-Stale": "1", "Cache-Control": "no-store"}, {}])
+def test_wildcard_matches_an_existing_read_without_an_etag(method, coding, metadata):
+    response = Response(BODY, media_type="application/json", headers={**metadata, "Vary": "Cookie"})
+    status, headers, raw = wire(response, coding, method=method, headers=[(b"if-none-match", b" \t* ")])
+    assert status == 304 and raw == b""
+    assert headers["vary"] == "Cookie, Accept-Encoding"
+    assert not {"etag", "content-type", "content-length", "content-encoding"}.intersection(headers)
+    for key, value in metadata.items():
+        assert headers[key] == value
+
+
+@pytest.mark.parametrize("known", [[b'W/"prior"'], [b'"*"'], [b'*', b'"other"']])
+def test_specific_or_mixed_conditions_do_not_validate_a_stale_fallback(known):
     response = Response(BODY, media_type="application/json", headers={"X-FMUC-Stale": "1", "Cache-Control": "no-store"})
-    status, headers, raw = wire(response, b"gzip, identity;q=0", headers=[(b"if-none-match", b"*")])
+    status, headers, raw = wire(response, b"gzip, identity;q=0", headers=[(b"if-none-match", v) for v in known])
     assert status == 200 and gzip.decompress(raw) == BODY
     assert headers["x-fmuc-stale"] == "1" and headers["cache-control"] == "no-store" and "etag" not in headers
+
+
+def test_wildcard_requires_an_acceptable_successful_read():
+    match = [(b"if-none-match", b"*")]
+    coding = b"gzip, identity;q=0"
+    assert_rejected(wire(Response(BODY[:-1]), coding, headers=match))
+    for field in (coding, b"identity"):
+        assert wire(Response(b"denied", status_code=403), field, headers=match)[::2] == (403, b"denied")
+        for options in ({"method": "POST"}, {"read": False}, {"write": True}, {"replay": True}):
+            status, headers, raw = wire(Response(BODY), field, headers=match, **options)
+            assert status == 200 and (gzip.decompress(raw) if field == coding else raw) == BODY

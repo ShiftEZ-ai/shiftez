@@ -123,8 +123,6 @@ def not_acceptable():
 
 def _defer_validator(scope):
     """For gzip-only reads the actual representation must qualify before a 304 is possible."""
-    if scope.get("method") not in ("GET", "HEAD") or "if-none-match" not in Headers(scope=scope):
-        return None
     app = scope.get("app")
     endpoint = scope.get("endpoint")
     if endpoint is None:
@@ -137,7 +135,7 @@ def _defer_validator(scope):
     return original
 
 
-def _read_override(scope, message, encodings, deferred):
+def _read_override(scope, message, encodings, deferred, conditional):
     if scope.get("method") not in ("GET", "HEAD") or message["status"] not in (200, 304):
         return None
     state = getattr(scope.get("app"), "state", None)
@@ -149,18 +147,25 @@ def _read_override(scope, message, encodings, deferred):
     if database and (database.write_intent or database.idempotency_replayed):
         return None
     if message["status"] == 304:
-        return not_acceptable() if identity_only or "gzip" not in encodings else None
+        if "identity" not in encodings and (identity_only or "gzip" not in encodings):
+            return not_acceptable()
+        return None
     headers = Headers(raw=message["headers"])
     if "content-length" not in headers:  # streaming response
         return None
     if headers.get("content-encoding", "identity").lower() not in encodings:
         return not_acceptable()
-    if deferred is not None and "etag" in headers:
-        from .services.conditional_reads import conditional_response
+    # Tagged reads normally handle their own conditions before building the body.
+    if not conditional or (deferred is None and "etag" in headers):
+        return None
+    from .services.conditional_reads import etag_matches, if_none_match
 
-        if isinstance(conditional_response(deferred, headers["etag"]), Response):
-            return NotModifiedResponse(headers)
-    return None
+    if not etag_matches(if_none_match(deferred or Request(scope)), headers.get("etag")):
+        return None
+    response = NotModifiedResponse(headers)
+    if "x-fmuc-stale" in headers:
+        response.headers["X-FMUC-Stale"] = headers["x-fmuc-stale"]
+    return response
 
 
 class AcceptAwareGZipMiddleware(GZipMiddleware):
@@ -192,7 +197,9 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
                 exclude_content_types=self.exclude_content_types,
             )
 
-        deferred = _defer_validator(scope) if "identity" not in encodings and "gzip" in encodings else None
+        conditional = scope.get("method") in ("GET", "HEAD") and "if-none-match" in Headers(raw=scope["headers"])
+        gzip_only = "identity" not in encodings and "gzip" in encodings
+        deferred = _defer_validator(scope) if conditional and gzip_only else None
         replaced = False
 
         async def send_response(message):
@@ -209,8 +216,8 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
                             field = part.strip()
                             fields.setdefault(field.lower(), field)
                         message["headers"][index] = (name, b", ".join(fields.values()))
-                if "identity" not in encodings:
-                    override = _read_override(scope, message, encodings, deferred)
+                if "identity" not in encodings or conditional:
+                    override = _read_override(scope, message, encodings, deferred, conditional)
                     if override is not None:
                         replaced = True
                         await override(scope, receive, send)

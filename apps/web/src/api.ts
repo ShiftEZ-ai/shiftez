@@ -64,7 +64,7 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
     'workspace.input.use_all_defaults'),
   // Published rotas and exports.
   ...keepsRefusal('publication.publish','publication.change','publication.change.undo','publication.changes.prepare',
-    'publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export'),
+    'publication.changes.stage','publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export'),
   // Runs and checks: only generation.apply writes a result.
   ...keepsRefusal('job.create','job.cancel','job.add_time','job.continue','job.stop_keep_best','job.dismiss','job.attach','job.release',
     'generation.sequence.start','scheduling.create'),

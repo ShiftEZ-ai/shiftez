@@ -135062,6 +135062,757 @@
     "title": "PlatformSupport",
     "type": "object"
   },
+  "PublicStatusComponent": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "enum": [
+          "api",
+          "database",
+          "worker"
+        ],
+        "title": "Name",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "operational",
+          "outage",
+          "unknown"
+        ],
+        "title": "Status",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "status"
+    ],
+    "title": "PublicStatusComponent",
+    "type": "object"
+  },
+  "PublicStatusNotice": {
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "enum": [
+          "incident",
+          "maintenance"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "component": {
+        "enum": [
+          "api",
+          "database",
+          "worker"
+        ],
+        "title": "Component",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "investigating",
+          "identified",
+          "monitoring",
+          "resolved",
+          "scheduled",
+          "in_progress",
+          "completed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "starts_at": {
+        "format": "date-time",
+        "title": "Starts At",
+        "type": "string"
+      },
+      "ends_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ends At"
+      }
+    },
+    "required": [
+      "kind",
+      "component",
+      "state",
+      "starts_at"
+    ],
+    "title": "PublicStatusNotice",
+    "type": "object"
+  },
+  "PublicStatus": {
+    "$defs": {
+      "PublicStatusComponent": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "api",
+              "database",
+              "worker"
+            ],
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "operational",
+              "outage",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "title": "PublicStatusComponent",
+        "type": "object"
+      },
+      "PublicStatusNotice": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "incident",
+              "maintenance"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "component": {
+            "enum": [
+              "api",
+              "database",
+              "worker"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "investigating",
+              "identified",
+              "monitoring",
+              "resolved",
+              "scheduled",
+              "in_progress",
+              "completed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends At"
+          }
+        },
+        "required": [
+          "kind",
+          "component",
+          "state",
+          "starts_at"
+        ],
+        "title": "PublicStatusNotice",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "operational",
+          "outage",
+          "unknown"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "observed_at": {
+        "format": "date-time",
+        "title": "Observed At",
+        "type": "string"
+      },
+      "components": {
+        "items": {
+          "$ref": "#/$defs/PublicStatusComponent"
+        },
+        "title": "Components",
+        "type": "array"
+      },
+      "notices": {
+        "items": {
+          "$ref": "#/$defs/PublicStatusNotice"
+        },
+        "title": "Notices",
+        "type": "array"
+      }
+    },
+    "required": [
+      "status",
+      "observed_at",
+      "components",
+      "notices"
+    ],
+    "title": "PublicStatus",
+    "type": "object"
+  },
+  "StatusNoticeCreate": {
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "enum": [
+          "incident",
+          "maintenance"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "component": {
+        "enum": [
+          "api",
+          "database",
+          "worker"
+        ],
+        "title": "Component",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "investigating",
+          "identified",
+          "monitoring",
+          "resolved",
+          "scheduled",
+          "in_progress",
+          "completed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "starts_at": {
+        "format": "date-time",
+        "title": "Starts At",
+        "type": "string"
+      },
+      "ends_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ends At"
+      },
+      "approved": {
+        "default": false,
+        "title": "Approved",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "kind",
+      "component",
+      "state",
+      "starts_at"
+    ],
+    "title": "StatusNoticeCreate",
+    "type": "object"
+  },
+  "StatusNoticeUpdate": {
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "enum": [
+          "incident",
+          "maintenance"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "component": {
+        "enum": [
+          "api",
+          "database",
+          "worker"
+        ],
+        "title": "Component",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "investigating",
+          "identified",
+          "monitoring",
+          "resolved",
+          "scheduled",
+          "in_progress",
+          "completed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "starts_at": {
+        "format": "date-time",
+        "title": "Starts At",
+        "type": "string"
+      },
+      "ends_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ends At"
+      },
+      "approved": {
+        "default": false,
+        "title": "Approved",
+        "type": "boolean"
+      },
+      "expected_revision": {
+        "minimum": 1,
+        "title": "Expected Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "kind",
+      "component",
+      "state",
+      "starts_at",
+      "expected_revision"
+    ],
+    "title": "StatusNoticeUpdate",
+    "type": "object"
+  },
+  "StatusNoticeEntry": {
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "enum": [
+          "incident",
+          "maintenance"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "component": {
+        "enum": [
+          "api",
+          "database",
+          "worker"
+        ],
+        "title": "Component",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "investigating",
+          "identified",
+          "monitoring",
+          "resolved",
+          "scheduled",
+          "in_progress",
+          "completed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "starts_at": {
+        "format": "date-time",
+        "title": "Starts At",
+        "type": "string"
+      },
+      "ends_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ends At"
+      },
+      "approved": {
+        "default": false,
+        "title": "Approved",
+        "type": "boolean"
+      },
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "component",
+      "state",
+      "starts_at",
+      "id",
+      "revision",
+      "created_at",
+      "updated_at"
+    ],
+    "title": "StatusNoticeEntry",
+    "type": "object"
+  },
+  "StatusNoticeList": {
+    "$defs": {
+      "StatusNoticeEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "incident",
+              "maintenance"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "component": {
+            "enum": [
+              "api",
+              "database",
+              "worker"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "investigating",
+              "identified",
+              "monitoring",
+              "resolved",
+              "scheduled",
+              "in_progress",
+              "completed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends At"
+          },
+          "approved": {
+            "default": false,
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "component",
+          "state",
+          "starts_at",
+          "id",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "StatusNoticeEntry",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "notices": {
+        "items": {
+          "$ref": "#/$defs/StatusNoticeEntry"
+        },
+        "title": "Notices",
+        "type": "array"
+      }
+    },
+    "required": [
+      "notices"
+    ],
+    "title": "StatusNoticeList",
+    "type": "object"
+  },
+  "StatusIntakeCreate": {
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "enum": [
+          "support",
+          "incident"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "area": {
+        "enum": [
+          "sign_in",
+          "schedule",
+          "requests",
+          "notifications",
+          "calendar",
+          "other"
+        ],
+        "title": "Area",
+        "type": "string"
+      },
+      "symptom": {
+        "enum": [
+          "unavailable",
+          "slow",
+          "error",
+          "missing_update",
+          "help"
+        ],
+        "title": "Symptom",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "area",
+      "symptom"
+    ],
+    "title": "StatusIntakeCreate",
+    "type": "object"
+  },
+  "StatusIntakeCreated": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "received_at": {
+        "format": "date-time",
+        "title": "Received At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "received_at"
+    ],
+    "title": "StatusIntakeCreated",
+    "type": "object"
+  },
+  "StatusIntakeEntry": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "received_at": {
+        "format": "date-time",
+        "title": "Received At",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "support",
+          "incident"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "area": {
+        "enum": [
+          "sign_in",
+          "schedule",
+          "requests",
+          "notifications",
+          "calendar",
+          "other"
+        ],
+        "title": "Area",
+        "type": "string"
+      },
+      "symptom": {
+        "enum": [
+          "unavailable",
+          "slow",
+          "error",
+          "missing_update",
+          "help"
+        ],
+        "title": "Symptom",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "received_at",
+      "kind",
+      "area",
+      "symptom"
+    ],
+    "title": "StatusIntakeEntry",
+    "type": "object"
+  },
+  "StatusIntakeList": {
+    "$defs": {
+      "StatusIntakeEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "support",
+              "incident"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "area": {
+            "enum": [
+              "sign_in",
+              "schedule",
+              "requests",
+              "notifications",
+              "calendar",
+              "other"
+            ],
+            "title": "Area",
+            "type": "string"
+          },
+          "symptom": {
+            "enum": [
+              "unavailable",
+              "slow",
+              "error",
+              "missing_update",
+              "help"
+            ],
+            "title": "Symptom",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "received_at",
+          "kind",
+          "area",
+          "symptom"
+        ],
+        "title": "StatusIntakeEntry",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "intakes": {
+        "items": {
+          "$ref": "#/$defs/StatusIntakeEntry"
+        },
+        "title": "Intakes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "intakes"
+    ],
+    "title": "StatusIntakeList",
+    "type": "object"
+  },
   "BillingPlanInput": {
     "$defs": {
       "PlanLimitValues": {

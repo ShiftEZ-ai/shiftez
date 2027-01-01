@@ -314,6 +314,9 @@ export type PolicyActivationDecision = { "acknowledge_unresolved"?: boolean; "ch
 export type PromoteAdjustmentInput = { "adjustment_id": string; "workspace_id": string; };
 export type PromoteAdjustmentSeed = { "catalogue_id": string; "expected_policy_id": string; "expected_revision": number; "line": RuleLine_Output; "lines": Array<RuleLine_Output>; "relation"?: RuleRelation | null; };
 export type ProposalReconciliation = { "addition_indexes"?: Array<number>; "allocation_quality"?: Array<AllocationQualityReceipt> | null; "applied_at"?: string | null; "applied_content_revision"?: number | null; "changed_fact_count"?: number; "changed_facts"?: Array<ChangedInputFact>; "conflicting_placement_count"?: number; "conflicting_placements"?: Array<ConflictingPlacement>; "content_revision"?: number | null; "current_fingerprint"?: string | null; "current_revision"?: number | null; "format"?: number; "id": string; "job_id"?: string | null; "population_people"?: Array<string> | null; "population_recorded"?: boolean; "prepared_fingerprint"?: string | null; "ranked_turns"?: RankedTurnReport | null; "reconciliation_allowance_exhausted"?: boolean; "rejected_rounds"?: WeeklyRoundReport | null; "rejected_turns"?: RankedTurnReport | null; "removal_indexes"?: Array<number>; "retention_optimal"?: boolean; "solver_status"?: string | null; "source_fingerprint"?: string | null; "status": "ready" | "partial" | "content_conflict" | "unresolved" | "applied" | "revalidation_required" | "undone" | "allocation_quality_held"; "validation"?: { [key: string]: unknown; }; "validation_current"?: boolean; "weekly_rounds"?: WeeklyRoundReport | null; };
+export type PublicStatus = { "components": Array<PublicStatusComponent>; "notices": Array<PublicStatusNotice>; "observed_at": string; "status": "operational" | "outage" | "unknown"; };
+export type PublicStatusComponent = { "name": "api" | "database" | "worker"; "status": "operational" | "outage" | "unknown"; };
+export type PublicStatusNotice = { "component": "api" | "database" | "worker"; "ends_at"?: string | null; "kind": "incident" | "maintenance"; "starts_at": string; "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed"; };
 export type PublicationAudiencePreview = { "count": number; "delivery"?: "in_app"; "description": string; "groups": Array<NotificationAudienceGroup>; "hidden_count": number; "kind"?: "publication"; "recipients": Array<NotificationAudienceRecipient>; "visible_count": number; "workspace_id": string; };
 export type PublishedAbsenceReport = { "assignment_id": string; "person_id": string; "request_id": string; "status": "submitted" | "approved"; };
 export type PublishedCoverageInterval = { "availability_basis"?: string | null; "available_eligible"?: number | null; "end"?: string | null; "pairing_credit"?: number | null; "places_filled"?: number | null; "places_needed"?: number | null; "places_open"?: number | null; "required"?: number | null; "scheduled"?: number | null; "shift_id": string; "start"?: string | null; "status": string; "supervisor_count"?: number | null; "supervisors"?: Array<SessionSupervisionItem> | null; "trainee_count"?: number | null; };
@@ -437,6 +440,14 @@ export type StaffImportReview = { "batch": { [key: string]: unknown; }; "columns
 export type StaffingSuggestionsInput = { "expected_revision": number; "limit"?: number; "offset"?: number; "replace_assignment_id"?: string | null; "search"?: string; "search_options"?: SearchOptions | null; "shift_id": string; "slot"?: ParticipationInterval | null; "workspace_id": string; };
 export type StaffingSupervisionPlan = { "choice_required": boolean; "choices": Array<StaffingSupervisorChoice>; "proposal": ParticipantInput | null; };
 export type StaffingSupervisorChoice = { "display_name": string; "proposal": ParticipantInput; "supervisor_person_id": string; };
+export type StatusIntakeCreate = { "area": "sign_in" | "schedule" | "requests" | "notifications" | "calendar" | "other"; "kind": "support" | "incident"; "symptom": "unavailable" | "slow" | "error" | "missing_update" | "help"; };
+export type StatusIntakeCreated = { "id": string; "received_at": string; };
+export type StatusIntakeEntry = { "area": "sign_in" | "schedule" | "requests" | "notifications" | "calendar" | "other"; "id": string; "kind": "support" | "incident"; "received_at": string; "symptom": "unavailable" | "slow" | "error" | "missing_update" | "help"; };
+export type StatusIntakeList = { "intakes": Array<StatusIntakeEntry>; };
+export type StatusNoticeCreate = { "approved"?: boolean; "component": "api" | "database" | "worker"; "ends_at"?: string | null; "kind": "incident" | "maintenance"; "starts_at": string; "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed"; };
+export type StatusNoticeEntry = { "approved"?: boolean; "component": "api" | "database" | "worker"; "created_at": string; "ends_at"?: string | null; "id": string; "kind": "incident" | "maintenance"; "revision": number; "starts_at": string; "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed"; "updated_at": string; };
+export type StatusNoticeList = { "notices": Array<StatusNoticeEntry>; };
+export type StatusNoticeUpdate = { "approved"?: boolean; "component": "api" | "database" | "worker"; "ends_at"?: string | null; "expected_revision": number; "kind": "incident" | "maintenance"; "starts_at": string; "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed"; };
 export type Subscription = { "ends_on": string | null; "id": string; "period_ends_on": string | null; "period_starts_on": string | null; "plan_id": string; "revision": number; "started_on": string; "terms": PlanTerms; "trial_ends_on": string | null; };
 export type SupervisorOptionDecision = { "eligible": boolean; "intervals": Array<SupervisorOptionInterval>; "supervisor_person_id": string; };
 export type SupervisorOptionInterval = { "eligible": boolean; "end": string; "reasons": Array<SupervisorOptionReason>; "start": string; };
@@ -1278,6 +1289,20 @@ export interface ApiPaths {
   };
   "/api/staff-imports/{batch_id}": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: StaffImportReview | HTTPValidationError; };
+  };
+  "/api/status": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PublicStatus; };
+  };
+  "/api/status/intake": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: StatusIntakeList | HTTPValidationError; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: StatusIntakeCreate; response: StatusIntakeCreated | HTTPValidationError; };
+  };
+  "/api/status/notices": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: StatusNoticeList | HTTPValidationError; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: StatusNoticeCreate; response: StatusNoticeEntry | HTTPValidationError; };
+  };
+  "/api/status/notices/{notice_id}": {
+    PUT: { parameters: Array<{ [key: string]: unknown; }>; request: StatusNoticeUpdate; response: StatusNoticeEntry | HTTPValidationError; };
   };
   "/api/support-access": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: SupportGrantList; };

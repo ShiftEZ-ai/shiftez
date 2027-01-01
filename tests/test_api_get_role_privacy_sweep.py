@@ -220,6 +220,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/status/notices": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/status/intake": GetSpec(OPERATOR, installation_scoped=True),
     "/api/feature-rollouts": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/releases": GetSpec(ALL, installation_scoped=True),
     # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.

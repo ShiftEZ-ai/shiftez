@@ -114,7 +114,10 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
         **dict.fromkeys((SERVER_METADATA, RESOURCE_METADATA, RESOURCE_METADATA + AGENT_PATH, AUTHORIZE,
                          '/api/agent-consents/{consent_id}'), ('NOT_FOUND', 'Agent access is unavailable')),
     }
-    contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic, '/api/v1/branding': s.BrandingPublic}
+    contracts = {
+        '/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic, '/api/v1/branding': s.BrandingPublic,
+        '/api/status': s.PublicStatus,
+    }
     public_documents = {
         '/api/v1': {'version': 'v1', 'status': 'stable', 'openapi': '/api/v1/openapi.json', 'schemas': '/api/v1/schemas.json'},
         '/api/v1/health': {'status': 'ok', 'version': main.__version__},

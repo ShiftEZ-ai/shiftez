@@ -46,6 +46,7 @@ INT_SUFFIXES = (
     ("WORKER_EMAIL_MAX_PER_PASS", "worker_email_max_per_pass", 10, 25, 40, 1, 10000),
     ("WORKER_EMAIL_BUDGET_SECONDS", "worker_email_budget_seconds", 5, 12, 20, 1, 60),
     ("MONITOR_EVENTS_PER_MINUTE", "monitor_events_per_minute", 60, 90, 120, 1, 10000),
+    ("PUBLIC_STATUS_INTAKE_PER_HOUR", "public_status_intake_per_hour", 5, 10, 20, 1, 1000),
 )
 ALL_TRANSITION_SUFFIXES = (
     *SECRET_SUFFIXES,

@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0204_public_status": {
+    "class": "additive",
+    "sha256": "f620ce612b5cacaf5cfe86d146c755287f4dda1adc439993f1bc59820e0215bb",
+    "review": "Creates empty platform-owned status notice and structured intake tables without changing existing rows."
   }
 }

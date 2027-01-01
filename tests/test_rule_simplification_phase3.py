@@ -313,6 +313,49 @@ def test_baseline_runs_every_round_opens_permissions_and_undoes_it_all(h, monkey
         assert all(r.ends_on == date(2026, 10, 1) for r in db.scalars(select(m.Eligibility).where(m.Eligibility.service_id == clinic)))
 
 
+def test_baseline_pending_vote_receipt_and_audit_share_the_transaction(h):
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from scripts import group_rules
+
+    rule = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
+    command = {'kind': 'policy.retire', 'target_id': rule['id'], 'expected_revision': rule['revision'],
+               'payload': {'reason': 'Review baseline retirement'}}
+    correlation = 'synthetic-baseline-retirement'
+    events = select(m.AuditEvent).where(m.AuditEvent.correlation_id == correlation)
+
+    def vote(db):
+        department = db.get(m.Department, h.seed['department_id'])
+        department.policy_retire_approvals_required = 2
+        return group_rules.run_as(db, 'approver', department, command, correlation, h.settings)
+
+    with pytest.raises(group_rules.DryRun), transaction(h.app.state.engine, write=True) as db:
+        vote(db)
+        rolled_back = db.scalars(events).one().detail['receipt_id']
+        assert db.get(m.CommandReceipt, rolled_back)
+        raise group_rules.DryRun
+    with transaction(h.app.state.engine, write=True) as db:
+        assert db.get(m.CommandReceipt, rolled_back) is None and db.scalar(events) is None
+        result = vote(db)
+        assert not result['approval']['complete'] and result['approval']['approvals_received'] == 1
+    with transaction(h.app.state.engine) as db:
+        audit = db.scalars(events).one()
+        receipt = db.get(m.CommandReceipt, audit.detail['receipt_id'])
+        actor = db.get(m.Identity, audit.actor_id)
+        assert actor.disabled and actor.issuer == group_rules.SYSTEM_ISSUER
+        assert actor.subject == group_rules.BASELINE['approver'][0] and receipt.actor_id == actor.id
+        assert audit.organisation_id == h.seed['organisation_id']
+        assert audit.department_id == receipt.department_id == h.seed['department_id']
+        assert audit.action == 'policy.retire_pending' and receipt.command_kind == 'policy.retire'
+        assert audit.target_type == 'policy' and audit.target_id == rule['id']
+        assert audit.request_id == audit.trace_id == correlation
+        assert audit.outcome == 'success' and audit.schema_version == 1
+        assert audit.reason == command['payload']['reason']
+        assert audit.detail == {'baseline': True, 'receipt_id': receipt.id, 'payload_fields': ['reason'],
+                                'approval': result['approval']}
+
+
 def test_grouping_undo_records_one_vote_for_a_pending_retirement(monkeypatch):
     from scripts import group_rules
 

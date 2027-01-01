@@ -375,10 +375,15 @@ def board(db, actor, start, end, programme_id=None):
     reference_conflicts = sorted(set(db.scalars(select(S.target_id).where(S.department_id == dep,
         S.target_kind == s.ROTATION_REFERENCE_FORMAT, S.target_id.in_({r.id for r in rotations}),
         S.source_key.endswith('/leave-conflict'))))) if rotations else []
-    return {"start": start.isoformat(), "end": end.isoformat(), "names": names, "codes": codes, "choices": choices,
+    first, until = start.isoformat(), end.isoformat()
+    membership_rows = [record(x) for x in memberships]
+    for membership in membership_rows:
+        membership["training_years"] = [period for period in membership["training_years"]
+                                        if period["starts_on"] < until and period["ends_on"] > first]
+    return {"start": first, "end": until, "names": names, "codes": codes, "choices": choices,
             "people": [{"id": pid, "display_name": display_name, "short_code": p_code, "notes": notes.get(pid, 0)}
                        for pid, display_name, p_code in sorted(people, key=lambda p: (p[1].casefold(), p[0]))],
-            "memberships": [record(x) for x in memberships], "rotations": [record(r) for r in rotations],
+            "memberships": membership_rows, "rotations": [record(r) for r in rotations],
             "leave": sorted(leave, key=lambda x: (x["starts_on"], x["person_id"])), "changes": changes,
             "can_plan": actor.permits("admin", "coordinator", "programme_lead"),
             "can_enrol": actor.permits("admin", "coordinator"), "can_note": actor.permits("programme_lead"),

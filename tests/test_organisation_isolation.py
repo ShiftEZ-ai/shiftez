@@ -538,6 +538,21 @@ def test_staffing_proposal_access_is_department_scoped(tenants):
     assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
 
 
+def test_contract_dates_and_compensation_reports_are_department_scoped(tenants):
+    from .test_mandatory_compensation import contract, date_set, duty
+
+    h, _, _, _ = tenants
+    dates = date_set(h)
+    value = duty(mandatory_compensation=contract(dates, 13250))
+    denied = h.configure('assignment_types', value, role=OTHER + 'admin', status=404)
+    assert denied['error']['code'] == 'NOT_FOUND'
+    typ = h.configure('assignment_types', value)['record']
+    issued = h.publish(h.shift(h.workspace(), typ=typ['id'])['workspace'])
+    url = '/api/reports/' + issued['publication_id'] + '?format=compensation'
+    assert h.get('coordinator', url)['rows'][0]['overtime_rate_bps'] == 13250
+    assert h.get(OTHER + 'coordinator', url, status=404)['error']['code'] == 'NOT_FOUND'
+
+
 def test_service_free_overtime_observations_stay_in_their_department(tenants):
     from apps.api.services.overtime_availability import overtime_observations
 

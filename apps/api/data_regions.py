@@ -1,9 +1,11 @@
 """Deployment-declared storage and delivery constraints. Keys never select a database or provider."""
 from functools import cached_property
+import ipaddress
 import json
 import os
 import re
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
@@ -15,14 +17,49 @@ from .errors import require
 INCOMPATIBLE_DATA_REGION = "INCOMPATIBLE_DATA_REGION"
 
 
+def _provider_name(host: str) -> bool:
+    return len(host) <= 253 and all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split("."))
+
+
+def _score_check_target(endpoint: str) -> str | None:
+    """Match the HTTP client's destination, preserving case-sensitive deployment paths and API versions."""
+    import httpx
+    from .services.score_check_provider import ENDPOINT_SUFFIXES
+    try:
+        if not endpoint.isascii() or any(c.isspace() or ord(c) < 32 for c in endpoint):
+            return None
+        parts = urlsplit(endpoint)
+        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
+                or "#" in endpoint or parts.netloc.endswith(":") or parts.port == 0
+                or not parts.path.endswith(tuple(ENDPOINT_SUFFIXES.values()))
+                or any(segment in {".", ".."} or not re.fullmatch(r"[a-zA-Z0-9._~-]+", segment)
+                       for segment in parts.path.split("/")[1:])
+                or ("?" in endpoint and not re.fullmatch(r"api-version=[a-zA-Z0-9._-]+", parts.query))):
+            return None
+        if ":" in parts.hostname:
+            ipaddress.IPv6Address(parts.hostname)
+            if "%" in parts.hostname:
+                return None
+        elif not _provider_name(parts.hostname):
+            return None
+        return str(httpx.URL(endpoint))
+    except (ValueError, httpx.InvalidURL):
+        return None
+
+
 class DeliveryProvider(BaseModel):
-    """An exact delivery destination, with no endpoint paths or credentials."""
+    """An exact delivery destination without credentials."""
     model_config = ConfigDict(extra="forbid", frozen=True)
-    kind: Literal["smtp", "microsoft", "push", "github"]
-    target: str = Field(min_length=1, max_length=512)
+    kind: Literal["smtp", "microsoft", "push", "github", "score_check"]
+    target: str = Field(min_length=1, max_length=512, repr=False)
 
     @model_validator(mode="after")
     def validate_target(self):
+        if self.kind == "score_check":
+            if _score_check_target(self.target) != self.target:
+                raise ValueError("Expected a canonical Score Check endpoint")
+            return self
         if self.kind == "github":
             if self.target != self.target.lower() or not valid_feedback_github_repo(self.target):
                 raise ValueError("Expected a lowercase GitHub owner/repository")
@@ -38,8 +75,7 @@ class DeliveryProvider(BaseModel):
                 raise ValueError("Expected a Microsoft cloud and tenant")
         elif "." not in host:
             raise ValueError("Expected a fully qualified Web Push host")
-        if len(host) > 253 or not all(
-                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split(".")):
+        if not _provider_name(host):
             raise ValueError("Expected a lowercase provider name")
         return self
 
@@ -126,7 +162,15 @@ class DataRegions(BaseModel):
 
     def permits_provider(self, kind: str, target: str) -> bool:
         # A configured registry named "default" still requires an explicit declaration.
-        return self is SINGLE_REGION or (target.isascii() and (kind, target.lower()) in self._local_providers)
+        if self is SINGLE_REGION:
+            return True
+        if kind == "score_check":
+            return (kind, _score_check_target(target)) in self._local_providers
+        return target.isascii() and (kind, target.lower()) in self._local_providers
+
+    def require_score_check_endpoint(self, endpoint: str) -> None:
+        require(self.permits_provider("score_check", endpoint), INCOMPATIBLE_DATA_REGION,
+                "This deployment cannot use this Score Check provider", 409)
 
     def require_download(self, stored: str | None) -> None:
         require(self.compatible(stored), INCOMPATIBLE_DATA_REGION,

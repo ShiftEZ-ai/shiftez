@@ -140,9 +140,9 @@ When the stored key conflicts with deployment storage, the API refuses schedule 
 
 These declarations neither verify physical location nor route traffic or move data. There is no region edit operation. Changing configuration cannot migrate an organisation. Check database and file placement, backups, log destinations, exports and external processors separately.
 
-#### Outbound notification and feedback providers
+#### Outbound notification, feedback and Score Check providers
 
-With both region variables unset, the existing single-region installation keeps its configured notification providers and feedback repository. With explicit regions, even a key named `default`, declare each approved destination on its verified region row. Omitted destinations are blocked. For example, with `ROTA_STORAGE_REGION=north-1` the following permits four destinations in `north-1`.
+With both region variables unset, the existing single-region installation keeps its configured notification providers, feedback repository and Score Check endpoints. With explicit regions, even a key named `default`, declare each approved destination on its verified region row. Omitted destinations are blocked. For example, with `ROTA_STORAGE_REGION=north-1` the following permits five destinations in `north-1`.
 
 ```sh
 export ROTA_DATA_REGIONS='[
@@ -150,19 +150,24 @@ export ROTA_DATA_REGIONS='[
     {"kind":"smtp","target":"relay.example.test:587"},
     {"kind":"microsoft","target":"global/synthetic-tenant"},
     {"kind":"push","target":"push.example.test"},
-    {"kind":"github","target":"example/feedback"}
+    {"kind":"github","target":"example/feedback"},
+    {"kind":"score_check","target":"https://ai.example.test/v1/chat/completions"}
   ]},
   {"key":"south-2"}
 ]'
 ```
 
-Use lowercase ASCII names and exact targets. SMTP uses the effective relay host and port, including the deployment relay for authenticated mail. Microsoft uses the configured cloud and tenant ID or verified tenant domain, separated by `/`. Web Push uses the exact host of the validated subscription, including any subdomain. Do not include credentials, endpoint paths or wildcards. Each kind and target pair may appear only once across all rows. Existing provider and sender restrictions still apply.
+Use lowercase ASCII names and exact targets. SMTP uses the effective relay host and port, including the deployment relay for authenticated mail. Microsoft uses the configured cloud and tenant ID or verified tenant domain, separated by `/`. Web Push uses the exact host of the validated subscription, including any subdomain. Do not include credentials or wildcards. Only Score Check uses full endpoint URLs. Each kind and target pair may appear only once across all rows. Existing provider and sender restrictions still apply.
 
 On every dispatch, including retries and claimed pushes, the worker checks the organisation against storage and the destination against that same enabled region. A mismatch records `INCOMPATIBLE_DATA_REGION` before contacting the provider. The delivery follows its normal retry limits and expiry. Check the deployment declarations and restart the workers after correcting configuration. No alternate destination is selected.
 
 For GitHub feedback exports, declare the exact lowercase `owner/repository`. The API matches names case-insensitively. A department connection takes precedence over `FEEDBACK_GITHUB_REPO`. Approving the environment repository does not authorise a different department repository. Verify the repository's access and data handling separately. This declaration covers issue creation and recovery only, and does not verify GitHub's physical storage location or control connection tests.
 
 Preview, export and receipt replay require compatible organisation storage. Local previews and saved results need no provider approval. Before creating an issue or searching for an earlier attempt, the API also checks the repository. A mismatch returns HTTP 409 (`INCOMPATIBLE_DATA_REGION`) without disclosing region keys or repository details. A denied first attempt reserves nothing. An uncertain attempt stays bound to its original repository. After correcting declarations and restarting the API, retry to look up that issue without creating a second one.
+
+For Score Check, declare the final request URL with kind `score_check`. Include the scheme, lowercase host, any non-default port and the exact case-sensitive path. The worker appends `/chat/completions`, `/responses` or `/messages` to the base URL unless that suffix is already present. Include the Azure API version when configured, for example `https://ai.example.test/openai/deployments/TeamA/chat/completions?api-version=2024-10-21`. Approving one path or version does not approve another. Targets are limited to 512 ASCII characters. Use nonempty path segments made of letters, digits, dots, underscores, hyphens or tildes. Dot segments, escapes, fragments and queries other than a single non-secret `api-version` (letters, digits, dots, underscores or hyphens) are refused.
+
+The worker checks the current organisation, profile and endpoint before sending a file or testing a connection, including each repair attempt. Queueing and profile setup do not grant approval. A regional refusal fails the job with `INCOMPATIBLE_DATA_REGION` and reserves no call for that attempt. Earlier calls remain recorded. After correcting declarations, restart the workers and submit a new job. Existing consent, HTTPS, private-network and address checks still apply. Verify the provider’s processing region, model routing and retention separately. Endpoint approval cannot establish those facts or recall a request already sent.
 
 ### First Administrator
 

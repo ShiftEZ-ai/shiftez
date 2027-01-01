@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from apps.api import live, models as m
 from apps.api.auth import Actor, current_roles
+from apps.api.data_regions import INCOMPATIBLE_DATA_REGION
 from apps.api.db import DatabaseWriteDeferred, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.settings import Settings
@@ -141,16 +142,30 @@ def safe_error(error):
     return code if isinstance(code, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}', code) else 'SCORE_EXTRACTION_FAILED'
 
 
-def _audit(engine, claim, event):
+def _require_delivery(db, actor, profile, regions):
+    bound = db.info['rota_organisation_id']
+    organisation = db.get(m.Organisation, bound)
+    require(actor.organisation_id == bound and organisation is not None and regions.compatible(organisation.data_region),
+            INCOMPATIBLE_DATA_REGION, 'This deployment cannot send Score Check requests for this organisation', 409)
+    endpoint = provider.provider_endpoint(profile)
+    regions.require_score_check_endpoint(endpoint)
+    return endpoint
+
+
+def _audit(engine, claim, event, regions, frozen, endpoint):
     def store(db):
         job = _current(db, claim)
-        _context(db, job)
+        actor, profile, _source, _batch = _context(db, job)
         attempt = event['attempt']
         require(type(attempt) is int and 1 <= attempt <= 2,
                 'SCORE_PROVIDER_AUDIT', 'The provider attempt cannot be recorded', 409)
         row = db.scalar(select(m.AiCall).where(m.AiCall.job_id == job.id, m.AiCall.attempt == attempt))
         if event['result'] == 'started':
             require(row is None, 'SCORE_PROVIDER_INTERRUPTED', 'This provider attempt was already reserved', 409)
+            current_endpoint = _require_delivery(db, actor, profile, regions)
+            require(profile.id == frozen.id and profile.revision == frozen.revision
+                    and profile.allow_private_endpoint == frozen.allow_private_endpoint and current_endpoint == endpoint,
+                    'STALE_REVISION', 'The provider changed; acknowledge it before a new reading or test', 409)
             row = m.AiCall(department_id=job.department_id, profile_id=job.profile_id, actor_id=job.requested_by,
                 job_id=job.id, attempt=attempt, kind=event['kind'], model=event['model'],
                 file_sha256=event.get('file_sha256') if job.kind == 'extraction' else None, result='pending')
@@ -172,6 +187,7 @@ def _run(engine, claim, settings, stopped):
     with transaction(engine) as db:
         job = _current(db, claim)
         actor, profile, source, _batch = _context(db, job)
+        endpoint = _require_delivery(db, actor, profile, settings.data_regions)
         frozen = SimpleNamespace(**{column.key: getattr(profile, column.key)
                                     for column in m.AiProviderProfile.__table__.columns})
         kind = job.kind
@@ -180,7 +196,7 @@ def _run(engine, claim, settings, stopped):
             context = score_check.extraction_context(db, actor, source)
     def audit(event):
         require(not stopped.is_set(), 'SCORE_JOB_LEASE', 'The file reading lease ended', 409)
-        _audit(engine, claim, event)
+        _audit(engine, claim, event, settings.data_regions, frozen, endpoint)
     if kind == 'test':
         provider.test_connection(frozen, settings=settings, audit=audit)
         return {'ok': True}, None

@@ -8,6 +8,7 @@ These observations have no pass/fail time budget."""
 import json
 from statistics import median
 from time import perf_counter
+from urllib.parse import urljoin
 
 import pytest
 from playwright.sync_api import expect
@@ -25,6 +26,7 @@ from .test_browser import PAGE_LOAD_MS, browser, live_server, loaded_page, new_c
 from .test_browser_frontend_budget import department  # noqa: F401 -- a fixture
 from .test_browser_rule_catalogue import flag
 from .test_browser_schedule import checked
+from .test_server_timing import TIMING as SERVER_TIMING
 
 pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]
 LCP_MS = 2500
@@ -135,6 +137,35 @@ def watched_gap(page, shift):
     return gap
 
 
+def puts_person(command, shift, person):
+    if not command or command.get('kind') != 'shift.update':
+        return False
+    payload = command.get('payload') or {}
+    return payload.get('shift_id') == shift and any(p.get('person_id') == person for p in payload.get('participants') or [])
+
+
+def save_timings(sample, commands, server_timing):
+    """One native click-to-chip timeline. Server time overlaps the request, and includes database time."""
+    start, end = sample['start'], sample['end']
+    assert all(r.get('startTime') is not None for r in commands), 'Command resource without a start time'
+    matches = [r for r in commands if start <= r['startTime'] <= end]
+    assert len(matches) == 1, f'Expected one command resource during Put, found {len(matches)}'
+    reply = matches[0]
+    request, first, last = (reply.get(key) for key in ('requestStart', 'responseStart', 'responseEnd'))
+    assert None not in (request, first, last), 'Incomplete command resource timing'
+    assert 0 < reply['startTime'] <= request <= first <= last <= end
+    metrics = {
+        'click_to_request_start_ms': round(request - start, 1),
+        'request_to_response_start_ms': round(first - request, 1),
+        'response_transfer_ms': round(last - first, 1),
+        'response_to_dom_ms': round(end - last, 1),
+    }
+    if SERVER_TIMING.fullmatch(server_timing):
+        app, db = (float(part.split('=')[1]) for part in server_timing.split(', '))
+        metrics.update(server_app_ms=app, server_db_ms=db)
+    return metrics
+
+
 def put_first(page, shift, record_property, index=1):
     """Time from the actual click. Report redraws too, including a fallback that keeps zero cells."""
     button = page.locator(PUT).first
@@ -146,20 +177,35 @@ def put_first(page, shift, record_property, index=1):
       window.beforeSave = {view, cells: [...view.querySelectorAll('.wk-cell[data-session]')]};
     }""")
     page.evaluate(WATCH_DOM, chip)
-    with page.expect_response(lambda r: r.url.endswith('/api/commands') and
-                              r.request.post_data_json['kind'] == 'shift.update', timeout=60000) as response:
-        button.click()
-    assert response.value.ok
-    record_property(f'save_{index}_ms', visible_ms(page, chip))
-    reads_settled(page)
-    result = page.evaluate("""() => {
+    url = urljoin(page.url, '/api/commands')
+    # Resource entries have no command body. A second request makes attribution unsafe
+    # even if only one resource entry survived.
+    sent = []
+
+    def observe(request):
+        if request.url == url:
+            sent.append(request)
+
+    page.on('request', observe)
+    try:
+        with page.expect_response(lambda r: r.url == url and r.request.method == 'POST' and
+                                  puts_person(r.request.post_data_json, shift, person), timeout=60000) as response:
+            button.click()
+        assert response.value.ok
+        record_property(f'save_{index}_ms', visible_ms(page, chip))
+        reads_settled(page)
+    finally:
+        page.remove_listener('request', observe)
+    assert sent == [response.value.request]
+    result, sample, commands = page.evaluate("""url => {
       const {view, cells} = window.beforeSave;
-      const reply = window.timings().find(r => r.startTime >= window.sample.start &&
-        new URL(r.name).pathname === '/api/commands');
-      return {same: view === document.querySelector('#schedule-view'), total: cells.length,
-              response_to_dom_ms: reply && Math.round((window.sample.end - reply.responseEnd) * 10) / 10,
-              kept: cells.filter(c => c.isConnected).length};
-    }""")
+      const commands = window.timings().filter(r => r.name === url && r.initiatorType === 'fetch')
+        .map(({startTime, requestStart, responseStart, responseEnd}) =>
+          ({startTime, requestStart, responseStart, responseEnd}));
+      return [{same: view === document.querySelector('#schedule-view'), total: cells.length,
+               kept: cells.filter(c => c.isConnected).length}, window.sample, commands];
+    }""", url)
+    result.update(save_timings(sample, commands, response.value.headers.get('server-timing', '')))
     assert result['total'] > 1
     assert result.get('response_to_dom_ms', -1) >= 0, result
     for key, value in result.items():

@@ -448,6 +448,42 @@ def test_operator_jobs_revalidate_only_displayed_worker_releases(h, worker):
     assert last.status_code == 200 and last.json() == {**more.json(), "has_more": False}
 
 
+def test_operator_job_history_extracts_metadata_only_for_the_page_and_lookahead(h):
+    """Tied creation times require insertion order even when paging past many retained attempts."""
+    from contextlib import closing
+    import sqlite3
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine, insert
+    from sqlalchemy.pool import NullPool
+
+    from apps.api.services.job_slots import reported_job_status
+    from apps.api.services.operations import operator_job_history
+
+    workspace = h.workspace()
+    actor = SimpleNamespace(department_id=h.seed["department_id"], identity_id=h.seed["identities"]["operator"])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Job), [
+            dict(id=f"job-{i}", department_id=actor.department_id, workspace_id=workspace["id"],
+                 requested_by=actor.identity_id, kind="validation", status="failed", created_at=NOW,
+                 input_fingerprint="synthetic", input_snapshot={}, read_metadata={"worker_release": f"build-{i}"})
+            for i in range(20)
+        ])
+
+    # Count actual SQLite field extractions on a disposable connection, independent of timing.
+    reads = set()
+    engine = create_engine(h.app.state.engine.url, poolclass=NullPool)
+    with closing(sqlite3.connect(":memory:")) as plain, transaction(engine) as db:
+        def extract(source, path):
+            reads.add(source)
+            return plain.execute("SELECT json_extract(?, ?)", (source, path)).fetchone()[0]
+
+        db.connection().connection.driver_connection.create_function("json_extract", 2, extract, deterministic=True)
+        jobs, more = operator_job_history(db, actor, reported_job_status(db, NOW), offset=12, limit=2)
+    assert more and [job["release"] for job in jobs] == ["build-7", "build-6"]
+    assert 2 <= len(reads) <= 3
+
+
 def test_unauthenticated_and_cross_tenant_callers_cannot_access_foreign_failed_jobs(h):
     """Unauthenticated callers get 401; sibling-department and cross-org operators never see foreign failed jobs."""
     w = h.workspace()

@@ -159,10 +159,10 @@ def mapping(value):
                 symbol(value) == "dict" and not (value.args or value.keywords)))
 
 
-def imports(tree):
+def imports(nodes):
     """Local name -> imported dotted name, so renamed helpers and modules resolve."""
     names = {}
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.partition(".")[0]
@@ -177,7 +177,11 @@ def resolves(node, names, wanted, bare=False):
     """The callee is one of `wanted` through imports, or, with `bare`, by its own name when that is not imported."""
     if bare and isinstance(node, ast.Name) and node.id not in names:
         return any(w.rpartition(".")[2] == node.id for w in wanted)
-    dotted = ast.unparse(node).split(".") if isinstance(node, (ast.Name, ast.Attribute)) else []
+    if isinstance(node, ast.Name):
+        return names.get(node.id, node.id) in wanted
+    if not isinstance(node, ast.Attribute) or not any(w.endswith("." + node.attr) for w in wanted):
+        return False
+    dotted = ast.unparse(node).split(".")
     return bool(dotted) and ".".join([names.get(dotted[0], dotted[0]), *dotted[1:]]) in wanted
 
 
@@ -296,16 +300,16 @@ def scope_storage(body, names, prefix=""):
                 yield t.CACHES, prefix + name
 
 
-def module_storage(tree, names):
+def module_storage(tree, names, nodes):
     """Process-wide storage: module and class attributes, globals set in functions and app state."""
     yield from scope_storage(tree.body, names)
-    for function in functions_in(tree):
+    for function in (node for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))):
         shared = {n for g in ast.walk(function) if isinstance(g, ast.Global) for n in g.names}
         for node in own(function) if shared else ():
             for item, value in assignments(node):
                 if isinstance(item, ast.Name) and item.id in shared and value is not None and store(value, names):
                     yield t.CACHES, item.id
-    for node in ast.walk(tree):
+    for node in nodes:
         for item, value in assignments(node) if isinstance(node, (ast.Assign, ast.AnnAssign)) else ():
             holder = getattr(item, "value", None)
             if (isinstance(item, ast.Attribute) and isinstance(holder, ast.Attribute) and holder.attr == "state"
@@ -385,14 +389,15 @@ def file_writer(call, names, bindings):
 def check_python(path, source):
     tree = ast.parse(source, filename=str(path))
     module = module_name(path)
-    found, names = set(), imports(tree)
-    for inventory, name in module_storage(tree, names):
+    nodes = list(ast.walk(tree))
+    found, names = set(), imports(nodes)
+    for inventory, name in module_storage(tree, names, nodes):
         key = name if inventory is t.JOB_PAYLOADS else f"{module}:{name}"
         registered(inventory, key, found)
 
     jobs, projections = {"Job"}, {"cached", "cached_department"}
     functions, bindings, calls = [], {}, []
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Call):
             calls.append(node)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

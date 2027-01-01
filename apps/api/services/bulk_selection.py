@@ -20,6 +20,7 @@ from packages.domain import conditions
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import ancestor_ids, index_person_rows
 from .common import CATALOGUES
+from .dead_letters import OUTBOX_MARKERS, visible_outbox
 from .independence import today
 from .staff_import import match_key, match_people
 
@@ -33,7 +34,8 @@ MODELS = {**CATALOGUES, "eligibilities": m.Eligibility, "grants": m.CapabilityGr
           "identities": m.Identity, "inbox": m.Notification, "outbox": m.Outbox,
           "imports": m.ImportBatch, "history": m.AuditEvent, "feedback": m.FeedbackReport,
           "closures": m.LocationClosure, "issues": m.Workspace}
-PRIVATE = ("private_reason", "private_undo_note", "password_hash", "rows", "screenshot", "screenshot_media_type", "payload")
+PRIVATE = ("private_reason", "private_undo_note", "password_hash", "rows", "screenshot", "screenshot_media_type",
+           "payload", *OUTBOX_MARKERS)
 # Cache only page identities, never personal record values or ORM objects. Writes always resolve live.
 _ROWS_CACHE = WeakKeyDictionary()
 _ROWS_CACHE_LOCK = RLock()
@@ -165,6 +167,8 @@ def _base_query(db, actor, collection):
         query = query.join(m.Identity).where(cls.department_id == actor.department_id, m.Identity.issuer != SWAP_AUTOMATION_ISSUER)
     else:
         query = query.where(cls.department_id == actor.department_id)
+    if cls is m.Outbox:
+        query = query.where(visible_outbox())
     if cls is m.AuditEvent:
         from .audit_log import read_scope
         query = query.where(read_scope(actor))

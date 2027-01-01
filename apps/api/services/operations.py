@@ -15,6 +15,7 @@ from packages.contracts.schemas import WorkerSlotUsage
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS, OUTBOX_STATES, JOB_STATES
 from . import collection_filters
+from .dead_letters import OUTBOX_MARKERS, visible_outbox
 
 UNKNOWN = "unknown"
 MAX_ATTEMPT_HISTORY = 10
@@ -152,7 +153,7 @@ def _redacted_event_key(event):
 
 def outbox_diagnostic(event):
     """Metadata-only outbox observation; never exposes payload or raw event_key."""
-    row = record(event, exclude=("payload", "event_key"))
+    row = record(event, exclude=("payload", "event_key", *OUTBOX_MARKERS))
     row["event_key"] = _redacted_event_key(event)
     return row
 
@@ -277,7 +278,8 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
     now, dept, limit = m.now(), actor.department_id, 100
 
     def scoped(cls):
-        return cls.department_id == dept
+        scope = cls.department_id == dept
+        return and_(scope, visible_outbox()) if cls is m.Outbox else scope
 
     def count(cls, *conditions):
         return db.scalar(select(func.count()).select_from(cls).where(scoped(cls), *conditions))

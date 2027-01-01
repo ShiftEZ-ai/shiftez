@@ -100,7 +100,8 @@ def test_person_card_requests_and_home_sql_budgets_and_parity(h, monkeypatch):
 
         # 3. Home: uncached direct SQL budget + attention parity.
         uncached, uncached_selects = _count_selects(
-            h.app.state.engine, lambda: home._home_uncached(db, actor, max_days=366, now=now, has_pending_acknowledgements=False))
+            h.app.state.engine, lambda: home._home_uncached(db, actor, max_days=366, now=now,
+                has_pending_acknowledgements=False, failed_notifications=0))
         assert uncached_selects <= 18, f"_home_uncached used {uncached_selects} SELECTs"
         assert uncached["rotas"] >= 2 and {"patterns", "unchecked"} <= {item["key"] for item in uncached["attention"]}
 

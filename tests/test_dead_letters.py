@@ -10,6 +10,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from .governance_support import identity
+from .test_pwa_push import ready  # noqa: F401
 
 URL = '/api/operator/dead-letters'
 
@@ -129,3 +130,57 @@ def test_validation_replay_requires_current_admission_and_preserves_failed_job(h
         event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == old))
         assert event.action == 'dead_letter.replay' and event.actor_id == new.requested_by
         assert event.detail == {'kind': 'job', 'from_revision': 1, 'replacement_id': new.id}
+
+
+@pytest.mark.parametrize('channel', ['email', 'push'])
+def test_discard_preserves_history_and_only_clears_the_selected_failure(ready, channel):  # noqa: F811
+    from .test_bulk_collection_permissions import bulk_ids
+    from .test_pwa_push import event, subscribe
+
+    h, dept = ready, ready.seed['department_id']
+    client = h.client('operator')
+    source = event(h, fan_out=False)
+    if channel == 'push':
+        subscription = subscribe(h)[0]['subscription_id']
+    assert all(item['key'] != 'failed_notifications' for item in h.get('operator', '/api/home')['attention'])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Outbox(department_id=dept, event_key=m.uid(), kind=channel, state='retry', payload={}))
+        discarded = failed(db, dept, channel)
+        replay = failed(db, dept, channel)
+        legacy = failed(db, dept, channel, None)
+        db.get(m.Outbox, legacy).dead_lettered_at = None
+        for item in (replay, legacy):
+            fields = dict(department_id=dept, identity_id=h.seed['identities']['staff'],
+                          outbox_id=item, source_outbox_id=source)
+            if channel == 'email':
+                db.add(m.EmailDelivery(**fields, sender_mode='smtp', state='failed'))
+            else:
+                db.add(m.PushDelivery(**fields, subscription_id=subscription, event_id='availability',
+                                      detail_cap='generic', expires_at=m.now() + timedelta(hours=1)))
+
+    def check(*expected):
+        result = h.get('operator', '/api/operations?state=failed')
+        assert result['metrics']['outbox_states']['failed'] == result['total'] == len(expected)
+        assert result['metrics']['outbox_states']['retry'] == 1
+        assert {row['id'] for row in result['outbox']} == set(expected)
+        assert all('dead_letter_reason' not in row for row in result['outbox'])
+        attention = h.get('operator', '/api/home')['attention']
+        assert [row['count'] for row in attention if row['key'] == 'failed_notifications'] == (
+            [len(expected)] if expected else [])
+
+    check(discarded, replay, legacy)
+    assert client.post(f'{URL}/outbox/{discarded}/discard?expected_revision=1').status_code == 200
+    check(replay, legacy)
+    assert {row['id'] for row in h.get('operator', URL)['outbox']} == {replay}
+    assert bulk_ids(h, 'auditor', 'outbox', include=[discarded, replay, legacy]) == {replay, legacy}
+    assert client.post(f'{URL}/outbox/{discarded}/replay?expected_revision=2').status_code == 409
+    h.command('operator', 'outbox.retry', {'reason': 'Refuse discarded'}, discarded, 2, status=409)
+    assert client.post(f'{URL}/outbox/{replay}/replay?expected_revision=1').status_code == 200
+    check(legacy)
+    h.command('operator', 'outbox.retry', {'reason': 'Retry legacy'}, legacy, 1)
+    check()
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Outbox, discarded)
+        assert (row.state, row.dead_letter_reason) == ('failed', 'OPERATOR_DISCARDED')
+        assert row.dead_lettered_at is not None and row.attempts == 4
+        assert db.scalar(select(m.AuditEvent.action).where(m.AuditEvent.target_id == discarded)) == 'dead_letter.discard'

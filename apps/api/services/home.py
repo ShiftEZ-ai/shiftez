@@ -87,9 +87,15 @@ def _home_stamp(db, actor, now):
     rotas = collection_fingerprint_stamp(db, actor) if actor.permits(
         'coordinator', 'approver', 'programme_lead', 'auditor') else literal(None)
     from .swaps import open_stamp
-    latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp = db.execute(
+    # Delivery failures can change without an audit event. Include the actual count in the cache key.
+    failures = literal(0)
+    if actor.permits(*PERMISSIONS["system.operations"]):
+        from .dead_letters import visible_outbox
+        failures = select(func.count()).select_from(m.Outbox).where(m.Outbox.department_id == actor.department_id,
+            m.Outbox.state == "failed", visible_outbox()).scalar_subquery()
+    latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp, failed_notifications = db.execute(
         select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas,
-               open_stamp(db, actor.department_id))
+               open_stamp(db, actor.department_id), failures)
         .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
@@ -107,7 +113,7 @@ def _home_stamp(db, actor, now):
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
     stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
-    return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
+    return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP, failed_notifications
 
 
 def rota_strip(db, actor, start, end, limit, offset):
@@ -245,7 +251,6 @@ def _home_scalar_counts(db, actor, dept, today, now, pending_requests, review_wo
         counts["rotations_soon"] = count_sq(Rot, or_(Rot.starts_on.between(today, today + timedelta(days=13)),
             Rot.ends_on.between(today + timedelta(days=1), today + timedelta(days=14))), catalogue_scope(db, actor, "rotations", Rot))
     if can(*PERMISSIONS["system.operations"]):
-        counts["failed_notifications"] = count_sq(m.Outbox, m.Outbox.state == "failed")
         counts["failed_runs"] = count_sq(m.Job, m.Job.status == "failed", m.Job.completed_at > now - timedelta(days=1))
     own_audit = () if can(*PERMISSIONS["audit.read"]) else (E.actor_id == actor.identity_id,)
     counts["self_approved"] = count_sq(
@@ -254,7 +259,7 @@ def _home_scalar_counts(db, actor, dept, today, now, pending_requests, review_wo
     return dict(zip(keys, db.execute(select(*(counts[k] for k in keys))).one())), aux
 
 
-def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
+def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements, failed_notifications):
     # Keep department and organisation alive on the call stack so downstream db.get() calls reuse the identity map.
     department, org = db.execute(select(m.Department, m.Organisation)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
@@ -445,6 +450,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     pending_requests = availability.pending_request_decisions(db, actor, approval_context=approval_context)
     vals, aux = _home_scalar_counts(db, actor, dept, today, now, pending_requests, review_workspace_id,
                                     has_pending_acknowledgements, approval_context)
+    vals["failed_notifications"] = failed_notifications
     if "rotas" in vals:
         rotas = vals["rotas"] or 0
     waiting = vals.get("waiting") or 0
@@ -554,12 +560,12 @@ def home(db, actor, *, settings=None):
     now = m.now()
     settings = settings or Settings()
     max_days = settings.workspace_read_max_days
-    revisions, review_refresh_at, has_pending_acknowledgements = _home_stamp(db, actor, now)
-    stamp = (_HOME_PROJECTION_VERSION, revisions, settings.publish_test_people_only, actor.is_test)
+    revisions, review_refresh_at, has_pending_acknowledgements, failures = _home_stamp(db, actor, now)
+    stamp = (_HOME_PROJECTION_VERSION, revisions, settings.publish_test_people_only, actor.is_test, failures)
 
     def build():
         return _home_uncached(db, actor, max_days=max_days, now=now,
-                              has_pending_acknowledgements=has_pending_acknowledgements)
+                              has_pending_acknowledgements=has_pending_acknowledgements, failed_notifications=failures)
 
     def response(value):
         data = dict(value)

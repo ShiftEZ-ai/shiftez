@@ -13,10 +13,16 @@ from .common import expected, scoped
 from .job_slots import CHECK_NOT_STARTED
 
 DISCARDED = 'OPERATOR_DISCARDED'
+OUTBOX_MARKERS = ('dead_letter_reason', 'first_failed_at', 'dead_lettered_at')
 SAFE_CODES = {CHECK_NOT_STARTED, 'STALE_INPUTS', 'DATABASE_UNAVAILABLE', 'JOB_FAILED', DISCARDED,
               'SMTP_TIMEOUT', 'SMTP_UNCONFIGURED', 'GRAPH_THROTTLED', 'EMAIL_DELIVERY_ERROR',
               'EMAIL_ADDRESS_MISSING', 'EMAIL_DELIVERY_MISSING', 'PUSH_RATE_LIMITED',
               'PUSH_PROVIDER_UNAVAILABLE', *TIMED_DUTY_UNCONFIRMED.values()}
+
+
+def visible_outbox():
+    """Discard only resolves a failed row. Legacy failures may have no reason."""
+    return (m.Outbox.state != 'failed') | m.Outbox.dead_letter_reason.is_distinct_from(DISCARDED)
 
 
 def mark_job_dead_letter(job, code, *, failed_at):
@@ -47,13 +53,13 @@ def _rows(actor, model):
 def list_rows(db, actor, limit):
     require_role(actor, 'operator')
 
-    def failed(model, state, reason):
+    def failed(model, state, visible):
         query = _rows(actor, model).where(state == 'failed', model.dead_lettered_at.is_not(None),
-            reason.is_distinct_from(DISCARDED)).order_by(model.dead_lettered_at.desc(), model.id).limit(limit)
+            visible).order_by(model.dead_lettered_at.desc(), model.id).limit(limit)
         return [_record(row) for row in db.scalars(query)]
 
-    return {"jobs": failed(m.Job, m.Job.status, m.Job.terminal_failure_code),
-            "outbox": failed(m.Outbox, m.Outbox.state, m.Outbox.dead_letter_reason)}
+    return {"jobs": failed(m.Job, m.Job.status, m.Job.terminal_failure_code.is_distinct_from(DISCARDED)),
+            "outbox": failed(m.Outbox, m.Outbox.state, visible_outbox())}
 
 
 def locked(db, actor, model, item_id, revision):

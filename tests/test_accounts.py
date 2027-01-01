@@ -804,7 +804,7 @@ def test_access_change_during_the_link_password_hash_is_not_queued(acc, monkeypa
     from apps.api import identity_store
     result = invite(acc)
     target, token = result["record"]["id"], token_of(result)
-    acc.client("operator")  # sign in before the hook runs inside the acceptance request
+    acc.assured_client()  # sign in before the hook runs inside the acceptance request
     granted, real_hash = [], identity_store.hash_password
 
     def hash_during_grant(password):

@@ -71,6 +71,7 @@ ROLE_WITH_ARTICLE: dict[RoleName, str] = {
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
 DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
 DATABASE_WRITER_BUSY = 'DATABASE_WRITER_BUSY'
+PRIVILEGED_WRITES_DISABLED = 'PRIVILEGED_WRITES_DISABLED'
 DATABASE_TIMEOUT_MESSAGES = {
     COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
     DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
@@ -86,6 +87,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'DATABASE_UNAVAILABLE': 'unknown',
     DATABASE_WRITER_BUSY: 'definite',
     'IDENTITY_PROVIDER_UNAVAILABLE': 'unknown',
+    PRIVILEGED_WRITES_DISABLED: 'definite',
     'LOGIN_UNCONFIGURED': 'definite',
     'MIGRATION_REQUIRED': 'definite',
     'OIDC_ALGORITHM': 'definite',

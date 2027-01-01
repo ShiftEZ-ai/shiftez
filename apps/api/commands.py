@@ -36,7 +36,7 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
-    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), "billing.plans"),
+    **dict.fromkeys(billing.PLAN_COMMANDS, "billing.plans"),
     "billing.details.save": "billing.manage",
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
@@ -1002,7 +1002,7 @@ def idempotency_hash_input(command):
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
              assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None,
-             row_first_cancel=False):
+             row_first_cancel=False, expected_session_id=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1293,7 +1293,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.info['_activation_timing'] = True
             db.info['_activation_phase_timings'] = dict(activation_preparation.get('phase_timings') or {})
         actor = (generation_step.authorize(db) if generation_step is not None
-                 else authenticate(db, token, csrf, write=True, settings=settings))
+                 else authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=expected_session_id))
         if github_export is not None:
             require((actor.identity_id, actor.department_id) == (github_export.identity_id, github_export.department_id),
                     "INTEGRATION_CONTEXT_CHANGED", "The signed-in department changed; export again", 409)
@@ -1661,7 +1661,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
 
 
 def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
-            deadline=None):
+            deadline=None, expected_session_id=None):
     """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
     ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
     from .services import planning_preparation
@@ -1679,7 +1679,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             try:
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                actor = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=expected_session_id)
             except Problem as error:
                 # Authentication deliberately rejects support sessions before a write. Re-read the still-valid
                 # session as read-only so the refusal recorder can retain its support grant attribution.
@@ -1720,7 +1720,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                                   {'wait': f'{settings.command_write_budget_ms}ms'})
                     guard.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': key})
                     return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
-                                    assignment_reply=assignment_reply)
+                                    assignment_reply=assignment_reply, expected_session_id=actor.session_id)
             except OperationalError as error:
                 if getattr(error.orig, 'sqlstate', None) == '55P03':
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
@@ -1729,7 +1729,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             command_engine = publication_engine(engine, actor.organisation_id)
         return _execute(command_engine, settings, token, csrf, idempotency_key, command, correlation_id,
                         assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
-                        deadline=deadline, row_first_cancel=row_first_cancel)
+                        deadline=deadline, row_first_cancel=row_first_cancel, expected_session_id=actor.session_id)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

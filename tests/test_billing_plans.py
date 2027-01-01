@@ -22,6 +22,7 @@ PLAN = {"name": "Synthetic plan", "currency": "SAR", "interval": "month", "price
 
 
 def save_plan(h, target=None, revision=None, status=200, **changes):
+    h.assured_client()
     reply = h.command("operator", "billing.plan.save", {**PLAN, **changes, "reason": REASON}, target, revision, status)
     return reply["record"] if status == 200 else reply["error"]
 
@@ -376,3 +377,52 @@ def test_an_installation_admin_of_another_organisation_cannot_appoint_a_billing_
             db.add(m.RoleBinding(identity_id=h.seed["identities"]["coordinator"], department_id=department,
                                  role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
         h.command("coordinator", "role.grant", grant, status=status)
+
+
+@pytest.mark.parametrize("kind,values", [
+    ("billing.plan.save", PLAN), ("billing.settings.save", SELLER),
+    ("billing.provider.save", {"provider": "moyasar", "secret_key": "sk_test_synthetic", "enabled": True}),
+])
+def test_privileged_billing_commands_need_the_current_assured_session(h, kind, values):
+    from apps.api.auth import digest
+    object.__setattr__(h.settings, "fmuc_data_key", "17" * 32)
+    body = {**values, "reason": REASON}
+    client = h.client("operator")
+    assert h.command("operator", kind, body, status=403)["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    h.assured_client()
+    client.headers["x-session-id"] = "replaced"
+    assert h.command("operator", kind, body, status=401)["error"]["code"] == "SESSION_EXPIRED"
+    del client.headers["x-session-id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalars(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"]))).one()
+        session.auth_assurance_at = m.now() - timedelta(seconds=h.settings.privileged_step_up_grace_seconds + 1)
+    assert h.command("operator", kind, body, status=403)["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    h.assured_client()
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", True)
+    assert h.command("operator", kind, body, status=503)["error"]["code"] == "PRIVILEGED_WRITES_DISABLED"
+    assert h.command("billing", "billing.details.save", {"name": "Synthetic buyer", "reason": REASON})["record"]["name"] == "Synthetic buyer"
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", False)
+    assert h.command("operator", kind, body)["record"]["revision"] == 1
+
+
+def test_command_writer_rejects_a_different_assured_session_after_admission(h, monkeypatch):
+    from apps.api import commands
+    from .conftest import TEST_PASSWORD
+    from .test_accounts import sign_in
+
+    h.assured_client()
+    other, status = sign_in(h, "operator", TEST_PASSWORD)
+    assert status == 200
+    h.assure_session(other.cookies["rota_session"])
+    execute = commands._execute
+
+    def switch(engine, settings, token, csrf, *args, **kwargs):
+        return execute(engine, settings, other.cookies["rota_session"], other.cookies["rota_csrf"], *args, **kwargs)
+
+    monkeypatch.setattr(commands, "_execute", switch)
+    try:
+        reply = h.command("operator", "billing.plan.save", {**PLAN, "reason": REASON}, status=401)
+        assert reply["error"]["code"] == "SESSION_EXPIRED"
+        assert h.get("operator", "/api/billing/plans")["plans"] == []
+    finally:
+        other.close()

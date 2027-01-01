@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
 from apps.api.auth import digest
 from packages.contracts import schemas as s
+from packages.domain.time import aware
 from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
 
@@ -110,6 +111,39 @@ def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
     requested = post(h, f"/{organisation}/support", {
         "department_id": target["id"], "hours": 4, "reason": REASON})
     assert requested["grants"][0]["department"] == "Synthetic department 051"
+
+
+def test_opening_support_requires_recent_step_up(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    client = h.client("operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(
+            auth_assurance=None, auth_assurance_at=None))
+    assert code(client.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 403) == "PRIVILEGED_STEP_UP_REQUIRED"
+
+
+def test_entering_and_leaving_support_keeps_the_original_authentication_time(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    client = h.client("operator")
+    original = m.now() - timedelta(seconds=30)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(
+            auth_assurance_at=original))
+
+    def check_assurance():
+        with transaction(h.app.state.engine) as db:
+            session = db.scalars(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"]))).one()
+            assert session.auth_assurance == "phishing_resistant"
+            assert aware(session.auth_assurance_at) == original
+
+    enter(h, organisation, grant)
+    check_assurance()
+    assert client.post(OURS + "/leave").status_code == 200
+    check_assurance()
 
 
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
@@ -233,7 +267,7 @@ def test_another_operator_cannot_open_the_approval(harbour):
     grant = ask(h, organisation)
     decide(admin, grant)
     identity(h, "second_operator", ["operator"])
-    other = h.client("second_operator")
+    other = h.assured_client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
     # A platform operator cannot end another operator's cross-organisation grant.
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
@@ -389,3 +423,17 @@ def test_department_audience_distinguishes_support_session_state():
     regular = SimpleNamespace(**common, support_grant_id=None)
     support = SimpleNamespace(**common, support_grant_id="grant-1")
     assert department_audience(None, regular) != department_audience(None, support)
+
+
+def test_freezing_privileged_writes_cannot_prevent_immediate_support_revocation(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", True)
+    client = h.client("operator")
+    path = f"{PATH}/{organisation}/support/{grant['id']}"
+    assert code(client.post(path + "/open"), 503) == "PRIVILEGED_WRITES_DISABLED"
+    stale = client.post(path + "/end", json={"reason": REASON}, headers={"x-session-id": "replaced"})
+    assert code(stale, 401) == "SESSION_EXPIRED"
+    ended = client.post(path + "/end", json={"reason": REASON})
+    assert ended.status_code == 200 and ended.json()["grants"][0]["state"] == "ended"

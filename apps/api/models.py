@@ -482,7 +482,9 @@ class Session(InsertionOrdered, Record, Base):
     network_label: Mapped[str | None] = mapped_column(String(32))
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
-    # Only a verified sign-in supplies authentication evidence. Existing sessions stay unassured.
+    # Authentication assurance is a server-derived claim from a verified sign-in.  Old sessions stay unassured and
+    # therefore cannot perform a privileged platform write until the operator signs in again with a phishing-resistant
+    # factor.
     auth_assurance: Mapped[str | None] = mapped_column(String(32))
     auth_assurance_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)

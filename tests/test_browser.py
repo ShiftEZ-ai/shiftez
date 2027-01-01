@@ -900,7 +900,7 @@ def no_opening_hours(h):
         db.query(m.OperatingCalendar).filter_by(name='Demo departmental working days').delete()
 
 
-def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
+def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,assured=False,**options):
     """Open a signed-in page, reusing proved seeded session state when available.
 
     Explicit credentials still use the real login endpoint. The form itself is exercised by
@@ -918,6 +918,10 @@ def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**op
             username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
             reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
             assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
+        if assured:
+            from tests.browser_seed import SESSION_COOKIE_NAMES
+            harness.assure_session(next(cookie["value"] for cookie in context.cookies()
+                                        if cookie["name"] in SESSION_COOKIE_NAMES))
         if route is not None:
             context.add_init_script("try{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',JSON.stringify({forms:'all'}))}catch(e){}")
             page=open_app(context,origin,route=route)

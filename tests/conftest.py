@@ -182,6 +182,20 @@ class Harness:
         self.seed = copy.deepcopy(seed)
         self.clients = {}
 
+    def assure_session(self, token):
+        """Model a fresh IdP sign-in for a synthetic session used by a privileged success case."""
+        from apps.api.auth import digest
+        from apps.api.services.auth_assurance import PHISHING_RESISTANT
+        with transaction(self.app.state.engine, write=True) as db:
+            session = db.scalars(select(m.Session).where(m.Session.token_hash == digest(token))).one()
+            session.auth_assurance = PHISHING_RESISTANT
+            session.auth_assurance_at = m.now()
+
+    def assured_client(self, role="operator"):
+        client = self.client(role)
+        self.assure_session(client.cookies["rota_session"])
+        return client
+
     def client(self, role):
         if role not in self.clients:
             if role in {INSTALLATION_ADMIN_ROLE, BILLING_ROLE} and role not in self.seed['identities']:

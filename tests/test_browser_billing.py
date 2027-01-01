@@ -34,7 +34,7 @@ def test_an_invoice_opens_beside_the_list_and_prints_alone(h, browser, live_serv
 def test_a_developer_records_a_payment_beside_the_organisation(h, browser, live_server):  # noqa: F811
     set_up(h, tax_rate_bp=0)
     choose(h, save_plan(h, person_price_minor=0))
-    context, page = sign_in(browser, live_server, 'operator')
+    context, page = sign_in(browser, live_server, 'operator', assured=True)
     try:
         page.goto(live_server + '/#console/organisations')
         page.get_by_role('button', name=h.get('operator', '/api/me')['organisation']['name'], exact=True).click(timeout=PAGE_LOAD_MS)
@@ -55,7 +55,7 @@ def test_who_pauses_an_organisation_says_whether_those_days_are_billed(h, browse
     from .test_platform_organisations import post, value
     set_up(h, bill_paused=True)
     post(with_accounts(h), body=value())
-    context, page = sign_in(browser, live_server, 'operator')
+    context, page = sign_in(browser, live_server, 'operator', assured=True)
     try:
         page.goto(live_server + '/#console/organisations')
         page.get_by_role('button', name=value()['name'], exact=True).click(timeout=PAGE_LOAD_MS)

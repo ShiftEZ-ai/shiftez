@@ -71,7 +71,7 @@ def test_auth_config_test_connection_behaviour_and_access(h, monkeypatch):
             "expected_revision": 0,
             "confirmed": True,
             "reason": "Synthetic OIDC setup for connection test",
-            "mode": "both",
+            "mode": "password_only",
             "institutional_enabled": True,
             "issuer": "https://idp.test",
             "client_id": "shiftez-synthetic-client",

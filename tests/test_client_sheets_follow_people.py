@@ -23,8 +23,10 @@ SHEETS = """
         services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
     const said = n => [n.textContent, ...[...n.querySelectorAll('*')].flatMap(x => [...x.attributes || []].map(a => a.value))].join('\\n');
     const whom = whomShown(input.find, ctx.catalogues.people, p => p.short_code, input.hidden ? (s, p) => input.hidden.includes(p.person_id) : null);
-    const data = buildPrintData(ctx, {workspace: {id: 'w', status: 'draft', validation: input.check}, shifts: input.rota}, {mode: 'week', days: ['2026-10-05', '2026-10-06', '2026-10-07'], weekStart: 0,
-        label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true, whom});
+    const build = (proposal, shifts = input.rota) =>
+        buildPrintData(ctx, {workspace: {id: 'w', status: 'draft', validation: input.check}, shifts}, {mode: 'week', days: ['2026-10-05', '2026-10-06', '2026-10-07'], weekStart: 0,
+            label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true, whom, proposal});
+    const data = build(input.proposal);
     const left = {names: ['by search'], on: true, sessions: input.rota.map(s => s.id), people: Object.keys(input.names), rows: null};
 """
 NEEDS = {'buildPrintData': 'schedule_print', 'whomShown': 'planner_people', 'filteredWords': 'export_filtered'}
@@ -128,7 +130,7 @@ def test_nobody_left_out_is_in_any_byte_of_a_saved_sheet(client_modules):
     given = told_everywhere()
 
     def files(find):
-        return run(client_modules, SHEETS.replace('tallies: true, whom', 'tallies: true, whom, proposal: input.proposal') + """
+        return run(client_modules, SHEETS + """
             const include = ['title', 'period', 'status', 'key', 'filters', 'page_numbers', 'printed_by', 'signature'], out = {};
             return (async () => { for (const k of input.keys) { const base = layout(k), l = layout(k, {properties: x.fieldsOf(base).map(f => ({key: f.key, on: true}))});
                 const src = {title: 'Week', department: 'Dept', period: '5–7 Oct', status: 'Rota', draft: true, by: 'Me', filters: ['by search'], left, schedule: data, layout: l, view: null, days: {asked: data.days, shown: data.days}};
@@ -150,7 +152,7 @@ def test_nobody_left_out_is_in_any_byte_of_the_interactive_page(client_modules):
     given = told_everywhere()
 
     def text(find):
-        return run(client_modules, SHEETS.replace('tallies: true, whom', 'tallies: true, whom, proposal: input.proposal') + """
+        return run(client_modules, SHEETS + """
             const rows = {away: new Map(names.map(([id]) => [id, new Set(data.days)])), targets: names.map(([id]) => ({person_id: id, have: 8, amount: 40, period: 'Week'})),
                 rotations: names.map(([id, n]) => ({person_id: id, first: '2026-10-05', last: '2026-10-07', name: 'Block ' + n, hue: 'sky'}))};
             const page = pageData({schedule: data, title: 'Week', department: 'Dept', period: '5–7 Oct', draft: true, status: 'Rota', by: 'Me', made: 'now', revision: 1, left, filters: ['by search'], name: pageNames(data), ...rows}, PAGE_PARTS, true);
@@ -160,3 +162,55 @@ def test_nobody_left_out_is_in_any_byte_of_the_interactive_page(client_modules):
     assert all(f'{n} Sample' in whole and f'Block {n}' in whole for n in NAMES.values())
     assert 'Alpha Sample' in one and 'Block Alpha' in one and 'Needs supervisor' in one
     assert not [w for n in ('Beta', 'Gamma', 'Delta') for w in (n, f'id-{n.lower()}') if w in one] and 'id-alpha' not in one and 'wrote this' not in one and 'overlap' not in one
+
+
+def test_print_reads_each_proposal_change_once_for_the_selected_sessions(client_modules):
+    got = run(client_modules, SHEETS + """
+        const trial = (count, selected, stride) => {
+            let reads = 0;
+            const shifts = Array.from({length: count}, (_, i) => ({...input.rota[0], id: 'd' + i}));
+            const changes = shifts.filter((_, i) => i % stride === 0).map(s => ({
+                get shift_id() { reads++; return s.id; }, participant: {person_id: 'c'}, assignment_id: 's1a'
+            }));
+            const {sessions} = build({additions: changes, removals: changes}, shifts.slice(0, selected));
+            return [reads, sessions.length, sessions.filter(s => s.participants[0].proposed_remove).length,
+                sessions.flatMap(s => s.proposed_additions).length];
+        };
+        return [trial(1, 1, 1), trial(1500, 1500, 1), trial(1500, 350, 100), trial(1500, 1, 1), trial(1500, 0, 1)];
+    """, {'names': NAMES, 'rota': ROTA, 'find': '', 'check': CHECK}, **NEEDS)
+    assert got == [[2, 1, 1, 1], [3000, 1500, 1500, 1500], [30, 350, 4, 4], [3000, 1, 1, 1], [0, 0, 0, 0]]
+
+
+def test_proposal_order_counts_and_hidden_names_match_across_sheets_and_csv(client_modules):
+    # A trainee with a hidden supervisor, a second duty, a wholly hidden one, and one outside the selected days.
+    rota = [ROTA[0], {**ROTA[1], 'id': '2'}, ROTA[2], duty('s4', 8, '09', '12', {})]
+    check = {'findings': [], 'coverage': [{**CHECK['coverage'][0], 'status': 'gap', 'required': 7, 'places_needed': 7, 'places_open': 5}]}
+    got = run(client_modules, SHEETS + """
+        const add = (shift_id, person_id) => ({shift_id, participant: {person_id}});
+        const remove = (shift_id, assignment_id) => ({shift_id, assignment_id});
+        const proposal = freeze({
+            additions: [add('s1', 'c'), add('2', 'e'), add('s1', 'b'), add('s1', 'e'), add('s1', 'c'),
+                        add(2, 'a'), add('s3', 'a'), add('s4', 'a')],
+            removals: [remove('s1', 's1a'), remove('s1', 's1a'), remove(2, 's2c')]
+        });
+        const actual = build(proposal), expected = structuredClone(data);
+        const [first, second] = expected.sessions;
+        // Five open, four additions (including the hidden person), one distinct removal.
+        first.open_places = first.open_known = 2;
+        first.participants[0].proposed_remove = true;
+        first.proposed_additions = ['c', 'e', 'c'].map(person_id => ({person_id}));
+        second.proposed_additions = [{person_id: 'e'}];
+        const csv = (schedule, k, include) => layoutCsv(nameOnce([{schedule, layout: layout(k)}]), include);
+        const mismatches = input.keys.flatMap(k => [[], ['status']].flatMap(include => {
+            const text = csv(actual, k, include);
+            return !!text && !text.includes('Beta') && !text.includes('Delta')
+                && Buffer.from(text).equals(Buffer.from(csv(expected, k, include))) ? [] : [[k, include]];
+        }));
+        return {actual, expected, mismatches, changed: csv(actual, 'list', ['status']) !== csv(data, 'list', ['status'])};
+    """, {'names': {**NAMES, 'e': 'Écho'}, 'rota': rota, 'check': check, 'find': '', 'hidden': ['b', 'd'], 'keys': LAYOUTS},
+              **NEEDS, nameOnce='schedule_print', layoutCsv='schedule_export')
+    assert got['actual'] == got['expected']
+    sessions = got['actual']['sessions']
+    assert [s['id'] for s in sessions] == ['s1', '2']
+    assert sessions[0]['hidden_count'] == 1 and sessions[0]['participants'][0]['supervisor_person_id'] is None
+    assert got['changed'] and not got['mismatches'], got['mismatches']

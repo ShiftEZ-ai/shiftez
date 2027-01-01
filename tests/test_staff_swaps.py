@@ -18,7 +18,7 @@ from apps.api.services import published_changes
 from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts.schemas import AssignmentSource, ROLE_NAMES
 from packages.domain.time import aware
-from .governance_support import identity, swap_automation, transition
+from .governance_support import assert_neutral_offer_error, identity, swap_automation, swap_refusal, transition
 from .unit_seed import (
     PgTemplatePool,
     SqliteScenarioPool,
@@ -119,10 +119,10 @@ def manual_swap_workflow(request):
     _disable_swap_automation(h)
 
 
-def _build_source_pair(h, third=False):
+def _build_source_pair(h, third=False, **workspace):
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     identity(h, "staff_three", ["staff"], h.seed["people"][2])
-    w = fast_shift(h, fast_workspace(h))["workspace"]
+    w = fast_shift(h, fast_workspace(h, **workspace))["workspace"]
     w = fast_shift(h, w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     if third:
         w = fast_shift(h, w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[h.seed["people"][2]])["workspace"]
@@ -864,11 +864,11 @@ def test_dated_leaver_cannot_take_a_duty_on_or_after_their_inactive_date(h, side
         refusal = h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first,
             'recipient_person_id': recipient, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
             'reason': 'Return duty after the leaving date'}, status=422)
-    assert refusal['error']['code'] == 'SWAP_INELIGIBLE'
-    assert [f['code'] for f in refusal['error']['details']['findings']] == [
-        'COLLEAGUE_NOT_FREE' if side == 'recipient' else 'NOT_ELIGIBLE']
-    assert refusal['error']['message'].startswith("Can't take this duty." if side == 'recipient' else
-                                                  'The person taking this duty is not eligible')
+    assert_neutral_offer_error(refusal['error'])
+    if side == 'proposer':
+        exact = swap_refusal(h, pid, first, recipient)
+        assert [f['code'] for f in exact['findings']] == ['NOT_ELIGIBLE']
+        assert exact['message'].startswith('The person taking this duty is not eligible')
 
 
 @pytest.mark.parametrize('days,state', [(1, 'offered'), (0, 'access_revoked')])

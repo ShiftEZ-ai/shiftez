@@ -155,6 +155,7 @@ def test_a_refused_published_change_is_said_in_its_panel_with_try_again(browser,
         panel = open_session(page, h, tomorrow)
         panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
         page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('radio', name='Not absent').click()
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         if fail == 'publication.change':
             expect(panel.locator('.notice.error')).to_contain_text('This change was not made. The system is busy')

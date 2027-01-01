@@ -2,6 +2,7 @@
 // (fix_list.ts).
 import {formatDate,departmentDateTime,departmentTimeZone,duration} from './dom.js';
 import {get,keptRead,forgetInflight,ApiError} from './api.js';
+import {compareCheckedAt} from './edit_delta.js';
 import {checkRuntimeMs} from './job_state_api.js';
 import {isClosed} from './planner_logic.js';
 import {FIX_ACTION_LABELS} from './generated.js';
@@ -55,16 +56,22 @@ export function forgetFixList(id:string,revision:number){
   held.delete(id);
   forgetInflight(fixPath(id)+'view=lean');
 }
+// A current check can replace another at the same revision, even with identical totals.
+const fitsDraft=(l:FixList,w?:Row|null,pageList?:FixList)=>(!w?.id||l.workspace_id===w.id)&&
+  (w?.revision==null||l.revision===w.revision)&&
+  (pageList?l===pageList:w?.validation_current!==true||!w.validation?.fingerprint||w.validation.fingerprint===l.fingerprint);
 /** `group`: the scheduling group's effective version the causes are classified for (P2-BE group_version_id). Opens on
  *  the lean view only; details load per cause (loadDetail). A list a live update forgot while it was read (forgetFixList:
  *  an approval's own update, seconds after the page opened) never fails its asker, who pressed Publish or opened the list:
  *  they get the newer list already held, else it is read again. A rota that keeps changing stops after `again` reads. */
-export const readFixList=(id:string,group?:string|null,again=3):Promise<FixList>=>{
+export const readFixList=(id:string,group?:string|null,w?:Row|null,again=3):Promise<FixList>=>{
   const path=fixPath(id,group),slot:{list?:FixList}=held.get(id)||{};
   if(!group)held.set(id,slot);
   return get<FixListLean>(path+'view=lean').then(lean=>{
-    if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,again-1);throw new Error(CHANGED);}
+    if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,w,again-1);throw new Error(CHANGED);}
     const l=rowFacts(lean);
+    // A fresh read can legitimately supersede an earlier check of this revision.
+    if(l.workspace_id!==id||w?.revision!=null&&l.revision!==w.revision)throw new Error(CHANGED);
     const apply=(cause:FixCause,full:FixCause)=>{Object.assign(cause,full);deferredEvidence.delete(cause);};
     for(const cause of l.causes){let pending:Promise<void>|undefined;
       deferredEvidence.set(cause,()=>pending||=causeDetail(id,group,l,cause.id).then(full=>apply(cause,full)).catch(error=>{pending=undefined;throw error;}));}
@@ -76,8 +83,8 @@ export const readFixList=(id:string,group?:string|null,again=3):Promise<FixList>
 };
 /** The Fix list this page last read for the rota, while it is still the check `s` describes (F-10: the footer popover
  *  opens on it at once instead of reading it again). */
-export const heldFixList=(id:string,s:FixSummary):FixList|null=>{const l=held.get(id)?.list;
-  return l&&l.summary.checked_at===s.checked_at&&l.summary.must===s.must&&l.summary.could===s.could?l:null;};
+export const heldFixList=(id:string,s:FixSummary,w?:Row|null,pageList?:FixList):FixList|null=>{const l=held.get(id)?.list;
+  return l&&fitsDraft(l,w,pageList)&&compareCheckedAt(l.summary.checked_at,s.checked_at)===0&&l.summary.must===s.must&&l.summary.could===s.could?l:null;};
 /** The rota's Fix list this page last read (whole rota), or null. */
 export const lastFixList=(id:string)=>held.get(id)?.list||null;
 /** The Fix list wherever the server attached it (a rota summary, a Home item, a lifecycle reply), or null. */
@@ -123,7 +130,8 @@ export function replaceableSession(c:FixCause,shifts:readonly Row[],preferredShi
 export const FIX_LIST_PAGE_SIZE=50;
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
 /** Whether a list's causes are the ones `s` counts: a check view never lists causes of another check (issue 2429). */
-export const agrees=(l:FixList,s:Pick<FixSummary,'must'|'could'>)=>byLevel(l,'must').length===s.must&&byLevel(l,'could').length===s.could;
+export const agrees=(l:FixList,s:Pick<FixSummary,'must'|'could'|'checked_at'>,w?:Row|null)=>
+  fitsDraft(l,w)&&compareCheckedAt(l.summary.checked_at,s.checked_at)===0&&byLevel(l,'must').length===s.must&&byLevel(l,'could').length===s.could;
 export function applyFixDelta(l:FixList,d:FixDelta):FixList{
   // No baseline (LEAD-SCHEDULING, 7 Nov 2026: rota_summary's before_fix is None): cleared/new/changed are empty on
   // purpose and `causes` is every cause after the edit, so it is the list itself: its rows then agree with its

@@ -92,6 +92,7 @@ from .services import home as home_service, read_projection_warming, workspace_d
 from .services.catalogue_version import department_version
 from . import live as live_updates
 from . import stream_leases
+from . import metrics
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
@@ -342,6 +343,7 @@ def create_app(settings: Settings | None = None, engine=None):
             raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
+        request.state.organisation_id = actor.organisation_id
         request.state.session_authenticated = True
         return actor
 
@@ -498,6 +500,18 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
+        template = fields["route"]
+        organisation_id = getattr(request.state, "organisation_id", None)
+        metrics.observe_request(method=request.method, route=template, status=status,
+                                duration=time.monotonic() - started, organisation_id=organisation_id)
+        if (request.method, template) in {("POST", "/auth/login"), ("GET", "/auth/callback")}:
+            success = status < 400 and not fields.get("error_code")
+            metrics.REGISTRY.inc("auth_attempts", labels={"outcome": "success" if success else "failure"})
+        if status == 429:
+            metrics.REGISTRY.inc("rate_limit_events", labels={"route": template, "outcome": "rejected"})
+        if request.method == "POST" and template in {"/api/system/monitor-events", "/api/billing/notices/{organisation_id}/{token}"}:
+            metrics.REGISTRY.inc("webhook_events", labels={"route": template,
+                                                           "outcome": "accepted" if status < 400 else "rejected"})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
         if reason := legacy_web_client(request, path):
@@ -526,9 +540,14 @@ def create_app(settings: Settings | None = None, engine=None):
             # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
             why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
             return RedirectResponse("/?signin_error=" + why, status_code=303)
+        headers = {"Retry-After": str(retry)} if retry else {}
+        if request.url.path == "/api/v1" or request.url.path.startswith("/api/v1/"):
+            # Keep quota policy visible on refusals as well as successful replies.
+            from .public_api import quota_headers
+            headers.update(quota_headers(request))
         return JSONResponse({"error": problem_payload(exc),
                              "correlation_id": request.state.correlation_id}, status_code=exc.status,
-                            headers={"Retry-After": str(retry)} if retry else None)
+                            headers=headers or None)
 
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
@@ -631,6 +650,10 @@ def create_app(settings: Settings | None = None, engine=None):
         if live_updates.is_draining():
             return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness, True)
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics(request: Request):
+        return metrics.scrape(request, settings.metrics_token, engine)
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config():
@@ -2292,18 +2315,26 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/catalogue/preview")
     def catalogue_preview(command: s.Command, request: Request):
-        from .services.catalogue_preview import StaleBeforeCapture, build_preview, capture_before, prepare_preview, evaluate_preview
+        from .services.catalogue_preview import (
+            StaleBeforeCapture, build_preview, capture_before, date_set_edit, evaluate_preview, prepare_preview, preview_dates,
+        )
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
 
+        def reader_actor(db):
+            if not postgres:
+                db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
+            return actor_for(request, db, write=True)
+
         def capture_and_trial(*, skip_contact_snapshots):
             with transaction(reader) as db:
-                if not postgres:
-                    db.execute(text('BEGIN'))
-                db.info['_request_parents'] = {}
-                before = capture_before(db, actor_for(request, db, write=True), command,
-                                        skip_contact_snapshots=skip_contact_snapshots)
+                before = capture_before(db, reader_actor(db), command, skip_contact_snapshots=skip_contact_snapshots)
             return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before, settings))
+
+        if date_set_edit(command):
+            with transaction(reader) as db:
+                return preview_dates(db, reader_actor(db), command)
 
         def prepare():
             prepared = capture_and_trial(skip_contact_snapshots=True)
@@ -2783,9 +2814,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     W.department_id == actor.department_id, W.ends_on <= context_before,
                     *context_draft_clauses()).order_by(W.ends_on.desc(), W.created_at.desc(), W.id).offset(offset)
                     .limit(limit + 1)).mappings())
-                from .services.common import neutral_rota_name, rota_names
+                from .services.common import neutral_rota_names, rota_names
                 names = (rota_names(db, actor.roles, actor.person_id, {row['id']: row['name'] for row in choices[:limit]})
-                         if etag_meta.get('swap_count', 1) else {row['id']: neutral_rota_name(row['name']) for row in choices[:limit]})
+                         if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {row['id']: row['name'] for row in choices[:limit]}))
                 payload = {"workspaces": [{**row, "name": names[row['id']]} for row in choices[:limit]],
                            "has_more": len(choices) > limit}
                 if use_byte_cache:
@@ -2900,9 +2931,9 @@ def create_app(settings: Settings | None = None, engine=None):
             previous = db.scalar(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
                 m.Workspace.archived_at.is_(None), m.Workspace.ends_on <= copy_starts_on).order_by(
                 m.Workspace.ends_on.desc(), m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1)) if copy_starts_on else None
-            from .services.common import neutral_rota_name, rota_names
+            from .services.common import neutral_rota_names, rota_names
             names = (rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
-                     if etag_meta.get('swap_count', 1) else {r.id: neutral_rota_name(r.name) for r in rows})
+                     if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {r.id: r.name for r in rows}))
             from .services.duty_relative import rota_notices
             rule_notices = rota_notices(db, actor.department_id, rows, today=today)
             from .services.former_staff import return_notes
@@ -3248,7 +3279,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
         Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
         from .snapshots import domain_snapshot
-        from .services.planning import require_open_draft
+        from .services.planning import _department_has_absence_closure_policy, require_open_draft
         from .services.planning_groups import unrestricted
         from .services.workspace_access import require_edit
         from packages.domain import recurrence
@@ -3274,7 +3305,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 shift.cancelled.is_(False), shift.locked.is_(False)))
             sessions = []
             if finish is not None:
-                data = domain_snapshot(db, workspace, coverage_window=(start, aware(finish)),
+                # Automatic decisions need the same duty history as reconciliation
+                # (rest and workload limits can reach outside the displayed window).
+                window = None if _department_has_absence_closure_policy(db, workspace.department_id) else (start, aware(finish))
+                data = domain_snapshot(db, workspace, coverage_window=window,
                                        include_objectives=False, include_fairness=False, include_manifest=False)
                 sessions = recurrence.closure_proposal(data, start, end)
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
@@ -3678,7 +3712,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 review_inputs, outdated = reviews.read_input_status(db, [workspace])
                 current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
                     db, [workspace], reload=False)[workspace.id]
-                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated,
+                                                          include_warning=True)
                 tag = revision_etag("workspace-review", tag, review_progress)
             if view != 'full':
                 tag = revision_etag("workspace-" + view, tag)
@@ -5612,12 +5647,13 @@ def create_app(settings: Settings | None = None, engine=None):
                                tool: str | None = Query(None, max_length=128),
                                outcome: str | None = Query(None, max_length=80),
                                start: s.date | None = Query(None, alias="from"),
-                               end: s.date | None = Query(None, alias="to")):
+                               end: Annotated[s.date | None, Query(alias="to")] = None,
+                               cursor: Annotated[str | None, Query(max_length=1000)] = None):
         from .services.agent_grants import agent_calls
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return agent_calls(db, actor, offset=offset, limit=limit, grant_id=grant_id,
-                               tool=tool, outcome=outcome, start=start, end=end)
+            return agent_calls(db, actor, app.state.settings, offset=offset, limit=limit, grant_id=grant_id,
+                               tool=tool, outcome=outcome, start=start, end=end, cursor=cursor)
 
     @app.get("/api/access")
     def access_list(request: Request):
@@ -5699,15 +5735,15 @@ def create_app(settings: Settings | None = None, engine=None):
     def open_checkout(request: Request):
         from .services import checkouts
         request.state.database.write_intent = True
-        with transaction(engine) as db:
-            prepared = checkouts.prepare(db, actor_for(request, db, write=True), settings)
+        admit_before_writer(request, csrf=True)
+        prepared = retry_write(engine, lambda db: checkouts.prepare(db, actor_for(request, db, write=True), settings))
         if isinstance(prepared, str):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
         page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
         return {"url": retry_write(engine, lambda db: checkouts.keep(
-            db, actor_for(request, db, write=True), prepared, page))}
+            db, actor_for(request, db, write=True), prepared, page, settings))}
 
     @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
     def refresh_checkout(request: Request):
@@ -6732,6 +6768,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor_for(request, db)
         return app.openapi()
+
+    # The public contract is registered separately from the browser API.  Its
+    # module owns an explicit route allowlist and a separate discovery document.
+    from .public_api import register as register_public_api
+    register_public_api(app)
 
     web = WEB
     web_v2 = WEB_V2

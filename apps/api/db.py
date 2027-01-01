@@ -32,6 +32,7 @@ from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.expression import RollbackToSavepointClause
 from sqlalchemy.util.queue import Empty, Queue
 from packages.contracts import schemas as s
+from . import metrics
 from .errors import Problem
 from .settings import Settings
 
@@ -128,6 +129,7 @@ class RequestDatabase:
     ms: float = 0.0
     # The handler declares whether the user asked to save, independent of its SQL transactions.
     write_intent: bool = False
+    idempotency_replayed: bool = False
     activity_at: datetime | None = None
     has_session_cookie: bool = False
 
@@ -1385,6 +1387,14 @@ _checkout_deadline: ContextVar[float | None] = ContextVar("checkout_deadline", d
 
 class _DeadlineQueue(Queue):
     def get(self, block=True, timeout=None):
+        # Only the pool queue can measure waiting separately from connect and pre-ping.
+        started = time.monotonic()
+        try:
+            return self._get_with_deadline(block, timeout)
+        finally:
+            metrics.REGISTRY.observe("db_pool_checkout_wait_seconds", time.monotonic() - started, {"pool": "default"})
+
+    def _get_with_deadline(self, block, timeout):
         deadline = _checkout_deadline.get()
         if not block or deadline is None:
             return super().get(block, timeout)

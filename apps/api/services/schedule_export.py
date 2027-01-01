@@ -15,7 +15,7 @@ from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.time import aware, local_midnight
 from . import former_staff, schedule, schedule_view
-from .common import neutral_rota_name, scoped
+from .common import neutral_rota_name, neutral_rota_names, scoped
 from .workspace_access import access_record
 
 
@@ -379,7 +379,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
                 if export_findings is not None else files.schedule_csv(rows, value.grouping, note=note))
         media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={
-        "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format, bool(filtered)),
+        "Content-Disposition": _attachment(neutral_rota_name(db, workspace), source.kind, first, last, value.format, bool(filtered)),
         "Cache-Control": "private, no-store",
     })
     detail = {
@@ -457,7 +457,7 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
             "The Fix list changed; refresh it before exporting", 409)
     require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",
             "The Fix list inputs changed; refresh it before exporting", 409)
-    safe_name = neutral_rota_name(workspace.name)
+    safe_name = neutral_rota_name(db, workspace)
     metadata = {
         "group_version_id": group_version_id or "",
         "workspace_id": result.get("workspace_id"),
@@ -524,7 +524,7 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         projected_list = with_leave_wording(
             db, actor, redact_fix_list(db, actor, rota_summary(check, projection.get("shifts", []))["fix_list"]))
         causes = projected_list["causes"]
-        safe_name = neutral_rota_name(projection["workspace"]["name"])
+        safe_name = neutral_rota_names(db, {pub.workspace_id: projection["workspace"]["name"]})[pub.workspace_id]
         file_label = f"{safe_name}-v{pub.sequence}"
         title = f"{safe_name} (v{pub.sequence}) — Reconciled diagnostics"
         metadata = {"publication_id": pub.id, "sequence": pub.sequence}

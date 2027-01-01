@@ -154,9 +154,115 @@ def test_apply_refuses_partial_or_retargeted_choices_and_stale_revisions(month):
     assert state(h, value) == before
     fast_shift(h, value['source'], '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
     current = state(h, value)
-    for result in (preview(h, changes, 409), apply(h, command, status=409)):
-        assert result['error']['code'] == 'STALE_REVISION' and 'Keep your edited file' in result['error']['message']
+    error = apply(h, command, status=409)['error']
+    assert error['code'] == 'STALE_REVISION' and 'Keep your edited file' in error['message']
+    refreshed = preview(h, changes)
+    assert refreshed['source']['revision'] == current[0] and not refreshed['issues']
+    assert refreshed['unchanged'] == 2  # Do not count the new portal-only place as a workbook cell.
+    assert [item['cell_ref'] for item in refreshed['changed']] == ['Assignments!I2', 'Assignments!J2']
     assert state(h, value) == current
+    result = apply(h, refreshed['command'])
+    assert [len(row['participants']) for row in state(h, value)[1]] == [1, 0, 0]
+    apply(h, result['undo'])
+    assert state(h, value)[1] == current[1]
+
+
+def test_unchanged_slice_refreshes_across_multiple_revisions_and_checks_again_on_apply(month):
+    h, value, _ = month
+    value['range']['end'] = '2026-10-06'
+    data = edited(download(h, value), I2='Second')
+    original = preview(h, data)['command']
+    ws = value['source']
+    for day in (7, 8):
+        ws = fast_shift(h, ws, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00')['workspace']
+    assert h.client('coordinator').post(s.DRAFT_GRID_DOWNLOAD_PATH, json=value).status_code == 409
+    checked = preview(h, data)
+    assert checked['source'] == draft_source(ws) and checked['range'] == value['range']
+    command = checked['command']
+    merge = command['payload']['draft_grid']
+    assert merge['source'] == checked['source']
+    assert merge['edits'][0]['reference'] == checked['changed'][0]['reference']
+    assert merge['edits'][0]['reference'] != original['payload']['draft_grid']['edits'][0]['reference']
+    assert command['expected_fingerprint'] != original['expected_fingerprint']
+    tampered = deepcopy(command)
+    tampered['payload']['draft_grid']['edits'] = original['payload']['draft_grid']['edits']
+    assert apply(h, tampered, status=409)['error']['code'] == 'STALE_PREVIEW'
+    fast_shift(h, ws, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00')
+    before = state(h, value)
+    assert apply(h, command, status=409)['error']['code'] == 'STALE_REVISION'
+    assert state(h, value) == before
+    result = apply(h, preview(h, data)['command'])
+    assert state(h, value)[1][1:] == before[1][1:]
+    apply(h, result['undo'])
+    assert state(h, value)[1] == before[1]
+
+
+def test_reconcile_one_portal_edit_preserves_it_and_holds_divergent_choices(month):
+    h, value, data = month
+    apply(h, preview(h, edited(data, I2='Second'))['command'])
+    portal = state(h, value)
+    conflict = preview(h, edited(data, I2='Third', J2=book.REMOVE))
+    assert conflict['command'] is None
+    assert [(p['cell_ref'], p['code']) for p in conflict['issues']] == [('Assignments!I2', 'draft_conflict')]
+    assert [c['cell_ref'] for c in conflict['changed']] == ['Assignments!J2']
+    for changes in ({}, {'I2': 'Second'}):
+        checked = preview(h, edited(data, J2=book.REMOVE, **changes))
+        assert not checked['issues'] and [c['cell_ref'] for c in checked['changed']] == ['Assignments!J2']
+    assert state(h, value) == portal
+    result = apply(h, checked['command'])
+    assert state(h, value)[1][0] == portal[1][0]
+    assert state(h, value)[1][1]['participants'] == []
+    # Two independent portal writes no longer have a single matching baseline.
+    assert preview(h, data, 409)['error']['code'] == 'STALE_REVISION'
+    apply(h, result['undo'])
+    assert state(h, value)[1] == portal[1]
+
+
+def test_reupload_applied_batch_never_repeats_add_replace_or_remove(month):
+    h, value, data = month
+    changes = edited(data, I2='Third', I3='Second', J2=book.REMOVE)
+    command = preview(h, changes)['command']
+    key = m.uid()
+    first = apply(h, command, key)
+    after = state(h, value)
+    checked = preview(h, changes)
+    assert checked['source']['revision'] == after[0]
+    assert not checked['issues'] and checked['changed'] == [] and checked['command'] is None
+    assert apply(h, command, key)['batch_id'] == first['batch_id']
+    assert apply(h, command, status=409)['error']['code'] == 'STALE_REVISION'
+    assert state(h, value) == after
+
+
+def test_recovery_rejects_wrong_scope_future_revision_and_changed_staff(month):
+    h, value, data = month
+    fast_shift(h, value['source'], '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    before = state(h, value)
+    changes = edited(data, J2=book.REMOVE)
+    for key, text in [('B3', str(before[0] + 1)), ('B6', '2026-10-09')]:
+        cells = sheets(changes)
+        cells[book.INFO][key] = text
+        if key == 'B6':
+            del cells[book.GRID]['O1']
+        assert preview(h, workbook(cells), 409)['error']['code'] == 'STALE_REVISION'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed['people'][1]).short_code = 'NEW'
+    refused = preview(h, changes)
+    assert refused['issues'][0]['code'] == 'wrong_draft' and refused['command'] is None
+    assert state(h, value) == before
+
+
+def test_missing_or_incompatible_history_never_converts_portal_changes_to_file_edits(month):
+    h, value, data = month
+    apply(h, preview(h, edited(data, I2='Second'))['command'])
+    portal = state(h, value)
+    with transaction(h.app.state.engine, write=True) as db:
+        ws = db.get(m.Workspace, value['source']['id'])
+        change = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == ws.id,
+                            m.ChangeSet.resulting_content_revision == ws.content_revision)).one()
+        change.before_snapshot = {**change.before_snapshot, '_snapshot_format': 'future'}
+    error = preview(h, edited(data, J2='Third'), 409)['error']
+    assert error['code'] == 'STALE_REVISION' and 'Keep your edited file' in error['message']
+    assert state(h, value) == portal
 
 
 def test_recheck_directory_even_when_draft_revision_is_current(month):

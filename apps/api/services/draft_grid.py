@@ -1,14 +1,16 @@
 """A reviewed draft workbook becomes one revision-bound, atomic planning batch."""
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 
 from fastapi import Response
+from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.auth import refuse_support_change, require_permission
+from apps.api.change_snapshots import materialize_before_snapshot
 from apps.api.errors import Problem, require
-from apps.api.snapshots import snapshot_hash
+from apps.api.snapshots import project_draft_type_labels, snapshot_hash, workspace_shifts
 from packages.contracts import schemas as s
 from packages.domain.schedule_export import XLSX_MEDIA
 from packages.domain.time import aware
@@ -19,6 +21,7 @@ from .workspace_access import access_record
 
 RECOVER = ('The draft or its staff changed. Keep your edited file, download the current draft and '
            'copy across only the edits you still want. Review the new file before applying.')
+REVIEW_AGAIN = 'The draft changed. Keep your edited file and preview it again against the current draft.'
 
 
 @dataclass(frozen=True)
@@ -27,13 +30,15 @@ class Grid:
     zone: str
     expected: book.DraftSource
     shifts: dict[str, dict] = field(repr=False)
+    parsed: book.WorkbookReview | None = field(default=None, repr=False)
+    unchanged: int = 0
 
     def stamp(self):
         # The directory includes exact staff IDs and codes. Row references bind the original places and hours.
         return snapshot_hash([self.expected.info, sorted(self.expected.rows)])
 
 
-def _load(db, actor, value: s.DraftGridInput):
+def _load(db, actor, value: s.DraftGridInput, *, prepared: book.PreparedWorkbook | None = None):
     from apps.api.commands import require_workspace_command
     refuse_support_change(actor)
     require_permission(actor, 'planning.draft')
@@ -44,19 +49,98 @@ def _load(db, actor, value: s.DraftGridInput):
     require(planning_groups.may_edit(db, actor, workspace), 'FORBIDDEN', 'You cannot edit this draft.', 403)
     require_workspace_command(db, actor, s.Command(kind='shift.update', target_id=source.id))
     planning.require_open_draft(workspace)
-    require(workspace.revision == source.revision, 'STALE_REVISION', RECOVER, 409)
+    stale = source.revision != workspace.revision
+    if stale:
+        require(prepared is not None, 'STALE_REVISION',
+                REVIEW_AGAIN if isinstance(value, s.DraftGridMerge) else 'Reload the draft before downloading.', 409)
+        require(source.revision < workspace.revision, 'STALE_REVISION', RECOVER, 409)
+        source = source.model_copy(update={'revision': workspace.revision})
     zone = schedule.zone_of(db, actor.department_id)
     first, last, window = export._scope(workspace.starts_on, workspace.ends_on, value.range, zone)
     # Other schedule exports include duties continuing from the previous day. Each draft duty belongs to one grid.
     projected = export._draft_shifts(db, workspace, window, None, include_coverage=True)
     shifts = [row for row in projected if aware(row['start']) >= window[0]]
-    _, locations, services = export._labels(db, actor, shifts, None)
     candidates = continuity._candidates(db, actor, SimpleNamespace(starts_on=first, ends_on=last))
+
+    def build(version, rows, labels):
+        _, locations, services = labels
+        return book.draft_source(version, rows, candidates, locations, services, zone, starts_on=first, ends_on=last)
+
+    labels = export._labels(db, actor, shifts, None)
     try:
-        expected = book.draft_source(source, shifts, candidates, locations, services, zone, starts_on=first, ends_on=last)
+        expected = build(source, shifts, labels)
+        parsed = None
+        unchanged = 0
+        if prepared is not None:
+            original = build(value.source, shifts, labels) if stale else expected
+            parsed = book.read_workbook(prepared, original)
+            touched = {}
+            if stale and parsed.problems and parsed.problems[0].code == 'wrong_slots':
+                rows, touched = _baseline(db, workspace, window, value.source)
+                original = build(value.source, rows, export._labels(db, actor, rows, None))
+                parsed = book.read_workbook(prepared, original)
+                require(not parsed.problems or parsed.problems[0].code != 'wrong_slots',
+                        'STALE_REVISION', RECOVER, 409)
+            if stale and parsed.edits:
+                parsed = _reconcile(parsed.edits, original, expected, touched)
+            if not parsed.problems:
+                unchanged = sum(len(row.slots) for row in original.rows.values()) - len(parsed.edits)
     except ValueError as exc:
+        if stale:
+            raise Problem(409, 'STALE_REVISION', RECOVER) from exc
         raise Problem(422, 'DRAFT_GRID_SCOPE', str(exc)) from exc
-    return Grid(workspace, zone, expected, {row['id']: row for row in shifts})
+    return Grid(workspace, zone, expected, {row['id']: row for row in shifts}, parsed, unchanged)
+
+
+def _baseline(db, workspace, window, source):
+    """At most one Undo boundary. A bulk edit may span several workspace revisions."""
+    stored = db.scalar(planning.latest_change(workspace, m.ChangeSet.before_snapshot, skip_single_sort=True))
+    meta = stored.get('workspace') if isinstance(stored, dict) else None
+    require(isinstance(meta, dict) and meta.get('id') == workspace.id and meta.get('status') == 'draft'
+            and meta.get('revision') == source.revision, 'STALE_REVISION', RECOVER, 409)
+    count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
+    require(count <= s.SCHEDULE_EXPORT_MAX_SHIFTS, 'STALE_REVISION', RECOVER, 409)
+    current = workspace_shifts(db, workspace.id)
+    try:
+        before = materialize_before_snapshot(stored, {'shifts': current})['shifts']
+        rows = [row for row in before if window[0] <= aware(row['start']) < window[1]]
+    except (Problem, KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise Problem(409, 'STALE_REVISION', RECOVER) from exc
+    live = {row['id']: row for row in current}
+    touched = {row['id']: (row, live.get(row['id'])) for row in rows if row != live.get(row['id'])}
+    return project_draft_type_labels(db, workspace, rows), touched
+
+
+def _reconcile(edits, original, expected, touched):
+    # Only the current grid supplies command references. A row may now span different days.
+    places = {(slot.shift_id, slot.assignment_id): (ref, row, day, slot)
+              for ref, row in expected.rows.items() for day, slot in row.slots.items()}
+    by_shift = defaultdict(dict)
+    for edit in edits:
+        if edit.shift_id in touched:
+            by_shift[edit.shift_id][edit.assignment_id] = (edit, edit.covering_id)
+    applied = set()
+    for sid, changes in by_shift.items():
+        before, current = touched[sid]
+        if current and s.ShiftInput.model_validate(_payload(before, changes)) == s.ShiftInput.model_validate(
+                _payload(current, {})):
+            applied.add(sid)
+
+    ready, problems = [], []
+    for edit in edits:
+        if edit.shift_id in applied:
+            continue
+        original_ref, day = edit.reference.split('/')
+        previous = original.rows[original_ref]
+        place = places.get((edit.shift_id, edit.assignment_id))
+        if place and edit.shift_id not in touched:
+            ref, row, now, slot = place
+            if not row.locked and day == now and previous.fields == row.fields and previous.slots[day] == slot:
+                ready.append(replace(edit, reference=f'{ref}/{day}'))
+                continue
+        problems.append(book.Problem('draft_conflict',
+            'This duty changed. Keep your edited file and compare this cell with a fresh download.', edit.cell_ref))
+    return book.WorkbookReview(tuple(ready), tuple(problems))
 
 
 def download(db, actor, value: s.DraftGridInput, correlation_id):
@@ -86,6 +170,21 @@ def prepare(data: bytes) -> book.PreparedWorkbook:
         raise Problem(422, 'INVALID_WORKBOOK', 'Choose a draft workbook with its original draft and dates.') from exc
 
 
+def _payload(shift, edits):
+    assigned = {p['person_id'] for p in shift['participants']}
+    people = [{key: p[key] for key in s.ParticipantInput.model_fields if key in p}
+              for p in shift['participants'] if p['id'] not in edits]
+    for slot, pid in edits.values():
+        if pid:
+            require(pid not in assigned, 'STALE_PREVIEW', RECOVER, 409)
+            assigned.add(pid)
+            people.append({'person_id': pid, 'start': slot.start, 'end': slot.end, 'overtime': slot.overtime,
+                           'segments': [{'start': a, 'end': b} for a, b in slot.segments]})
+    payload = {key: shift[key] for key in s.ShiftInput.model_fields}
+    payload['participants'] = sorted(people, key=lambda p: p['person_id'])
+    return payload
+
+
 def rebuild(db, actor, value: s.BulkApply, *, grid: Grid | None = None) -> s.BulkApply:
     """Only place references and choices return from the browser. All shift data comes from this transaction."""
     merge = value.draft_grid
@@ -105,17 +204,8 @@ def rebuild(db, actor, value: s.BulkApply, *, grid: Grid | None = None) -> s.Bul
     items = []
     for sid, edits in changes.items():
         shift = grid.shifts[sid]
-        assigned = {p['person_id'] for p in shift['participants']}
-        people = [{key: p[key] for key in s.ParticipantInput.model_fields if key in p}
-                  for p in shift['participants'] if p['id'] not in edits]
-        for slot, pid in edits.values():
-            if pid:
-                require(pid not in assigned, 'STALE_PREVIEW', RECOVER, 409)
-                assigned.add(pid)
-                people.append({'person_id': pid, 'start': slot.start, 'end': slot.end, 'overtime': slot.overtime,
-                               'segments': [{'start': a, 'end': b} for a, b in slot.segments]})
-        payload = {key: shift[key] for key in s.ShiftInput.model_fields}
-        payload.update(shift_id=sid, workspace_id=grid.workspace.id, participants=people)
+        payload = _payload(shift, edits)
+        payload.update(shift_id=sid, workspace_id=grid.workspace.id)
         items.append(s.BulkItem(target_id=grid.workspace.id, expected_revision=grid.workspace.revision, payload=payload))
     return s.BulkApply(item_kind='shift.update', reason=value.reason, items=items)
 
@@ -123,8 +213,8 @@ def rebuild(db, actor, value: s.BulkApply, *, grid: Grid | None = None) -> s.Bul
 def review(db, actor, prepared: book.PreparedWorkbook, settings) -> s.DraftGridPreview:
     scope = s.DraftGridInput(source=prepared.source,
                              range=s.ScheduleExportRange(start=prepared.starts_on, end=prepared.ends_on))
-    grid = _load(db, actor, scope)
-    parsed = book.read_workbook(prepared, grid.expected)
+    grid = _load(db, actor, scope, prepared=prepared)
+    parsed = grid.parsed
     issues = [s.DraftGridIssue(code=p.code, cell_ref=p.cell_ref,
                                message=RECOVER if p.code == 'wrong_draft' else p.message) for p in parsed.problems]
     changed, indexes, choices = [], {}, []
@@ -136,13 +226,12 @@ def review(db, actor, prepared: book.PreparedWorkbook, settings) -> s.DraftGridP
             before=grid.expected.labels.get(edit.person_id), after=grid.expected.labels.get(edit.covering_id),
             item_index=indexes.setdefault(edit.shift_id, len(indexes))))
         choices.append(s.DraftGridChoice(reference=edit.reference, covering_id=edit.covering_id))
-    count = sum(len(row.slots) for row in grid.expected.rows.values())
-    preview = s.DraftGridPreview(source=scope.source, range=scope.range, timezone=grid.zone,
-        source_name=neutral_rota_name(db, grid.workspace), unchanged=0 if issues else count - len(changed),
+    preview = s.DraftGridPreview(source=grid.expected.source, range=scope.range, timezone=grid.zone,
+        source_name=neutral_rota_name(db, grid.workspace), unchanged=grid.unchanged,
         changed=changed, issues=issues, warnings=[], command=None)
     if not choices or issues:
         return preview
-    merge = s.DraftGridMerge(source=scope.source, range=scope.range, snapshot=grid.stamp(), edits=choices)
+    merge = s.DraftGridMerge(source=grid.expected.source, range=scope.range, snapshot=grid.stamp(), edits=choices)
     command = s.Command(kind='bulk.apply', payload={'reason': 'Reviewed draft assignment workbook',
                                                      'draft_grid': merge.model_dump(mode='json')})
     trial = bulk.preview(db, actor, command, settings, grid=grid)

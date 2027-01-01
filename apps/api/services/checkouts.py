@@ -23,6 +23,7 @@ from apps.api.auth import purpose_key, refuse_support_change, require_permission
 from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
+from apps.api.rate_limit import enforce
 from packages.contracts import schemas as s
 from .billing import _subscription
 from .departments import is_test_deployment
@@ -32,7 +33,7 @@ from .payment_providers import PROVIDERS, RECONCILE, TIMEOUT, Invoice, Page, Pag
 SECRET_CONTEXT = 'payment-provider'
 PAGE_LIFE = timedelta(hours=24)
 MIN_REMAINING = timedelta(minutes=30)
-# Automatic lookups stop after this interval. Only an explicit refresh also checks older unclosed pages.
+# Automatic lookups stop after this interval. Explicit requests also check older unclosed pages.
 LATE = timedelta(days=7)
 CHECKOUTS_PER_HOUR = 20
 
@@ -49,6 +50,7 @@ class Prepared:
     token: str = field(repr=False)
     page: PageRequest = field(repr=False)
     expires_at: datetime
+    verified_pages: frozenset[tuple[str, int]]
 
 
 def _provider(db, *, lock: Literal['share', 'update'] | None = None, with_key=False):
@@ -205,34 +207,36 @@ class _Confirmation:
 
 def _outstanding(db, organisation_id, provider):
     # Unheld test pages cannot take real money. A live page hidden by a switch to test still can.
-    query = select(func.count()).select_from(m.BillingCheckout).where(
+    query = select(m.BillingCheckout.id).where(
         m.BillingCheckout.organisation_id == organisation_id, m.BillingCheckout.closed.is_(False))
     if provider is not None and provider.live:
         query = query.where(m.BillingCheckout.live.is_(True))
-    return db.scalar(query)
+    return db.scalar(select(func.count()).select_from(query.limit(CHECKOUTS_PER_HOUR + 1).subquery()))
 
 
-def _status(db, organisation_id, terms, settings, pages, confirmation):
-    if terms.held:
+def _covers_attempts(db, organisation_id, provider, pages):
+    return len(pages) <= CHECKOUTS_PER_HOUR and _outstanding(db, organisation_id, provider) == len(pages)
+
+
+def _status(db, organisation_id, terms, settings, pages, confirmation, key=None):
+    if terms.held or not _covers_attempts(db, organisation_id, terms.provider, pages):
         return 'reconciliation_required', None
-    if len(pages) <= CHECKOUTS_PER_HOUR and _outstanding(db, organisation_id, terms.provider) != len(pages):
-        return 'unavailable', None
     if not pages and terms.owed <= 0 and confirmation is None:
         return 'settled', None
-    if settings is None:  # Viewing another organisation's ledger never grants checkout authority.
-        return 'unavailable', None
+    blocked = 'reconciliation_required' if pages else 'unavailable'
+    if settings is None or not _usable(terms.provider, settings) or not terms.provider.enabled:
+        return blocked, None
     try:
         if terms.owed > 0:
             terms.require_eligible(settings)
-        elif not _usable(terms.provider, settings):
-            return 'unavailable', None
-        key = _key(terms.provider, settings)
+        if key is None:
+            key = _key(terms.provider, settings)
     except Problem as exc:
         if exc.status != 409:
             raise
-        return 'unavailable', None
+        return blocked, None
     if confirmation is not None and (
-            not confirmation.complete or len(pages) > CHECKOUTS_PER_HOUR
+            not confirmation.complete
             or confirmation.generation != _generation(terms.provider, key, organisation_id, settings)
             or (confirmation.owed, confirmation.currency) != (terms.owed, terms.currency)
             or confirmation.pages != {page.id: page.revision for page in pages}):
@@ -260,49 +264,70 @@ def account_state(db, organisation_id, settings, currency):
     return {**view, 'checkout_open': opened}
 
 
-def prepare(db, actor, settings, *, prepared=None) -> Prepared | str:
+def prepare(db, actor, settings, *, prepared=None, confirmation=None, previous=None) -> Prepared | str:
     """Both sides of the provider call take the same locks as invoice, payment and settings writers."""
-    _authorise(actor, prepared)
+    _authorise(actor, prepared or previous)
     organisation_id = actor.organisation_id
     terms = _locked_terms(db, organisation_id)
     row, owed, currency = terms.provider, terms.owed, terms.currency
     terms.require_eligible(settings)
     key = _key(row, settings)
     generation = _generation(row, key, organisation_id, settings)
+    pages = open_checkouts(db, organisation_id, row, historical=True)
+    status, _ = _status(db, organisation_id, terms, settings, pages, confirmation, key)
+    require(status == 'available', 'CHECKOUT_RECONCILIATION', RECONCILE, 409)
+    verified = frozenset((page.id, page.revision) for page in pages)
     cutoff = m.now() + MIN_REMAINING
     if prepared is not None:
-        require(_current(prepared.token, generation)
+        require(verified == prepared.verified_pages and _current(prepared.token, generation)
                 and (prepared.page.amount_minor, prepared.page.currency) == (owed, currency)
                 and prepared.expires_at > cutoff,
                 'CHECKOUT_CHANGED', 'Payment details changed. Refresh the account and try again', 409)
-    for page in open_checkouts(db, organisation_id, row):
+        return prepared
+    for page in pages:
         if ((page.amount_minor, page.currency) == (owed, currency)
                 and _aware(page.expires_at) > cutoff and _current(page.token, generation)):
             return page.url
-    if prepared is not None:
-        return prepared
     token, expires_at = _token(generation, secrets.token_urlsafe(32)), m.now() + PAGE_LIFE
     back = settings.public_origin + '/#configuration/plan-and-billing'
     seller = _settings(db)
     return Prepared(organisation_id, actor.department_id, actor.identity_id, actor.session_id, row.provider, row.live, key, token,
         PageRequest(owed, currency, f'{seller.name}: balance of {db.get(m.Organisation, organisation_id).name}', back, back,
                     settings.public_origin + _notice_path(organisation_id, token),
-                    expires_at.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at)
+                    expires_at.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at, verified)
 
 
 def open_page(prepared) -> Page:
     return PROVIDERS[prepared.provider](prepared.key).open_page(prepared.page)
 
 
-def keep(db, actor, prepared, page, settings):
-    offer = prepare(db, actor, settings, prepared=prepared)
-    if isinstance(offer, str):  # Another request already opened a matching page.
-        return offer
+def keep(db, actor, prepared, page, settings, confirmation=None):
+    prepare(db, actor, settings, prepared=prepared, confirmation=confirmation)
     db.add(m.BillingCheckout(organisation_id=actor.organisation_id, provider=prepared.provider, live=prepared.live,
         token=prepared.token, reference=page.reference, url=page.url,
         amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
         expires_at=prepared.expires_at, opened_by=actor.identity_id))
     return page.url
+
+
+def checkout(engine, actor, settings, authorise):
+    """Reconcile before offering a URL. An earlier page can still be paid while its replacement opens."""
+    _authorise(actor)
+    until = time.monotonic() + TIMEOUT
+
+    def confirm():
+        _, confirmation = _sync(engine, actor.organisation_id, settings, explicit=True, paying=True, until=until)
+        return confirmation
+
+    proof = confirm()
+    prepared = retry_write(engine, lambda db: prepare(db, authorise(db), settings, previous=actor, confirmation=proof))
+    if isinstance(prepared, str):
+        return prepared
+    enforce(engine, "billing-checkout", [actor.organisation_id], CHECKOUTS_PER_HOUR, 3600,
+            "Too many payment pages were opened for this organisation; try again later")
+    page = open_page(prepared)
+    final = confirm() if prepared.verified_pages else None
+    return retry_write(engine, lambda db: keep(db, authorise(db), prepared, page, settings, final))
 
 
 def _audit(db, page):
@@ -419,20 +444,38 @@ def refresh(engine, actor, settings, authorise):
     return retry_write(engine, finish)
 
 
-def _sync(engine, organisation_id, settings, token=None, until=None, *, explicit=False):
+def _sync(engine, organisation_id, settings, token=None, until=None, *, explicit=False, paying=False):
     """Ask the provider about this organisation's open pages (or the one a notice names) and record what was paid. A page
     the provider does not answer for keeps no other from being asked about; its problem is raised at the end. `until`
     (time.monotonic) leaves the pages not reached by then to the next pass."""
     with transaction(engine, snapshot=explicit) as db:
         bind_organisation(db, organisation_id)
+        if token is not None:
+            page = db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
+                                                             m.BillingCheckout.token == token))
+            require(page is not None, 'NOT_FOUND', 'Not found', 404)
+            if page.closed and page.reconciliation is None:
+                return 0, None
         row = _provider(db, with_key=True)
-        if not _usable(row, settings):
+        if not _usable(row, settings) or (explicit and not row.enabled):
             return 0, None
-        pages = [page for page in open_checkouts(db, organisation_id, row, historical=explicit)
-                 if token is None or secrets.compare_digest(page.token, token)]
+        if token is not None:
+            if (page.provider, page.live) != (row.provider, row.live):
+                return 0, None
+            pages = [page]
+        else:
+            pages = open_checkouts(db, organisation_id, row, historical=explicit)
+        if paying:
+            require(not reconciliation_pending(db, organisation_id) and _covers_attempts(db, organisation_id, row, pages),
+                    'CHECKOUT_RECONCILIATION', RECONCILE, 409)
         if not pages:
             return 0, None
-        name, key = row.provider, _key(row, settings)
+        try:
+            name, key = row.provider, _key(row, settings)
+        except Problem as exc:
+            if explicit and exc.code == 'PAYMENT_PROVIDER_KEY':
+                return 0, None  # The locked read reports the unavailable key or outstanding attempt.
+            raise
         generation = _generation(row, key, organisation_id, settings)
         confirmation = _Confirmation(generation, balance(db, organisation_id), _currency(db, organisation_id)) if explicit else None
     received, problem = 0, None
@@ -476,9 +519,4 @@ def notice(engine, organisation_id, token, settings):
     except ValueError:
         known = False
     require(known, 'NOT_FOUND', 'Not found', 404)
-    with transaction(engine) as db:
-        bind_organisation(db, organisation_id)
-        page = db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
-                                                         m.BillingCheckout.token == token))
-        require(page is not None, 'NOT_FOUND', 'Not found', 404)
     sync(engine, organisation_id, settings, token)

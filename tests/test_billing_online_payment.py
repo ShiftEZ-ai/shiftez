@@ -113,7 +113,8 @@ def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
     assert seen["checkout_open"] and seen["checkout_status"] == "refresh_required"
     assert not any(value in json.dumps(seen) for value in (KEY, page["callback_url"], url, "key_hint", "secret_ciphertext"))
     assert_refresh(h, 0, "available", owed, "test")
-    assert open_page(h)["url"] == url and [method for method, _ in provider.asked] == ["POST", "GET"]
+    assert open_page(h)["url"] == url
+    assert [method for method, _ in provider.asked] == ["POST", "GET", "GET", "GET"]
     h.clients.pop("billing").close()
     assert account(h)["checkout_status"] == "refresh_required"
     provider.pay(page)
@@ -339,10 +340,10 @@ def test_dispute_during_page_creation_prevents_returning_or_storing_the_url(h, p
     open_page(h)
     first, = provider.pages.values()
     pay(h, 1)
-    provider.pay(first, "paid")
-    first["payments"][0]["captured"] = 300
 
     def dispute():
+        provider.pay(first, "paid")
+        first["payments"][0]["captured"] = 300
         assert notify(h, first).status_code == 502
 
     provider.during_open = dispute
@@ -431,14 +432,13 @@ def test_a_page_without_an_answer_keeps_no_other_from_being_asked_about(h, provi
     owed = owing(h)
     connect(h)
     open_page(h)
-    with transaction(h.app.state.engine, write=True) as db:
-        db.scalar(select(m.BillingCheckout)).amount_minor -= 1  # a page for what was owed before
+    pay(h, 1)
     open_page(h)
     lost, page = provider.pages.values()
     del provider.pages[lost["id"]]
     provider.pay(page)
     assert h.client("billing").post("/api/billing/checkout/refresh").status_code == 409
-    assert account(h)["balance_minor"] == 0 and account(h)["payments"][0]["amount_minor"] == owed
+    assert account(h)["balance_minor"] == 0 and sorted(p["amount_minor"] for p in account(h)["payments"]) == [1, owed - 1]
 
 
 def test_the_worker_asks_about_open_pages(h, provider):
@@ -530,7 +530,7 @@ def test_a_test_key_settles_nothing_on_a_real_deployment(h, provider):
     object.__setattr__(h.settings, "deployment", "production")
     assert h.get("operator", "/api/billing/settings")["test_keys"] is False
     assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == owed
-    assert account(h)["checkout_status"] == "unavailable"
+    assert account(h)["checkout_status"] == "reconciliation_required"
     assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_OFF"
     for key in (KEY, None):
         assert connect(h, saved["revision"], 422, secret_key=key)["error"]["code"] == "PAYMENT_PROVIDER_TEST_KEY"
@@ -607,7 +607,8 @@ def test_new_settings_open_their_own_page_and_restored_settings_find_late_paymen
     replacement["payments"][0]["callback_url"] = original["callback_url"]
     assert notify(h, original).status_code == 502
     assert account(h)["balance_minor"] == owed
-    assert open_page(h)["url"] == second
+    assert open_page(h, 502)["error"]["code"] == "PAYMENT_PAGE_UNCONFIRMED"
+    assert len(provider.pages) == 2
     connect(h, changed["revision"], secret_key=KEY)
     provider.key = KEY
     provider.pages[original["id"]] = original
@@ -674,15 +675,21 @@ def test_account_changes_while_the_provider_opens_a_page(h, provider, change, co
         assert fresh["currency"] == "SAR" and open_page(h)["url"] == new
 
 
-def test_a_notice_can_settle_the_account_while_a_new_page_opens(h, provider):
+@pytest.mark.parametrize("notice", [True, False])
+def test_a_payment_can_settle_the_account_while_a_new_page_opens(h, provider, notice):
     owing(h)
     connect(h)
     open_page(h)
     first, = provider.pages.values()
     with transaction(h.app.state.engine, write=True) as db:
         db.scalar(select(m.BillingCheckout)).expires_at = m.now() + timedelta(minutes=5)
-    provider.pay(first)
-    provider.during_open = lambda: notify(h, first).raise_for_status()
+
+    def settle():
+        provider.pay(first)
+        if notice:
+            notify(h, first).raise_for_status()
+
+    provider.during_open = settle
     assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
     assert notify(h, first).status_code == 204
     seen = account(h)
@@ -696,8 +703,7 @@ def test_expired_page_needs_a_fresh_answer_even_after_automatic_lookups_end(h, p
     connect(h)
     open_page(h)
     page, = provider.pages.values()
-    with transaction(h.app.state.engine, write=True) as db:
-        db.scalar(select(m.BillingCheckout)).expires_at = m.now() - checkouts.LATE - timedelta(days=1)
+    age_page(h)
     seen = account(h)
     assert not seen["checkout_open"] and seen["checkout_status"] == "refresh_required"
     page["status"] = "expired"
@@ -714,8 +720,9 @@ def test_live_payment_cannot_be_confirmed_by_a_test_key(h, provider):
     connect(h, saved["revision"])
     provider.key = KEY
     seen = account(h)
-    assert not seen["checkout_open"] and seen["checkout_status"] == "unavailable"
-    assert_refresh(h, 0, "unavailable", owed)
+    assert not seen["checkout_open"] and seen["checkout_status"] == "reconciliation_required"
+    assert_refresh(h, 0, "reconciliation_required", owed)
+    assert_payment_held(h, provider)
     assert len(provider.asked) == 1
 
 
@@ -735,7 +742,8 @@ def test_hold_precedes_credit_and_a_verified_decline_clears_it(h, provider):
 
 
 @pytest.mark.parametrize("change", ["replace", "disable", "partial", "sign_out"])
-def test_refresh_rechecks_the_account_and_session_after_lookup(h, provider, change):
+@pytest.mark.parametrize("direct", [True, False])
+def test_refresh_rechecks_the_account_and_session_after_lookup(h, provider, change, direct):
     owed = owing(h)
     saved = connect(h)["record"]
     open_page(h)
@@ -752,9 +760,75 @@ def test_refresh_rechecks_the_account_and_session_after_lookup(h, provider, chan
                 db.scalar(select(m.Session).where(m.Session.identity_id == h.seed["identities"]["billing"])).revoked = True
 
     provider.during_lookup = update
-    if change == "sign_out":
+    if direct:
+        error = open_page(h, 401 if change == "sign_out" else 409)["error"]
+        assert error["code"] == {"disable": "PAYMENT_PROVIDER_OFF", "sign_out": "SESSION_EXPIRED"}.get(
+            change, "CHECKOUT_RECONCILIATION")
+    elif change == "sign_out":
         reply = h.client("billing").post("/api/billing/checkout/refresh")
         assert reply.status_code == 401 and reply.json()["error"]["code"] == "SESSION_EXPIRED"
     else:
-        assert_refresh(h, 0, "unavailable" if change == "disable" else "refresh_required", owed - int(change == "partial"))
+        assert_refresh(h, 0, "reconciliation_required" if change == "disable" else "refresh_required", owed - int(change == "partial"))
     assert [method for method, _ in provider.asked] == ["POST", "GET"]
+
+
+def age_page(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.BillingCheckout)).expires_at = m.now() - checkouts.LATE - timedelta(days=1)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_direct_checkout_reconciles_missed_payments_before_issuing_a_page(h, provider, partial):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    old, = provider.pages.values()
+    age_page(h)
+    provider.pay(old, "captured" if partial else "paid")
+    if partial:
+        old["payments"][0]["captured"] = 300
+        old["status"] = "paid"
+        url = open_page(h)["url"]
+        _, new = provider.pages.values()
+        assert new["amount"] == owed - 300 and new["url"] == url
+    else:
+        assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
+        assert len(provider.pages) == 1
+    assert [p["amount_minor"] for p in account(h)["payments"]] == [300 if partial else owed]
+    assert [method for method, _ in provider.asked] == ["POST", "GET"] + (["POST"] if partial else [])
+
+
+def test_platform_ledger_warns_after_partial_and_refund_without_requiring_a_key(h, provider, monkeypatch):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    age_page(h)
+    monkeypatch.setattr(checkouts, "_key", lambda *args: pytest.fail("manual ledger accessed provider key"))
+    for seen, amount in ((h.get("operator", platform_path(h) + "/billing"), owed),
+                         (pay(h, 100), owed - 100), (pay(h, -100, "refund"), owed)):
+        assert not seen["checkout_open"] and seen["pay_online"] is None
+        assert seen["checkout_status"] == "reconciliation_required"
+        assert seen["balance_minor"] == amount and seen["balance_minor_exact"] == str(amount)
+        assert sum(p["amount_minor"] for p in seen["payments"]) == owed - amount
+    assert len(provider.asked) == 1
+
+
+def test_delayed_notice_looks_up_only_its_page_even_behind_a_full_backlog(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    old, = provider.pages.values()
+    age_page(h)
+    provider.pay(old)
+    assert checkouts.sync(h.app.state.engine, h.seed["organisation_id"], h.settings) == 0
+    with transaction(h.app.state.engine, write=True) as db:
+        for i in range(checkouts.CHECKOUTS_PER_HOUR + 1):
+            db.add(m.BillingCheckout(organisation_id=h.seed["organisation_id"], provider="moyasar", live=False,
+                token=f"unrelated-{i}", reference=f"other-{i}", url="https://pay.example.test/other", amount_minor=owed,
+                currency="SAR", expires_at=m.now(), opened_by=h.seed["identities"]["billing"]))
+    assert_payment_held(h, provider)
+    assert [notify(h, old).status_code for _ in range(2)] == [204, 204]
+    assert [method for method, _ in provider.asked] == ["POST", "GET"]
+    assert provider.asked[-1][1].endswith("/" + old["id"])
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and [p["amount_minor"] for p in seen["payments"]] == [owed]

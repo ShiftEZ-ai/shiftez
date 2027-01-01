@@ -42,14 +42,29 @@ def checkout(monkeypatch):
     db.begin_nested.side_effect = nullcontext
     monkeypatch.setattr(checkouts, "reconciliation_pending", lambda db, org: any(
         p.reconciliation is not None and p.organisation_id == org for p in account.pages))
-    db.add.side_effect = account.pages.append
+
+    def save(page):
+        page.id, page.closed, page.revision = page.reference, False, 1
+        account.pages.append(page)
+
+    db.add.side_effect = save
     monkeypatch.setattr(checkouts, "_subscription", lambda *args, **kwargs: object())
     monkeypatch.setattr(checkouts, "_provider", lambda *args, **kwargs: row)
     monkeypatch.setattr(checkouts, "_settings", lambda db: SimpleNamespace(name="Synthetic"))
     monkeypatch.setattr(checkouts, "balance", lambda *args: account.owed)
     monkeypatch.setattr(checkouts, "open_checkouts", lambda *args, **kwargs: account.pages)
     monkeypatch.setattr(checkouts, "_outstanding", lambda *args: sum(not page.closed for page in account.pages))
+    monkeypatch.setattr(checkouts, "transaction", lambda engine, **kwargs: nullcontext(db))
+    monkeypatch.setattr(checkouts, "bind_organisation", lambda *args: None)
+    monkeypatch.setattr(checkouts, "retry_write", lambda engine, record: record(db))
+    monkeypatch.setattr(providers.Moyasar, "_call", lambda self, method, path: {
+        "id": REFERENCE, "status": "initiated", "payments": [], "amount": account.owed, "currency": "SAR", "url": URL})
     return db, actor, settings, account
+
+
+def verified_prepare(db, actor, settings):
+    _, proof = checkouts._sync(None, actor.organisation_id, settings, explicit=True, paying=True)
+    return checkouts.prepare(db, actor, settings, confirmation=proof)
 
 
 def test_page_reuse_requires_a_current_generation_and_valid_lifetime(checkout):
@@ -58,17 +73,17 @@ def test_page_reuse_requires_a_current_generation_and_valid_lifetime(checkout):
     assert KEY not in repr(prepared) and prepared.token not in repr(prepared)
     assert 43 < len(prepared.token) <= m.BillingCheckout.token.type.length
     assert checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings) == URL
-    assert checkouts.prepare(db, actor, settings) == URL
+    assert verified_prepare(db, actor, settings) == URL
     page, = account.pages
     page.expires_at = m.now() + timedelta(minutes=30)
-    assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+    assert isinstance(verified_prepare(db, actor, settings), checkouts.Prepared)
     page.expires_at = prepared.expires_at
     for token in ("a" * 43, "v2." + prepared.token[3:], prepared.token[:-1], prepared.token + "x"):
         page.token = token
-        assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+        assert isinstance(verified_prepare(db, actor, settings), checkouts.Prepared)
     page.token = prepared.token
     account.row.secret_ciphertext = checkouts.encrypt_secret(OTHER, checkouts.SECRET_CONTEXT, settings)
-    assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+    assert isinstance(verified_prepare(db, actor, settings), checkouts.Prepared)
 
 
 @pytest.mark.parametrize("amount", OVERSIZED)
@@ -83,7 +98,7 @@ def test_checkout_limit_applies_before_creation_and_reuse(checkout, amount):
     prepared = checkouts.prepare(db, actor, settings)
     assert prepared.page.amount_minor == BIGINT_MAX
     checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
-    assert checkouts.prepare(db, actor, settings) == URL
+    assert verified_prepare(db, actor, settings) == URL
     # A matching page issued before the limit must not be handed out again.
     account.pages[0].amount_minor = account.owed = amount
     with pytest.raises(Problem) as error:
@@ -266,13 +281,9 @@ def refresh(checkout, monkeypatch):
     prepared = checkouts.prepare(db, actor, settings)
     checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
     page, = account.pages
-    page.id, page.closed, page.revision = "first", False, 1
     db.get.side_effect = lambda model, key: page if model is m.BillingCheckout else SimpleNamespace(timezone="UTC", name="Test")
     monkeypatch.setattr(checkouts, "open_checkouts", lambda *args, **kwargs: [
         copy(p) for p in account.pages if not p.closed or p.reconciliation is not None])
-    monkeypatch.setattr(checkouts, "transaction", lambda engine, **kwargs: nullcontext(db))
-    monkeypatch.setattr(checkouts, "bind_organisation", lambda *args: None)
-    monkeypatch.setattr(checkouts, "retry_write", lambda engine, record: record(db))
     stored = m.BillingPayment(reference="payment", amount_minor=300)
 
     def recorded(db, organisation, provider, reference, amount, day):
@@ -294,7 +305,10 @@ def test_refresh_checks_a_previous_capture_before_closing(checkout, refresh):
     db, actor, settings, account = checkout
     page, stored, audit, response = refresh
     account.owed = 200
-    prepared = checkouts.prepare(db, actor, settings)
+    attempts = response["payments"]
+    response.update(status="initiated", payments=[])
+    prepared = verified_prepare(db, actor, settings)
+    response.update(status="paid", payments=attempts)
     with pytest.raises(Problem) as error:
         checkouts.sync(None, actor.organisation_id, settings)
     assert (error.value.status, error.value.code) == (502, "PAYMENT_AMOUNT_MISMATCH")
@@ -432,7 +446,7 @@ def test_incomplete_first_report_requires_verified_unpaid_page(checkout, refresh
     assert not page.closed
     response.update(status="initiated", payments=[])
     assert checkouts.sync(None, actor.organisation_id, settings) == 0
-    assert checkouts.prepare(db, actor, settings) == URL
+    assert verified_prepare(db, actor, settings) == URL
     audit.assert_not_called()
 
 
@@ -489,7 +503,7 @@ def test_conflicting_pending_and_decline_need_an_unambiguous_answer(checkout, re
     assert_refresh_held(checkout)
     response["payments"] = [decline]
     assert checkouts.sync(None, actor.organisation_id, settings) == 0
-    assert checkouts.prepare(db, actor, settings) == URL
+    assert verified_prepare(db, actor, settings) == URL
     audit.assert_not_called()
 
 
@@ -627,7 +641,8 @@ def test_manual_amount_limit_and_zero_refusal_are_unchanged():
 
 
 @pytest.mark.parametrize("change", ["generation", "amount", "currency", "new", "revision", "closed", "hold", "disabled"])
-def test_stale_unpaid_lookup_cannot_authorise_checkout(checkout, refresh, change):
+@pytest.mark.parametrize("direct", [False, True])
+def test_stale_unpaid_lookup_cannot_authorise_checkout(checkout, refresh, change, direct):
     db, actor, settings, account = checkout
     page, _, _, response = refresh
     response.update(status="initiated", payments=[])
@@ -653,8 +668,13 @@ def test_stale_unpaid_lookup_cannot_authorise_checkout(checkout, refresh, change
             account.row.enabled = False
         return actor
 
+    if direct:
+        with pytest.raises(Problem) as error:
+            checkouts.checkout(None, actor, settings, reauthorise)
+        assert error.value.status == 409
+        return
     reply = checkouts.refresh(None, actor, settings, reauthorise)
-    expected = {"hold": "reconciliation_required", "disabled": "unavailable", "closed": "unavailable"}
+    expected = {"hold": "reconciliation_required", "disabled": "reconciliation_required", "closed": "unavailable"}
     assert reply["checkout_status"] == expected.get(change, "refresh_required")
     assert reply["received"] == 0 and reply["pay_online"] is None
     assert reply["balance_minor_exact"] == str(account.owed)
@@ -664,11 +684,12 @@ def test_stale_unpaid_lookup_cannot_authorise_checkout(checkout, refresh, change
     {"organisation_id": "other"}, {"department_id": "other"}, {"identity_id": "other"}, {"session_id": "new"},
     {"roles": frozenset({"staff"})}, {"support_grant_id": "read-only"},
 ])
-def test_refresh_reauthorises_the_same_payer(checkout, refresh, change):
+@pytest.mark.parametrize("action", [checkouts.refresh, checkouts.checkout])
+def test_refresh_reauthorises_the_same_payer(checkout, refresh, change, action):
     _, actor, settings, _ = checkout
     refresh[-1].update(status="initiated", payments=[])
     with pytest.raises(Problem) as error:
-        checkouts.refresh(None, actor, settings, lambda db: replace(actor, **change))
+        action(None, actor, settings, lambda db: replace(actor, **change))
     assert error.value.status == 403
 
 
@@ -678,16 +699,18 @@ def test_only_a_complete_refresh_can_confirm_an_open_page(checkout, refresh, mon
     response.update(status="initiated", payments=[])
     assert checkouts.account_state(db, actor.organisation_id, settings, "SAR")["checkout_status"] == "refresh_required"
     with monkeypatch.context() as patch:
-        patch.setattr(checkouts, "CHECKOUTS_PER_HOUR", 0)
+        patch.setattr(checkouts, "TIMEOUT", -1)
+        with pytest.raises(Problem, match="Do not pay again"):
+            checkouts.checkout(None, actor, settings, lambda db: actor)
         assert checkouts.refresh(None, actor, settings, lambda db: actor)["checkout_status"] == "refresh_required"
     assert checkouts.refresh(None, actor, settings, lambda db: actor)["checkout_status"] == "available"
-    assert checkouts.prepare(db, actor, settings) == page.url
+    assert checkouts.checkout(None, actor, settings, lambda db: actor) == page.url
     assert checkouts.account_state(db, actor.organisation_id, settings, "SAR")["checkout_status"] == "refresh_required"
     response["payments"] = [{"id": "pending", "status": "authorized"}]
     assert checkouts.refresh(None, actor, settings, lambda db: actor)["checkout_status"] == "reconciliation_required"
     response["payments"][0]["status"] = "failed"
     assert checkouts.refresh(None, actor, settings, lambda db: actor)["checkout_status"] == "available"
-    assert checkouts.prepare(db, actor, settings) == page.url
+    assert checkouts.checkout(None, actor, settings, lambda db: actor) == page.url
 
 
 @pytest.mark.parametrize("change,code", [
@@ -740,3 +763,91 @@ def test_pending_page_precedes_another_confirmed_payment(checkout, refresh, monk
     assert reply == {"received": 1, "checkout_status": "reconciliation_required", "balance_minor": 0,
                      "balance_minor_exact": "0", "pay_online": None, "currency": "SAR"}
     assert page.reconciliation is not None and other.closed
+
+
+@pytest.mark.parametrize("change", ["disabled", "missing", "unreadable", "unknown", "platform", "backlog"])
+@pytest.mark.parametrize("owed", [500, -1])
+def test_unverifiable_attempts_are_distinct_from_offline_billing(checkout, refresh, monkeypatch, change, owed):
+    db, actor, settings, account = checkout
+    page, _, _, response = refresh
+    response.update(status="initiated", payments=[])
+    page.expires_at = m.now() - checkouts.LATE - timedelta(days=1)
+    account.owed = owed
+    if change == "platform":
+        settings = None
+        monkeypatch.setattr(checkouts, "_key", lambda *args: pytest.fail("platform read decrypted a key"))
+    elif change == "missing":
+        monkeypatch.setattr(checkouts, "_provider", lambda *args, **kwargs: None)
+    elif change == "disabled":
+        account.row.enabled = False
+    elif change == "unknown":
+        account.row.provider = "unknown"
+    elif change == "unreadable":
+        account.row.secret_ciphertext = "unreadable"
+    else:
+        account.pages.extend(copy(page) for _ in range(checkouts.CHECKOUTS_PER_HOUR))
+        for i, item in enumerate(account.pages):
+            item.id = str(i)
+    state = checkouts.account_state(db, actor.organisation_id, settings, "SAR")
+    assert not state["checkout_open"] and state["pay_online"] is None
+    assert state["checkout_status"] == "reconciliation_required"
+    if settings:
+        reply = checkouts.refresh(None, actor, settings, lambda db: actor)
+        assert reply["checkout_status"] == "reconciliation_required" and reply["pay_online"] is None
+    account.pages.clear()
+    if change != "backlog":
+        state = checkouts.account_state(db, actor.organisation_id, settings, "SAR")
+        assert state["checkout_status"] == ("unavailable" if owed > 0 else "settled")
+
+
+def test_a_new_unverified_page_blocks_both_prepare_and_keep(checkout, refresh):
+    db, actor, settings, account = checkout
+    page = account.pages.pop()
+    prepared = checkouts.prepare(db, actor, settings)
+    account.pages.append(page)
+    with pytest.raises(Problem, match="Do not pay again"):
+        checkouts.prepare(db, actor, settings)
+    page.expires_at = m.now() - checkouts.LATE - timedelta(days=1)
+    with pytest.raises(Problem, match="Do not pay again"):
+        checkouts.keep(db, actor, prepared, providers.Page("second", URL + "/2"), settings)
+    assert account.pages == [page]
+
+
+@pytest.mark.parametrize("change", ["paid", "pending", "revised", "new", "unpaid"])
+def test_old_page_is_checked_again_before_returning_a_replacement(checkout, refresh, monkeypatch, change):
+    _, actor, settings, account = checkout
+    page, _, audit, response = refresh
+    page.expires_at = m.now() - checkouts.LATE - timedelta(days=1)
+    response.update(status="initiated", payments=[])
+    monkeypatch.setattr(checkouts, "enforce", lambda *args: None)
+
+    def record(*args):
+        account.owed -= 500
+        return m.BillingPayment(reference="sale", amount_minor=500), True
+
+    def opened(prepared):
+        if change == "paid":
+            response.update(status="paid", payments=[dict(id="sale", status="paid", amount=500, currency="SAR")])
+        elif change == "pending":
+            response.update(payments=[dict(id="attempt", status="authorized")])
+        elif change == "revised":
+            page.revision += 1
+        elif change == "new":
+            other = copy(page)
+            other.id = "other"
+            account.pages.append(other)
+        return providers.Page("new", URL + "/new")
+
+    monkeypatch.setattr(checkouts, "open_page", opened)
+    monkeypatch.setattr(checkouts, "add_payment", record)
+    if change == "unpaid":
+        assert checkouts.checkout(None, actor, settings, lambda db: actor) == URL + "/new"
+        assert [p.reference for p in account.pages] == [REFERENCE, "new"]
+    else:
+        with pytest.raises(Problem) as error:
+            checkouts.checkout(None, actor, settings, lambda db: actor)
+        assert error.value.code == {"paid": "NOTHING_TO_PAY", "pending": "CHECKOUT_RECONCILIATION"}.get(
+            change, "CHECKOUT_CHANGED")
+        assert all(p.reference != "new" for p in account.pages)
+    assert audit.call_count == int(change == "paid")
+    assert (page.reconciliation is not None) == (change == "pending")

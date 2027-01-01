@@ -12,10 +12,10 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import InternalError, OperationalError
 
-from apps.api import data_crypto, models as m
+from apps.api import data_crypto, live, models as m
 from apps.api.auth import PASSWORDS
 from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, retry_write, transaction
 from apps.api.errors import Problem
@@ -65,7 +65,9 @@ class Stream:
         self.department_id, self.heard = department_id, queue.Queue()
         self.client = sign_in(httpx.Client(base_url=origin, headers={"origin": origin}, timeout=30), name, department_id)
         threading.Thread(target=self.listen, daemon=True).start()
-        assert self.next()["changes"] is None
+        initial = self.next()
+        assert initial["department_id"] == department_id
+        assert initial["changes"] is None
 
     def listen(self):
         with self.client.stream("GET", "/api/events", timeout=None) as reply:
@@ -73,14 +75,21 @@ class Stream:
             for line in reply.iter_lines():
                 if line.startswith("event: "):
                     event = line[7:]
-                elif line.startswith("data: ") and event != "ping":
-                    self.heard.put((event, json.loads(line[6:])))
+                elif line.startswith("data: "):
+                    data = json.loads(line[6:])
+                    if event != "ping" or data != {}:
+                        self.heard.put((event, data))
         self.heard.put(("closed", {}))
 
     def next(self, event="pulse", timeout=30):
         found, value = self.heard.get(timeout=timeout)
         assert found == event, (found, value)
         return value
+
+    def session_id(self):
+        me = self.client.get("/api/me")
+        assert me.status_code == 200, me.text
+        return me.headers["x-session-id"]
 
     def new_rota(self, name):
         reply = self.client.post("/api/commands", headers={"idempotency-key": str(uuid4())}, json={
@@ -116,19 +125,84 @@ def both(h, request):
     return h, owner, other, request.getfixturevalue("live_server")
 
 
-@EVERY_DATABASE
-def test_streams_of_one_sign_in_hear_only_the_department_of_their_session(both):
-    h, _, other, origin = both
-    here, there = (Stream(origin, "coordinator", department) for department in (h.seed["department_id"], other["department_id"]))
+def assert_isolated_rotas(here, there):
     rotas = {here: here.new_rota("Rota of this organisation"), there: there.new_rota("Rota of the other organisation")}
     # A second save in each: anything the first one sent to the wrong stream has arrived before it.
     last = {stream: stream.new_rota("A later rota") for stream in rotas}
     for stream, elsewhere in ((here, there), (there, here)):
         pulses = stream.hears(last[stream])
         assert {pulse["department_id"] for pulse in pulses} == {stream.department_id}
-        assert rotas[stream] in json.dumps(pulses)
+        assert {change["id"] for pulse in pulses for change in pulse["changes"] or []
+                if change["scope"] == "workspace"} == {rotas[stream], last[stream]}
         for foreign in (rotas[elsewhere], last[elsewhere], elsewhere.department_id):
             assert foreign not in json.dumps(pulses)
+
+
+@EVERY_DATABASE
+def test_streams_of_one_sign_in_hear_only_the_department_of_their_session(both):
+    h, _, other, origin = both
+    here, there = (Stream(origin, "coordinator", department) for department in (h.seed["department_id"], other["department_id"]))
+    assert_isolated_rotas(here, there)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("h", ["postgresql"], indirect=True)
+def test_restricted_api_streams_isolate_changes_and_close_on_revocation(h, request, monkeypatch):
+    api = request.getfixturevalue("runtime")
+    # live_server builds a fresh app from the environment. Observe the actual pulse transactions before any commands.
+    monkeypatch.setattr(h, "server_env", {"DATABASE_URL": api.settings.database_url}, raising=False)
+    _, owner, other, origin = request.getfixturevalue("both")
+    activity, readers = live.activity, []
+
+    def observed_activity(db, department_id):
+        role = db.execute(text("""
+            SELECT current_user, session_user, rolsuper, rolbypassrls,
+                   EXISTS (SELECT FROM pg_class WHERE relnamespace = current_schema()::regnamespace
+                           AND relkind IN ('r', 'p') AND relowner = r.oid)
+            FROM pg_roles r WHERE rolname = current_user
+        """)).one()
+        readers.append((department_id, *role))
+        return activity(db, department_id)
+
+    monkeypatch.setattr(live, "activity", observed_activity)
+    first, second = h.seed["department_id"], other["department_id"]
+    here, there = (Stream(origin, "coordinator", department) for department in (first, second))
+    expected = {(department, api.api_role, api.api_role, False, False, False) for department in (first, second)}
+    assert set(readers) == expected
+    assert_isolated_rotas(here, there)
+
+    # A second session still has access there. Its save must wake the revoked stream without sending the rota.
+    remaining = Stream(origin, "coordinator", second)
+    sessions = {stream: stream.session_id() for stream in (here, there, remaining)}
+    assert len(set(sessions.values())) == 3
+    identity = h.seed["identities"]["coordinator"]
+    with transaction(owner) as db:
+        rows = db.execute(select(m.Session.id, m.Session.department_id).where(
+            m.Session.id.in_(sessions.values()), m.Session.identity_id == identity))
+        assert dict(rows.all()) == {key: stream.department_id for stream, key in sessions.items()}
+    with transaction(owner, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.id == sessions[there]).values(revoked=True))
+    saved = remaining.new_rota("After one session ended")
+    assert there.next("expired") == {}
+    assert there.next("closed") == {}
+    assert there.client.get("/api/events?once=true").status_code == 401
+    remaining.hears(saved)
+
+    # Another coordinator can still write there after the shared sign-in loses its last role in that department.
+    writer = Stream(origin, OTHER + "coordinator", second)
+    with transaction(owner, write=True) as db:
+        db.execute(update(m.RoleBinding).where(m.RoleBinding.identity_id == identity,
+            m.RoleBinding.department_id == second).values(revoked=True))
+    private = writer.new_rota("After access ended")
+    assert remaining.next("error") == {"retry": True}
+    assert remaining.next("closed") == {}
+    assert remaining.client.get("/api/events?once=true").status_code == 403
+    writer.hears(private)
+    pulses = here.hears(here.new_rota("Still heard in the first organisation"))
+    assert {pulse["department_id"] for pulse in pulses} == {first}
+    for foreign in (second, saved, private):
+        assert foreign not in json.dumps(pulses)
+    assert set(readers) == expected
 
 
 @EVERY_DATABASE
@@ -138,11 +212,7 @@ def test_an_open_stream_follows_its_session_and_ends_with_the_access(both):
     writer = Stream(origin, "coordinator", here)
     moved, dropped, revoked = (Stream(origin, "coordinator", department) for department in (here, there, there))
 
-    def session_of(stream):
-        me = stream.client.get("/api/me")
-        return me.headers["x-session-id"]
-
-    sessions = {stream: session_of(stream) for stream in (moved, dropped, revoked)}
+    sessions = {stream: stream.session_id() for stream in (moved, dropped, revoked)}
     with transaction(owner, write=True) as db:
         # The session now names the other department; what its stream heard before belongs to the first.
         db.execute(update(m.Session).where(m.Session.id == sessions[moved]).values(department_id=there))

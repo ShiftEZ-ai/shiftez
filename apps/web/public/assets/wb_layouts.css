@@ -67,8 +67,14 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-ctx .pchip:not(.gap),.pchip.wl-ctx{--duty-bg:var(--sub);--duty-ink:var(--ink-2)}
 .wl-day-no{font-size:var(--text-sm);font-weight:600}
 .wl-line{display:flex;align-items:center;gap:var(--space-1-5);width:100%;min-width:0;min-height:var(--space-5);padding:0 var(--space-1);border:0;border-radius:var(--r-xs);background:transparent;color:var(--ink-2);text-align:start;font-size:var(--text-xs)}
+.wl-line.draggable{cursor:grab}
+.wl-line.dragging{opacity:.5}
+.is-dragging .wl-line.draggable:not(.dragging){outline:1px dashed color-mix(in srgb,var(--duty,var(--accent)) 55%,transparent);outline-offset:1px}
+.is-dragging .wl-line[data-move-target]{outline:1px dashed var(--accent);outline-offset:1px}
 .wl-line:hover{background:var(--hover)}
 .wl-line b{flex:0 1 auto;min-width:0;font-weight:500}
+.wl-line b>bdi:only-child{display:block}
+.wl-line b.truncate>bdi{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .wl-line .wl-ico{width:var(--space-4);height:var(--space-4);border-radius:var(--r-xs);background:transparent;color:var(--muted)}
 .wl-ico:has(>.wl-code){width:auto;min-width:var(--space-5);padding-inline:var(--space-0-5)}
 .wl-line .wl-ico:has(>.wl-code){min-width:var(--space-6);justify-items:start;padding:0}
@@ -101,7 +107,6 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-week>*+*{border-inline-start:1px solid var(--line-soft)}
 .wl-dh.on{background:var(--accent-soft);box-shadow:inset 0 calc(-1*var(--space-0-5)) 0 var(--accent)}
 .wl-hours-scroll{overflow-x:auto}
-:is(.wl-week>.wl-dh,.wl-hours-scroll):focus-visible{outline-offset:-2px}
 .wl-hours-body{min-width:52rem}
 .wl-hr{display:grid;grid-template-columns:var(--wl-head,12rem) minmax(0,1fr);border-bottom:1px solid var(--line-soft)}
 .wl-hr:last-child{border-bottom:0}
@@ -207,9 +212,10 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cover :is(th,td).weekend{background:var(--wkend)}
 .wl-cover tbody th.in{padding-inline-start:var(--space-9)}
 .wl-cover-head>*,.wl-cover .wl-cover-head>:first-child{background:var(--sub)}
-.wl-cover-group,.wl-cover-name{display:flex;align-items:center;gap:var(--space-2);min-height:var(--space-6);padding:0;border:0;background:transparent;color:inherit;text-align:start}
+.wl-cover-group,.wl-cover-name{display:flex;align-items:center;gap:var(--space-2);max-width:100%;min-width:0;min-height:var(--space-6);padding:0;border:0;background:transparent;color:inherit;text-align:start}
 .wl-cover-group b,.wl-cover-all th{font-weight:620}
-.wl-cover-name>span:last-child{min-width:0;white-space:normal}
+.wl-cover-group b{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.wl-cover-name>span:last-child{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .wl-cover-name b{font-weight:570}
 .wl-cover-name small{color:var(--muted);font-size:var(--text-xs);white-space:nowrap}
 .wl-where{display:block}
@@ -281,7 +287,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-paper .wl-line{align-items:flex-start;min-height:0;height:auto}
 .wl-paper .wl-line:has(>.wl-at){flex-wrap:wrap}
 .wl-paper .wl-at+.wl-more.truncate{flex:1 0 100%}
-.wl-paper .wl-line :is(b,.wl-more){overflow:visible;white-space:normal;overflow-wrap:anywhere}
+.wl-paper .wl-line :is(b,.wl-more,bdi){overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .wl-paper .wl-year{grid-template-columns:repeat(auto-fit,minmax(11.5rem,1fr))}
 .wl-paper .wl-yc{white-space:nowrap}
 .wl-paper .wl-rh b{flex:1 1 45%;min-width:min-content;display:block;overflow:visible}
@@ -314,5 +320,9 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .mx-duty{padding:0 var(--space-1-5);background:var(--duty-bg);color:var(--duty-ink)}
 .mx-duty:hover{box-shadow:inset 0 0 0 1px var(--duty)}
 .mx-time:focus-visible,.mx-duty:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+}
+@layer states{
+.wl-line.drop-target{outline:2px dashed var(--accent);outline-offset:1px}
+.wl-day.drop-target{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--accent-soft)}
 }
 @media (forced-colors:active){@layer screens{.wl-cell,.wl-session,.wl-yc:not(.none),.wl-mark{border:1px solid}.wl-now{background:Highlight}}}

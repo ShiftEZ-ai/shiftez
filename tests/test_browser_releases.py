@@ -1,6 +1,8 @@
 """What's new in a real browser: the Developer writes notes and moves a rollout, an administrator uses the feature,
 everyone reads the notes. RELEASES_SHOTS=<folder> keeps a picture of each state for review."""
 import os
+import re
+from uuid import uuid4
 from pathlib import Path
 
 import pytest
@@ -113,6 +115,29 @@ def test_a_rollout_offers_the_feature_and_the_organisation_turns_it_off(browser,
     context.close()
 
 
+def test_rollout_selector_follows_cursor_pages(browser, live_server):
+    context, page = sign_in(browser, live_server, 'operator', viewport={'width': 1440, 'height': 900})
+    requests = []
+    try:
+        def rollouts(route):
+            query = route.request.url.split("?", 1)[1] if "?" in route.request.url else ""
+            requests.append(query)
+            start = 50 if "organisation_cursor=next" in query else 0
+            organisations = [{"id": str(uuid4()), "name": f"Synthetic rollout organisation {n}"}
+                            for n in range(start + 1, min(start + 50, 51) + 1)]
+            route.fulfill(json={"rollouts": [], "organisations": organisations,
+                                "organisations_next_cursor": "next" if start == 0 else None})
+
+        page.route(re.compile(r"/api/feature-rollouts"), rollouts)
+        navigate(page, 'releases')
+        page.get_by_role('button', name='Add feature', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a feature')
+        expect(dialog.locator('select[multiple] option')).to_have_count(51)
+        assert len(requests) == 2 and "organisation_cursor=next" in requests[1], requests
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize(
     ('viewport', 'scheme'),
     [
@@ -147,8 +172,10 @@ def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server,
 
         # 1 click opens #releases with all bundled versions and clears the unread dot immediately.
         pill.click()
-        expect(page.locator('#main .rel-note')).to_have_count(4)
-        for version in ('0.1.9', '0.1.8', '0.1.7', '0.1.6'):
+        versions = [entry.version for entry in releases.load_bundled_notes()]
+        expect(page.locator('#main .rel-note')).to_have_count(len(versions))
+        expect(page.get_by_text(f'Running v{__version__}', exact=True)).to_be_visible()
+        for version in versions:
             expect(page.locator(f'.rel-note[data-version="{version}"]')).to_be_visible()
         expect(page.get_by_text('No release notes yet')).to_have_count(0)
         expect(pill).not_to_have_attribute('data-unread', 'true')
@@ -180,7 +207,7 @@ def test_version_pill_seen_state_is_isolated_per_account_and_clears_via_direct_r
         expect(dot).to_be_visible()
         # Direct route navigation (not only clicking the pill) clears the unread dot.
         navigate(page, 'releases')
-        expect(page.locator('.rel-note[data-version="0.1.9"]')).to_be_visible()
+        expect(page.locator(f'.rel-note[data-version="{__version__}"]')).to_be_visible()
         expect(dot).to_be_hidden()
 
         # Sign in as a different account in the same browser context: its own unread dot must still appear.

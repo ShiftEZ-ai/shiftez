@@ -12,7 +12,7 @@ PURE_PERSON_RULE_KINDS = frozenset({
     'min_rest', 'max_hours', 'max_duties', 'max_consecutive_days',
     'max_consecutive_weekends', 'max_consecutive_duty_days', 'rest_after_duty_run',
     'forbidden_transition', 'travel_buffer', 'restriction', 'block_quota',
-    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession',
+    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'weekday_rotation', 'day_pairing_limit',
     'allocation_overtime',
 })
 

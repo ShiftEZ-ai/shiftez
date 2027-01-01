@@ -22,7 +22,8 @@ from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
 from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
-                                      SYSTEM_ROLE_GRANT_LABELS, audit_summary)
+                                      CREDENTIAL_ACTIVITY, SYSTEM_ROLE_GRANT_LABELS,
+                                      audit_summary)
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -213,8 +214,30 @@ SHARED_DECISION_STATES = {'approved', 'rejected', 'withdrawn'}
 _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_decision_reason', 'previous_decided_at'}
 
 
+def _owns_revoked_session(identity_id):
+    """Legacy commands can lack an owner and sessions can be pruned. Every known owner must agree."""
+    event = m.AuditEvent
+    paired = aliased(m.AuditEvent)
+    owners = union_all(
+        select(event.detail['identity_id'].as_string().label('owner')).correlate(event),
+        select(m.Session.identity_id).where(
+            m.Session.department_id == event.department_id,
+            m.Session.id == event.target_id,
+        ).correlate(event),
+        select(paired.detail['identity_id'].as_string()).where(
+            paired.department_id == event.department_id,
+            paired.action == 'auth.session_revoke',
+            paired.correlation_id == event.correlation_id,
+            paired.target_id == event.target_id,
+        ).correlate(event),
+    ).subquery()
+    # MIN and MAX ignore absent IDs and both return NULL when no owner is known.
+    return select(and_(func.min(owners.c.owner) == identity_id,
+                       func.max(owners.c.owner) == identity_id)).scalar_subquery()
+
+
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    """An operator without an admin or auditor role reads only its own account activity. Support access reads no billing:
     not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
     if actor.support_grant_id is not None:
         e = m.AuditEvent
@@ -227,7 +250,20 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')), owner == actor.identity_id)
+        auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in')
+        session_scope = or_(
+            ~e.action.in_((*auth_actions, 'session.revoke')),
+            and_(e.action == 'session.revoke', _owns_revoked_session(actor.identity_id)),
+            and_(e.action.in_(auth_actions), owner == actor.identity_id),
+        )
+        account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
+                                           'account.password_change', 'account.reset_link',
+                                           'account.end_other_sessions',
+                                           'account.end_sessions', *CREDENTIAL_ACTIVITY,
+                                           'agent_grant.create',
+                                           'agent_grant.replace')),
+                          e.actor_id == actor.identity_id)
+        return and_(session_scope, account_scope)
     return true()
 
 
@@ -1547,25 +1583,30 @@ def record_event(db, actor, action, *, reason, target_id=None, target_label=None
     """Record one audit event for a change made outside the command bus, in the caller's transaction.
 
     Register the action in packages/contracts/audit.py first: its wording, filter group and reach come from there.
-    `changes` is `{field: (before, after)}`; unchanged fields are left out. `outcome` is one of success, denied, or
-    failure and is retained in the redacted detail until the audit envelope migration lands. An event can never be edited or erased, so
-    `changes`, `target_label` and `detail` hold settings and record names, never a secret or private request text; name
-    a person by id (`target_id`, or `person_id` in `detail`) so that removing their details also hides them here.
+    `changes` is `{field: (before, after)}`. Omit unchanged fields. Only non-success
+    outcomes are stored in detail. Events are immutable, so keep secrets and private
+    request text out of changes, labels and detail. Refer to people by ID for erasure.
     """
     if action not in AUDIT_ACTION_CATALOGUE:
         raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
     if outcome not in {"success", "denied", "failure"}:
         raise ValueError("Audit outcome must be success, denied, or failure")
     rows = change_list(changes or {})
+    payload = dict(detail or {})
+    for field in ("support_grant_id", "impersonator_id"):
+        if value := getattr(actor, field, None):
+            payload[field] = value
+    if outcome != "success":
+        payload["outcome"] = outcome
+    if target_label:
+        payload["target_label"] = target_label
+    if rows:
+        payload["changes"] = rows
     event = m.AuditEvent(
         department_id=actor.department_id, actor_id=actor.identity_id, action=action,
-        target_id=target_id, reason=reason, correlation_id=correlation_id or db.info.get('correlation_id') or m.uid(),
-        detail={**(detail or {}),
-                **({'support_grant_id': actor.support_grant_id} if getattr(actor, "support_grant_id", None) else {}),
-                **({'impersonator_id': actor.impersonator_id} if getattr(actor, "impersonator_id", None) else {}),
-                **({'outcome': outcome} if outcome != "success" else {}),
-                **({'target_label': target_label} if target_label else {}),
-                **({'changes': rows} if rows else {})})
+        target_id=target_id, reason=reason, detail=payload,
+        correlation_id=correlation_id or db.info.get("correlation_id") or m.uid(),
+    )
     db.add(event)
     return event
 

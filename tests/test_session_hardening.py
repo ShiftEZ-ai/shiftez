@@ -76,12 +76,22 @@ def test_foreground_get_refreshes_idle_activity_for_an_ordinary_read(h, monkeypa
 def test_session_refresh_records_rotation_audit(h):
     staff = h.client("staff")
     session_id = staff.head("/auth/session").headers["x-session-id"]
-    response = staff.post("/auth/refresh", headers={"x-csrf-token": staff.cookies["rota_csrf"]})
+    response = staff.post(
+        "/auth/refresh", headers={"x-csrf-token": staff.cookies["rota_csrf"]}
+    )
     assert response.status_code == 200
     with transaction(h.app.state.engine) as db:
-        event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "auth.session.rotate",
-                                                     m.AuditEvent.target_id == session_id))
-    assert event is not None and event.detail["session_id"] == session_id
+        rotation = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action == "auth.session.rotate",
+            m.AuditEvent.target_id == session_id,
+        )).one()
+        session = db.get(m.Session, session_id)
+        assert rotation.department_id == session.department_id
+        assert rotation.actor_id == session.identity_id
+        assert rotation.correlation_id == response.headers["x-correlation-id"]
+        assert rotation.detail == {
+            "session_id": session_id, "revision": session.revision,
+        }
 
 
 def test_background_checks_do_not_count_as_activity(h):

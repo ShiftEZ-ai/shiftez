@@ -25,6 +25,11 @@ _PROBLEM_DECORATIONS = frozenset({
     'boundary', 'candidates', 'available_person_ids', 'capability_name', 'requirement_name', 'name',
     'cause', 'fix_hints', 'proration', 'display', 'causes', 'timing', 'people', 'sessions',
     'finding_key', 'evidence_state',  # Derived from the fields compared here.
+    # Lead rejection drill-down is presentation metadata. It changes as the
+    # checked attendees or their evidence changes, while the LEAD_GAP remains
+    # the same obligation.
+    'lead_rejection_dimensions', 'lead_tier_summary', 'lead_candidate_count',
+    'lead_rejected_candidate_count',
 })
 
 

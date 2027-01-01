@@ -133,6 +133,10 @@ def test_non_change_audit_actions_derive_from_catalogue_and_preserve_mutations()
         'workspace.baseline.refresh.preview', 'workspace.merge.preview',
         'ai_provider.test', 'integration.github.test', 'push.test',
         'auth.sign_in', 'auth.sign_out', 'auth.session_revoke', 'session.logout',
+        'auth.session.rotate', 'auth.oidc.start', 'auth.oidc.department',
+        'auth.oidc.cancel', 'auth.oidc.callback_failure', 'agent_grant.consent.create',
+        'agent_grant.consent.allow', 'agent_grant.consent.deny',
+        'agent_grant.token.exchange', 'agent_grant.refresh', 'agent_grant.reuse',
     } <= excluded
     for mutation in (
         'workspace.publish', 'workspace.approve', 'policy.activate', 'rule.acknowledge', 'rule.unacknowledge',

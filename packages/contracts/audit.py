@@ -14,6 +14,7 @@ AUDIT_TONES = frozenset({'ok', 'warn', 'err', 'info', 'draft', 'neutral'})
 _KINDS = {
     'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore worked delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
     'shift': ('session', 'sessions', 'rotas', 'draft', 'create update action copy undo_batch'),
+    'capacity_closure': ('closed place', 'closed places', 'people', 'info', 'create update remove'),
     'publication': ('publication', 'publications', 'rotas', 'draft', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'draft', 'create cancel add_time continue stop_keep_best dismiss attach release'),
     'generation': ('auto-schedule result', 'auto-schedule results', 'rotas', 'draft', 'apply'),
@@ -72,14 +73,17 @@ _KINDS = {
     'review_delegation': ('review delegation', 'review delegations', 'access', 'neutral', 'create revoke restore'),
     'session': ('device', 'devices', 'access', 'neutral', 'revoke logout'),
     'auth': ('device', 'devices', 'access', 'neutral', 'sign_in sign_out session_revoke'),
-    'auth.session': ('session credential', 'session credentials', 'access', 'neutral', 'rotate'),
+    'auth.session': ('session credential', 'session credentials', 'access', 'neutral',
+                     'rotate'),
     'auth.oidc': ('OIDC sign-in flow', 'OIDC sign-in flows', 'access', 'neutral',
                   'start department cancel callback_failure'),
     'auth.config': ('sign-in setting', 'sign-in settings', 'access', 'neutral', 'update undo reset anonymise'),
     'calendar_feed': ('calendar link', 'calendar links', 'access', 'neutral', 'create revoke settings'),
     'agent_grant': ('agent access', 'agent access', 'access', 'neutral', 'create refresh reuse revoke replace'),
-    'agent_grant.consent': ('agent consent', 'agent consents', 'access', 'neutral', 'create allow deny'),
-    'agent_grant.token': ('agent token', 'agent tokens', 'access', 'neutral', 'exchange'),
+    'agent_grant.consent': ('agent consent', 'agent consents', 'access', 'neutral',
+                            'create allow deny'),
+    'agent_grant.token': ('agent token', 'agent tokens', 'access', 'neutral',
+                          'exchange'),
     'table_view': ('saved view', 'saved views', 'system', 'neutral', 'create update delete set_default set_tabs'),
     'planner_view': ('saved view', 'saved views', 'system', 'neutral', 'create update delete'),
     'notification': ('notification', 'notifications', 'system', 'neutral', 'ack ack_all unack acknowledge policy.update policy.undo preferences.update preferences.undo'),
@@ -90,7 +94,7 @@ _KINDS = {
     'event': ('event', 'events', 'people', 'info', 'occurrence.update rsvp'),
     'event_types': ('event type', 'event types', 'config', 'warn', 'import_defaults'),
     'department_content': ('notice', 'notices', 'people', 'info', 'seen remind'),
-    'bulk': ('bulk change', 'bulk changes', 'system', 'neutral', 'apply stage staged.drop staged.expire'),
+    'bulk': ('bulk change', 'bulk changes', 'system', 'neutral', 'apply stage staged.drop staged.expire job.queued job.cancel_requested job.completed job.partial job.failed job.cancelled'),
     'issues': ('rota issue', 'rota issues', 'rotas', 'draft', 'resolve'),
     'outbox': ('notification', 'notifications', 'system', 'neutral', 'retry'),
     'draft': ('rota', 'rotas', 'rotas', 'draft', 'swap move'),
@@ -110,7 +114,8 @@ _VERBS = {
     'validate': 'checked', 'capture': 'captured', 'reject': 'returned', 'retire': 'retired', 'activate': 'activated', 'activate_many': 'activated',
     'propose': 'proposed', 'revoke': 'revoked', 'grant': 'granted', 'disable': 'disabled', 'enable': 'enabled', 'bind': 'bound',
     'link_person': 'changed the linked person of',
-    'end': 'ended', 'record': 'recorded', 'cancel': 'closed', 'decide': 'decided', 'decide_many': 'decided', 'action': 'updated',
+    'end': 'ended', 'record': 'recorded', 'cancel': 'closed', 'cancel_requested': 'requested cancellation of',
+    'decide': 'decided', 'decide_many': 'decided', 'action': 'updated',
     'leave_balance_settings': 'updated', 'settings': 'updated', 'bulk_settings': 'updated', 'display': 'updated', 'offer': 'offered', 'counteroffer': 'offered a duty in return for',
     'accept': 'accepted', 'confirm': 'confirmed', 'withdraw': 'withdrew', 'prepare': 'prepared a rota change for',
     'rule_adjust': 'changed a rule for', 'target_override': 'changed a target for',
@@ -120,6 +125,7 @@ _VERBS = {
     'unacknowledge': 'undid acknowledgement of', 'seen': 'read', 'remind': 'sent reminders for', 'expand': 'added sessions from',
     'reconcile': 'updated', 'reconcile_closures': 'reconciled automatic closures for', 'sign_in': 'signed in on', 'sign_out': 'signed out on', 'session_revoke': 'ended',
     'members': 'changed the members of', 'member_add': 'added a member to', 'member_remove': 'removed a member from',
+    'queued': 'queued', 'completed': 'completed', 'partial': 'partly completed', 'failed': 'failed', 'cancelled': 'cancelled',
     'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'worked': 'said whether people worked', 'delete_draft': 'deleted',
     'retire_pending': 'approved a pending retirement of', 'restore_pending': 'approved a pending restoration of',
     'withdraw_approval': 'withdrew an approval to retire or restore',
@@ -193,9 +199,17 @@ if _INVALID_AUDIT_TONES:
 NON_CHANGE_AUDIT_VERBS = frozenset({
     'signed in on', 'signed out on', 'read', 'read all', 'undid reading', 'previewed', 'tested', 'exported',
 })
-# Actions whose verb is shared with real state changes ('acknowledged' with rule.acknowledge; 'ended' with
-# membership.end) yet themselves record only a personal read acknowledgement or session revocation.
-_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({'auth.session_revoke', 'notification.acknowledge'})
+# Personal credential activity must stay out of department change feeds, including
+# when its verb is also used for a change to department settings.
+CREDENTIAL_ACTIVITY = tuple(
+    action for action in AUDIT_ACTION_CATALOGUE
+    if action.startswith(("auth.session.", "auth.oidc.", "agent_grant.consent.",
+                          "agent_grant.token."))
+    or action in {"agent_grant.refresh", "agent_grant.reuse"}
+)
+_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({
+    'auth.session_revoke', 'notification.acknowledge', *CREDENTIAL_ACTIVITY,
+})
 NON_CHANGE_AUDIT_ACTIONS = tuple(sorted(
     {action for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['verb'] in NON_CHANGE_AUDIT_VERBS}
     | _EXTRA_NON_CHANGE_AUDIT_ACTIONS

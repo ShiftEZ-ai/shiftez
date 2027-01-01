@@ -120,29 +120,32 @@ def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, setti
     if consumed is None:
         if db.scalar(select(m.AgentToken.used_at).where(m.AgentToken.token_hash == key)) is not None:
             revoke_grants(db, m.AgentGrant.id == grant.id, action="reuse", reason="Agent credential reuse",
-                          correlation_id=correlation_id, outcome="failure")
+                          correlation_id=correlation_id)
         return None
     if kind == "refresh":
         # A grant has one scope. Roll back consumption on scope error so the client can retry.
         require(scope is None or set(scope.split(" ")) == set(grant.scopes), "INVALID_SCOPE",
                 "The requested scope differs from the granted scope", 400)
         grant.last_refresh_at = now
-        record_event(db, actor, "agent_grant.refresh", reason="Agent token refreshed", target_id=grant.id,
-                     correlation_id=correlation_id,
-                     detail={"client_id": grant.client_id, "scopes": list(grant.scopes)})
+        record_event(
+            db, actor, "agent_grant.refresh", reason="Agent token refreshed",
+            target_id=grant.id, correlation_id=correlation_id,
+            detail={"client_id": grant.client_id, "scopes": list(grant.scopes)},
+        )
+    elif kind == "code":
+        record_event(
+            db, actor, "agent_grant.token.exchange",
+            reason="OAuth authorization code exchanged", correlation_id=correlation_id,
+            detail={"grant_id": grant.id, "client_id": grant.client_id,
+                    "scope": " ".join(grant.scopes), "token_kind": token.kind},
+        )
     _, maximum = grant_limits(db.get(m.Department, grant.department_id), settings)
     lifetime = timedelta(minutes=settings.agent_access_minutes)
-    access_token = _issue(db, grant, "access", now + lifetime)
-    refresh_token = _issue(db, grant, "refresh", aware(grant.created_at) + timedelta(days=maximum))
-    if kind == "code":
-        record_event(db, actor, "agent_grant.token.exchange", reason="OAuth authorization code exchanged",
-                     detail={"grant_id": grant.id, "client_id": grant.client_id, "scope": " ".join(grant.scopes),
-                             "token_kind": token.kind})
     return {
-        "access_token": access_token,
+        "access_token": _issue(db, grant, "access", now + lifetime),
         "token_type": "Bearer",
         "expires_in": int(lifetime.total_seconds()),
-        "refresh_token": refresh_token,
+        "refresh_token": _issue(db, grant, "refresh", aware(grant.created_at) + timedelta(days=maximum)),
         "scope": " ".join(grant.scopes),
     }
 

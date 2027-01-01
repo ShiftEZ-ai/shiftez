@@ -330,7 +330,7 @@ def test_expired_consent_is_pruned_in_bounded_batches(request, backend, tmp_path
     assert worker.prune_security_state(engine, batch=1) >= 1
     with transaction(engine) as db:
         assert set(db.scalars(select(m.AgentConsent.id))) == {live, fresh}
-        assert db.scalar(select(func.count()).select_from(m.AuditEvent)) == audits_after_consent
+        assert db.scalar(select(func.count(m.AuditEvent.id))) == audits_after_consent
 
 
 def test_oauth_ignores_extension_parameters_and_defaults_the_offline_only_scope(h, tmp_path):
@@ -405,23 +405,43 @@ def test_oauth_boundary_audit_records_consent_tokens_and_outcomes(h, tmp_path):
     denied = browser_start(h, client)
     consent = consent_path(denied)
     assert client.get(consent).status_code == 200
-    assert client.post(consent, json={"allow": False}).status_code == 200
+    refusal = client.post(consent, json={"allow": False})
+    assert refusal.status_code == 200
 
     code = code_for(h)["code"]
-    first = swap_token(h, code=code).json()
-    rotated = swap_token(h, refresh=first["refresh_token"]).json()
+    exchange = swap_token(h, code=code)
+    first = exchange.json()
+    refresh = swap_token(h, refresh=first["refresh_token"])
+    rotated = refresh.json()
     assert rotated["token_type"] == "Bearer"
-    assert swap_token(h, refresh=first["refresh_token"]).json() == {"error": "invalid_grant"}
+    reuse = swap_token(h, refresh=first["refresh_token"])
+    assert reuse.json() == {"error": "invalid_grant"}
 
     with transaction(h.app.state.engine) as db:
-        events = list(db.scalars(select(m.AuditEvent).order_by(m.AuditEvent.seq)))
-    actions = {event.action for event in events}
-    assert {"agent_grant.consent.create", "agent_grant.consent.allow", "agent_grant.consent.deny",
-            "agent_grant.token.exchange", "agent_grant.refresh", "agent_grant.reuse"} <= actions
-    assert any(event.action == "agent_grant.consent.deny" and event.detail["outcome"] == "denied"
-               for event in events)
-    assert any(event.action == "agent_grant.reuse" and event.detail["outcome"] == "failure"
-               for event in events)
+        events = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action.startswith("agent_grant.", autoescape=True)
+        ).order_by(m.AuditEvent.seq)).all()
+    assert [event.action for event in events] == [
+        "agent_grant.consent.create", "agent_grant.consent.deny",
+        "agent_grant.consent.create", "agent_grant.create", "agent_grant.consent.allow",
+        "agent_grant.token.exchange", "agent_grant.refresh", "agent_grant.reuse",
+    ]
+    requested, denied, accepted, grant, allowed, exchanged, refreshed, reused = events
+    assert requested.target_id == denied.target_id == consent.rsplit("/", 1)[1]
+    assert accepted.target_id == allowed.target_id != denied.target_id
+    assert exchanged.detail["grant_id"] == grant.target_id
+    assert denied.detail["outcome"] == "denied"
+    assert reused.detail["outcome"] == "failure"
+    for event, response in ((denied, refusal), (exchanged, exchange),
+                            (refreshed, refresh), (reused, reuse)):
+        assert event.correlation_id == response.headers["x-correlation-id"]
+    for event in events:
+        assert event.actor_id == h.seed["identities"]["staff"]
+        assert event.department_id == h.seed["department_id"]
+        for secret in (code, VERIFIER, CHALLENGE, first["access_token"],
+                       first["refresh_token"], rotated["access_token"],
+                       rotated["refresh_token"]):
+            assert secret not in json.dumps(event.detail) + event.reason
 
 
 def test_refresh_rejects_ungranted_scope_without_consuming_the_token(h, tmp_path):

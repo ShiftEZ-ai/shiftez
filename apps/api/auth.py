@@ -1225,7 +1225,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         raise
 
 
-def rotate_session(db, actor, settings, *, presented_token):
+def rotate_session(db, actor, settings, *, presented_token, correlation_id=None):
     """Replace both bearer secrets without extending the original authentication lifetime."""
     # The presented token must still be current after waiting for a competing rotation.
     session = db.scalar(select(Session).where(Session.id == actor.session_id,
@@ -1237,13 +1237,15 @@ def rotate_session(db, actor, settings, *, presented_token):
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1
-    # Keep credential rotation in the same tenant-scoped transaction as the CAS update.
     from .services.audit_log import record_event
-    # Attribute the event from the locked session row. This remains tenant-local even when
-    # an actor was admitted through a role whose current home department differs.
-    record_event(db, replace(actor, department_id=session.department_id), "auth.session.rotate",
-                 reason="Session credentials rotated", target_id=session.id,
-                 detail={"session_id": session.id, "revision": session.revision})
+
+    # The locked session owns this event, including during cross-organisation support.
+    record_event(
+        db, replace(actor, department_id=session.department_id), "auth.session.rotate",
+        reason="Session credentials rotated", target_id=session.id,
+        correlation_id=correlation_id,
+        detail={"session_id": session.id, "revision": session.revision},
+    )
     deadline = session_deadline(state, limits)
     cookie_deadline = deadline if session.remember_me else session_expiry(aware(session.created_at), now(), None, limits[1])
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,

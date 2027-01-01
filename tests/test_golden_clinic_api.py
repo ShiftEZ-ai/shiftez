@@ -12,8 +12,10 @@ from apps.api import commands, models as m, snapshots
 from apps.api.db import transaction
 from apps.api.services import planner_tools, planning, planning_preparation
 from apps.api.services.issues import stored_findings
+from apps.api.serialization import fast_json_bytes
 from apps.api.snapshots import publication_snapshot
-from packages.domain import validation_scope
+from packages.contracts.schemas import FINDING_MESSAGES
+from packages.domain import rota_summary, validation_scope
 from packages.domain.time import aware
 from scripts.golden_department import day
 from tests.clock_support import freeze_clock
@@ -71,6 +73,47 @@ def request(h, record, name, method, path, *, sql_counts=None, **kwargs):
     return response.json()
 
 
+def save_sizes(record, name, reply):
+    """Compact JSON values only. Each __ child is already included in its parent's bytes."""
+    def section(parent, key, prefix=''):
+        size = len(fast_json_bytes(parent[key])) if key in parent else 0
+        record(f'{name}_{prefix}{key}_json_bytes', size)
+
+    def findings(prefix, rows):
+        record(f'{name}_{prefix}_count', len(rows))
+        # Only contract labels can enter property names, never IDs or free text.
+        for field, allowed in (('severity', ('error', 'warning', 'info')), ('code', FINDING_MESSAGES)):
+            counts = Counter(row[field] if row.get(field) in allowed else 'other' for row in rows)
+            for label, count in counts.items():
+                record(f'{name}_{prefix}_{field}_{label}_count', count)
+
+    def items(value):
+        # Delta includes scope IDs around each array. Count items, size the whole envelope.
+        return value['items'] if isinstance(value, dict) else value or []
+
+    for key in ('fix_list_delta', 'issues', 'validation', 'health', 'shifts', 'delta'):
+        section(reply, key)
+    record(f'{name}_delta_missing', int('delta' not in reply))
+    record(f'{name}_delta_null', int('delta' in reply and reply['delta'] is None))
+    record(f'{name}_delta_present', int(reply.get('delta') is not None))
+
+    fix = reply.get('fix_list_delta') or {}
+    for key in ('causes', 'changed'):
+        section(fix, key, 'fix_list_delta__')
+        record(f'{name}_fix_list_delta__{key}_count', len(fix.get(key, [])))
+    issues = reply.get('issues') or {}
+    findings('issues__added', issues.get('added', []))
+    record(f'{name}_issues__removed_count', len(issues.get('removed', [])))
+    for parent in ('validation', 'delta'):
+        check = reply.get(parent) or {}
+        for key in ('findings', 'coverage', 'quota_report'):
+            section(check, key, f'{parent}__')
+        findings(f'{parent}__findings', items(check.get('findings')))
+        record(f'{name}_{parent}__coverage_count', len(items(check.get('coverage'))))
+        record(f'{name}_{parent}__quota_report_rows_count', len((check.get('quota_report') or {}).get('rows', [])))
+    section(reply.get('validation') or {}, 'fix_list_delta', 'validation__')
+
+
 def save(h, record, name, body, *, pending=False):
     """One synchronous command. Each __ separates a child from its inclusive parent.
 
@@ -114,12 +157,14 @@ def save(h, record, name, body, *, pending=False):
             (snapshots, 'prepared_edit_snapshot_from_base', 'preview_snapshot'),
             (validation_scope, 'evaluate_assignments', 'evaluate_assignments'),
             (planning, 'evaluate_complete', 'evaluate_complete'),
+            (rota_summary, 'remember_fix_list', 'remember_fix_list'),
             (planning, '_queue_edit_validation', 'queue_validation'),
         ):
             patch.setattr(module, attribute, partial(timed, label, getattr(module, attribute)))
         result = request(h, record, name, 'POST', '/api/commands', sql_counts=counts,
                          headers={'Idempotency-Key': str(uuid4())}, json=body)
 
+    save_sizes(record, name, result)
     for path, metrics in stages.items():
         for key, value in metrics.items():
             record(f'{name}_{path}_{key}', value)

@@ -902,7 +902,7 @@ def test_recorded_run_updates_durations_and_file_use(tmp_path):
     merged = ci_test_history.merge(old, tmp_path / "records", lambda path: "new", lambda path: "gone" not in path)
     assert merged["files"] == {
         "tests/test_a.py": {"seconds": 7.5, "unit": 3.5, "items": {"test_x": 3.5, "test_pg": 4}, "cases": {"test_x": 2},
-                            "signature": "new", "postgres": True, "web": False},
+                            "signature": "new", "postgres": True, "web": False, "postgres_items": {"test_pg": 4}},
         "tests/test_b.py": {"seconds": 3}}
     assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
 
@@ -1133,3 +1133,98 @@ def test_recording_turns_itself_off_when_monitoring_is_busy(tmp_path, monkeypatc
     recorder.start()
     recorder.enter("tests/test_a.py")
     assert not recorder.active and recorder.tool is None and warnings(capsys) == 1
+
+
+def test_live_markers_partition_mixed_slices_including_new_cases(tmp_path):
+    source = """import pytest
+@pytest.mark.parametrize("n", [0, pytest.param(1, marks=pytest.mark.postgres), 2,
+                                pytest.param(3, marks=pytest.mark.postgres), 4, 5, 6])
+def test_cases(n):
+    pass
+"""
+    path = "test_mixed.py"
+    (tmp_path / path).write_text(source)
+    observed = Counter()
+    for pg in (True, False):
+        shard = {"full": [f"{path}::test_cases@1/2", f"{path}::test_cases@2/2"],
+                 "unit": [], "full_seconds": 60, "postgres": pg, "lanes": {path: 0}, "mixed": [path]}
+        (arguments, slices, service), = commands(shard, "tests")
+        assert service is pg
+        arguments[arguments.index("auto")] = "2"
+        result = subprocess.run([sys.executable, *arguments, "-v", "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
+                                cwd=tmp_path, capture_output=True, text=True,
+                                env={"PYTHONPATH": str(ROOT), "CI_TEST_SLICES": json.dumps(slices)})
+        assert result.returncode == 0, result.stdout + result.stderr
+        cases = re.findall(r"PASSED test_mixed.py::test_cases\[(\d+)\]", result.stdout)
+        assert sorted(cases) == (["1", "3"] if pg else ["0", "2", "4", "5", "6"])
+        observed.update(cases)
+    assert observed == Counter("0123456")
+
+
+def test_balance_postgres_setup_without_lengthening_the_slowest_worker():
+    def unit(index):
+        return {"args": [f"test_{index}.py"], "depth": "full", "seconds": 10, "longest": 2,
+                "postgres": True, "web": False}
+
+    units = [unit(i) for i in range(80)]
+    # Previously unrecorded source is not partitioned, even if an earlier audit missed a dependency.
+    units[-1]["postgres"] = False
+    records = {ci_shard_tests.file_of(u): {"items": {"test_both": 10}, "postgres_items": {"test_both": 4}}
+               for u in units[:-1]}
+    baseline = [{"full_seconds": 200, "postgres": True, "web": False}] * 4
+    result = ci_shard_tests._worker_plan(units, 4, 2, records, baseline)
+    assert sum(s["postgres"] for s in result) == 2
+    assert max(s["peak"] for s in result) <= 100 + ci_shard_tests.POSTGRES_STARTUP
+    assert [s["postgres"] for s in result if "test_79.py" in s["full"]] == [True]
+    for pg in (True, False):
+        assert Counter(a for s in result if s["postgres"] is pg for a in s["mixed"]) == Counter(records.keys())
+
+
+@pytest.mark.parametrize("invalid", [0, False, True, -1, 1.5, 10**9])
+def test_invalid_case_count_cannot_break_a_plan(invalid):
+    record = ci_test_history.clean({"seconds": 2, "items": {"test_x": 2}, "cases": {"test_x": invalid}})
+    assert record["cases"] == {}
+    assert split_file("test_x.py", record, 2, 10, "") == [{"args": ["test_x.py"], "seconds": 2, "longest": 2}]
+
+
+def test_balance_splits_both_marker_groups_once_even_when_case_counts_change(monkeypatch):
+    path = "tests/test_journey.py"
+    name = f"{path}::test_both"
+    source = "def test_both(): pass"
+    record = {"seconds": 120, "items": {"test_both": 120}, "cases": {"test_both": 16},
+              "postgres": True, "postgres_items": {"test_both": 48}}
+    records = {path: record, **{f"tests/test_{i}.py": {"seconds": 10, "items": {"test_both": 10},
+               "postgres": True, "postgres_items": {"test_both": 4}} for i in range(80)}}
+    shards = plan(dict.fromkeys(records, "full"), records, needs=lambda _: (True, True),
+                  sources={p: source for p in records}, target=10, cores=2, max_workers=4)["tests"]
+    assert len(shards) == 4 and any(s.get("mixed") for s in shards)
+
+    class Item:
+        def __init__(self, number):
+            self.nodeid = f"{name}[{number}]"
+            self.postgres = number % 3 == 0
+
+        def get_closest_marker(self, marker):
+            assert marker == "postgres"
+            return marker if self.postgres else None
+
+    collected = [Item(i) for i in range(19)]
+    seen = Counter()
+    for shard in shards:
+        (args, slices, pg), = commands(shard, "tests")
+        if name not in args:
+            continue
+        kept = list(collected)
+        option = SimpleNamespace(ci_mixed=args[args.index("--ci-mixed") + 1])
+        config = SimpleNamespace(option=option, hook=SimpleNamespace(pytest_deselected=lambda items: None))
+        monkeypatch.setenv("CI_TEST_SLICES", json.dumps(slices))
+        pytest_collection_modifyitems(config, kept)
+        assert all(item.postgres is pg for item in kept)
+        seen.update(kept)
+    assert seen == Counter(collected)
+
+
+def test_unknown_in_mixed_run_has_a_service_even_without_source_hints():
+    path = "tests/test_new.py"
+    run = plan({path: "full"}, {}, sources={path: "def test_something(): pass"})
+    assert run["tests"][0]["postgres"] is True

@@ -49,7 +49,8 @@ def clean(record):
     kept.update((key, record[key]) for key in ("postgres", "web") if isinstance(record.get(key), bool))
     if isinstance(record.get("signature"), str):
         kept["signature"] = record["signature"]
-    for key, valid in (("items", seconds), ("cases", lambda count: seconds(count) and isinstance(count, int))):
+    for key, valid in (("items", seconds), ("postgres_items", seconds),
+                       ("cases", lambda count: type(count) is int and 0 < count < 1e9)):
         if isinstance(record.get(key), dict):
             kept[key] = {name: value for name, value in record[key].items() if isinstance(name, str) and valid(value)}
     return kept
@@ -260,6 +261,7 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
     from scripts.ci_shard_tests import durations
 
     times, units = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float))
+    postgres_items = defaultdict(lambda: defaultdict(float))
     unusable, uses, failed, postgres = defaultdict(set), defaultdict(set), set(), set()
     cases = defaultdict(lambda: defaultdict(int))
     for record in sorted(Path(directory).rglob("*.jsonl")):
@@ -284,6 +286,7 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
                     units[path][name] += duration
                 elif layer == "postgres":
                     postgres.add(path)
+                    postgres_items[path][name] += duration
     files = {path: record for path, record in ((path, clean(record)) for path, record in history["files"].items())
              if record is not None and exists(path)}
     expected = durations({"files": dict(files)})
@@ -325,6 +328,8 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
             # A failure may mean the web build was missing, so the next run provides it.
             "web": path in failed or keep_web or any(name.startswith(WEB_BUILD) for name in uses[path]),
         }
+        if path not in failed and 0 < rounded(sum(postgres_items[path].values())) < rounded(sum(times[path].values())):
+            files[path]["postgres_items"] = dict(postgres_items[path])
         if unknown & units[path].keys():
             if "unit" in record:
                 files[path]["unit"] = max(files[path]["unit"], record["unit"])

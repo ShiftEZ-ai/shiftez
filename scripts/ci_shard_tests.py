@@ -927,6 +927,154 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
     return shards
 
 
+# Median service startup plus controller import, migration and seed before xdist starts.
+POSTGRES_STARTUP = 30
+# Median job setup took 19 seconds with the web build and 13 without.
+WEB_SETUP = 6
+# Single vs concurrent PostgreSQL journeys took 3.35 vs 3.49 seconds per case.
+POSTGRES_CONCURRENCY = 3.49 / 3.35
+
+
+def _worker_plan(units, count, cores, records, baseline):
+    """Try grouping by live PostgreSQL marker and then by file, keeping slow files divisible.
+
+    A history entry only supplies weights. Both sides of a mixed file collect exactly the
+    same arguments, then use complementary predicates on today's markers.
+    """
+    if count < 2 or cores < 2 or any(unit["depth"] != "full" for unit in units):
+        return baseline
+    groups = {False: defaultdict(list), True: defaultdict(list)}
+    for unit in units:
+        path = file_of(unit)
+        record = records.get(path, {})
+        pg = record.get("postgres_items", {})
+        if not pg or not unit["postgres"] or not record.get("items"):
+            postgres = unit["postgres"] or not record
+            groups[postgres][path].append({**unit, "weight": unit["seconds"] * (
+                POSTGRES_CONCURRENCY if record.get("postgres") else 1)})
+            continue
+        # Keep all slices of a function in both partitions, including any new cases.
+        def cost(weights, unit=unit, path=path):
+            if unit["args"] == [path]:
+                return sum(weights.values())
+            total = 0
+            for arg in unit["args"]:
+                name, _, part = arg.partition("::")[2].partition("@")
+                total += weights.get(name, 0) / (int(part.split("/")[1]) if part else 1)
+            return total
+
+        total = cost(record["items"])
+        ratio = min(1, cost(pg) / total) if total else 1
+        for postgres in groups:
+            groups[postgres][path].append({
+                **unit, "seconds": unit["seconds"] * (ratio if postgres else 1 - ratio), "mixed": True,
+                "weight": unit["seconds"] * (ratio * POSTGRES_CONCURRENCY if postgres else 1 - ratio),
+            })
+
+    def load(parts):
+        return sum(part["weight"] for part in parts)
+
+    clean, pg = (sum(map(load, group.values())) / cores for group in groups.values())
+    if not clean or not pg:
+        return baseline
+    # Round service capacity up, then fill the spare space with whole, independent
+    # files. Moving just one side of a mixed file would put its two filters together.
+    for pg_count in range(1, count):
+        target = (clean + pg + pg_count * POSTGRES_STARTUP) / count
+        if pg_count * (target - POSTGRES_STARTUP) >= pg:
+            break
+    else:
+        return baseline
+    if pg_count >= sum(shard["postgres"] for shard in baseline):
+        return baseline
+    spare = (pg_count * (target - POSTGRES_STARTUP) - pg) * cores
+    for path in sorted(groups[False], key=lambda name: (-load(groups[False][name]), name)):
+        parts = groups[False][path]
+        if path not in groups[True] and load(parts) <= spare:
+            spare -= load(parts)
+            groups[True][path] = groups[False].pop(path)
+    result = []
+    for postgres, runners in ((False, count - pg_count), (True, pg_count)):
+        limit = target - POSTGRES_STARTUP * postgres
+        chunks = []
+        for parts in groups[postgres].values():
+            # A spare piece lets the longest indivisible function fit with shorter ones.
+            pieces = min(len(parts), math.ceil(load(parts) / limit) + 1) if load(parts) > limit else 1
+            for chunk in pack(parts, pieces):
+                if chunk:
+                    chunks.append({**chunk[0], "args": run_order(chunk), "seconds": load(chunk), "weight": load(chunk),
+                                   "duration": sum(part["seconds"] for part in chunk),
+                                   "longest": max(part["longest"] for part in chunk)})
+        lanes = sorted(pack(chunks, runners * cores), key=load)
+        if not lanes[0]:
+            return baseline
+        # Keep pieces of a long file on different runners. Try rotating the next
+        # row of workers before giving up on the candidate.
+        batches = [[] for _ in range(runners)]
+        owners = [{} for _ in batches]
+        for number in range(cores):
+            row = lanes[number * runners:(number + 1) * runners]
+            for offset in range(runners):
+                if all(file_of(unit) not in owners[(i + offset) % runners]
+                       for i, worker in enumerate(row) for unit in worker):
+                    break
+            else:
+                return baseline
+            for i, worker in enumerate(row):
+                index = (i + offset) % runners
+                batches[index].append(worker)
+                owners[index].update((file_of(unit), number) for unit in worker)
+        for workers, owner in zip(batches, owners, strict=True):
+            batch = [unit for worker in workers for unit in worker]
+            if len(owner) != len(batch):
+                return baseline
+            result.append({
+                "full": run_order(batch), "unit": [], "full_seconds": round(sum(part["duration"] for part in batch), 1), "unit_seconds": 0,
+                "postgres": postgres, "web": any(unit["web"] for unit in batch),
+                "lanes": owner, "mixed": sorted(file_of(unit) for unit in batch if unit.get("mixed")),
+                "peak": max(map(load, workers)) + POSTGRES_STARTUP * postgres,
+            })
+    before = [shard["full_seconds"] / cores + POSTGRES_STARTUP * shard["postgres"] + WEB_SETUP * shard["web"]
+              for shard in baseline]
+    after = [shard["peak"] + WEB_SETUP * shard["web"] for shard in result]
+    if max(after) > max(before) or sum(after) >= sum(before):
+        return baseline
+    return result
+
+
+class _WorkerGroups:
+    """Give xdist a balanced starting assignment. Keep its normal stealing and crash handling."""
+
+    def pytest_xdist_make_scheduler(self, config, log):
+        from xdist.scheduler.worksteal import WorkStealingScheduling
+        lanes = json.loads(config.option.ci_lanes)
+
+        class Scheduler(WorkStealingScheduling):
+            initialized = False
+
+            def check_schedule(self):
+                if self.collection and not self.initialized:
+                    self.initialized = True
+                    nodes = self.nodes
+                    assigned = [[] for _ in nodes]
+                    for index in self.pending:
+                        path = self.collection[index].partition("::")[0]
+                        assigned[lanes[path] % len(nodes)].append(index)
+                    self.pending.clear()
+                    for node, indices in zip(nodes, assigned, strict=True):
+                        if indices:
+                            self.node2pending[node].extend(indices)
+                            node.send_runtest_some(indices)
+                super().check_schedule()
+
+        return Scheduler(config, log)
+
+
+def pytest_addoption(parser):
+    parser.addoption("--ci-lanes", default="")
+    parser.addoption("--ci-mixed", default="")
+
+
 def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None):
     """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web)."""
     read = read or getattr(needs, "_pg_read", None) or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
@@ -965,6 +1113,8 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
                 postgres = source_needs_postgres(
                     source_for_flags, path=path, read=read, _cache=pg_cache, _fast=True,
                 )
+        if not browser and not record:
+            postgres = True
         flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
         seconds = expected(path, depth)
         if depth == "unit":
@@ -988,6 +1138,8 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
     spare, plan = max_workers - sum(counts), {}
     for bucket, count in zip(units, counts):
         plan[bucket] = shard_bucket(units[bucket], count, spare, target * cores)
+        if bucket == "tests":
+            plan[bucket] = _worker_plan(units[bucket], len(plan[bucket]), cores, records, plan[bucket])
         spare -= max(0, len(plan[bucket]) - count)
     return plan
 
@@ -1015,6 +1167,8 @@ running = None  # The file that names the test this process runs.
 def pytest_configure(config):
     """Say which test runs here, and write every thread's stack to a file on SIGUSR1, even from native code."""
     global running
+    if config.option.ci_lanes and getattr(config.option, "numprocesses", None):
+        config.pluginmanager.register(_WorkerGroups())
     if not os.environ.get("CI_RUNNING_TESTS"):
         return
     file = Path(os.environ["CI_RUNNING_TESTS"]) / str(os.getpid())
@@ -1041,6 +1195,15 @@ def pytest_runtest_logfinish():
 
 def pytest_collection_modifyitems(config, items):
     slices = json.loads(os.environ.get("CI_TEST_SLICES") or "{}")
+    mixed = getattr(getattr(config, "option", None), "ci_mixed", "")
+    if mixed:
+        postgres, paths = json.loads(mixed)
+        paths = set(paths)
+        dropped = [item for item in items if item.nodeid.partition("::")[0] in paths
+                   and (item.get_closest_marker("postgres") is not None) != postgres]
+        config.hook.pytest_deselected(items=dropped)
+        removed = set(dropped)
+        items[:] = [item for item in items if item not in removed]
     if not slices:
         return
     cases = defaultdict(list)
@@ -1070,6 +1233,9 @@ def commands(shard, bucket, record=False):
             parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
             names, slices = parse_slices(shard[depth])
             plugins = ["-p", "scripts.ci_shard_tests", *(["-p", "scripts.ci_test_history"] if record else [])]
+            if depth == "full" and "lanes" in shard:
+                plugins += ["--ci-lanes", json.dumps(shard["lanes"]),
+                            "--ci-mixed", json.dumps([shard["postgres"], shard["mixed"]])]
             runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
     return runs

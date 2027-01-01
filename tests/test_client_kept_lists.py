@@ -102,7 +102,7 @@ def away_preset(client_modules):
     preset = app(client_modules, r"canSeeAway \? \[(\{ label: 'Currently away'.*?\})\] : \[\]\)")
     return r"""
 const {alive,buildingPage,el}=await at('dom.js'),{addDays}=await at('planner_logic.js'),{awayOf}=await at('rota_availability.js');
-const {get:read,background,pageReadSignal,leavePage}=await at('api.js');
+const {get:read,background,pageReadSignal,leavePage,forgetInflight,readAfresh,clearSessionState,isPendingGet}=await at('api.js');
 const calls=[],get=url=>{calls.push(url);return read(url);};
 let asOf='',peopleDay=asOf,info,isSup,account=1,shown=[],refreshes=0;
 const listState='people',departmentToday=()=>'2099-01-01',infoFor=()=>null,supFor=()=>null;
@@ -173,8 +173,51 @@ def test_currently_away_back_to_today_shares_the_read_but_only_one_load_continue
 choose('2099-02-05');choose('');await paint();
 reads[0].send([away('p1')],true);await settle();const busy=state();
 reads[1].send([away('p2')]);await settle();
-console.log(JSON.stringify([busy,state(),calls.filter(url=>url.includes('offset=')).length]));""")
-    assert got == [[[], True, None, 0, 2], [['p1', 'p2'], False, None, 1, 2], 1]
+console.log(JSON.stringify([busy,state(),calls.length,calls.filter(url=>url.includes('offset=')).length]));""")
+    assert got == [[[], True, None, 0, 2], [['p1', 'p2'], False, None, 1, 2], 2, 1]
+
+
+def test_currently_away_one_stalled_get_leaves_room_for_a_new_day(client_modules):
+    got = currently_away(client_modules, r"""
+const shared=background(reads[0].url);
+choose('2099-01-02');choose('');await paint();
+choose('2099-01-03');await paint();
+const started=reads.map(r=>new URLSearchParams(r.url.split('?')[1]).get('start'));
+reads[1]?.send([away('p3')]);await settle();const fresh=state();
+reads[0].send([away('p1')],true);await settle();
+console.log(JSON.stringify([started,fresh,state(),(await shared).people[0].id]));""")
+    assert got == [['2099-01-01', '2099-01-03'], [['p3'], False, None, 1, 2],
+                   [['p3'], False, None, 1, 2], 'p1']
+
+
+def test_currently_away_can_rejoin_when_both_slots_are_busy_and_retry_failure(client_modules):
+    got = currently_away(client_modules, r"""
+choose('2099-01-02');await paint();choose('2099-01-03');await paint();choose('');await paint();
+reads[0].no(Error('Lost'));await settle();const failure=state();
+failed()?.again();await paint();reads[2]?.send([away('p3')]);await settle();
+reads[1].send([away('p2')],true);await settle();
+console.log(JSON.stringify([failure,reads[2]?.url===reads[0].url,state()]));""")
+    assert got == [[[], False, 'who is away', 1, 2], True, [['p3'], False, None, 3, 3]]
+
+
+def test_currently_away_restarts_after_invalidation_or_a_partial_result(client_modules):
+    for before, change, count in (
+        ('', 'forgetInflight(reads[0].url)', 2),
+        ('', 'readAfresh();background(reads[0].url)', 2),
+        ('clearSessionState();buildingPage(page);', '', 2),
+        ("reads[0].send([away('p1')],true);await settle();", '', 3),
+    ):
+        got = currently_away(client_modules, before + r"""
+const old=reads.at(-1);
+for(let i=0;i<10;i++){choose('2099-01-02');choose('');}
+const scheduled=frames.length;
+""" + change + r""";
+await paint();
+const fresh=reads.at(-1);
+old.send([away('p2')],true);await settle();const waiting=state();
+fresh.send([away('p3')]);await settle();
+console.log(JSON.stringify([scheduled,fresh!==old,fresh.url===reads[0].url,waiting,state()]));""")
+        assert got == [1, True, True, [[], True, None, 0, count], [['p3'], False, None, 1, count]], before or change
 
 
 def test_currently_away_rechecks_the_day_before_following_a_page(client_modules):

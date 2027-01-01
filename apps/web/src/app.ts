@@ -80,7 +80,7 @@ import type {RepeatedTime} from './repeated_times.js';
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,isPendingGet,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,brandLogo,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -10068,7 +10068,9 @@ async function peoplePage(target:HTMLElement){
   let info=infoFor(peopleDay);
   const activeDay=()=>peopleDay||departmentToday();
   let awayPeople:Set<string>|null=null,awayDay='',awayFailed:unknown=null;
-  let awayLoading:(()=>Promise<void>)|null=null,awayReads=0,awayQueued=false;
+  type AwayRead={on:string;session:number;page:AbortSignal;run:()=>Promise<void>;first?:{path:string;promise:Promise<TimelineResponse>}};
+  const awayReads=new Set<AwayRead>();
+  let awayLoading:AwayRead|null=null,awayQueued=false;
   const supFor=(day:string)=>{
     if(!full)return (_p:Row)=>false;
     const on=day||departmentToday();
@@ -10189,8 +10191,17 @@ async function peoplePage(target:HTMLElement){
   const canSeeAccountInvite=full&&permits(CAPABILITY.ADMIN);
   // A shared GET may outlive this day. Leave room for one replacement, coalescing further choices until a read ends.
   const startAway=()=>{
-    if(!awayQueued||awayReads>=2)return;
-    awayQueued=false;void awayLoading?.();
+    awayQueued=false;
+    const next=awayLoading;
+    if(!next||awayReads.has(next))return;
+    // Rejoin only a still-shared first page, even when both slots are busy. Never resume a partial list.
+    for(const active of awayReads){
+      if(active.on===next.on&&active.page===next.page&&active.session===next.session&&
+          active.first&&isPendingGet(active.first.path,active.first.promise)){
+        awayLoading=active;return;
+      }
+    }
+    if(awayReads.size<2)void next.run();
   };
   const loadAway=()=>{
     syncDay();
@@ -10198,21 +10209,23 @@ async function peoplePage(target:HTMLElement){
     if(!canSeeAway||(awayDay===on&&(awayPeople||awayLoading)))return;
     awayDay=on;awayPeople=null;awayFailed=null;
     const session=sessionKey(),page=pageReadSignal();
-    // Returning to the same date can join its first GET. Only the latest load owns pagination and the busy state.
     const current=()=>{
-      if(awayLoading!==read||page.aborted||session!==sessionKey()||!alive(table.root))return false;
+      if(awayLoading!==load||page.aborted||session!==sessionKey()||!alive(table.root))return false;
       if(table.presetOn()?.onApply!==loadAway){awayLoading=null;awayDay='';return false;}
       if(!syncDay()&&on===activeDay())return true;
       awayLoading=null;table.refresh();return false;
     };
     const read=async()=>{
       if(!current())return;
-      awayReads++;
+      awayReads.add(load);
       try{
         const path=`/api/timeline?start=${on}&end=${addDays(on,1)}&layers=&bucket=day&limit=200`,ids=new Set<string>();
         let url=path;
         for(;;){
-          const result=await get<TimelineResponse>(url);
+          const promise=get<TimelineResponse>(url);
+          if(url===path)load.first={path,promise};
+          const result=await promise;
+          delete load.first;
           if(!current())return;
           for(const p of result.people)if(p.segments?.some(g=>awayOf(g)))ids.add(p.id);
           if(!result.has_more)break;
@@ -10220,14 +10233,15 @@ async function peoplePage(target:HTMLElement){
         }
         awayPeople=ids;
       }catch(e){if(!current())return;awayFailed=e;}
-      finally{awayReads--;startAway();}
+      finally{awayReads.delete(load);if(awayLoading!==load)startAway();}
       awayLoading=null;table.refresh();
     };
-    awayLoading=read;
+    const load:AwayRead={on,page,session,run:read};
+    awayLoading=load;
     if(awayQueued)return;
     awayQueued=true;
     // Let dataTable finish building its root. Group replacements made before the next paint.
-    if(awayReads)requestAnimationFrame(startAway);else queueMicrotask(startAway);
+    if(awayReads.size)requestAnimationFrame(startAway);else queueMicrotask(startAway);
   };
   let linkedPeople:Set<string>|null=null,accessLoading=false,accessFailed:unknown=null;
   const loadAccountLinks=()=>{

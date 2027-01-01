@@ -1847,6 +1847,9 @@ function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise
 }
 /** A page's read. Quiet work keeps the top bar settled. A fresh read bypasses kept replies. */
 export const get=<T=any>(path:string,o:{quiet?:boolean;fresh?:boolean}={}):Promise<T>=>read<T>(path,'page',!!o.quiet,!!o.fresh);
+/** A page may have joined either scope. Forgetting a read breaks the match even while its request is still running. */
+export const isPendingGet=(path:string,promise:Promise<unknown>)=>
+  (inflight.get('app|'+path)??inflight.get('page|'+path))===promise;
 /** A rota's metadata, revision, check summary, health and review state (`?view=compact`, a few KB at department scale):
  *  for a decision, a revision or a fingerprint. Never its sessions or findings: those are the full read (WorkspaceData). */
 type RotaMeta=Pick<WorkspaceData,'workspace'|'current_fingerprint'|'review_progress'|'rule_changes'>&{health:Record<string,any>};

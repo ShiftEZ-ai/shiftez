@@ -180,6 +180,7 @@ TABLES = {
     "login_attempts": Table(platform("Sign-in throttling")),
     "mailbox_connections": Table(DEPARTMENT),
     "mailbox_oauth_flows": Table(DEPARTMENT),
+    "membership_invitations": Table(DIRECT),
     "memberships": Table(DEPARTMENT),
     "mentorships": Table(DEPARTMENT, "assignment_type_ids service_ids"),
     "monitor_incidents": Table(DEPARTMENT, "raw_payload"),

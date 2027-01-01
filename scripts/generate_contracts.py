@@ -54,6 +54,8 @@ CLASSES += [s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.TimeR
 CLASSES += [s.FairnessExposure]
 CLASSES += [s.FixListDelta]
 CLASSES += [s.AccountOnboardingRow, s.AccountOnboarding, s.AccountOnboardingApply, s.AccountTestClassification]
+CLASSES += [s.MembershipInvitationInput, s.MembershipInvitationKey, s.MembershipInvitationRef,
+            s.MembershipInvitationPreview, s.MembershipInvitationResult]
 CLASSES += [s.ObservedRuleEffect, s.CatalogueWorkspaceImpact]
 CLASSES += [s.NotificationList, s.NotificationReadResult, s.NotificationUnack, s.AuditPage]
 CLASSES += [s.PublishedOperationalSummary, s.PublishedOperationalAttention, s.FairnessMetricTotal]
@@ -311,6 +313,7 @@ def render():
     content += "export const SYSTEM_ROLES = " + json.dumps(s.SYSTEM_ROLES) + " as const;\n"
     content += "export const EXPLICIT_ROLES = " + json.dumps(sorted(s.EXPLICIT_ROLES)) + " as const;\n"
     content += "export const INSTALLATION_ADMIN_ROLE = " + json.dumps(s.INSTALLATION_ADMIN_ROLE) + " as const;\n"
+    content += "export const MEMBERSHIP_INVITATION_POLICY = " + json.dumps(s.MEMBERSHIP_INVITATION_POLICY) + " as const;\n"
     content += ("export const ROLE_GRANT_PERMISSIONS = " + json.dumps(s.ROLE_GRANT_PERMISSIONS)
                 + " as const satisfies Record<(typeof ROLE_NAMES)[number], keyof typeof PERMISSIONS>;\n")
     content += "export const ROLE_LABELS = " + json.dumps(s.ROLE_LABELS) + " as const;\n"

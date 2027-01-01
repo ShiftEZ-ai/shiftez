@@ -19,7 +19,7 @@ import {leaveTypeName,causeText} from './findings.js';
 import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom,carryIssues,type Issue} from './issue_marker.js';
 import {clashesOf,clashText} from './double_booking.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
-import {loadButton,loadHead,personLoad} from './person_load.js';
+import {loadButton,loadHead,personLoad,serviceLabels} from './person_load.js';
 import {openDetails} from './details.js';
 import {timesOfDay} from './times_of_day.js';
 import {state} from './people_state.js';
@@ -276,6 +276,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     let want:HTMLElement|null=null;
     const settle=()=>{if(!want?.isConnected)return;const a=document.activeElement;if(!a||a===document.body)want.focus({preventScroll:true});want=null;};
     const q=state.find.trim().toLowerCase();
+    const serviceLabel=serviceLabels(()=>ctx.catalogues.services);
     // Everyone by id, once per draw: team heads and trainees' supervisors are named from it (not a scan per duty).
     const personById=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
     let people=ctx.catalogues.people.filter(p=>byPerson.has(p.id)||(!filtered&&p.active!==false));
@@ -436,7 +437,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             'aria-label':label,title:match?label:undefined},
             ...(dressed?[]:[over?icon('alert'):null,q&&match?.period?el('small',{},'Rota quota '):null,
             el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar]));
-          const counted=(now:number,drawn:number,moved=false)=>{const x=personLoad(t.key,now,mine,{zone,src,services:ctx.catalogues.services||[],match,drawn,moved});cell.classList.toggle('over',x.over);return loadButton(x,mostOf(t.key),fullNameOf(person),()=>openDetails({kind:'person',id:person.id}));};
+          const counted=(now:number,drawn:number,moved=false)=>{const x=personLoad(t.key,now,mine,{zone,src,serviceLabel,match,drawn,moved});cell.classList.toggle('over',x.over);return loadButton(x,mostOf(t.key),fullNameOf(person),()=>openDetails({kind:'person',id:person.id}));};
           if(dressed){const own=q?(t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times)):n;cell.removeAttribute('title');cell.removeAttribute('aria-label');cell.append(counted(own,own));
             unlisted.set(person.id,[...(unlisted.get(person.id)||[]),()=>cell.replaceChildren(counted(t.key==='hours'?Number(cell.dataset.hours)-n+own:own,own,true))]);
             if(t.key==='hours')redrawHours.set(cell,now=>cell.replaceChildren(counted(now-n+own,own,true)));}

@@ -9,10 +9,20 @@ import type {QuotaRow} from './quotas.js';
 import type {Row} from './types.js';
 
 type Duty={shift:Row;p:Row};
+type ServiceLabel=(id:unknown)=>string;
+
+/** One draw shares labels across totals and row batches. A catalogue refresh can replace the list between batches. */
+export function serviceLabels(services:()=>readonly Row[]|undefined):ServiceLabel{
+  let current:readonly Row[]|undefined,named:Map<string,string>|undefined;
+  return id=>{
+    const rows=services();
+    if(!named||rows!==current){named=new Map((rows||[]).map(s=>[String(s.id),labelOf(s)]));current=rows;}
+    return named.get(String(id))||'';};}
+
 /** A total's parts by duty type and service, in the colours the duties have in the view. */
-function partsOf(key:string,duties:readonly Duty[],zone:string,src:TotalSource,services:readonly Row[]):LoadPart[]{
-  const by=new Map<string,{words:string;note:string;hue:string;of:Duty[]}>(),named=new Map(services.map(s=>[String(s.id),labelOf(s)]));
-  for(const x of duties){const words=String(x.shift.type_snapshot?.name||''),note=named.get(String(x.shift.service_ids?.[0]))||'',k=words+'|'+note,at=by.get(k);
+function partsOf(key:string,duties:readonly Duty[],zone:string,src:TotalSource,serviceLabel:ServiceLabel):LoadPart[]{
+  const by=new Map<string,{words:string;note:string;hue:string;of:Duty[]}>();
+  for(const x of duties){const words=String(x.shift.type_snapshot?.name||''),note=serviceLabel(x.shift.service_ids?.[0]),k=words+'|'+note,at=by.get(k);
     if(at)at.of.push(x);else by.set(k,{words,note,hue:'duty-'+(weekView.look?.tint?.(x.shift,x.p)||dutyColour(x.shift)),of:[x]});}
   return [...by.values()].map(({of,...p})=>{const n=totalCount(key,of,zone,src.times);return {...p,n,times:of.length,says:key==='hours'?loadNumber(n)+' h':''};}).filter(p=>p.n>0);}
 const targetOf=(row:QuotaRow,over:boolean,m:QuotaMatch):LoadTarget=>{const {note,full}=targetNote(row),also=alsoPast(row.actual,m.also).replace(/^, /,'');
@@ -22,8 +32,8 @@ const targetOf=(row:QuotaRow,over:boolean,m:QuotaMatch):LoadTarget=>{const {note
  *  counts every duty, and the check counted what was drawn (`drawn`). Any other keeps the check's own pair and its warning, and the
  *  count shown stands beside it; so does one for the whole rota. `moved`: a run going live moved the count, not the list of duties it
  *  was drawn from, so that list is not said to be its parts until the grid is drawn anew. */
-export function personLoad(key:string,n:number,duties:readonly Duty[],o:{zone:string;src:TotalSource;services:readonly Row[];match?:QuotaMatch;drawn?:number;moved?:boolean}):{load:PersonLoad;over:boolean}{
-  const m=o.match,row=m?.row,name=totalName(key,o.src),unit=key==='hours'?'h':'',shown:PersonLoad={name,unit,have:n,parts:o.moved?undivided():partsOf(key,duties,o.zone,o.src,o.services)};
+export function personLoad(key:string,n:number,duties:readonly Duty[],o:{zone:string;src:TotalSource;serviceLabel:ServiceLabel;match?:QuotaMatch;drawn?:number;moved?:boolean}):{load:PersonLoad;over:boolean}{
+  const m=o.match,row=m?.row,name=totalName(key,o.src),unit=key==='hours'?'h':'',shown:PersonLoad={name,unit,have:n,parts:o.moved?undivided():partsOf(key,duties,o.zone,o.src,o.serviceLabel)};
   if(!row)return {over:!!m?.over,load:shown};
   const same=!m!.period&&countsEvery(row)&&Math.abs(row.actual-(o.drawn??n))<1e-6,over=!!m!.over||quotaOver(row,same?n:undefined),target=targetOf(row,over,m!);
   if(same)return {over,load:{...shown,target}};

@@ -9405,9 +9405,17 @@ function seriesFollowing(data:WorkspaceData){
     const replace=check('Also replace sessions that were changed, closed or have people',false),reason=area('Change reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     people.wrap.classList.add('span-2');// How dates and people carry over is explanation, not a warning: contextual help on the From field (S-13).
     attachHelp(from.wrap.querySelector('label'),helpButton('How dates carry over','Dates follow the recurring session’s own time zone. People are never cut short to fit a shorter session.','field-help'));
-    form.append(series.wrap,from.wrap,people.wrap,replace.wrap,reason.wrap);
+    const scope=el('span',{class:'hint span-2'},'Date sets update generated sessions and usual assignees. Edited or locked sessions need review.');
+    function syncScope(){
+      const definition=find('recurring_series',series.input.value)?.definition;
+      const scoped=!!(definition?.excluded_date_set_ids?.length||definition?.suspend_default_date_set_ids?.length);
+      people.wrap.hidden=replace.wrap.hidden=scoped;scope.hidden=!scoped;
+      if(scoped){people.input.value='preserve_offsets';replace.input.checked=false;}
+    }
+    series.input.addEventListener('change',syncScope);syncScope();
+    form.append(series.wrap,from.wrap,people.wrap,replace.wrap,scope,reason.wrap);
     const save=draftImpact(form,ctx(),()=>({kind:'series.reconcile',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_id:series.input.value,expected_series_revision:find('recurring_series',series.input.value)?.revision,from_on:dateValue(from.input),replace_modified:replace.input.checked,participant_policy:people.input.value,reason:reason.input.value}}));
-    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} earlier sessions kept. Draft only.`);};
+    return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} sessions kept. Draft only.`);};
   },'Update sessions');
 }
 

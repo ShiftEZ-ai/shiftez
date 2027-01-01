@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import Field
 from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, union_all
 from packages.contracts import schemas as s
-from packages.domain.recurrence import MAX_PREVIEW_DAYS, series_edit_defaults
+from packages.domain.recurrence import MAX_PREVIEW_DAYS, SERIES_DATE_FIELDS, series_date_sets, series_edit_defaults
 from packages.domain.whereabouts import short_label
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
@@ -350,6 +350,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
             known -= {row.id for row in db.deleted if isinstance(row, cls)}
             require(known == ids, "NOT_FOUND", "Record not found", 404)
     if kind == "recurring_series":
+        from .date_sets import references
+        references(db, actor, series_date_sets(vars(value.definition)), [], active=value.active)
         people = set(value.definition.default_person_ids)
         known_people = (people & series_context['people'] if series_context is not None else
             set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
@@ -554,6 +556,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         previous = {k: before[k] for k in s.CATALOGUE_SCHEMAS[kind].model_fields if k in before}
         if kind == 'recurring_series':
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
+            for key in SERIES_DATE_FIELDS:
+                if getattr(value.definition, key):
+                    previous['definition'].setdefault(key, [])
             if value.definition.time_overrides:
                 previous['definition'].setdefault('time_overrides', {})
         if kind == 'assignment_types':

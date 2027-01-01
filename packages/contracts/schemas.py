@@ -9422,6 +9422,16 @@ class SeriesTimeOverride(Schema):
 
 
 class DutySeriesDefinition(SeriesDefinition):
+    excluded_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+    suspend_default_date_set_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+
+    @field_validator('excluded_date_set_ids', 'suspend_default_date_set_ids')
+    @classmethod
+    def distinct_sets(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('Choose each date set only once per effect')
+        return value
+
     time_overrides: dict[Annotated[str, StringConstraints(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')],
                          SeriesTimeOverride] = Field(default_factory=dict, max_length=366, exclude_if=lambda value: not value)
 
@@ -9653,6 +9663,7 @@ class SeriesTimeIssue(Schema):
 
 class SeriesPreviewOccurrence(InstantInterval):
     occurrence_on: date
+    defaults_suspended: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SeriesOverlapPreview(Schema):

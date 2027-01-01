@@ -12,10 +12,41 @@ SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailabilit
 CAPACITY_STATE_FIELD = 'capacity_absence'
 
 
+SERIES_DATE_FIELDS = ('excluded_date_set_ids', 'suspend_default_date_set_ids')
+
+
+def series_date_sets(definition):
+    return {sid for key in SERIES_DATE_FIELDS for sid in definition.get(key, ())}
+
+
+def series_date_effect(data, definition, day):
+    """A session belongs to its logical start day, including when it crosses midnight."""
+    from .date_sets import DateSetRangeError, matching_date_sets
+    ids = series_date_sets(definition)
+    if not ids:
+        return None
+    if not ids <= data.get('date_sets', {}).keys():
+        raise DateSetRangeError('A referenced date set is missing from the series calendar')
+    matched = matching_date_sets(dict(data), day, ids)
+    if matched.intersection(definition.get('excluded_date_set_ids', ())):
+        return 'omit'
+    return 'suspend' if matched else None
+
+
+def occurrence_snapshot(series, occurrence):
+    """Freeze the effective pool alongside series identity, including for published readers."""
+    if not occurrence.get('defaults_suspended'):
+        return series
+    return {**series, 'defaults_suspended': True, 'definition': {
+        **series['definition'], 'default_person_ids': [], 'usual_assignees_fixed': False,
+        'close_when_all_usual_unavailable': False}}
+
+
 def series_edit_defaults(definition):
     # Older clients omit these fields. An explicitly supplied empty override map clears it.
     return {'usual_assignees_fixed': definition.get('usual_assignees_fixed', False),
-            'time_overrides': definition.get('time_overrides', {})}
+            'time_overrides': definition.get('time_overrides', {}),
+            **{key: definition[key] for key in SERIES_DATE_FIELDS if key in definition}}
 
 
 def stored_series_definition(definition):
@@ -710,6 +741,8 @@ def with_series_state(data, *, cache=False):
 
 
 def series_participants(definition, occurrence):
+    if occurrence.get('defaults_suspended'):
+        return []
     return [ParticipantInput(person_id=pid, start=occurrence["start"], end=occurrence["end"],
                              fixed=definition.usual_assignees_fixed)
             for pid in definition.default_person_ids]
@@ -903,7 +936,7 @@ def occurrence_endpoints(day, timing):
 
 
 def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | None, time_issues=None,
-                 *, invalid_choice_dates=None) -> list[dict]:
+                 *, invalid_choice_dates=None, data=None) -> list[dict]:
     # An ongoing template has a bounded one-year preview; drafts pass their own end.
     ends_on = ends_on or starts_on + timedelta(days=MAX_PREVIEW_DAYS)
     if not 0 < (ends_on - starts_on).days <= MAX_PREVIEW_DAYS:
@@ -911,11 +944,20 @@ def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | 
     by_day = {d.weekday: d for d in definition.days}
     excluded = set(definition.excluded_dates)
     overrides = definition.time_overrides if isinstance(definition, DutySeriesDefinition) else {}
+    selectors = {key: getattr(definition, key, ()) for key in SERIES_DATE_FIELDS}
+    calendar = None
+    if data is not None and (ids := series_date_sets(selectors)):
+        from .date_sets import prepare_date_sets
+        calendar = {'date_sets': {key: data['date_sets'][key] for key in ids if key in data.get('date_sets', {})}}
+        calendar['_date_set_cache'] = prepare_date_sets(calendar, starts_on, ends_on - timedelta(days=1))
     results = []
     for offset in range((ends_on - starts_on).days):
         day = starts_on + timedelta(days=offset)
         timing = occurrence_timing(definition, day, by_day, excluded)
         if timing is None:
+            continue
+        effect = series_date_effect(calendar, selectors, day) if calendar else None
+        if effect == 'omit':
             continue
         prior_issues = len(time_issues) if invalid_choice_dates is not None and time_issues is not None else None
         try:
@@ -928,7 +970,7 @@ def expand_dated(definition: SeriesDefinition, starts_on: date, ends_on: date | 
             invalid_choice_dates.add(day.isoformat())
             continue
         if stamps is not None:
-            results.append({**stamps, 'occurrence_on': day})
+            results.append({**stamps, 'occurrence_on': day, **({'defaults_suspended': True} if effect else {})})
     return results
 
 

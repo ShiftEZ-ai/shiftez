@@ -11,7 +11,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fixed_series_participants, inactive,
-                                        occurrence_participants, stored_series_definition, template_bookings,
+                                        occurrence_participants, occurrence_snapshot, series_date_sets, series_definition,
+                                        stored_series_definition, template_bookings,
                                         usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
 from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, day_words, duration_refusal, local_midnight,
@@ -36,6 +37,7 @@ from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapsh
                                 shift_record, workspace_content, workspace_shifts)
 from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
+from .series_dates import changed_dates, date_placements, project_series_dates as project_series_dates
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
@@ -4801,7 +4803,7 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
     issues = timing['unresolved_times']
     invalid_dates = timing['invalid_duration_dates']
     try:
-        occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates)
+        occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates, data=snapshot)
         usable = usable_occurrences(snapshot, series.location_id, series.assignment_type_id, definition,
                                     occurrences, issues, invalid_dates)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
@@ -4844,7 +4846,7 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
     key = series.id, series.revision
     if key not in series_snapshots:
         series_snapshots[key] = record(series)
-    row.series_snapshot = series_snapshots[key]
+    row.series_snapshot = occurrence_snapshot(series_snapshots[key], occurrence)
     if batch is None:
         snapshot['shifts'].append(shift_record(db, row))
     for p in participants:
@@ -4965,12 +4967,15 @@ def reconcile_series(db, actor, command):
     require(all(r.occurrence_on is not None and r.series_revision is not None for r in previous),
             "SERIES_LINEAGE_UNKNOWN", "Legacy instances have unknown template provenance. Edit them individually; do not infer occurrence identities.", 409)
     selected = {r.occurrence_on: r for r in previous if r.occurrence_on >= value.from_on}
-    require(not any(r.locked for r in selected.values()), "ASSIGNMENT_LOCKED",
-            "Following-occurrence updates never change locked sessions. Unlock them explicitly or choose a later boundary.", 409)
-    old_records = {r["id"]: r for r in before["shifts"]}
-    touched = [r for r in selected.values() if r.series_modified or r.cancelled or old_records[r.id]["participants"]]
-    require(not touched or value.replace_modified, "SERIES_MODIFIED",
-            replaced_sessions_words(touched, old_records), 409)
+    old_records = {r['id']: r for r in before['shifts']}
+    date_driven = series_date_sets(series.definition) or any(
+        series_date_sets(series_definition(old_records[row.id])) for row in selected.values())
+    if not date_driven:
+        require(not any(r.locked for r in selected.values()), "ASSIGNMENT_LOCKED",
+                "Following-occurrence updates never change locked sessions. Unlock them explicitly or choose a later boundary.", 409)
+        touched = [r for r in selected.values() if r.series_modified or r.cancelled or old_records[r.id]["participants"]]
+        require(not touched or value.replace_modified, "SERIES_MODIFIED",
+                replaced_sessions_words(touched, old_records), 409)
     definition = stored_series_definition(series.definition)
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = snapshots.take_precondition(db, workspace).get('data') or domain_snapshot(db, workspace)
@@ -4978,6 +4983,9 @@ def reconcile_series(db, actor, command):
     planned = {row['occurrence_on']: row for row in occurrences}
     # Refuse ambiguity even if a future recurrence definition permits >1 per day.
     require(len(planned) == len(occurrences), "SERIES_AMBIGUOUS", "An occurrence date must have one unambiguous session", 409)
+    if date_driven:
+        return _reconcile_series_dates(db, actor, workspace, before, value, series, definition, template_data,
+                                       selected, previous, old_records, planned)
     carried = {}
     for day, occurrence in planned.items():
         row = selected.get(day)
@@ -5059,13 +5067,62 @@ def reconcile_series(db, actor, command):
     require(created or updated or removed, "NO_OCCURRENCES", "There are no existing or proposed occurrences in this slice", 409)
     reconciled_ids = [r.id for r in db.scalars(select(m.Shift).where(
         m.Shift.workspace_id == workspace.id, m.Shift.series_id == series.id, m.Shift.occurrence_on >= value.from_on))]
+    return _finish_reconciliation(db, actor, workspace, before, value, series, reconciled_ids, skipped_people,
+                                  created, updated, removed, len(previous) - len(selected))
+
+
+def _reconcile_series_dates(db, actor, workspace, before, value, series, definition, data,
+                            selected, previous, old_records, planned):
+    saved = {day: old_records[row.id] for day, row in selected.items()}
+    snapshot = record(series)
+    changes, conflicts = changed_dates(snapshot, saved, planned)
+    if conflicts:
+        first = conflicts[0]
+        require(False, first['code'], f"Review the protected session on {first['occurrence_on']} before changing "
+                "its recurring dates. No sessions were changed.", 409, {'conflicts': conflicts})
+    require(changes, 'NO_NEW_OCCURRENCES', 'The draft already matches these recurring dates', 409)
+    placements = date_placements(data, [(snapshot, saved, changes)])[series.id]
+    removed = [selected[day].id for day, occurrence in changes.items() if not occurrence]
+    remove_shifts(db, removed)
+    assignments = defaultdict(list)
+    updated = [selected[day].id for day in placements if day in selected]
+    for chunk in chunks(updated):
+        for row in db.scalars(select(m.Assignment).where(m.Assignment.shift_id.in_(chunk))):
+            assignments[row.shift_id].append(row)
+    edits = {'inputs': {'assignments': assignments}}
+    prime_series_batch(db, actor, edits, [series])
+    additions = {'inputs': edits['inputs']}
+    skipped_people, reconciled_ids = [], []
+    for day, (participants, skipped) in placements.items():
+        occurrence, existing = changes[day], selected.get(day)
+        value_in = s.ShiftInput(assignment_type_id=series.assignment_type_id, location_id=series.location_id,
+            service_ids=definition.service_ids, attributes=definition.attributes, participants=participants,
+            start=occurrence['start'], end=occurrence['end'])
+        row = write_shift(db, actor, workspace, value_in, existing=existing, series_id=series.id,
+                          batch=edits if existing else additions, source='recurring',
+                          existing_service_ids=saved[day]['service_ids'] if existing else None,
+                          source_people=definition.default_person_ids)
+        row.series_revision, row.occurrence_on = series.revision, day
+        row.series_snapshot = occurrence_snapshot(snapshot, occurrence)
+        row.series_modified, row.template_skipped = False, skipped
+        skipped_people.extend({'shift_id': row.id, **r} for r in skipped)
+        reconciled_ids.append(row.id)
+    flush_session_edits(db, edits)
+    flush_shift_batch(db, additions)
+    return _finish_reconciliation(db, actor, workspace, before, value, series, reconciled_ids, skipped_people,
+                                  len(placements) - len(updated), len(updated), len(removed),
+                                  len(previous) - len(updated) - len(removed))
+
+
+def _finish_reconciliation(db, actor, workspace, before, value, series, reconciled_ids, skipped_people,
+                           created, updated, removed, preserved):
     auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=reconciled_ids)
                    if reconciled_ids and _department_has_absence_closure_policy(db, actor.department_id) else [])
     count = len(before['shifts']) + created - removed
     result = changed(db, actor, workspace, before, value.reason, session_count=count,
                      defer_full_validation=_defer_structural_validation(db, workspace, count))
     result.update({"created_count": created, "updated_count": updated, "removed_count": removed,
-                   "preserved_count": len(previous) - len(selected), "series_revision": series.revision,
+                   "preserved_count": preserved, "series_revision": series.revision,
                    'template_skipped': skipped_people})
     if auto_closed:
         result['closed_shift_ids'] = [d['shift_id'] for d in auto_closed]

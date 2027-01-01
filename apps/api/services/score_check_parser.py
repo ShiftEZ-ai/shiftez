@@ -178,7 +178,7 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
                        or p.file_size > max(p.compress_size, 1) * 200 for p in parts)):
             raise ScoreCheckParseError('The expanded workbook exceeds safe archive limits')
         if flat_table and any(p.filename.lower().endswith('.bin') for p in parts):
-            raise ScoreCheckParseError('Save a workbook without macros or embedded objects')
+            raise ScoreCheckParseError('Save a copy without binary parts such as printer settings, macros or embedded objects')
         workbook = _xml(archive, 'xl/workbook.xml')
         relationships = _xml(archive, 'xl/_rels/workbook.xml.rels')
         targets = {}

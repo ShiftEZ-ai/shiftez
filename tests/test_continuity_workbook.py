@@ -31,8 +31,8 @@ def shift(sid='duty', *, publication=PUB, assigned=True, start=START, end=END):
             'cancellation_reason': 'Private cancellation'}
 
 
-def source(*shifts, publication=PUB, people=PEOPLE):
-    return book.rota_source(publication, shifts, people, {'loc': 'Ward A'}, {'svc': 'Clinic'}, 'America/Chicago')
+def source(*shifts, publication=PUB, people=PEOPLE, **options):
+    return book.rota_source(publication, shifts, people, {'loc': 'Ward A'}, {'svc': 'Clinic'}, 'America/Chicago', **options)
 
 
 def cells(data):
@@ -81,6 +81,59 @@ def test_download_is_one_filtered_protected_table_with_only_the_input_cells_unlo
     prepared = book.prepare_workbook(data)
     assert (prepared.publication_id, prepared.sequence) == (PUB.id, PUB.sequence)
     assert review(data, expected) == review(prepared, expected) == book.WorkbookReview((), ())
+
+
+def namesakes():
+    duty = shift()
+    duty['participants'] = [{**duty['participants'][0], 'person_id': pid, 'id': 'a-' + pid} for pid in ('s', 't')]
+    return duty
+
+
+def test_namesakes_on_one_duty_can_be_edited_by_visible_code_without_guessing_row_order():
+    people = {pid: name for pid, (name, _) in CANDIDATES.items()}
+    codes = {pid: code for pid, (_, code) in CANDIDATES.items()}
+    expected = source(namesakes(), shift('other'), people=people, short_codes=codes)
+    data = book.build_workbook(expected)
+    values = cells(data)
+    assert {values['G2'], values['G3']} == {'S1 · سارة', 'S2 · سارة'}
+    assert values['G4'] == 'ليلى'
+    for number in (2, 3):
+        pid = 's' if values[f'G{number}'] == 'S1 · سارة' else 't'
+        result = review(data, expected, **{f'I{number}': 'Absent'})
+        assert not result.problems
+        edit, = result.edits
+        assert (edit.person_id, edit.assignment_id) == (pid, 'a-' + pid)
+    assert review(data, expected, G2=values['G3'], I2='Absent').problems[0].code == 'changed_source'
+
+
+@pytest.mark.parametrize('options', [{}, {'short_codes': {'s': 'S1', 't': 's1'}}])
+def test_unresolved_namesakes_are_locked_on_download_and_on_return(options):
+    expected = source(namesakes(), people={'s': 'سارة', 't': 'سارة'}, **options)
+    data = book.build_workbook(expected)
+    values = cells(data)
+    assert values['F2'] == values['F3'] == 'Ambiguous name · Read only'
+    sheet = xml_part(data, 'xl/worksheets/sheet1.xml')
+    assert all(not sheet.find(f'.//{{*}}c[@r="{col}{n}"]').get('s') for col in 'HI' for n in (2, 3))
+    result = review(data, expected, I2='Absent', I3='Replace', H3='L1')
+    assert not result.edits
+    assert [(p.row, p.code) for p in result.problems] == [(2, 'read_only'), (3, 'read_only')]
+
+
+def test_normalized_names_and_codes_are_checked_across_the_authorised_roster():
+    first, second = shift(), shift('other')
+    second['participants'][0]['person_id'] = 'other'
+    people = {PID: 'ليلى', 'other': ' لَيْلَى ', 'off': 'L1'}
+    expected = source(first, second, people=people, short_codes={PID: 'L1', 'other': 'L2'})
+    values = cells(book.build_workbook(expected))
+    assert (values['F2'], values['G2']) == ('Ambiguous name · Read only', 'ليلى')
+    assert (values['F3'], values['G3']) == ('Scheduled', 'L2 · لَيْلَى')
+
+
+def test_generated_labels_cannot_impersonate_another_display_name():
+    people = {'s': 'سارة', 't': 'سارة', 'other': 'S1 · سارة'}
+    expected = source(namesakes(), people=people, short_codes={'s': 'S1', 't': None})
+    assert all(row.locked for row in expected.rows)
+    assert {row.fixed[-1] for row in expected.rows} == {'سارة'}
 
 
 def test_edit_in_actual_download_preserves_original_instants_across_repeated_hour_and_amendment():
@@ -187,6 +240,16 @@ def test_unassigned_session_accepts_extra_only_and_names_cannot_shadow_other_cod
     edited = workbook({SHEET: {**cells(data), 'H2': 'Sam', 'I2': 'Extra'}})
     result = book.read_workbook(edited, expected, candidates={**CANDIDATES, 'another': ('Other', 'SAM')})
     assert not result.edits and result.problems[0].code == 'ambiguous_person'
+
+
+def test_binary_parts_are_refused_without_misidentifying_printer_settings_as_macros():
+    expected = source(shift())
+    files = parts(book.build_workbook(expected))
+    files['xl/printerSettings/printerSettings1.bin'] = b'unsupported'
+    result = review(zip_parts(files), expected)
+    assert not result.edits
+    problem, = result.problems
+    assert problem.code == 'invalid_workbook' and 'printer settings' in problem.message
 
 
 def test_partial_split_and_closed_sessions_are_visibly_read_only_and_rechecked():

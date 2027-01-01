@@ -19,7 +19,7 @@ from packages.domain.schedule_facts import shift_state
 from packages.domain.time import aware
 
 from . import score_check_parser as parser
-from .staff_import import candidate_ids, match_key
+from .staff_import import candidate_ids, distinct_person_labels, match_key
 
 _FORMAT = 'Reference v1'
 _FIXED = ('Start', 'End', 'Duty', 'Location', 'Services', 'Status', 'Assigned')
@@ -93,8 +93,10 @@ def _label(value):
     return "'" + value if value.startswith('=') else value
 
 
-def rota_source(source: ScheduleExportPublished, shifts, people, locations, services, timezone: str) -> RotaSource:
-    """Take authorized published shift records and the same ID → label maps as Schedule export."""
+def rota_source(source: ScheduleExportPublished, shifts, people, locations, services, timezone: str, *,
+                short_codes: dict[str, str | None] | None = None) -> RotaSource:
+    """Supply names and permitted short codes across the authorised roster, not just one session."""
+    labels = distinct_person_labels(people, short_codes)
     rows = []
     seen = set()
     # current and in_force_until may change after issue, even though this publication did not.
@@ -124,11 +126,15 @@ def rota_source(source: ScheduleExportPublished, shifts, people, locations, serv
             start, end = aware(first), aware(last)
             status = cells['Status']
             partial = (start, end) != session or bool(part and part.get('segments'))
-            locked = closed or partial or bool(shift.get('locked')) or bool(pid and pid not in people)
+            if pid in people and pid not in labels:
+                status = 'Ambiguous name'
+            elif partial:
+                status = 'Partial duty'
+            locked = closed or partial or bool(shift.get('locked')) or bool(pid and pid not in labels)
             if locked:
-                status = ('Partial duty' if partial else status) + ' · Read only'
+                status += ' · Read only'
             fixed = (_local(first), _local(last), cells['Duty'], cells['Location'],
-                     cells['Services'], status, cells['Person'])
+                     cells['Services'], status, labels.get(pid, cells['Person']))
             identity = [version, sid, aid, pid, *(dt.isoformat() for dt in (*session, start, end))]
             ref = 'R-' + snapshot_hash(identity)[:24]
             rows.append(_Row(ref, sid, aid, pid, start, end, tuple(map(_label, fixed)), locked))

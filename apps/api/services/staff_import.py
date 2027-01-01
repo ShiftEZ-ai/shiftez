@@ -15,6 +15,7 @@ import io
 import json
 import re
 import unicodedata
+from collections import Counter
 from datetime import date, timedelta
 from types import SimpleNamespace
 from pydantic import ValidationError
@@ -131,6 +132,26 @@ def candidate_ids(candidates: dict[str, tuple[str, str | None]]) -> dict[str, se
             if key := match_key(label):
                 index.setdefault(key, set()).add(person_id)
     return index
+
+
+def distinct_person_labels(people: dict[str, str], short_codes: dict[str, str | None] | None = None) -> dict[str, str]:
+    """Label authorised people for the workbook and preview. Omit IDs we cannot safely distinguish."""
+    codes = short_codes or {}
+    names = Counter(match_key(name) for name in people.values())
+    index = candidate_ids({pid: (name, codes.get(pid)) for pid, name in people.items()})
+    labels = {}
+    for pid, name in people.items():
+        key = match_key(name)
+        if not key:
+            continue
+        if names[key] == 1:
+            labels[pid] = name.strip()
+        elif (code := codes.get(pid)) and index.get(match_key(code)) == {pid}:
+            # Keep the code visible even if a long name is clipped. A real name may itself look like this label.
+            label = f"{code.strip()} · {name.strip()}"
+            if match_key(label) not in index:
+                labels[pid] = label
+    return labels
 
 
 def people_index(db, actor, people):

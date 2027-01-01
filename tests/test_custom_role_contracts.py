@@ -20,7 +20,8 @@ ROLE = {"name": "Holiday records", "capabilities": [READ], "reason": "Seasonal c
 
 def test_approved_actions_are_an_explicit_subset_of_canonical_permissions(monkeypatch):
     assert set(s.CUSTOM_CAPABILITIES) == {READ, REMIND} < s.PERMISSIONS.keys()
-    monkeypatch.setitem(s.PERMISSIONS, "future.action", ("admin",))
+    # Restoring a deleted key in place would change the generated permission order for later tests.
+    monkeypatch.setattr(s, "PERMISSIONS", {**s.PERMISSIONS, "future.action": ("admin",)})
     for name in s.PERMISSIONS:
         values = [name]
         if name in {READ, REMIND}:
@@ -29,7 +30,7 @@ def test_approved_actions_are_an_explicit_subset_of_canonical_permissions(monkey
             assert not s.approved_capabilities(values)
             with pytest.raises(ValidationError):
                 s.CustomRoleInput(**{**ROLE, "capabilities": values})
-    monkeypatch.delitem(s.PERMISSIONS, READ)
+    del s.PERMISSIONS[READ]
     assert not s.approved_capabilities([READ, REMIND])
     with pytest.raises(ValidationError):
         s.CustomRoleInput(**ROLE)

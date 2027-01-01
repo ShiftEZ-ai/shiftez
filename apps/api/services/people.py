@@ -3,11 +3,12 @@ from threading import Lock
 from zoneinfo import ZoneInfo
 
 from pydantic_core import to_json
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
-from apps.api.errors import Problem
+from apps.api.errors import Problem, require
 from apps.api.serialization import record, records_many
 from packages.domain.people import current_people as project_people
 from packages.domain.validation import person_active_on
@@ -109,11 +110,39 @@ def picker_people(db, actor, organisation, day, *, search, offset, limit, local_
     return {'people': page, 'sharing': sharing, 'has_more': has_more}
 
 
-def saved_session_people(db, actor, shift_id):
-    P, A = m.Person, m.Assignment
-    assigned = select(A.id).where(A.shift_id == shift_id,
-        or_(A.person_id == P.id, A.supervisor_person_id == P.id)).correlate(P).exists()
-    return dict(db.execute(select(P.id, P.display_name).where(P.organisation_id == actor.organisation_id, assigned)).all())
+def picker_snapshot(actor, organisation, day, draft, session, saved):
+    """One scope for local pages and retained-name searches. Person and membership writes bump input_revision."""
+    from .conditional_reads import revision_etag
+
+    return revision_etag(
+        'people-picker-v1', actor.identity_id, actor.session_id, actor.person_id, sorted(actor.roles),
+        actor.agent_grant_id, actor.support_grant_id, actor.department_id, organisation.id, organisation.revision,
+        organisation.input_revision, organisation.share_people_between_departments, day, draft, session, saved,
+    ).strip('"')
+
+
+def saved_session_people(db, actor, workspace_id, shift_id):
+    # Start at the authorised shift, including an empty one. Assignment edits can bypass the draft counters.
+    S, A, P = m.Shift, m.Assignment, m.Person
+    supervisor = aliased(P)
+    rows = db.execute(
+        select(S.revision, P.id, P.display_name, supervisor.id, supervisor.display_name)
+        .select_from(S).outerjoin(A, A.shift_id == S.id)
+        .outerjoin(P, and_(P.id == A.person_id, P.organisation_id == actor.organisation_id))
+        .outerjoin(supervisor, and_(supervisor.id == A.supervisor_person_id,
+                                   supervisor.organisation_id == actor.organisation_id))
+        .where(S.id == shift_id, S.workspace_id == workspace_id)
+        .execution_options(shift_workspace_id=workspace_id)
+    ).all()
+    require(bool(rows), 'NOT_FOUND', 'Session not found', 404)
+    names, supervisors = {}, {}
+    for _, person_id, name, supervisor_id, supervisor_name in rows:
+        if person_id is not None:
+            names[person_id] = name
+            supervisors[person_id] = supervisor_id
+        if supervisor_id is not None:
+            names[supervisor_id] = supervisor_name
+    return names, (shift_id, rows[0].revision, supervisors)
 
 
 def organisation_people_by_id(db, actor, person_ids):

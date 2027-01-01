@@ -84844,6 +84844,18 @@
         ],
         "default": null,
         "title": "Saved People"
+      },
+      "snapshot": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Snapshot"
       }
     },
     "required": [

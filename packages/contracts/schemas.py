@@ -6381,6 +6381,7 @@ class PeoplePickerPage(Schema):
     sharing: bool
     has_more: bool
     saved_people: dict[ID, str] | None = None
+    snapshot: str | None = None
 
 
 class PeopleCounts(Schema):

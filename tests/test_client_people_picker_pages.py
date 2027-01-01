@@ -26,7 +26,7 @@ process.exit(0);
 """)
     for actual, offsets in zip(result, ([0], [0, 199, 398], [0, 200, 399]), strict=True):
         assert actual['calls'] == [
-            {'offset': str(offset), 'workspace_id': 'ws', 'day': '2026-10-06', 'local_batch': 'true',
+            {'offset': str(offset), 'workspace_id': 'ws', 'day': '2026-10-06', 'local_batch': 'true', 'consistent': 'true',
              **({} if offset else {'shift_id': 'shift'})} for offset in offsets]
         assert actual['selected'] == 'Saved name'
         assert actual['ids'] == sorted([*map(str, range(401)), 'former'])
@@ -122,7 +122,7 @@ globalThis.fetch=async(path,opts)=>{
 inviteDialog([],async()=>{},[{value:'staff',label:'Staff'}]);await settle();
 const form=document.querySelectorAll('form').at(-1);
 assert.equal(named(form,'Their staff profile').disabled,true);
-assert.deepEqual(reads,[{offset:'0',local_batch:'true'},{offset:'1',local_batch:'true'}]);
+assert.deepEqual(reads,[{offset:'0',local_batch:'true',consistent:'true'},{offset:'1',local_batch:'true',consistent:'true'}]);
 change(named(form,'Name shown in the app'),'Synthetic');
 change(named(form,'Email'),'synthetic@example.test');
 form.querySelector('textarea').value='Synthetic test';
@@ -131,3 +131,91 @@ assert.equal(writes.length,1);
 assert.equal(writes[0].kind,'account.invite');
 assert.equal(writes[0].payload.person_id,null);
 """)
+
+
+def test_snapshot_rejects_earlier_edits_even_when_count_and_boundary_match(client_modules):
+    result = node(client_modules, 'people_picker.js', FAKE_DOM + CLICKS + NOTE_DOM + SELECT_DOM + """
+async function edit(size,change) {
+  const rows=Array.from({length:size},(_,i)=>({id:String(i),name:'Person '+String(i).padStart(5,'0')}));
+  const calls=[],limit=size===401?200:4000;
+  let snapshot=change==='upgrade'?undefined:'first',saved={former:'Original supervisor'};
+  globalThis.fetch=async url=>{
+    const p=new URLSearchParams(url.split('?')[1]),start=Number(p.get('offset'));
+    calls.push([start,p.get('shift_id'),p.get('consistent')]);
+    if(calls.length===2){
+      if(change==='replace')rows[0].id='replacement';
+      if(change==='rename')rows[0].name='Edited';
+      if(change==='supervisor')saved={other:'Different supervisor'};
+      snapshot=change==='downgrade'?undefined:'second';
+    }
+    return Response.json({people:rows.slice(start,start+limit),sharing:false,has_more:start+limit<size,snapshot,
+      ...(p.has('shift_id')&&!start?{saved_people:saved}:{})});
+  };
+  const scope=m.peoplePickerScope('ws',undefined,'shift'),day='2026-10-06';
+  const field=scope.picker('Supervisor',{value:'former',saved:{value:'former',label:'Initial'}});
+  await scope.load(day);
+  let refused=false;
+  try{scope.requireReady(day)}catch{refused=true}
+  const before=[refused,field.input.disabled,field.input.options.length,!!scope.failed(),calls.length];
+  await scope.again();
+  const labels=new Map(field.input.options.map(o=>[o.value,o.textContent]));
+  return {size,change,before,calls,ready:scope.ready(day),first:labels.get('0')??null,
+          replacement:labels.has('replacement'),saved:labels.get('former')??null};
+}
+const results=[];
+for(const size of [401,8001])for(const change of ['replace','rename','supervisor','upgrade','downgrade'])
+  results.push(await edit(size,change));
+console.log(JSON.stringify(results));process.exit(0);
+""")
+    assert len(result) == 10
+    for case in result:
+        change = case['change']
+        step = 199 if case['size'] == 401 else 3999
+        assert case['before'] == [True, True, 1, True, 2], case
+        first = [0, 'shift', 'true']
+        tagged = ['shift', 'true']
+        legacy = [None, 'true']
+        retry = legacy if change == 'downgrade' else tagged
+        assert case['calls'] == [first, [step, *(legacy if change == 'upgrade' else tagged)],
+                                 first, [step, *retry], [2 * step, *retry]]
+        assert case['ready']
+        assert case['first'] == {'replace': None, 'rename': 'Edited'}.get(change, 'Person 00000')
+        assert case['replacement'] == (change == 'replace')
+        assert case['saved'] == (None if change == 'supervisor' else 'Original supervisor')
+
+
+def test_retained_search_pages_share_the_load_snapshot_and_stop_sibling_reads(client_modules):
+    result = node(client_modules, 'people_picker.js', FAKE_DOM + CLICKS + NOTE_DOM + SELECT_DOM + """
+const calls=[],day='2026-10-06',next='2026-10-07';
+let attempt=0,aborted=false;
+globalThis.fetch=async (url,{signal})=>{
+  const p=new URLSearchParams(url.split('?')[1]),q=p.get('q'),offset=Number(p.get('offset'));
+  calls.push([q,offset,p.get('consistent'),p.get('shift_id')]);
+  if(!q)attempt++;
+  const page=(people,more=false,snapshot=String(attempt))=>Response.json({
+    people,sharing:true,has_more:more,snapshot,...(!q?{saved_people:{saved:'Saved '+attempt}}:{})});
+  if(!q)return page([{id:'local',name:'Local '+attempt}]);
+  if(attempt===2&&q==='Beta')return await new Promise((_,reject)=>signal.addEventListener('abort',()=>{
+    aborted=true;reject(new DOMException('Stopped','AbortError'));
+  }));
+  if(!offset&&q==='Alpha')return page([{id:'other',name:'Alpha other',ambiguous:false}],true);
+  return page([{id:q,name:q+' refreshed',ambiguous:false}],false,attempt===2?'changed':String(attempt));
+};
+const scope=m.peoplePickerScope('ws',undefined,'shift');
+const saved=scope.picker('Saved',{value:'saved',saved:{value:'saved',label:'Initial'}});
+const fields=['Alpha','Beta'].map(name=>scope.picker(name));
+await scope.load(day);
+for(const [i,name] of ['Alpha','Beta'].entries()){
+  const input=fields[i].input,option=new Option(name,name);
+  option.dataset.searchOnly='';input.add(option);input.value=name;input.dispatchEvent(new Event('change'));
+}
+await scope.load(next);
+const labels=()=>[saved,...fields].map(f=>f.input.selectedOptions[0]?.label);
+const failed=[!!scope.failed(),aborted,fields.every(f=>f.input.disabled),labels()];
+await scope.again();
+console.log(JSON.stringify({failed,ready:scope.ready(next),labels:labels(),calls}));process.exit(0);
+""")
+    assert result['failed'] == [True, True, True, ['Saved 1', 'Alpha', 'Beta']]
+    assert result['ready'] and result['labels'] == ['Saved 3', 'Alpha refreshed', 'Beta refreshed']
+    assert result['calls'] == [[query, offset, 'true', 'shift'] for query, offset in
+                               [(None, 0)] + [(None, 0), ('Alpha', 0), ('Beta', 0), ('Alpha', 1)] * 2]

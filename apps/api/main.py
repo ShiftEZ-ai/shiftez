@@ -2960,34 +2960,40 @@ def create_app(settings: Settings | None = None, engine=None):
     def people_picker(request: Request, response: Response, workspace_id: s.ID | None = None,
                       shift_id: s.ID | None = None, day: date | None = None, q: str = Query('', max_length=160),
                       offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=200),
-                      local_batch: bool = False):
+                      local_batch: bool = False, consistent: bool = False):
         from .services.common import scoped
-        from .services.people import picker_people, saved_session_people
+        from .services.people import picker_people, picker_snapshot, saved_session_people
         from .services.planning import require_open_draft
         from .services.workspace_access import require_edit
-        with transaction(engine) as db:
+        with transaction(engine, snapshot=consistent) as db:
             actor = actor_for(request, db)
             organisation = db.get(m.Organisation, actor.organisation_id)
+            draft = None
             if workspace_id is None:
                 require_role(actor, 'admin')
                 require(shift_id is None and day is None, 'PICKER_DAY', 'Invitations use the current day')
                 day = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
             else:
                 require_role(actor, 'coordinator')
-                workspace = scoped(db, m.Workspace, workspace_id, actor)
-                require_edit(db, actor, workspace)
+                workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+                    defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+                access = require_edit(db, actor, workspace)
+                draft = (workspace.id, workspace.revision, workspace.content_revision, access)
                 require_open_draft(workspace)
                 require(day is not None and workspace.starts_on <= day < workspace.ends_on,
                         'PICKER_DAY', 'Choose a session day within the rota')
             response.headers['Cache-Control'] = 'private, no-store'
-            saved = None
+            saved = session = None
             if shift_id is not None:
-                shift = db.get(m.Shift, shift_id)
-                require(shift is not None and shift.workspace_id == workspace_id, 'NOT_FOUND', 'Session not found', 404)
-                saved = saved_session_people(db, actor, shift.id)
-            return {**picker_people(db, actor, organisation, day, search=q, offset=offset, limit=limit,
-                                    local_batch=local_batch and 'limit' not in request.query_params),
-                    'saved_people': saved}
+                saved, session = saved_session_people(db, actor, workspace_id, shift_id)
+            page = picker_people(db, actor, organisation, day, search=q, offset=offset, limit=limit,
+                                 local_batch=local_batch and 'limit' not in request.query_params)
+            if consistent:
+                page['snapshot'] = picker_snapshot(actor, organisation, day, draft, session, saved)
+                # A continuation still verifies the saved references, but only page one sends the names.
+                if offset or q:
+                    saved = None
+            return {**page, 'saved_people': saved}
 
     @app.post("/api/workspaces/{workspace_id}/lead-context", response_model=s.LeadContext)
     def workspace_lead_context(workspace_id: s.ID, value: s.LeadContextInput, request: Request):

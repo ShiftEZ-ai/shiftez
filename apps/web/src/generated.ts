@@ -4785,6 +4785,7 @@ export type PeoplePickerPage = {
   "sharing": boolean;
   "has_more": boolean;
   "saved_people"?: Record<string, string> | null;
+  "snapshot"?: string | null;
 };
 
 export type PeoplePickerPerson = {

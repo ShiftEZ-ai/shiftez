@@ -106,14 +106,17 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     for (const field of fields) field.draw();
   }
 
-  const url = (offset: number, q = '') => {
+  const url = (offset: number, q = '', paging?: {shift?: string}) => {
     const params = new URLSearchParams({offset: String(offset)});
     if (workspace && day) { params.set('workspace_id', workspace); params.set('day', day); }
     if (q) params.set('q', q);
     else {
       // Older servers ignore the hint. After a dropped or timed-out read, retry with smaller pages.
       if (!transientRead(failure)) params.set('local_batch', 'true');
-      if (shift && !offset) params.set('shift_id', shift);
+    }
+    if (paging) {
+      params.set('consistent', 'true');
+      if (paging.shift) params.set('shift_id', paging.shift);
     }
     return '/api/people-picker?' + params;
   };
@@ -133,11 +136,26 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     state = 'loading';
     draw();
     try {
-      const readPage = (offset: number, q = '') => request<PeoplePickerPage>(url(offset, q), {signal: load.signal});
       const local = new Map((localChoices?.(on) || []).map(choice => [choice.value, choice]));
       const loaded = new Map<string, Choice>();
       let boundary: PeoplePickerPage['people'][number] | undefined;
       let saved: PeoplePickerPage['saved_people'];
+      let firstPage: Pick<PeoplePickerPage, 'snapshot' | 'sharing'> | undefined;
+      const readPage = async (offset: number, q = '') => {
+        // Older servers only need the shift on page one. Never combine tagged and untagged answers.
+        const paging = {shift: !firstPage || firstPage.snapshot ? shift : undefined};
+        const result = await request<PeoplePickerPage>(url(offset, q, paging), {signal: load.signal});
+        const {snapshot, sharing} = result;
+        if (firstPage) {
+          if (snapshot !== firstPage.snapshot || sharing !== firstPage.sharing) throw new Error(LIST_CHANGED);
+        } else {
+          if (snapshot !== undefined && (!snapshot || typeof snapshot !== 'string' || (shift && !result.saved_people)))
+            throw new Error(LIST_CHANGED);
+          firstPage = {snapshot, sharing};
+          saved = result.saved_people;
+        }
+        return result;
+      };
       let page: PeoplePickerPage;
       do {
         // Re-read one row to catch a shifted offset, including on older servers. A single-row page must still advance.
@@ -148,7 +166,6 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         const moved = boundary && (first?.id !== boundary.id || first.name !== boundary.name);
         const stalled = page.people.length <= overlap && (page.has_more || loaded.size > 0);
         if (moved || stalled) throw new Error(LIST_CHANGED);
-        if (page.saved_people) saved = page.saved_people;
         for (let i = overlap; i < page.people.length; i++) {
           const {id, name} = page.people[i];
           if (loaded.has(id)) throw new Error(LIST_CHANGED);
@@ -177,11 +194,13 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
             return;
           }
           if (!result.has_more) return;
+          if (!result.people.length) throw new Error(LIST_CHANGED);
           offset += result.people.length;
         }
       }));
       if (load.signal.aborted) return;
-      if (saved) { savedNames = saved; hasSavedNames = true; }
+      savedNames = saved ?? {};
+      hasSavedNames = !!saved;
       choices = [...loaded.values()].sort(byLabel);
       choiceById = loaded;
       buildTemplate();
@@ -191,6 +210,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       state = 'ready';
     } catch (e) {
       if (load.signal.aborted) return;
+      load.abort(); // Stop any sibling searches for retained names.
       state = 'failed';
       failure = e;
     }

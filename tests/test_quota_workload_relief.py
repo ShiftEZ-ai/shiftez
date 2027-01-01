@@ -277,17 +277,21 @@ def test_admission_checks_active_department_set_and_protects_references(h):
     reference_change(h, row, 'rename')
 
 
-def test_catalogue_inherited_reference_survives_approval_and_date_moves(h):
-    from .test_date_sets_api import date_set, value
+def approved_relief(h, row, *, line_settings=None, **settings):
     from .test_rule_catalogue_api import approve, line, person, propose
 
+    parent = catalogue(None, starts_on='2026-10-04', ends_on='2026-10-11', window_alignment='calendar_week',
+                       proration_weekdays=list(range(7)), relief_date_set_id=row['id'], **settings)
+    lines = [line(who=person(h.seed['people'][0]), numbers={'min': {'value': 7}, 'max': {'value': 7}},
+                  settings=line_settings or {})]
+    return approve(h, propose(h, 'duties_per_period', lines, settings=parent['settings'])['record'])
+
+
+def test_catalogue_inherited_reference_survives_approval_and_date_moves(h):
+    from .test_date_sets_api import date_set, value
+
     row = date_set(h)
-    pid = h.seed['people'][0]
-    settings = {'block_quota': {'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'window_alignment': 'calendar_week',
-                                'workload_mode': 'exact', 'proration_bounds': 'both', 'overtime': 'exclude',
-                                'proration_weekdays': list(range(7)), 'relief_date_set_id': row['id']}}
-    lines = [line(who=person(pid), numbers={'min': {'value': 7}, 'max': {'value': 7}})]
-    policy = approve(h, propose(h, 'duties_per_period', lines, settings=settings)['record'])
+    policy = approved_relief(h, row)
     draft = h.workspace()
 
     def read():
@@ -303,3 +307,41 @@ def test_catalogue_inherited_reference_survives_approval_and_date_moves(h):
     assert read() == {4}
     h.configure('date_sets', value(row, entries=[]), row['id'], row['revision'])
     assert read() == {7}
+
+
+@pytest.mark.parametrize('override', [False, True])
+def test_inherited_rotation_calendar_refreshes_exact_bounds_and_feasibility(h, override):
+    from packages.domain.input_manifest import feasibility_token
+    from .test_date_sets_api import date_set
+    from .test_quota_working_days_today import calendar, rotation_calendar
+
+    clinic = rotation_calendar(h, h.seed['people'][0])
+    settings = {'block_quota': {'proration_basis': 'department_days'}} if override else {}
+    policy = approved_relief(h, date_set(h), proration_basis='rotation_weekdays', line_settings=settings)
+    draft = h.workspace('Existing')
+
+    def read(workspace):
+        data = h.snapshot(workspace)
+        checked = evaluate(data, quota_only=True)
+        assert checked['quota_report']['complete'], checked['findings']
+        pair = by_comparison(checked['quota_report']['rows'], policy)
+        assert set(pair) == {'minimum', 'maximum'}
+        assert pair['minimum']['proration']['full_working_days'] == 7
+        return (pair['minimum']['amount'], pair['maximum']['amount']), feasibility_token(data)
+
+    initial, token = read(draft)
+    assert initial == (5, 5)
+    calendar(h, 'Synthetic clinic hours', ('2026-10-06', '2026-10-07'), clinic)
+    current, updated_token = read(draft)
+    fresh, _ = read(h.workspace('Fresh'))
+    assert fresh == ((5, 5) if override else (3, 3))
+    assert current == fresh
+    assert (updated_token != token) is (not override)
+
+
+def test_damaged_quota_settings_cannot_certify_a_calendar_change_as_irrelevant():
+    from apps.api.workspace_baselines import sized_by_working_days
+
+    rule = catalogue({'min': {'value': 7}, 'max': {'value': 7}}, proration_basis='rotation_weekdays')
+    rule['lines'][0]['settings'] = {'block_quota': 'damaged'}
+    assert sized_by_working_days({'definition': {'rule': rule}}, ['clinics'])

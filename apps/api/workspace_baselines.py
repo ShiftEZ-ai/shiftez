@@ -1081,6 +1081,8 @@ def binds_on_todays_lists(definition):
 def sized_by_working_days(policy, moved):
     """Whether a mandatory quota is made smaller in a part of its period, by days that moved: every least number, and
     whichever the rule asks for. The clinics' calendars count only where the rule counts by rotation."""
+    from packages.domain.rule_lines import _quota_block
+
     def sized(settings, sides):
         bounds = settings.get("proration_bounds")
         return ("minimum" in sides if bounds is None else bool(sides) if bounds == "both" else bounds in sides) and (
@@ -1092,14 +1094,17 @@ def sized_by_working_days(policy, moved):
     if rule["kind"] != "catalogue":
         return sized(rule, {"minimum", "maximum"} if rule["comparison"] == "range" else {rule["comparison"]})
     sides = {"min": "minimum", "max": "maximum"}
-    def block_quota_settings(line):
-        settings = line.get("settings") if isinstance(line, dict) else None
-        block = settings.get("block_quota") if isinstance(settings, dict) else None
-        return block if isinstance(block, dict) else {}
-
-    return any(sized(block_quota_settings(line),
-                     {sides[key] for key in (line.get("numbers") if isinstance(line.get("numbers"), dict) else ()) if key in sides})
-               for line in (rule.get("lines") if isinstance(rule.get("lines"), list) else ()) if isinstance(line, dict))
+    for line in rule.get("lines") or ():
+        if not isinstance(line, dict) or not isinstance(line.get("numbers"), dict):
+            continue
+        try:
+            settings = _quota_block(rule, line)
+        except ValidationError:
+            # Recheck damaged settings instead of certifying that the calendar change is irrelevant.
+            return True
+        if sized(settings, {sides[key] for key in line["numbers"] if key in sides}):
+            return True
+    return False
 
 
 def _needs_todays_lists(policy, memberships, changes, tag_views):

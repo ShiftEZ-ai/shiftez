@@ -1,5 +1,5 @@
 """Budgets for the foreground API reads that share the authenticated department."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -120,7 +120,7 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_only_default_request_pages_persist_and_revalidate_per_reader(request, backend, monkeypatch):
     h = request.getfixturevalue(backend)
-    freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=timezone.utc))
+    freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC))
     populated_reads(h)
     path = '/api/requests/all'
     coordinator, staff = h.client('coordinator'), h.client('staff')

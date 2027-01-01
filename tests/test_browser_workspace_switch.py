@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, expect_loaded, live_server, open_app, sign_in  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, open_app, sign_in, wait_held  # noqa: F401
 from .test_organisation_isolation import second_organisation
 from .test_session_context import PATH, grant, scope
 
@@ -140,8 +140,8 @@ def test_late_choices_cannot_expose_a_previous_users_grant_or_end_the_new_login(
         _, _, org, dept = destination(h)
         held = []
         page.route("**" + PATH, lambda route: held.append(route))
-        with page.expect_request("**" + PATH):
-            picker(page)
+        picker(page)
+        wait_held(page, held)
         route, = held
         old = route.fetch()
         assert dept in old.text()

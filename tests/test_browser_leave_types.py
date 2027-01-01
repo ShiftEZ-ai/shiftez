@@ -100,6 +100,7 @@ def test_staff_choose_an_active_type_and_approvers_see_it(browser, live_server, 
     context, page = sign_in(browser, live_server, 'staff', viewport, route='requests')
     try:
         dialog = new_request(page, 'Leave')
+        expect(dialog.get_by_role('button', name='Preview impact')).to_have_count(0)
         # One required Type, active types only, in the department's order; no free text.
         expect(dialog.get_by_label('Type', exact=True)).to_have_attribute('required', '')
         assert type_choices(dialog) == ['Annual', 'Sick', 'Study/Conference', 'Other']
@@ -198,6 +199,34 @@ def test_coordinator_records_leave_with_a_type_and_the_timeline_shows_it(browser
             expect(jordan_row.locator('.pg-cell.leave')).to_have_count(0)  # never shown as blocking
         finally:
             context.close()
+
+
+def test_leave_preview_keeps_the_reason_private_and_clears_on_change(browser, live_server, h):
+    w = h.shift(h.workspace())['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route='requests')
+    try:
+        whole_list(page)
+        dialog = new_request(page, 'Record leave or absence')
+        pick(dialog, 'People', ['Staff 01(test)'])
+        typ = dialog.get_by_label('Type', exact=True)
+        typ.select_option(label='Annual')
+        dialog.get_by_label('First day', exact=True).fill(w['starts_on'])
+        dialog.get_by_label('Last day', exact=True).fill(w['starts_on'])
+        reason = dialog.get_by_label('Reason', exact=True)
+        reason.fill('Synthetic private reason')
+        with page.expect_request('**/leave-preview') as sent:
+            dialog.get_by_role('button', name='Preview impact', exact=True).click()
+        assert 'private_reason' not in sent.value.post_data_json
+        assert sent.value.url.endswith(f"/{w['id']}/leave-preview")
+        notice = dialog.get_by_text('Preview only · No leave or notes saved')
+        expect(notice).to_be_visible()
+        expect(dialog.get_by_role('list', name='With leave')).to_be_visible()
+        expect(reason).to_have_value('Synthetic private reason')
+        typ.select_option(label='Sick')
+        expect(notice).to_have_count(0)
+        expect(dialog.get_by_role('list', name='With leave')).to_have_count(0)
+    finally:
+        context.close()
 
 
 def test_admin_edits_and_undoes_leave_allowances(browser, live_server, h):

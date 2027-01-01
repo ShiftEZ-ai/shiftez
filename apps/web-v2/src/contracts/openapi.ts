@@ -208,7 +208,12 @@ export type LeaveAllowanceLine = { "days": number; "leave_type_id": string; "per
 export type LeaveBalance = { "allowance_days": number; "carried_days": number; "ends_on": string; "leave_type_id": string | null; "leave_type_name": string; "projected_days"?: number | null; "remaining_days": number; "starts_on": string; "used_days": number; };
 export type LeaveBalanceConfiguration = { "allowances"?: Array<LeaveAllowanceLine>; "carry_over_days"?: number; "year_start_day"?: number; "year_start_month"?: number; };
 export type LeaveBalanceSettings = { "configuration": LeaveBalanceConfiguration; "default_starts_on_min"?: string | null; "revision"?: number | null; };
+export type LeaveImpactFinding = { "area": "cover" | "supervision" | "unavailable"; "available": number | null; "code": string; "end": string | null; "required": number | null; "severity": "error" | "warning"; "start": string | null; };
 export type LeaveImportLine = { "end": string; "leave_type_id": string; "person_id": string; "start": string; };
+export type LeaveQuotaChange = { "after": LeaveQuotaValue | null; "before": LeaveQuotaValue | null; "comparison": "minimum" | "maximum" | "target"; "ends_on": string; "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends"; "person_id": string; "starts_on": string; };
+export type LeaveQuotaValue = { "actual": number; "amount": number; "status": string; };
+export type LeaveSimulation = { "after": Array<LeaveImpactFinding>; "before": Array<LeaveImpactFinding>; "counts_as_unavailable": boolean; "quota_changes": Array<LeaveQuotaChange>; "quotas_complete": boolean; };
+export type LeaveSimulationInput = { "end": string; "kind": "recorded_leave" | "actual_absence"; "leave_type_id": string; "person_ids": Array<string>; "start": string; };
 export type LineNumber = { "level"?: "mandatory" | "critical" | "high" | "medium" | "low" | "off" | null; "value"?: number | null; };
 export type LineSettings = { "holder"?: "supervisors" | null; "maximum_amount"?: number | null; "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | "round_robin" | null; "overflow_category_ids"?: Array<string> | null; "overflow_maximum"?: number | null; "required_policy_ids"?: Array<string> | null; "supervisor_conditions"?: Conditions_Output | null; "supervisor_ids"?: Array<string> | null; "target_amount"?: number | null; "tie_breaker"?: "person_id" | "display_name" | "short_code" | null; "trainee_category_ids"?: Array<string> | null; "when_person_ids"?: Array<string> | null; "within"?: "session" | "calendar_week" | "week" | "rota" | null; };
 export type LiveChange = { "command"?: string | null; "delta"?: { [key: string]: unknown; } | null; "edit"?: LiveEdit | null; "fix_list_delta"?: { [key: string]: unknown; } | null; "health"?: { [key: string]: unknown; } | null; "id": string | null; "job_id"?: string | null; "scope": "workspace" | "publication" | "rules" | "catalogue" | "people" | "availability" | "requests" | "swaps" | "inbox" | "jobs" | "settings" | "access" | "feedback"; "validation"?: { [key: string]: unknown; } | null; "workspace"?: { [key: string]: unknown; } | null; };
@@ -1377,6 +1382,9 @@ export interface ApiPaths {
   };
   "/api/workspaces/{workspace_id}/lead-context": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: LeadContextInput; response: LeadContext | HTTPValidationError; };
+  };
+  "/api/workspaces/{workspace_id}/leave-preview": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: LeaveSimulationInput; response: LeaveSimulation | HTTPValidationError; };
   };
   "/api/workspaces/{workspace_id}/observations/{observation_id}/evidence": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: RequirementEvidenceInput; response: RequirementEvidence | HTTPValidationError; };

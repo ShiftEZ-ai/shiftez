@@ -1,10 +1,12 @@
 // The leave and availability forms: a staff member asks for leave without loading the forms that edit the department.
 import {runBulk} from './openers.js';
 import {fullNameOf} from './person_label.js';
-import {CAPABILITY,departmentToday,el,field,area,select,check,multi,formDialog,note,notify,toLocal,spanLabel,alive,unavailableNote,plural,announce,reportError,startsDay,readFailed} from './dom.js';
-import {readOutcome,command,get,instant,sessionChanged} from './api.js';
-import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes} from './findings.js';
-import {allRows} from './issue_marker.js';
+import {button,dayRange,CAPABILITY,departmentToday,el,field,area,select,check,multi,formDialog,note,notify,toLocal,spanLabel,alive,unavailableNote,plural,announce,reportError,startsDay,readFailed} from './dom.js';
+import {readOutcome,command,get,instant,request,sessionChanged} from './api.js';
+import {plainCode,leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes} from './findings.js';
+import {allRows,issueList} from './issue_marker.js';
+import {ISSUE_LIST_LIMIT,MAX_DUTY_DURATION_MINUTES,type LeaveSimulationInput,type LeaveSimulation,type LeaveQuotaValue} from './generated.js';
+import {quotaUnits} from './quotas.js';
 import {mayDecide} from './independence.js';
 import {dateRange,dateValue,setDateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
@@ -139,6 +141,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       kind:requestOnly?requestKind.input.value:kind.input.value,leaveType:isLeave()?leaveType.input.value:null});
     const clash=requestOnly?requestClash(ctx,form,fields,edit?.id):null;
     form.append(...lead,allDay.wrap,start.wrap,end.wrap,days,reason.wrap,...(clash?[clash.wrap]:[]));
+    if(many)leavePreview(ctx,form,()=>({...fields(),people:many.values()}),isLeave);
     return async()=>{
       const input=fields(),ids=many?many.values():[input.person],private_reason=reason.input.value;
       if(!ids.length)throw new Error('Choose at least one person.');
@@ -159,6 +162,79 @@ async function resolveRequestInterval({from,until,whole,savedStart,savedEnd}:Req
   const [start,end]=await Promise.all([savedStart??instant(from,whole),savedEnd??instant(until,whole)]);
   return {start,end};
 }
+/** Only the recording form can inspect a rota. Its private reason never enters this read. */
+function leavePreview(ctx:Context,form:HTMLElement,read:()=>RequestDates&{people:string[];kind:string;leaveType:string|null},isLeave:()=>boolean){
+  const zone=ctx.me.organisation.timezone;
+  const choice=el('div',{class:'span-2'}),results=el('div',{class:'field span-2','aria-live':'polite'});
+  let revision=0,rota:HTMLSelectElement|undefined;
+  const preview=button('Preview impact',async()=>{
+    const input=read(),turn=++revision;
+    const current=()=>turn===revision&&alive(box);
+    results.replaceChildren();
+    if(!input.people.length)throw new Error('Choose at least one person.');
+    if(!input.leaveType)throw new Error('Choose a leave type.');
+    if(!input.from||!input.until)throw new Error('Choose the start and end dates.');
+    const range=await resolveRequestInterval(input);
+    if(!current())return;
+    if(!(Date.parse(range.start)<Date.parse(range.end)))throw new Error('End must follow start.');
+    if(!rota){
+      // A session whose last hours overlap the leave may start on the preceding rota.
+      const start=toLocal(new Date(Date.parse(range.start)-MAX_DUTY_DURATION_MINUTES*60000).toISOString(),zone).slice(0,10);
+      const end=addDays(toLocal(new Date(Date.parse(range.end)-1).toISOString(),zone).slice(0,10),1);
+      const choices:Choice[]=[];
+      for(;;){
+        const page=await get<{workspaces:Row[];has_more:boolean}>(`/api/workspaces?current_only=true&start=${start}&end=${end}&offset=${choices.length}`,{fresh:true});
+        if(!current())return;
+        for(const w of page.workspaces)choices.push({value:w.id,label:`${w.name} · ${w.status} · ${dayRange(w.starts_on,lastIncludedDate(w.ends_on))}`});
+        if(!page.has_more)break;
+      }
+      if(!choices.length){results.append(note('No rotas to check for these dates.'));return;}
+      const picker=select('Rota to preview',choices,choices.length===1?choices[0].value:'',false,'Choose a rota');
+      rota=picker.input;
+      choice.replaceChildren(picker.wrap);
+      rota.addEventListener('change',()=>{revision++;results.replaceChildren();if(rota?.value)preview.click();});
+    }
+    if(!rota.value){rota.focus();return;}
+    const body:LeaveSimulationInput={...range,person_ids:input.people,leave_type_id:input.leaveType,kind:input.kind as LeaveSimulationInput['kind']};
+    const impact=await request<LeaveSimulation>(`/api/workspaces/${rota.value}/leave-preview`,{method:'POST',question:true,body:JSON.stringify(body)});
+    if(current())results.replaceChildren(...impactRows(ctx,impact));
+  },'secondary small');
+  const box=el('div',{class:'form-grid'},choice,preview,results);
+  const reset=(e?:Event)=>{
+    if(e?.target instanceof HTMLTextAreaElement||e?.target instanceof Node&&box.contains(e.target))return;
+    box.hidden=!isLeave();
+    revision++;rota=undefined;choice.replaceChildren();results.replaceChildren();
+  };
+  form.addEventListener('change',reset);form.addEventListener('input',reset);reset();form.append(box);
+}
+
+function impactRows(ctx:Context,result:LeaveSimulation){
+  const rows:HTMLElement[]=[el('strong',{},'Preview only · No leave or notes saved')];
+  const area={cover:'Cover',supervision:'Supervision',unavailable:'Duty during leave'};
+  const changes=(label:string,items:LeaveSimulation['after'])=>{
+    if(!items.length)return;
+    rows.push(el('div',{},label),issueList(items.map(f=>({
+      severity:f.severity,code:f.code,words:plainCode(f.code)||area[f.area],
+      where:[f.start&&spanLabel(f.start,f.end,ctx.me.organisation.timezone),
+        f.available!=null&&f.required!=null?`${f.available} of ${f.required}`:''].filter(Boolean).join(' · ')
+    })),{label,interactive:false,limit:ISSUE_LIST_LIMIT,expand:true}));
+  };
+  changes('With leave',result.after);
+  changes('Before leave',result.before);
+  if(!result.counts_as_unavailable)rows.push(note('This leave type does not block duties.'));
+  else if(!result.after.length&&!result.before.length)rows.push(note('No change to cover or supervision warnings.'));
+  if(!result.quotas_complete)rows.push(note('Quota check incomplete. Check the rota before deciding.','warning'));
+  else if(!result.quota_changes.length)rows.push(el('small',{class:'muted'},'No quota changes'));
+  else{
+    const names=new Map(all(ctx,'people').map(p=>[p.id,fullNameOf(p)]));
+    const value=(q:LeaveQuotaValue|null)=>q?`${q.actual} of ${q.amount} · ${q.status.replaceAll('_',' ')}`:'Does not apply';
+    rows.push(el('div',{},'Quota changes'),allRows(result.quota_changes.map(q=>()=>el('li',{},
+      [names.get(q.person_id),dayRange(q.starts_on,lastIncludedDate(q.ends_on)),quotaUnits[q.metric],q.comparison].join(' · '),
+      el('div',{},`${value(q.before)} → ${value(q.after)}`))),ISSUE_LIST_LIMIT,'request-duty-list'));
+  }
+  return rows;
+}
+
 /** Every waiting or approved leave/other request of one person, page by page (the API pages at 200): a copy at row 201
  *  is still a copy. */
 async function allRequests(person:string):Promise<Row[]>{

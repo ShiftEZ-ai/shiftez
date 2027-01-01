@@ -64,14 +64,16 @@ def test_a_directory_edit_checks_each_rota_once_and_a_person_who_stops_is_checke
     payload = people_change(h)
     once = preview(h, "coordinator", payload)
     assert len(calls) == 1
-    # The comparison is the one two whole checks give.
-    monkeypatch.setattr(catalogue_preview, "check_inputs", lambda data: object())
-    twice = preview(h, "coordinator", payload)
+
+    def full_checks(before, after, *, evaluate, **options):
+        return evaluate(before, **options), evaluate(after, **options)
+
+    with monkeypatch.context() as reference:
+        reference.setattr(catalogue_preview, "evaluate_workspace_impact", full_checks)
+        twice = preview(h, "coordinator", payload)
     assert len(calls) == 3
     assert [impact["workspace_id"] for impact in once["impacts"]] == [draft["id"]]
     assert once["impacts"] == twice["impacts"] and once["rows"] == twice["rows"] and once["warnings"] == twice["warnings"]
-    monkeypatch.undo()
-    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
     calls.clear()
     payload["items"][0]["changes"] = [{"field": "active", "value": False}]
     preview(h, "coordinator", payload)

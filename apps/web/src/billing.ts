@@ -189,9 +189,14 @@ export async function plansPage(target:HTMLElement,current:()=>boolean){
       form.append(name.wrap,about.wrap,currency.wrap,interval.wrap,price.wrap,person.wrap,...limits.map(l=>l.wrap),trial.wrap,offered.wrap,reason.wrap);
       return async()=>{
         const unit=10**digits(currency.input.value),minor=(input:HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement)=>Math.round(Number(input.value)*unit);
+        // Saving replaces all limits, including quotas this form doesn't edit.
+        const nextLimits={...p?.limits};
+        LIMITS.forEach((key,i)=>{
+          const raw=limits[i].input.value;
+          if(!p||raw!==String(p.limits?.[key]??''))nextLimits[key]=raw===''?null:Number(raw);
+        });
         const value:BillingPlanInput={name:name.input.value,description:about.input.value,currency:currency.input.value,interval:interval.input.value as 'month'|'year',
-          price_minor:minor(price.input),person_price_minor:minor(person.input),trial_days:Number(trial.input.value),
-          limits:Object.fromEntries(LIMITS.map((k,i)=>[k,limits[i].input.value===''?null:Number(limits[i].input.value)])),
+          price_minor:minor(price.input),person_price_minor:minor(person.input),trial_days:Number(trial.input.value),limits:nextLimits,
           available:(offered.input as HTMLInputElement).checked,reason:reason.input.value.trim()};
         await command('billing.plan.save',{...value},p?.id,p?.revision);notify('Plan saved.');await reload();};
     },'Save plan');

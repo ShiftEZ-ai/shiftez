@@ -5,10 +5,47 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_billing_invoices import account, set_up
-from .test_billing_plans import choose, save_plan
-from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in  # noqa: F401
+from .test_billing_plans import PLAN, choose, save_plan
+from .test_browser import PAGE_LOAD_MS, browser, live_server, save_dialog, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
+
+
+def test_plan_edits_and_undo_keep_period_quotas(h, browser, live_server):  # noqa: F811
+    limits = {**PLAN['limits'], 'solver_jobs': 17, 'ai_jobs': None, 'api_jobs': 103}
+    plan = save_plan(h, limits=limits)
+    context, page = sign_in(browser, live_server, 'operator', route='configuration/plans')
+    try:
+        edit = page.get_by_role('button', name='Edit ' + plan['name'], exact=True)
+        form = page.get_by_role('dialog', name='Edit ' + plan['name'])
+
+        def save(previous, expected_limits):
+            form.get_by_label('Reason').fill('Synthetic update')
+            with page.expect_request(lambda r: r.url.endswith('/api/commands')
+                                     and r.post_data_json['kind'] == 'billing.plan.save') as sent:
+                save_dialog(form, 'Save plan')
+            command = sent.value.post_data_json
+            assert command['target_id'] == plan['id']
+            assert command['expected_revision'] == previous['revision']
+            assert command['payload'] == {**PLAN, 'description': 'Revised', 'limits': expected_limits, 'reason': 'Synthetic update'}
+            [saved] = h.get('operator', '/api/billing/plans')['plans']
+            assert saved == {**previous, 'revision': previous['revision'] + 1, 'description': 'Revised', 'limits': expected_limits}
+            return saved
+
+        edit.click()
+        form.get_by_label('Description').fill('Revised')
+        revised = save(plan, limits)
+        page.reload(wait_until='domcontentloaded')
+        edit.click(timeout=PAGE_LOAD_MS)
+        expect(form.get_by_label('Description')).to_have_value('Revised')
+        form.get_by_label('Most active people').fill('65')
+        form.get_by_label('Most departments').clear()
+        changed = save(revised, {**limits, 'people': 65, 'departments': None})
+        page.locator('#toast-tray .toast').filter(has_text='Plan saved.').get_by_role('button', name='Undo').click()
+        expect(page.get_by_text('Undone. The previous values are back.')).to_be_visible()
+        assert h.get('operator', '/api/billing/plans')['plans'] == [{**revised, 'revision': changed['revision'] + 1}]
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('width,scheme', [(390, 'light'), (320, 'dark')])

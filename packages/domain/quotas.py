@@ -17,9 +17,10 @@ import math
 from typing import get_args
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
-from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
+from packages.contracts.schemas import (BLOCK_QUOTA_MAX_DAYS, DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
                                         line_rule)
+from .date_sets import occurrence_windows
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
@@ -282,10 +283,17 @@ def allocation_quality_receipt(limits, report, *, rounds=(), baseline_report=Non
     return receipts
 
 
+def conflicting_occurrence_credit(claims, key, occurrence):
+    """A single assignment cannot fulfil two different occurrence commitments."""
+    return claims.setdefault(key, occurrence) != occurrence
+
+
 def quota_identity(row):
     """The exact expanded bound: source lines, slots and inherited levels may share a policy id."""
-    return tuple(row.get(k) for k in ('policy_id', 'starts_on', 'ends_on', 'line_id', 'line', 'slot',
-                                     'comparison', 'severity', 'strength')) + (counting_key(row),)
+    window = (('occurrence', freeze_key(row['occurrence'])) if 'occurrence' in row
+              else (row.get('starts_on'), row.get('ends_on')))
+    return (row.get('policy_id'), *window, row.get('line_id'), row.get('line'), row.get('slot'),
+            row.get('comparison'), row.get('severity'), row.get('strength'), counting_key(row))
 
 
 def _counting_conditions(tree, person):
@@ -344,6 +352,8 @@ def quota_bound(policy, person=None):
     if explicit_proration(rule):
         # Legacy identities stay byte-identical; an explicit policy is a different obligation.
         proration.append([rule['proration_bounds'], rule['rounding'], rule.get('workload_mode')])
+    if '_occurrence' in policy:
+        proration = [proration, policy['_occurrence']]
     if (adjustment := quota_adjustment(rule)) is not None:
         proration = [proration, adjustment]  # absent, the identity stays byte-identical
     return digest([rule['metric'], flat_scope, False if tree is False else _canonical_tree(tree), span,
@@ -376,6 +386,7 @@ def applicable_policies(data, *, active=None):
     active = active_rules(data.get("policies", []), context=data) if active is None else active
     policies = workspace_quotas(w, [_text_dates(p) if p['definition']['rule']['kind'] == 'block_quota' else p for p in active])
     result = []
+    occurrences = {}
     for policy in counting_views(data, policies):
         rule = policy['definition']['rule']
         repeat = rule.get('repeat', False)
@@ -406,6 +417,35 @@ def applicable_policies(data, *, active=None):
             result.append(with_marks(window, **marks))
             continue
         alignment = rule.get('window_alignment', 'rolling')
+        if alignment == 'date_set_occurrence':
+            # Restrict the lookup to the draft, never the actual counting window.
+            first = max(rule['starts_on'], w['starts_on'])
+            stop = min(rule.get('ends_on') or w['ends_on'], w['ends_on'])
+            if first >= stop:
+                continue
+            source = safety_scope_inputs(data, policy['definition']['scope'])
+            key = id(source.get('date_sets')), rule.get('date_set_id'), first, stop
+            if key not in occurrences:
+                try:
+                    occurrences[key] = occurrence_windows(
+                        source, rule.get('date_set_id'), date.fromisoformat(first), date.fromisoformat(stop))
+                except ValueError as error:
+                    occurrences[key] = str(error)
+            windows = occurrences[key]
+            if isinstance(windows, str):
+                # Keep a bounded placeholder so snapshot loading and every checker see the refusal.
+                window = dated(policy, starts_on=first, ends_on=stop)
+                result.append(with_marks(window, _occurrence_error=windows))
+            else:
+                for start, end, identity in windows:
+                    full = start.isoformat(), end.isoformat()
+                    window = dated(policy, starts_on=max(full[0], rule['starts_on']),
+                                   ends_on=min(full[1], rule.get('ends_on') or full[1]),
+                                   repeat=False, proration_bounds='none')
+                    result.append(with_marks(window, _quota_full_window=full, _occurrence=identity))
+                    if len(result) > MAX_ROWS:
+                        return result
+            continue
         if alignment in ('fixed', 'calendar_week', 'calendar_month'):
             # Back-to-back windows (each week from the start date, or each calendar month) that meet this rota.
             lo, hi = date.fromisoformat(w['starts_on']), date.fromisoformat(w['ends_on'])
@@ -494,6 +534,8 @@ def _period_days(rule):
         raise ValueError('window_days')
     starts_on = date.fromisoformat(rule['starts_on'])
     alignment = rule.get('window_alignment', 'rolling')
+    if alignment == 'date_set_occurrence':
+        return BLOCK_QUOTA_MAX_DAYS
     if rule.get('prorate_department_days') or alignment not in ('fixed', 'calendar_week', 'calendar_month') and not window:
         span = (date.fromisoformat(rule['ends_on']) - starts_on).days  # The whole block is one period.
         if span < 1:
@@ -2356,12 +2398,16 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     quality_measurements = {}
     measure_quality = not include_evaluation_policy and data.get('quota_subjects') is None
     deferred_rows = 0
+    occurrence_claims = {}
     invalid_pairs = _invalid_exact_pairs(policies)
     fixed_people = None
     for policy in sorted(policies, key=lambda p: p["id"]):
         data.get('_check_budget', lambda: None)()
         source_kind, reported_id = _quota_source_identity(policy)
         policy_id = policy["id"] if data.get('_quota_evaluation_ids') else reported_id
+        if error := policy.get('_occurrence_error'):
+            unresolved('QUOTA_CONTEXT_MISSING', error, policy, extra={'reason': 'invalid_occurrence_window'})
+            continue
         unequal = id(policy) in invalid_pairs
         policy, takes = read_for(policy)
         rule, scope = policy["definition"]["rule"], policy["definition"]["scope"]
@@ -2550,6 +2596,12 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 counted = {**policy, '_throughout': True}
                 intervals, credits, duties, invalid, session_units, weekends, contributing = _contributions(
                     data, counted, pid, by_person[pid], members, a, b)
+            if ('_occurrence' in policy and comparison == 'minimum' and amount
+                    and any(conflicting_occurrence_credit(occurrence_claims, (pid, duty), policy['_occurrence'])
+                            for duty in duties)):
+                unresolved('QUOTA_CONTEXT_MISSING', 'One duty would count towards two date-set occurrences',
+                           policy, pid, a=a, b=b, extra={'reason': 'ambiguous_occurrence_credit'})
+                continue
             if (not invalid and amount is not None and draft_assignment_save
                     and defer_draft_assignment_rule(policy['definition'], quota_amount=amount)):
                 # Scope, proration and malformed-presence refusals still belong to admission.
@@ -2590,6 +2642,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 state = "below_" + comparison
             exc = exception_for(data, policy, pid, a, b) if state not in {"met", "unresolved"} else None
             row = {"policy_id": policy_id, "policy_revision": policy["revision"], "policy_name": policy["name"],
+                   **({'occurrence': policy['_occurrence']} if '_occurrence' in policy else {}),
                    "person_id": pid, "display_name": person_name,
                    "starts_on": rule["starts_on"], "ends_on": rule["ends_on"], "metric": metric,
                    "comparison": comparison, "amount": shown_amount, "actual": round(actual, 4),
@@ -2673,6 +2726,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         'display': row['display'], **({'proration': proration} if proration else {}),
                         'rule_severity': row['severity'], 'rule_strength': row['strength'],
                         'quota_bound': bound,
+                        **({'occurrence': row['occurrence']} if 'occurrence' in row else {}),
                         'affected_shift_ids': affected_shift_ids,
                         'contributing_assignments': [dict(item) for item in contributing],
                         **({'override_applied': True} if overridden else {}),
@@ -2747,8 +2801,9 @@ def quota_csv(report, publication_id, sequence):
     columns = ["policy_id", "policy_revision", "policy_name", "person_id", "display_name", "starts_on", "ends_on",
                "metric", "comparison", "amount", "actual", "difference", "status", "severity", "overtime",
                "assignment_type_ids", "participation", "scope", "exception_id"]
-    if any('count_bucket' in row for row in report['rows']):
-        columns.append('count_bucket')
+    for field in ('count_bucket', 'occurrence'):
+        if any(field in row for row in report['rows']):
+            columns.append(field)
     note = [report['rules_note']] if report.get('rules_note') else []
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
     # Explicit-policy provenance, the same values the row and its finding carry; absent rows keep the legacy columns.

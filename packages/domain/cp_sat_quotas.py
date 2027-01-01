@@ -7,7 +7,7 @@ from fractions import Fraction
 from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
 from .conditions import both_readings, numbers_beside, reported_rule_id
-from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
+from .quotas import (QUOTA_DEVIATION_CODES, conflicting_occurrence_credit, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, adds_to_count,
                      quota_loss_terms, quota_window_amount, adjusted_amount, adjustment_selector, adjusts_quota)
 from .session_units import participant_session_units_exact
 from .fairness import quota_target_key
@@ -120,6 +120,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     closed_const = model.new_constant(1)
                 closed_by_person[participant['person_id']].append(
                     (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
+    occurrence_claims = {}
     readings, limits, answers, beside_loss = {}, [], {}, None
     for row in report['rows']:
         if row.get('amount') is not None and (policy := row.pop('_evaluation_policy', None)) is not None:
@@ -257,6 +258,10 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))
             if weight:
+                if ('occurrence' in row and row['comparison'] == 'minimum' and target
+                        and conflicting_occurrence_credit(occurrence_claims, (pid, n), row['occurrence'])):
+                    # The same candidate cannot receive two independent credits, even across different sets.
+                    model.add(x == 0)
                 terms.append((weight, x))
                 if kept([x]):
                     kept_terms.append(weight)

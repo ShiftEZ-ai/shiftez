@@ -248,7 +248,7 @@ const namesWeekend=(...settings:(Settings[string]|undefined)[])=>settings.some(s
 export const startingWeekend=(metric:unknown,...settings:(Settings[string]|undefined)[])=>
   metric==='weekends'||namesWeekend(...settings)?null:ownWeekend();
 /** A setting's label in plain words, and (SETTING_HELP) one line on what it does where the label alone is not enough. */
-const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',overtime:'Overtime',window:'Counted over',window_days:'Days in the run',window_alignment:'Periods start',
+const SETTING_WORDS:Record<string,string>={date_set_id:'Date set',include_overtime:'Counts overtime',overtime:'Overtime',window:'Counted over',window_days:'Days in the run',window_alignment:'Periods start',
   metric:'Counts',weekend_start:'Weekend starts on',weekend_days:'Days in a weekend',overtime_only:'Only overtime counts',group_by:'The limit applies',type_order:'Duty order',from_type_ids:'After these duty types',
   to_type_ids:'Not these duty types',within_days:'Within days',series_length:'After a run of',rest_days:'Days off after',from_location_id:'From place',to_location_id:'To place',person_ids:'People',
   when_person_ids:'Only when these people are on duty',mode:'Together or apart',level:'On the same',aggregation:'Counted',assignment_type_ids:'Duty types',service_ids:'Clinics',trainee_category_ids:'Trainee ranks',
@@ -389,7 +389,7 @@ const quotaLine=(l:Pick<RuleLine,'numbers'>&Partial<RuleLine>)=>['min','target']
   ||!!l.measure&&!['duties','scheduled_hours'].includes(l.measure)||Number(l.period?.days)>31;
 /** "per calendar week", "in any 7 days", "in any 24 hours", "per 14-day block", "from 1 Sep to 30 Sep" (the end shown is the last day). */
 export const periodText=(l:Pick<RuleLine,'period'|'numbers'>&Partial<RuleLine>)=>{const p=l.period;if(!p||'apply' in (l.numbers||{}))return '';
-  return p.kind==='rolling'?runWords(Number(p.days),quotaLine(l)):p.kind==='day'?CALENDAR_DAY:p.kind==='fixed'?`per ${p.days}-day block`
+  return p.kind==='date_set_occurrence'?'per date-set occurrence':p.kind==='rolling'?runWords(Number(p.days),quotaLine(l)):p.kind==='day'?CALENDAR_DAY:p.kind==='fixed'?`per ${p.days}-day block`
     :p.kind==='block'?(p.starts_on&&p.ends_on?`from ${formatDate(p.starts_on)} to ${formatDate(lastIncludedDate(p.ends_on))}`:'per block'):`per ${words(p.kind).toLowerCase()}`;};
 /** A line's mode in words, from the entry's modes: Workload counts or keeps people off (its Applies); Rest between duties
  *  is elapsed rest (its minimum), or a next-day combination or a preferred spacing (a duty-order setting). shortcut:

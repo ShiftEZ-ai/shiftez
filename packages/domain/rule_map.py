@@ -1585,13 +1585,15 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     count_cache[metric_key] = counts
                 counts = count_cache[metric_key]
             elif rule['kind'] == 'block_quota' and quotas:
-                counts = [{k: quota[k] for k in ('starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display') if k in quota}
+                counts = [{k: quota[k] for k in ('starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display', 'occurrence') if k in quota}
                           for quota in quotas['rows'] if quota['policy_id'] == copy['id'] and quota['person_id'] == pid
                           and quota.get('line_id') == line.get('id') and quota.get('line') == line.get('line')
                           and quota.get('slot') == line.get('slot') and tuple(tuple(atom) for atom in quota.get('count_bucket', ())) == bucket
                           and quota['comparison'] == rule['comparison']
                           and quota['starts_on'] < b.astimezone(ZoneInfo(zone)).date().isoformat()
                           and a.astimezone(ZoneInfo(zone)).date().isoformat() < quota['ends_on']]
+                if not counts and not quotas['complete'] and rule.get('window_alignment') == 'date_set_occurrence':
+                    counts = _reach_unobserved(rule, a, b, status='unresolved')
                 for count in counts:
                     if count['status'] == 'unresolved':
                         count['actual'] = None

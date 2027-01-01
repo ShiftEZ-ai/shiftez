@@ -445,7 +445,7 @@ FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type
             'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
 _LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
     'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids',
-    'from_location_id': 'location_ids', 'to_location_id': 'location_ids'}
+    'from_location_id': 'location_ids', 'to_location_id': 'location_ids', 'date_set_id': 'date_set_ids'}
 
 
 def safety_scope_uses_changes(definition, changes, *, tag_views=()):
@@ -2311,7 +2311,7 @@ def _changes_on_a_date(context):
 
     def first(lines):
         """One line for each pair of dates, those near the work first: most lines find their answer at once. None where no date is near."""
-        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
+        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'date_set_id', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
                       for line, who, when in lines}.values())
         if work() is None or len(lines) < 2:
             return lines

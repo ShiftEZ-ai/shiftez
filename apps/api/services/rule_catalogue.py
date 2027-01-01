@@ -1169,11 +1169,13 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
         overtime = quota.get('overtime')
         where = sentence.get('where') or 'All clinics and duties'
         qualified = bool(sentence.get('qualified'))
+        occurrence_set = quota.get('date_set_id')
         signature = json.dumps([where, overtime, quota.get('window_alignment'), quota.get('window_days'),
+                                *([occurrence_set] if occurrence_set else []),
                                 scope.get('assignment_type_ids') or scope.get('assignment_type_id')],
                                sort_keys=True, default=str)
         key = f"{rule['rule_id']}:{hashlib.sha256(signature.encode()).hexdigest()[:12]}"
-        if not qualified:
+        if not qualified and not occurrence_set:
             return rule['rule_id'], rule.get('title') or rule['summary_sentence'] or rule['question_group']
         parts = []
         if where != 'All clinics and duties':
@@ -1183,7 +1185,10 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
         elif overtime == 'exclude':
             parts.append('non-overtime')
         label = ' '.join(parts) or rule.get('title') or rule['question_group']
-        if quota.get('window_alignment') == 'calendar_month':
+        if occurrence_set:
+            name = data.get('date_sets', {}).get(occurrence_set, {}).get('name', 'date set')
+            label += f' per occurrence of {name}'
+        elif quota.get('window_alignment') == 'calendar_month':
             label += ' per month'
         elif quota.get('window_alignment') == 'calendar_week':
             label += ' per week'
@@ -3496,8 +3501,13 @@ def propose(db, actor, command):
     definition = validated.model_dump(mode="json", exclude={"rule": {"lines"}})
     definition["rule"]["lines"] = [
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
-    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=[s.Conditions.model_validate(line[side])
-        for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]))
+    from .date_sets import date_conditions
+    scopes = [s.Conditions.model_validate(line[side]) for line in definition['rule']['lines']
+              for side in ('who', 'where') if line.get(side)]
+    sets = {ident for condition in date_conditions(definition) for ident in condition.get('values') or ()}
+    if sets:
+        scopes.append(Line(field='date_set_ids', values=sorted(sets)))
+    _, reference_rows = condition_reference_rows(db, actor, Line(conditions=scopes))
     for line in definition["rule"]["lines"]:  # everything a line names belongs to this department
         # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.
         for side in ('who', 'where'):

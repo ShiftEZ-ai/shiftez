@@ -35,6 +35,8 @@ def date_conditions(definition):
         if isinstance(node, dict):
             if node.get('field') == 'date_set_ids':
                 yield node
+            if node.get('date_set_id'):
+                yield {'field': 'date_set_ids', 'values': [node['date_set_id']]}
             pending.extend(node.values())
         elif isinstance(node, list):
             pending.extend(node)

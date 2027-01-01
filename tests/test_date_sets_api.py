@@ -247,7 +247,12 @@ def test_department_isolation_and_reference_validation(h):
             'definition': {'severity': 'mandatory', 'rule': {'kind': 'restriction'},
                 'scope': {'conditions': {'conditions': [{'field': 'date_set_ids', 'values': [set_id], 'entry_names': names}]}}}}, status=status)
         if status == 404:
-            for reply in (calendar, policy):
+            occurrence = h.command('coordinator', 'policy.create', {'name': 'Scoped occurrence', 'owner': 'Synthetic owner',
+                'source': 'Synthetic reference validation', 'starts_on': '2020-01-01',
+                'definition': {'severity': 'mandatory', 'rule': {'kind': 'block_quota', 'metric': 'duties',
+                    'comparison': 'minimum', 'amount': 1, 'window_alignment': 'date_set_occurrence',
+                    'date_set_id': set_id, 'starts_on': '2026-10-01', 'repeat': True}}}, status=404)
+            for reply in (calendar, policy, occurrence):
                 assert reply['error']['code'] == 'NOT_FOUND'
                 assert reply['error']['message'] == 'Record not found'
 
@@ -550,3 +555,29 @@ def test_migration_is_additive_and_preserves_existing_calendar(tmp_path, prior_r
         assert tuple(db.execute(text('SELECT * FROM operating_calendars')).one()) == before
         assert db.execute(text('SELECT count(*) FROM date_sets')).scalar_one() == 0
     engine.dispose()
+
+
+def test_occurrence_quota_follows_entry_edits_in_a_saved_draft(h):
+    row = date_set(h)
+    who = h.seed['people'][0]
+    rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'range', 'amount': 1, 'maximum_amount': 1,
+                     'window_alignment': 'date_set_occurrence', 'date_set_id': row['id'],
+                     'starts_on': '2026-10-01', 'repeat': True}, {'person_id': who})
+    workspace = h.shift(h.workspace(), people=[who], start='2026-10-04T08:00:00+02:00',
+                        end='2026-10-04T12:00:00+02:00')['workspace']
+    path = f"/api/policies/reach?workspace_id={workspace['id']}&policy_id={rule['id']}&details=true"
+
+    def counts():
+        lines = h.get('coordinator', path)['details'][rule['id']]['lines']
+        return [count for line in lines for person in line['people'] for count in person['counts']]
+
+    before = counts()
+    assert [c['actual'] for c in before] == [1, 1]
+    moved = {**row['entries'][0], 'name': 'Renamed', 'first_day': '2026-10-07', 'last_day': '2026-10-08'}
+    row = h.configure('date_sets', value(row, entries=[moved]), row['id'], row['revision'])['record']
+    after = counts()
+    assert [c['occurrence'] for c in after] == [c['occurrence'] for c in before]
+    assert [c['actual'] for c in after] == [0, 0]
+    assert reference_change(h, row, 'set_delete', 409)['error']['code'] == 'DATE_SET_IN_USE'
+    reference_change(h, row, 'entry_delete')
+    assert counts() == []

@@ -17,6 +17,12 @@ import {locationChoices} from './location_paths.js';
 
 export type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
 export const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
+export const occurrencePeriod={value:'date_set_occurrence',label:'Per date-set occurrence'};
+export function occurrenceSet(sets:Row[],saved?:string|null){
+  const choices=options(sets.filter(r=>r.active!==false||r.id===saved));
+  if(saved&&!choices.some(c=>c.value===saved))choices.push({value:saved,label:'Unavailable date set'});
+  return select('Date set',choices,saved||'',true,undefined,false);
+}
 export const locationOptions=(rows:ChoiceRow[])=>locationChoices(rows);
 export function all(ctx:Context,kind:'people'):PersonRow[];
 export function all(ctx:Context,kind:string):Row[];

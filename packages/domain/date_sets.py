@@ -185,21 +185,83 @@ def resolve_date_sets(data, first_day, last_day, set_ids=None, entry_names=None,
         set_id = date_set.get('id', key)
         if (not include_inactive and not date_set.get('active', True)) or (selected is not None and set_id not in selected):
             continue
+        if not isinstance(date_set.get('entries', []), (list, tuple)):
+            error = ValueError('The selected date set has no entry data')
+            if errors is None:
+                raise error
+            errors[set_id, None] = error
+            continue
         for entry in date_set.get('entries', []):
-            if names and entry['name'] not in names:
+            if not isinstance(entry, dict):
+                if errors is None:
+                    raise ValueError('Invalid date-set entry')
+                errors[set_id, None] = ValueError('Invalid date-set entry')
+                continue
+            if names and entry.get('name') not in names:
                 continue
             encoded = json.dumps(entry, sort_keys=True, separators=(',', ':'), default=str)
             try:
+                if not entry.get('id') or not entry.get('name') or not date_set.get('name'):
+                    raise ValueError('Incomplete date-set entry identity')
                 occurrences = _resolved_entry(encoded, first, last)
-            except ValueError as error:
+            except (KeyError, TypeError, ValueError) as error:
+                failure = error if isinstance(error, ValueError) else ValueError('Incomplete date-set entry data')
                 if errors is None:
-                    raise
-                errors[set_id, entry['name']] = error
+                    raise failure
+                errors[set_id, entry.get('name')] = failure
                 continue
             for a, b, year, adjusted in occurrences:
                 rows.append({'set_id': set_id, 'set_name': date_set['name'], 'entry_id': entry['id'],
                              'name': entry['name'], 'first_day': a, 'last_day': b, 'year': year, 'adjusted': adjusted})
     return sorted(rows, key=lambda row: (row['first_day'], row['set_name'], row['name'], row['entry_id']))
+
+
+def occurrence_windows(data, set_id, first, stop):
+    """Whole, disjoint local [start, end) occurrences touching [first, stop).
+
+    The resolver's year is the native recurrence key, even after an override.
+    A one-off span has no recurrence key, so moving it across years keeps its identity.
+    """
+    from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
+
+    source = (data.get('date_sets') or {}).get(set_id)
+    department = (data.get('workspace') or {}).get('department_id')
+    if (not source or source.get('id', set_id) != set_id or not source.get('active', True)
+            or department and source.get('department_id', department) != department
+            or not isinstance(source.get('entries'), list)):
+        raise ValueError('The selected date set is missing or inactive in this department')
+    if first >= stop:
+        raise ValueError('A counting period must have at least one day')
+    try:
+        entries = {entry['id']: entry for entry in source['entries']}
+        if not all(entries) or len(entries) != len(source['entries']):
+            raise ValueError('Date-set entries need unique IDs')
+        for entry in entries.values():
+            validate_entry(entry)
+
+        def resolve(lo, hi):
+            return resolve_date_sets({'date_sets': {set_id: source}}, lo, hi - timedelta(days=1))
+
+        rows = resolve(first, stop)
+        windows = []
+        for row in rows:
+            start, last = date.fromisoformat(row['first_day']), date.fromisoformat(row['last_day'])
+            if last == date.max or not 0 <= (last - start).days < BLOCK_QUOTA_MAX_DAYS:
+                raise ValueError(f'An occurrence must have 1–{BLOCK_QUOTA_MAX_DAYS} days and a valid exclusive end')
+            identity = {'set_id': set_id, 'entry_id': row['entry_id']}
+            if entries[row['entry_id']].get('repeat', 'once') != 'once':
+                identity['year'] = row['year']
+            windows.append((start, last + timedelta(days=1), identity))
+        # A second entry may share only the part in a neighbouring draft.
+        if windows:
+            lo, hi = windows[0][0], max(end for _, end, _ in windows)
+            if lo < first or hi > stop:
+                rows = resolve(lo, hi)
+            if any(a['last_day'] >= b['first_day'] for a, b in zip(rows, rows[1:])):
+                raise ValueError('Overlapping date-set occurrences could count the same duty twice')
+        return windows
+    except (KeyError, TypeError, AttributeError, OverflowError) as error:
+        raise ValueError('Incomplete or invalid date-set occurrence data') from error
 
 
 def prepare_date_sets(data, first=None, last=None):
@@ -254,7 +316,11 @@ def date_set_days(data, on, set_ids=None, entry_names=None, *, ignore_errors=Fal
     selected = set(set_ids) if set_ids is not None else None
     names = set(entry_names or [])
     for (set_id, name), error in cache['errors'].items():
-        if (selected is None or set_id in selected) and (not names or name in names):
+        if (selected is None or set_id in selected) and (name is None or not names or name in names):
+            if name is None:
+                if not ignore_errors:
+                    raise error
+                continue
             key = (day, set_id, name)
             if key not in cache['error_days']:
                 errors = {}

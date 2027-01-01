@@ -69,7 +69,7 @@ def in_force_shifts(pub, shifts, zone, before=None):
     return [s for s in shifts if aware(s["start"] if isinstance(s, dict) else s.start) < limit]
 
 
-def publication_in_force_shifts(db, publication_ids, *, department_id=None):
+def publication_in_force_shifts(db, publication_ids, *, department_id=None, fallback_zone=None):
     """Read `(timezone, in_force_shifts)` for publications without loading full snapshots/validations or re-evaluating wishes."""
     from sqlalchemy import JSON, case, cast, null
     from apps.api.snapshots import holds_escaped_nul
@@ -105,7 +105,7 @@ def publication_in_force_shifts(db, publication_ids, *, department_id=None):
             shifts_value = snap.get('shifts') if isinstance(snap, dict) else None
         if not tz_value:
             if dept_id not in dept_zones:
-                dept_zones[dept_id] = zone_of(db, dept_id)
+                dept_zones[dept_id] = fallback_zone or zone_of(db, dept_id)
             tz_value = dept_zones[dept_id]
         shifts = shifts_value if isinstance(shifts_value, list) else []
         found[pub_id] = (tz_value, in_force_shifts(SimpleNamespace(effective_until=effective_until), shifts, tz_value))

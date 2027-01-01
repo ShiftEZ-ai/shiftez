@@ -2033,11 +2033,17 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     return result
 
 
+def external_publications(db, workspace, department_ids, lo, hi, zone):
+    """Count worked days, excluding the target and the publication it amends."""
+    from .services.schedule import counted_publications
+    return [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
+            if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
+
+
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
-    from .services.schedule import counted_publications, in_force_clause, until
-    publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
-                    if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
+    from .services.schedule import in_force_clause, until
+    publications = external_publications(db, workspace, department_ids, lo, hi, zone)
     clauses = {p.workspace_id: in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
                for p in publications}
     replaced = set()
@@ -2059,6 +2065,22 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
     query = select(m.Shift).where(or_(*clauses.values()) if clauses else false(),
                                  m.Shift.start < hi, m.Shift.end > lo).order_by(m.Shift.start, m.Shift.id)
     return publications, query.where(m.Shift.id.not_in(replaced)) if replaced else query
+
+
+def project_external_shifts(db, publications, external):
+    """Restore issued closure state for a batch of neighbouring duties."""
+    published = {p.workspace_id: p for p in publications}
+    by_workspace = {}
+    for row in external:
+        by_workspace.setdefault(row['workspace_id'], []).append(row)
+    wanted = {workspace_id: {row['id'] for row in rows} for workspace_id, rows in by_workspace.items()
+              if workspace_id in published and _follows_usual_assignees(rows)}
+    if unread := [published[workspace_id] for workspace_id, ids in wanted.items()
+                  if _series_states_unread(published[workspace_id], ids)]:
+        _read_series_states(db, unread, set().union(*(wanted[row.workspace_id] for row in unread)))
+    projected = {row['id']: row for workspace_id, rows in by_workspace.items()
+                 for row in (frozen_series_states(rows, published[workspace_id]) if workspace_id in published else rows)}
+    return [projected[row['id']] for row in external]
 
 
 def _external_memo(db, previous, edit_sources):
@@ -3169,18 +3191,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         earlier = [context_shifts.get(row['id'], row) for row in earlier]
     if own_publication is not None:
         own = frozen_series_states(own, own_publication)
-    published = {p.workspace_id: p for p in publications}
-    by_workspace = {}
-    for row in external:
-        by_workspace.setdefault(row['workspace_id'], []).append(row)
-    wanted = {workspace_id: {row['id'] for row in rows} for workspace_id, rows in by_workspace.items()
-              if workspace_id in published and _follows_usual_assignees(rows)}
-    if unread := [published[workspace_id] for workspace_id, ids in wanted.items()
-                  if _series_states_unread(published[workspace_id], ids)]:
-        _read_series_states(db, unread, set().union(*(wanted[row.workspace_id] for row in unread)))
-    projected = {row['id']: row for workspace_id, rows in by_workspace.items()
-                 for row in (frozen_series_states(rows, published[workspace_id]) if workspace_id in published else rows)}
-    external = [projected[row['id']] for row in external]
+    external = project_external_shifts(db, publications, external)
     result["shifts"] = own + external
     if earlier:
         result['continuity_history'] = earlier

@@ -20,7 +20,7 @@ from .test_organisation_isolation import tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
 SECRET = 'synthetic-delivery-token'
-PAYMENT = '00112233-0000-4000-8000-112233445566'
+PAYMENT = 'aabbccdd-0000-4000-8000-112233445566'
 PAGE = '00000000-0000-4000-8000-000000000000'
 
 
@@ -190,26 +190,46 @@ def test_authorization_missing_or_conflicting_evidence_never_credits_money(h, ch
 
 
 def test_refunds_wait_for_capture_use_deltas_and_cannot_exceed_recorded_money(h, checkout):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalars(select(m.BillingCheckout)).one().amount_minor = 500
+    checkout.page['amount'] = 500
     state = checkout.state
-    state.update(status='refunded', captured=700, refunded=300)
+    state.update(amount=500, status='refunded', captured=300, refunded=100)
     assert send(h, delivery(2, 'refunded')).status_code == 503
     state.update(status='captured', refunded=0)
-    assert checkout.gross > 700
     assert send(h, delivery(1, 'captured')).status_code == 204
     assert send(h, delivery(1, 'captured')).headers['x-payment-webhook'] == 'duplicate'
     assert send(h, delivery(6, 'captured')).status_code == 204
-    assert [p['amount_minor'] for p in account(h)['payments']] == [700]
-    state.update(status='refunded', captured=0, refunded=701)
+    # Even a provider claiming a full sale cannot reverse 400 against the 300 actually booked.
+    state.update(status='refunded', captured=0, refunded=400)
     assert send(h, delivery(2, 'refunded')).status_code == 503
-    for number, value in ((2, 300), (3, 300), (4, 700), (5, 500)):
-        state.update(captured=700, refunded=value)
+    assert [p['amount_minor'] for p in account(h)['payments']] == [300]
+    for number, value in ((2, 100), (3, 100), (4, 300), (4, 300), (5, 200)):
+        state.update(captured=300, refunded=value)
         assert send(h, delivery(number, 'refunded')).status_code == 204
     with transaction(h.app.state.engine) as db:
         payments = db.scalars(select(m.BillingPayment).order_by(m.BillingPayment.amount_minor)).all()
         assert [(p.reference, p.amount_minor) for p in payments] == [
-            (f'{PAYMENT}:refund:700', -400), (f'{PAYMENT}:refund:300', -300), (PAYMENT, 700)]
+            (f'{PAYMENT}:refund:300', -200), (f'{PAYMENT}:refund:100', -100), (PAYMENT, 300)]
         audits = db.scalars(select(m.AuditEvent).filter_by(action='organisation.payment.record')).all()
         assert sorted(a.reason for a in audits) == ['Online payment', 'Online refund', 'Online refund']
+
+
+def test_refund_sum_matches_only_the_exact_tenant_source_and_payment(tenants):  # noqa: F811
+    h, owner, other, _ = tenants
+    tenant = h.seed['organisation_id']
+    with transaction(owner, write=True) as db:
+        for organisation, source, reference, amount in (
+                (tenant, hooks.REFUND, PAYMENT, -100),
+                (tenant, hooks.REFUND, PAYMENT.upper(), -200),
+                (tenant, hooks.REFUND, PAYMENT + '-other', -300),
+                (tenant, 'recorded', PAYMENT, -400),
+                (other['organisation_id'], hooks.REFUND, PAYMENT, -500)):
+            db.add(m.BillingPayment(organisation_id=organisation, source=source, reference=f'{reference}:refund:{-amount}',
+                                    received_on=m.now().date(), amount_minor=amount))
+        db.flush()
+        assert hooks._refunded_total(db, tenant, PAYMENT) == 100
+        assert hooks._refunded_total(db, other['organisation_id'], PAYMENT) == 500
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

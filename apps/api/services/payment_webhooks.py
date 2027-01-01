@@ -125,16 +125,26 @@ def _amounts(state, page):
     return captured or amount, refunded
 
 
+def _refund_prefix(reference):
+    return f'{reference}:refund:'
+
+
+def _refunded_total(db, organisation_id, reference):
+    # SQLite LIKE folds ASCII case even with escaped wildcards. Compare the complete prefix literally.
+    prefix = _refund_prefix(reference)
+    total = db.scalar(select(func.coalesce(func.sum(m.BillingPayment.amount_minor), 0)).where(
+        m.BillingPayment.organisation_id == organisation_id, m.BillingPayment.source == REFUND,
+        func.substr(m.BillingPayment.reference, 1, len(prefix)) == prefix))
+    return -int(total)
+
+
 def _refund_delta(db, organisation_id, reference, gross, cumulative):
     captured = db.scalar(select(m.BillingPayment).filter_by(organisation_id=organisation_id, source=PROVIDER,
                                                            reference=reference).with_for_update())
     require(captured is not None, 'PAYMENT_REFUND_ORDER', 'Capture has not been recorded yet', 409)
     require(cumulative <= captured.amount_minor == gross, 'PAYMENT_AMOUNT', 'Refund does not match capture', 409)
-    prefix = f'{reference}:refund:'
-    previous = db.scalar(select(func.coalesce(func.sum(m.BillingPayment.amount_minor), 0)).where(
-        m.BillingPayment.organisation_id == organisation_id, m.BillingPayment.source == REFUND,
-        m.BillingPayment.reference.startswith(prefix, autoescape=True)))
-    return max(0, cumulative + int(previous)), f'{prefix}{cumulative}'
+    previous = _refunded_total(db, organisation_id, reference)
+    return max(0, cumulative - previous), f'{_refund_prefix(reference)}{cumulative}'
 
 
 def _confirm_page(invoice, page, state, settings):

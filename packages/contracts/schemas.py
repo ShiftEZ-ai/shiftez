@@ -183,6 +183,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "audit.read": ("admin", "operator", "auditor"),
     "system.operations": ("operator", "auditor"),
     "system.auth_summary": ("operator",),
+    "webhooks.read": ("admin", "auditor"),
+    "webhooks.manage": ("admin",),
     "agent_calls.read": ("admin", "auditor", "operator"),
     "job.cancel": ("coordinator", "operator"),
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), ('admin', 'coordinator')),
@@ -15957,3 +15959,74 @@ class RequestListDetail(ReadProjection):
     item: RequestReadItem
     history: list[RequestHistoryItem]
     fact: dict[str, Any] | None = None
+
+
+WebhookName = Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f]+$")]
+
+
+class WebhookEndpointInput(Schema):
+    name: WebhookName
+    url: str = Field(min_length=10, max_length=2048)
+
+
+class WebhookRevision(Schema):
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+class WebhookEndpointUpdate(WebhookRevision):
+    # A destination owns its keys and backlog for life. A different URL needs a new endpoint.
+    name: WebhookName
+
+
+class WebhookRotationInput(WebhookRevision):
+    grace_seconds: int = Field(default=0, ge=0, le=86400, strict=True)
+
+
+class WebhookSubscriptionInput(Schema):
+    event_type: str = Field(min_length=1, max_length=100)
+    catalog_version: int = Field(ge=1, le=2147483647, strict=True)
+    expected_revision: int = Field(ge=0, strict=True, description="Zero for a new subscription")
+
+
+class WebhookSubscriptionView(ReadProjection):
+    id: ID
+    endpoint_id: ID
+    event_type: str
+    catalog_version: int
+    state: Literal["active", "disabled"]
+    revision: int
+
+
+class WebhookEndpointView(ReadProjection):
+    id: ID
+    name: str
+    state: Literal["active", "disabled"]
+    revision: int
+    last_ping_at: datetime | None
+    last_ping_ok: bool | None
+    subscriptions: list[WebhookSubscriptionView]
+
+
+class WebhookEndpointList(ReadProjection):
+    endpoints: list[WebhookEndpointView]
+    has_more: bool
+
+
+class WebhookSecretReply(ReadProjection):
+    endpoint: WebhookEndpointView
+    secret: str = Field(repr=False)
+
+
+class WebhookPingReply(ReadProjection):
+    status: Literal["delivered", "failed"]
+    http_status: int | None
+
+
+class PublicEventCatalogItem(ReadProjection):
+    event_type: str
+    version: int
+    definition: dict[str, Any] = Field(alias="schema")
+
+
+class PublicEventCatalogList(ReadProjection):
+    events: list[PublicEventCatalogItem]

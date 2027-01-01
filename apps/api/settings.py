@@ -363,6 +363,7 @@ class Settings:
     memory_reclaim_threshold_mb: int = 512  # Reclaim once RSS grows this much since the last reclaim; 0 disables.
     # Abuse ceilings far above normal use; 0 disables one. Commands/exports per identity per minute, feeds per hour.
     rate_commands_per_minute: int = 120
+    rate_webhook_ping_per_minute: int = 10
     agent_access_enabled: bool = False
     agent_clients_file: str = ""
     agent_client_hosts: str = ""
@@ -465,7 +466,7 @@ class Settings:
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
-               for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
+               for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_webhook_ping_per_minute", "rate_exports_per_minute",
                             "agent_access_minutes", "agent_idle_days", "agent_max_days",
                             "rate_agent_authorize_identity_per_minute", "rate_agent_authorize_peer_per_minute",
                             "rate_agent_authorize_deployment_per_minute", "rate_agent_token_client_per_minute",

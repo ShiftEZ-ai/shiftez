@@ -87,6 +87,9 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
+CLASSES += [s.WebhookEndpointInput, s.WebhookRevision, s.WebhookEndpointUpdate, s.WebhookRotationInput,
+            s.WebhookSubscriptionInput, s.WebhookSubscriptionView, s.WebhookEndpointView, s.WebhookEndpointList,
+            s.WebhookSecretReply, s.WebhookPingReply, s.PublicEventCatalogItem, s.PublicEventCatalogList]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
@@ -282,6 +285,7 @@ def render():
             out[name] = {'title': info.title, 'help': info.description, 'default': info.default, 'min': meta['ge'], 'max': meta['le'],
                          'integer': info.annotation is int}
         return out
+    content += "export const WEBHOOK_ROTATION_FIELDS = " + json.dumps(described(s.WebhookRotationInput, ('grace_seconds',))) + " as const;\n"
     content += "export const WISH_PRIORITY_FIELDS = " + json.dumps(described(s.ScoringSettings, ('wish_priority_decay', 'wish_granted_credit', 'wish_history_periods'))) + " as const;\n"
     content += "export const GENERATION_FILL_FIELDS = " + json.dumps(described(s.GenerationOptions, ('fill_tier_time_share', 'first_round_fill_time_share'))) + " as const;\n"
     # A run's stop conditions (Stop when: Configuration › Timing and one run): words, defaults and bounds; the words for

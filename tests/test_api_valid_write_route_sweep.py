@@ -33,6 +33,7 @@ EXPECTED = {
     # The whole organisation's balance, its other departments included (test_billing_online_payment.py).
     **dict.fromkeys((('POST', '/api/billing/checkout'), ('POST', '/api/billing/checkout/refresh')), INSTALLATION),
     **dict.fromkeys((key for key in ROUTES if key[1].startswith(('/api/platform/', '/api/releases/', '/api/feature-rollouts/'))), INSTALLATION),
+    ('POST', '/api/webhooks/endpoints'): ELSEWHERE,
     ('POST', '/api/admin/branding/images'): SHARED,
     # Only these roles have a list of people to select from.
     **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),

@@ -13,6 +13,7 @@ from sqlalchemy import func, select, tuple_
 from apps.api import models as m, oidc
 from apps.api.data_crypto import decrypt_secret
 from apps.api.errors import require
+from apps.api.services.common import expected
 
 DELIVERY_TIMEOUT = 8.0
 
@@ -48,34 +49,51 @@ def send(endpoint, versions, settings, key, payload):
     return post_delivery(endpoint.url, key, payload, keys)
 
 
-def subscribe(db, actor, endpoint_id, value, correlation_id=""):
-    endpoint = db.scalar(select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
-        m.WebhookEndpoint.department_id == actor.department_id, m.WebhookEndpoint.organisation_id == actor.organisation_id))
+def scope(model, actor):
+    return (model.organisation_id == actor.organisation_id, model.department_id == actor.department_id)
+
+
+def active_endpoint(db, actor, endpoint_id):
+    endpoint = db.scalar(select(m.WebhookEndpoint).where(*scope(m.WebhookEndpoint, actor),
+                                                        m.WebhookEndpoint.id == endpoint_id))
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
     require(endpoint.state == "active", "WEBHOOK_DISABLED", "Webhook endpoint is disabled", 409)
+    return endpoint
+
+
+def subscription_view(row):
+    return {"id": row.id, "endpoint_id": row.endpoint_id, "event_type": row.event_type,
+            "catalog_version": row.catalog_version, "state": row.state, "revision": row.revision}
+
+
+def subscribe(db, actor, endpoint_id, value, correlation_id="", *, expected_revision=None):
+    endpoint = active_endpoint(db, actor, endpoint_id)
     catalog = db.scalar(select(m.PublicEventCatalog).where(
         m.PublicEventCatalog.event_type == value.event_type, m.PublicEventCatalog.version == value.catalog_version,
         m.PublicEventCatalog.status == "active"))
     require(catalog is not None, "EVENT_NOT_PUBLIC", "Event type is not in the public event catalog", 422)
     row = db.scalar(select(m.WebhookSubscription).where(m.WebhookSubscription.endpoint_id == endpoint.id,
-        m.WebhookSubscription.organisation_id == actor.organisation_id, m.WebhookSubscription.department_id == actor.department_id,
+        *scope(m.WebhookSubscription, actor),
         m.WebhookSubscription.event_type == value.event_type))
     if row is None:
+        require(expected_revision in (None, 0), "STALE_REVISION", "Reload the subscriptions", 409)
         row = m.WebhookSubscription(organisation_id=actor.organisation_id, department_id=actor.department_id,
                                    endpoint_id=endpoint.id, event_type=value.event_type, catalog_version=value.catalog_version)
         db.add(row)
     else:
+        if expected_revision is not None:
+            expected(row, expected_revision)
         if row.state != "active" or row.catalog_version != value.catalog_version:
             # This row identifies the current subscription period. Audit retains earlier periods.
             row.created_at = m.now()
         row.catalog_version, row.state = value.catalog_version, "active"
         row.revision += 1
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="webhook.subscription.save",
-                        target_id=endpoint.id, reason="Webhook subscription changed", detail={"event_type": value.event_type},
-                        correlation_id=correlation_id or m.uid()))
     db.flush()
-    return {"id": row.id, "endpoint_id": endpoint.id, "event_type": row.event_type,
-            "catalog_version": row.catalog_version, "state": row.state}
+    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="webhook.subscription.save",
+                        target_id=row.id, reason="Webhook subscription changed",
+                        detail={"endpoint_id": endpoint.id, "catalog_version": row.catalog_version, "revision": row.revision},
+                        correlation_id=correlation_id or m.uid()))
+    return subscription_view(row)
 
 
 def _project_public_data(value, schema):

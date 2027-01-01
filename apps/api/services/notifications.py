@@ -17,7 +17,7 @@ def dunning_visibility(actor):
     ordinary = m.Outbox.kind != "subscription_dunning"
     if s.BILLING_ROLE not in (getattr(actor, "roles", None) or ()):
         return ordinary
-    return ordinary | current_occurrence(
+    return ordinary | current_occurrence(actor.organisation_id,
         m.Outbox.payload["subscription_id"].as_string(), m.Outbox.payload["dunning_sequence"].as_integer())
 
 

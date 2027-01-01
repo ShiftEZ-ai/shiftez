@@ -88,7 +88,7 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
         items = list(db.scalars(select(m.SubscriptionDunningOutbox).order_by(m.SubscriptionDunningOutbox.created_at)))
         assert len(items) == 2 and items[0].dedupe_key != items[1].dedupe_key
-        assert lifecycle.process_outbox(db) == 1
+        assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
         assert [item.state for item in items] == ["superseded", "sent"]
 
 
@@ -101,11 +101,11 @@ def test_dunning_hands_off_to_notification_outbox(h, overdue, monkeypatch, retry
             with monkeypatch.context() as patch:
                 patch.setattr(lifecycle, "_enqueue_dunning_delivery",
                               lambda *_args: (_ for _ in ()).throw(RuntimeError("adapter unavailable")))
-                assert lifecycle.process_outbox(db) == 1
+                assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
             assert (item.state, item.attempts, item.last_error) == ("failed", 1, "RuntimeError")
             assert aware(item.next_attempt_at) > m.now()
             freeze_clock(monkeypatch, aware(item.next_attempt_at))
-        assert lifecycle.process_outbox(db) == 1
+        assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
         event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
         assert item.state == "sent" and event.payload["dedupe_key"] == item.dedupe_key
 
@@ -128,14 +128,25 @@ def test_dunning_inbox_requires_current_grant_and_occurrence(h, overdue, monkeyp
         if loss == "expired":
             grant.ends_on = m.now().date() + timedelta(days=1)
         queue_reminder(db, overdue)
-        assert lifecycle.process_outbox(db) == 1
+        assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
         event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
         worker.deliver_notifications(db, event)
         grant_id, payload = grant.id, event.payload
+        local = db.get(m.OrganisationSubscription, overdue)
+        other = m.Organisation(name="Synthetic neighbour")
+        db.add(other)
+        db.flush()
+        foreign = m.OrganisationSubscription(id=m.uid(), organisation_id=other.id, plan_id=local.plan_id, terms={},
+            started_on=local.started_on, activated_on=local.activated_on, lifecycle_state="past_due",
+            dunning_sequence=local.dunning_sequence)
+        db.add(foreign)
+        foreign_payload = {**payload, "subscription_id": foreign.id}
+    forged = add_note(h, outbox_kind="subscription_dunning", outbox_payload=foreign_payload)
     path = "/api/notifications"
     found = h.get("staff", path + "?search=payment")
     [note] = found["notifications"]
     assert note["title"] == "Subscription payment reminder" and found["unread_total"] == h.get("staff", "/api/pulse")["unread"] == 1
+    h.command("staff", "notification.ack", target=forged["id"], revision=1, status=404)
     key = "read-payment-reminder"
     assert h.command("staff", "notification.ack", target=note["id"], revision=1, key=key)["notification"]["read_at"]
     marked = add_note(h, outbox_kind=note["kind"], outbox_payload=payload)["id"]
@@ -162,7 +173,8 @@ def test_dunning_inbox_requires_current_grant_and_occurrence(h, overdue, monkeyp
     assert h.command("staff", "notification.ack_all")["notification_ids"] == [ordinary]
     assert [note_state(h, ident) for ident in (marked, pending)] == before
     with transaction(h.app.state.engine) as db:
-        assert lifecycle.reminder_current(db, payload) == (loss != "settled")
+        assert lifecycle.reminder_current(db, db.get(m.Outbox, note["outbox_id"])) == (loss != "settled")
+        assert not lifecycle.reminder_current(db, db.get(m.Outbox, forged["outbox_id"]))
         assert not db.scalar(select(m.CommandReceipt.id).where(m.CommandReceipt.key.in_(("denied-read", "denied-undo"))))
 
 
@@ -176,7 +188,7 @@ def test_dunning_uses_only_configured_email_handoff(h, overdue, monkeypatch, cha
         }
         billing_recipient(db, h)
         queue_reminder(db, overdue, channel=channel)
-        assert lifecycle.process_outbox(db) == 1
+        assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
         worker.dispatch_batch(db)
         child = db.scalar(select(m.Outbox).where(m.Outbox.kind == "email"))
         if channel == "in_app":
@@ -263,11 +275,18 @@ def test_migration_0208_is_additive_and_declared():
     assert not safety.needs_confirmation(path)
 
 
-def test_global_due_processing_expires_legacy_trial_rows(h):
+def test_only_explicit_unpaused_processing_expires_legacy_trial_rows(h):
+    org = h.seed["organisation_id"]
     seeded_subscription(h, state=None, trial_ends_on=m.now().date() - timedelta(days=1))
+    worker.dispatch_pending(h.app.state.engine)
     with transaction(h.app.state.engine, write=True) as db:
-        assert lifecycle.process_due(db, now=m.now()) == 0
-        row = lifecycle.subscription(db, h.seed["organisation_id"])
+        row = lifecycle.subscription(db, org)
+        assert row.lifecycle_sequence == 0
+        tenant = db.get(m.Organisation, org)
+        tenant.paused_at = m.now()
+        assert lifecycle.process_due(db, organisation_id=org) == 0 and row.lifecycle_sequence == 0
+        tenant.paused_at = None
+        assert lifecycle.process_due(db, organisation_id=org) == 0
         assert lifecycle.effective_state(row) == "trial_ended" and row.dunning_sequence is None
         assert row.lifecycle_sequence == 1
 

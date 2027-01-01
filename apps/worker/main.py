@@ -786,32 +786,10 @@ def _catch_up_failed(engine, exc):
 
 
 def dispatch_pending(engine):
-    process_subscription_dunning(engine)
     departments = dispatch_due(engine)
     if catch_up_dropped_alerts(engine):
         departments |= dispatch_due(engine)
     return departments
-
-
-def process_subscription_dunning(engine):
-    """Run bounded lifecycle reminders in each tenant transaction."""
-    with transaction(engine) as db:
-        organisation_ids = list(db.scalars(
-            select(m.Organisation.id).where(m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)
-        ))
-    changed = set()
-    for organisation_id in organisation_ids:
-        bound = organisation_engine(engine, organisation_id)
-        try:
-            count = retry_write(bound, lambda db, own=organisation_id: subscription_lifecycle.process_due(
-                db, organisation_id=own, limit=100))
-        except Exception as exc:
-            log.warning("subscription_dunning_failed", extra={"organisation_id": organisation_id,
-                                                               "error_code": type(exc).__name__})
-            continue
-        if count:
-            changed.add(organisation_id)
-    return changed
 
 
 # After this long a pass goes on to other work. The next one starts with the organisation that then waited longest.
@@ -911,7 +889,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
                     or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
-                    or (event.kind == "subscription_dunning" and not subscription_lifecycle.reminder_current(db, event.payload))
+                    or (event.kind == "subscription_dunning" and not subscription_lifecycle.reminder_current(db, event))
                     or withheld(db, event)
                     or (event.kind == 'swap' and swap_notice_outdated(db, event))):
                 event.state, event.last_error = 'superseded', None

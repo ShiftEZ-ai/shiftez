@@ -907,9 +907,14 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
   "0205_oidc_step_up": {
     "class": "additive",
-    "sha256": "5080968e695a36a6409fc882884d5bc8646e070831d665cfe0ec37bffa247fa5",
+    "sha256": "ced8830ed45ae930113fe0597a88dc6867099e9aaff859a75722b85511dec698",
     "review": "Adds nullable authentication assurance and authentication time to sessions and pending OIDC flows. Existing rows remain unassured."
   }
 }

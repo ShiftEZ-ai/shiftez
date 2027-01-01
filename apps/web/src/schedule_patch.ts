@@ -195,15 +195,17 @@ export function diffScheduleData(prev:WorkspaceData,next:WorkspaceData,days:read
   return {structural:false,changedShiftIds,changedDays,addedIds,removedIds};
 }
 
-/** Returns false if short-name disambiguation changed for any person appearing on an untouched shift
- *  (e.g. assigning a second "Dr. Smith" forces another "D. Smith" elsewhere on the grid to expand). */
-export function sameDisplayedNames(
+/** Returns the IDs of untouched shifts whose displayed short-name label changed because a participant edit
+ *  altered disambiguation across the period (e.g. adding a second "Dr. Smith" expands an existing "D. Smith"
+ *  elsewhere on the grid). Callers can repaint just those few affected cells in place instead of redrawing the
+ *  entire grid. */
+export function displayedNameChangedShiftIds(
   prevShifts:readonly Row[],
   nextShifts:readonly Row[],
   people:ReadonlyMap<string,Row>,
   isPrint:boolean,
   changedShiftIds?:ReadonlySet<string>,
-):boolean{
+):Set<string>{
   const collect=(list:readonly Row[])=>{
     const seen=new Set<string>(),rows:Row[]=[];
     for(const s of list)for(const p of (s.participants||[]) as Row[]){
@@ -221,25 +223,37 @@ export function sameDisplayedNames(
   const a=collect(prevShifts),b=collect(nextShifts);
   const labeler=isPrint?paperLabels:distinctNames;
   const labelA=labeler(a.rows),labelB=labeler(b.rows);
-  // Check every person on an untouched shift (or all shared people if changedShiftIds omitted).
-  const untouched=new Set<string>();
-  if(changedShiftIds){
-    for(const s of nextShifts){
-      if(changedShiftIds.has(String(s.id)))continue;
-      for(const p of (s.participants||[]) as Row[]){
-        if(p.person_id)untouched.add(String(p.person_id));
-        if(p.supervisor_person_id)untouched.add(String(p.supervisor_person_id));
+  const renamed=new Set<string>();
+  for(const id of b.seen){
+    if(!a.seen.has(id))continue;
+    const p=people.get(id);
+    if(p&&labelA(p)!==labelB(p))renamed.add(id);
+  }
+  const affected=new Set<string>();
+  if(!renamed.size)return affected;
+  for(const s of nextShifts){
+    const sid=String(s.id);
+    if(changedShiftIds?.has(sid))continue;
+    for(const p of (s.participants||[]) as Row[]){
+      if((p.person_id&&renamed.has(String(p.person_id)))||(p.supervisor_person_id&&renamed.has(String(p.supervisor_person_id)))){
+        affected.add(sid);
+        break;
       }
     }
-  }else{
-    for(const id of b.seen)if(a.seen.has(id))untouched.add(id);
   }
-  for(const id of untouched){
-    const p=people.get(id);
-    if(!p)continue;
-    if(labelA(p)!==labelB(p))return false;
-  }
-  return true;
+  return affected;
+}
+
+/** Returns false if short-name disambiguation changed for any person appearing on an untouched shift
+ *  (e.g. assigning a second "Dr. Smith" forces another "D. Smith" elsewhere on the grid to expand). */
+export function sameDisplayedNames(
+  prevShifts:readonly Row[],
+  nextShifts:readonly Row[],
+  people:ReadonlyMap<string,Row>,
+  isPrint:boolean,
+  changedShiftIds?:ReadonlySet<string>,
+):boolean{
+  return displayedNameChangedShiftIds(prevShifts,nextShifts,people,isPrint,changedShiftIds).size===0;
 }
 
 /** Weakly-registered live patcher attached to a mounted `#schedule-view` (or layout root) so GC always

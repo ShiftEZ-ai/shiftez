@@ -7,6 +7,7 @@ bounded writer wait before housekeeping; the command write budget still applies.
 from dataclasses import dataclass, field
 from functools import cached_property
 import hmac
+import json
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
@@ -371,6 +372,9 @@ class Settings:
     memory_reclaim_threshold_mb: int = 512  # Reclaim once RSS grows this much since the last reclaim; 0 disables.
     # Abuse ceilings far above normal use; 0 disables one. Commands/exports per identity per minute, feeds per hour.
     rate_commands_per_minute: int = 120
+    # JSON mapping owned by the deployment.  X-Application selects a key, and
+    # unknown applications fall back to default.  Callers cannot select a tier.
+    public_api_application_tiers: str = '{"default": 120}'
     agent_access_enabled: bool = False
     agent_clients_file: str = ""
     agent_client_hosts: str = ""
@@ -453,6 +457,7 @@ class Settings:
             oidc_redirect_uri=os.getenv("OIDC_REDIRECT_URI", ""),
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
             agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
+            public_api_application_tiers=os.getenv("ROTA_PUBLIC_API_APPLICATION_TIERS", cls.public_api_application_tiers),
             agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),
@@ -549,6 +554,15 @@ class Settings:
                                           or self.legacy_client_prefix == "rota"):
             raise RuntimeError("ROTA_LEGACY_CLIENT_PREFIX must be 2 to 32 lowercase letters, digits, _ or -, start with a "
                                "letter and differ from rota")
+        try:
+            public_tiers = json.loads(self.public_api_application_tiers)
+        except (TypeError, ValueError):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must be a JSON object") from None
+        if (not isinstance(public_tiers, dict) or not public_tiers or "default" not in public_tiers
+                or any(not isinstance(name, str) or not name.isascii() or not name or len(name) > 64
+                       or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000_000
+                       for name, limit in public_tiers.items())):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must map short ASCII names to limits from 1 to 1000000")
         if self.release_id:
             try:
                 validate_release_version(self.release_id)

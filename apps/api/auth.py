@@ -457,10 +457,18 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
 
 def session_actor(db, token, csrf, settings, *, expected_session_id: str | None = None) -> Actor:
     """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
+    db.info.pop('_session_authority', None)
     actor = refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
     require(expected_session_id is None or expected_session_id == actor.session_id,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    db.info['_session_authority'] = (db.get_transaction(), actor)
     return actor
+
+
+def authenticated_session_actor(db) -> Actor | None:
+    """Only the transaction that checked the session and CSRF token may reuse its authority."""
+    transaction, actor = db.info.get('_session_authority', (None, None))
+    return actor if transaction is not None and transaction is db.get_transaction() else None
 
 
 def refuse_support_change(actor):

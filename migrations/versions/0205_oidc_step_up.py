@@ -4,7 +4,7 @@ import sqlalchemy as sa
 
 
 revision = '0205_oidc_step_up'
-down_revision = '0198_audit_envelope'
+down_revision = '0199_hierarchical_settings'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 

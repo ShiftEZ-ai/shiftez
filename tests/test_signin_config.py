@@ -629,15 +629,22 @@ def test_connection_change_during_remote_test_is_rejected(h, monkeypatch):
 
 
 def test_config_is_environment_database_local(h, tmp_path):
-    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h)).status_code == 200
     from scripts.manage import migrate
-    from apps.api.db import make_engine
+
+    staged = provider(h)
+    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=staged).status_code == 200
+    with transaction(h.app.state.engine) as db:
+        saved = config.current(db, h.settings)
+        assert saved.issuer == staged["issuer"]
     other = "sqlite:///" + str(tmp_path / "other-environment.db")
     migrate(other)
     engine = make_engine(other)
     try:
         with transaction(engine) as db:
-            assert config.current(db, h.settings).mode == "password_only"
+            default = config.current(db, h.settings)
+            assert default.mode == "password_only"
+            assert default.issuer == s.AuthSettings().issuer
+            assert default.issuer != saved.issuer
     finally:
         engine.dispose()
 

@@ -1,3 +1,4 @@
+from pydantic import TypeAdapter
 from sqlalchemy import literal, or_, select, update
 from sqlalchemy import inspect
 from collections import OrderedDict
@@ -10,9 +11,11 @@ from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
 from apps.api.serialization import TYPED_LEAVE_TEXT, record
+from packages.contracts.schemas import Email
 from packages.domain.time import local_midnight
 
 
+EMAIL_ADAPTER = TypeAdapter(Email)
 SQL_IN_READ_CHUNK_SIZE = 5_000
 
 def sql_in_read_chunk_size(db=None):

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from apps.api import models as m
@@ -15,7 +15,7 @@ from packages.contracts import schemas as s
 from packages.domain.email import build_message
 from packages.domain.time import aware
 from . import audiences
-from .common import scoped
+from .common import EMAIL_ADAPTER, scoped
 from .independence import today
 
 
@@ -43,7 +43,7 @@ def _address(identity, person, account):
 def recipient_address(work_email, account_email):
     value = work_email or account_email
     try:
-        return TypeAdapter(s.Email).validate_python(value) if value else ''
+        return EMAIL_ADAPTER.validate_python(value) if value else ''
     except ValidationError:
         return ''
 

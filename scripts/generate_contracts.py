@@ -314,6 +314,8 @@ def render():
     content += "export const ROLE_LABELS = " + json.dumps(s.ROLE_LABELS) + " as const;\n"
     content += "export const ROLE_WITH_ARTICLE = " + json.dumps(s.ROLE_WITH_ARTICLE) + " as const;\n"
     content += "export const PERMISSIONS = " + json.dumps(s.PERMISSIONS) + " as const;\n"
+    content += ("export const CUSTOM_CAPABILITIES = " + json.dumps(s.CUSTOM_CAPABILITIES)
+                + " as const satisfies readonly (keyof typeof PERMISSIONS)[];\n")
     content += "export const CAPABILITIES = " + json.dumps(s.CAPABILITIES) + " as const;\n"
     content += "export const APP_ROUTE_PARTS = " + json.dumps(list(s.APP_ROUTE_PARTS)) + " as const;\n"
     content += "export const FEEDBACK_KINDS = " + json.dumps(list(s.FEEDBACK_KINDS)) + " as const;\n"

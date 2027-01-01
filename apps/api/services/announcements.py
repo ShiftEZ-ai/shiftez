@@ -353,12 +353,20 @@ def queue_reminder(db, row, *, actor_id=None, automatic=False, day=None, recipie
 
 
 def remind(db, actor, command):
-    require_role(actor, "admin", "coordinator")
+    from .custom_roles import require_action
+    require_action(db, actor, "department_content.remind")
     s.Decision.model_validate(command.payload)
     row = scoped(db, m.DepartmentContent, command.target_id, actor)
+    manager = actor.permits(*s.PERMISSIONS["department_content.remind"])
+    if not manager:
+        day = today(db, actor.department_id)
+        require(active(row, day) and audiences.reaches(db, actor, row.audience, day),
+                "NOT_FOUND", "Record not found", 404)
     expected(row, command.expected_revision)
     count = queue_reminder(db, row, actor_id=actor.identity_id)
     db.flush()
+    if not manager:
+        return {"delegated": True, "queued": count > 0}
     return {"record": record(row), "reminded": count}
 
 

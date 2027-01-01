@@ -70,6 +70,7 @@ _KINDS = {
     'rotation': ('rotation', 'rotations', 'people', 'info', 'plan copy import_reference remove restore request_change swap undo_plan'),
     'timeline': ('rotation', 'rotations', 'people', 'info', 'rotation'),
     'trainee_note': ('trainee note', 'trainee notes', 'people', 'info', 'create update delete restore'),
+    'custom_role': ('custom role', 'custom roles', 'access', 'warn', 'create grant revoke'),
     'role': ('role', 'roles', 'access', 'neutral', 'grant revoke restore'),
     'identity': ('sign-in identity', 'sign-in identities', 'access', 'neutral', 'bind disable enable link_person'),
     'account': ('account', 'accounts', 'access', 'neutral', 'invite resend reset_link revoke_invite end_sessions end_other_sessions invite_accepted password_reset password_change first_sign_in test_classification'),

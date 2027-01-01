@@ -463,8 +463,41 @@ class RoleBinding(Record, Base):
     ends_on: Mapped[date | None] = mapped_column(Date)
     __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
                      CheckConstraint("role IN (" + ",".join(f"'{r}'" for r in ROLE_NAMES) + ")"),
+                     Index("uq_role_bindings_department_id_id", "department_id", "id", unique=True),
                      Index("ix_role_bindings_department_role_live",
                            "department_id", "role", "revoked", "starts_on", "ends_on", "identity_id"))
+
+
+class CustomRole(Record, Base):
+    __tablename__ = "custom_roles"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    department_id: Mapped[str] = mapped_column(String(36))
+    name: Mapped[str] = mapped_column(String(160))
+    capabilities: Mapped[list] = mapped_column(JSON)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        UniqueConstraint("organisation_id", "department_id", "id"),
+        UniqueConstraint("department_id", "name"),
+    )
+
+
+class CustomRoleGrant(Record, Base):
+    __tablename__ = "custom_role_grants"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    department_id: Mapped[str] = mapped_column(String(36))
+    role_id: Mapped[str] = mapped_column(String(36))
+    binding_id: Mapped[str] = mapped_column(String(36))
+    starts_on: Mapped[date] = mapped_column(Date)
+    ends_on: Mapped[date] = mapped_column(Date)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["organisation_id", "department_id", "role_id"],
+                             ["custom_roles.organisation_id", "custom_roles.department_id", "custom_roles.id"]),
+        ForeignKeyConstraint(["department_id", "binding_id"], ["role_bindings.department_id", "role_bindings.id"]),
+        CheckConstraint("ends_on > starts_on"),
+        Index("ix_custom_grants_binding", "department_id", "binding_id", "revoked", "ends_on"),
+    )
 
 
 class Session(InsertionOrdered, Record, Base):

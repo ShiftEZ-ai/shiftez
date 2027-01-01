@@ -5620,9 +5620,13 @@ def create_app(settings: Settings | None = None, engine=None):
                                tool=tool, outcome=outcome, start=start, end=end)
 
     @app.get("/api/access")
-    def access_list(request: Request):
+    def access_list(request: Request, custom_roles: bool = False, offset: int = Query(0, ge=0),
+                    limit: int = Query(100, ge=1, le=500)):
         with transaction(engine) as db:
             actor = actor_for(request, db)
+            if custom_roles:
+                from .services.custom_roles import page
+                return page(db, actor, offset, limit)
             require_role(actor, "admin", *s.PERMISSIONS["access.system_roles"], *s.PERMISSIONS["access.installation_admin"])
             full_access = actor.permits("admin", *s.PERMISSIONS["access.system_roles"])
             query = select(m.RoleBinding).join(m.Identity).where(

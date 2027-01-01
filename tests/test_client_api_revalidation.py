@@ -98,7 +98,7 @@ def test_pending_read_only_retries_after_confirmed_same_session_rotation(client_
     read = ['/api/read', 'GET', 'original-session', None]
     proof = ['/auth/session', 'HEAD', 'original-session', 'next']
     if case in {"same", "same-rollout"}:
-        write = ['/api/write', 'POST', None, 'original']
+        write = ['/api/write', 'POST', 'original-session', 'original']
         assert got == {'sent': [opened, read, write, proof, read], 'expired': [], 'read': {'data': True},
                        'write': 'Your sign-in was renewed. Try saving again.', 'stream': True}
     elif case == "still-expired":

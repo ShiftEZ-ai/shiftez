@@ -381,6 +381,10 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .popover:has(>:is(.popover-head,.vs-name,.vs-back)){scroll-padding-top:76px}
 .popover:has(>:is(.popover-foot,.vs-foot,.dt-pop-foot,.rc-settings-actions)){scroll-padding-bottom:72px}
 .popover>.vs-foot{box-shadow:0 -1px 0 var(--line)}  /* its line over the scrolled body; the others have a border-top */
+.workspace-choices,.workspace-choices section{display:grid;gap:var(--space-2);min-width:0}
+.workspace-choices{gap:var(--space-5);overflow-wrap:anywhere}
+.workspace-choices h3{margin:0;font-size:var(--text-sm);color:var(--muted)}
+.workspace-choices :is(.button,[aria-current]){display:flex;align-items:center;justify-content:flex-start;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-3);white-space:normal;text-align:start}
 .popover-head strong{font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
 .popover-head>div{display:flex;flex-direction:column;min-width:0}
 .popover-head strong,.popover-head small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

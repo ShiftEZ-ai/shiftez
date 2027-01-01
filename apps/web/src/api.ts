@@ -1,3 +1,4 @@
+import type {SessionContext,SessionContexts} from './generated.js';
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
 import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
@@ -464,10 +465,17 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
   if((!http.method||http.method==='GET')&&!headers.has('X-Shift-Wire')&&COMPACT_SHIFT_WIRE_PATH.test(path)&&!/[?&]wire=/.test(path))headers.set('X-Shift-Wire','compact');
-  if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
+  if(retired||switching&&binding&&!reading)throw sessionLost();
+  if(binding&&!reading&&companionChanged()){
+    if(!await askRotation(binding,generation,http.signal))throw sessionLost();
+    requireSession(generation);
+    if(switching||sessionBinding?.id!==binding.id||companionChanged())throw sessionLost();
+  }
+  // A stale tab can see a different account's CSRF cookie. Bind every API write to this page as well.
+  if(binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
-  if(!readMethod(http.method)){headers.set('X-CSRF-Token',csrf());if(!question)inflight.clear();}
+  if(!readMethod(http.method)){headers.set('X-CSRF-Token',binding&&!reading?sessionBinding!.csrf:csrf());if(!question)inflight.clear();}
   // Big reads (catalogues, a rota's detail) revalidate with their ETag: unchanged data is not sent again.
   // Kept in memory only, cleared on sign-out; nothing is written to the browser's disk cache.
   const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;
@@ -562,6 +570,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     if(path==='/api/pulse'&&response.status===403&&!replayed&&!onSession&&!signingOut){
       try {
         const checked=await probeSession<Me>(options.signal ?? undefined);
+        requireSession(generation);
+        if(binding&&(checked.id!==binding.id||accountOf(checked.account)!==signedInAs))throw sessionLost();
         if(checked.id){sessionBinding={id:checked.id,csrf:csrf()};}
         signedInAs=accountOf(checked.account);
         return {__account_refresh:checked.account,...checked.account} as T;
@@ -2041,7 +2051,7 @@ export async function rotateIfDue(){
   const generation=sessionGeneration;
   try{await sessionDeadline('/auth/refresh',async signal=>{
     const rotate=async()=>{
-      if(generation!==sessionGeneration||signingOut)return;
+      if(generation!==sessionGeneration||signingOut||retired)return;
       const last=Number(localStorage.getItem(ROTATED))||0;
       if(!last)rotatedNow();
       else if(Date.now()-last>=ROTATE_MS)await refreshSession(sessionBinding?.id??null,signal);
@@ -2104,6 +2114,95 @@ export async function sessionHolds(id=sessionBinding?.id):Promise<boolean|null>{
   if(!id)return false;
   try{return await sessionDeadline('/auth/session',signal=>sessionLock(()=>proves(id,csrf(),signal),signal));}catch{return null;}
 }
+const CONTEXT_PATH='/api/me/context';
+export const boundSessionId=()=>sessionBinding?.id;
+export const companionChanged=()=>!!sessionBinding&&sessionBinding.csrf!==csrf();
+let switching=false,retired=false;
+/** A retired document must never start a request with the next account's cookies, even from an old timer. */
+export function retireWorkspace(){retired=true;}
+const sessionLost=()=>new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);
+const sameContext=(a:SessionContext,b:SessionContext)=>
+  a?.organisation_id===b.organisation_id&&a.department_id===b.department_id;
+function validChoices(data:SessionContexts,current:SessionContext){
+  if(!sameContext(data?.current,current)||!Array.isArray(data.organisations))return false;
+  const organisations=new Set<string>(),departments=new Set<string>();
+  const named=(item:{id:string;name:string})=>typeof item?.id==='string'&&!!item.id.trim()&&typeof item.name==='string'&&!!item.name.trim();
+  let found=false;
+  for(const org of data.organisations){
+    if(!named(org)||organisations.has(org.id)||!Array.isArray(org.departments)||!org.departments.length)return false;
+    organisations.add(org.id);
+    for(const dept of org.departments){
+      if(!named(dept)||departments.has(dept.id))return false;
+      departments.add(dept.id);
+      if(org.id===current.organisation_id&&dept.id===current.department_id)found=true;
+    }
+  }
+  return found;
+}
+
+type SwitchResult='switched'|'denied'|'sign-in'|'unknown'|'superseded';
+/** A choice lives only for the session and dialog that asked for it. Never cache these grants. */
+export async function workspaceChoices(account:Me,owner:AbortSignal){
+  const generation=sessionKey(),before=sessionBinding,who=accountOf(account);
+  const current={organisation_id:account.organisation.id,department_id:account.department.id};
+  const check=()=>{
+    requireSession(generation);
+    if(!before||retired||signingOut||account.support||!who||signedInAs!==who||owner.aborted||
+      sessionBinding?.id!==before.id||sessionBinding.csrf!==csrf())throw sessionLost();
+    return sessionBinding;
+  };
+  // A normal renewal in another tab may have changed only the companion cookie.
+  if(before&&companionChanged()&&!account.support&&who===signedInAs)await askRotation(before,generation,owner);
+  const binding=check();
+  const data=await sessionDeadline(CONTEXT_PATH,async timeout=>{
+    const response=await fetch(CONTEXT_PATH,{signal:AbortSignal.any([timeout,owner]),credentials:'same-origin',
+      cache:'no-store',redirect:'error',headers:clientHeaders({[SESSION_HEADER]:binding.id,Accept:'application/json'})});
+    if(response.status!==200||response.headers.get(SESSION_HEADER)!==binding.id){unread(response);throw sessionLost();}
+    return await response.json() as SessionContexts;
+  });
+  check();
+  if(!validChoices(data,current))throw sessionLost();
+
+  const choose=async(target:SessionContext,leave:()=>void):Promise<SwitchResult>=>{
+    if(switching||sameContext(target,current)||!data.organisations.some(org=>org.id===target.organisation_id&&
+      org.departments.some(dept=>dept.id===target.department_id)))throw sessionLost();
+    const body=JSON.stringify({organisation_id:target.organisation_id,department_id:target.department_id});
+    check();switching=true;
+    let departed:number|undefined;
+    try{
+      const reply=await sessionDeadline(CONTEXT_PATH,signal=>sessionLock(async()=>{
+        const source=check();
+        if(signal.aborted||openSaveNow()||ownUnconfirmedNow())throw sessionLost();
+        // Clear the old page and cancel its reads before the browser can install replacement cookies.
+        leave();departed=sessionKey();
+        const response=await fetch(CONTEXT_PATH,{method:'POST',body,signal,credentials:'same-origin',cache:'no-store',
+          redirect:'error',headers:clientHeaders({[SESSION_HEADER]:source.id,'X-CSRF-Token':source.csrf,
+            'Content-Type':'application/json',Accept:'application/json'})});
+        const id=response.headers.get(SESSION_HEADER),token=csrf();
+        if(response.status===200){
+          unread(response); // Neither the echoed selection nor any JSON field is proof of a session.
+          return id&&!id.includes(',')&&id!==source.id&&token&&token!==source.csrf?{id,token,result:'switched' as const}:null;
+        }
+        if(id||token!==source.csrf||![403,404,409].includes(response.status)){unread(response);return null;}
+        const code=(await response.json())?.error?.code;
+        if(response.status===409&&code==='SIGN_IN_AGAIN')return {id:source.id,token,result:'sign-in' as const};
+        return code==='NOT_FOUND'||code==='FORBIDDEN'?{id:source.id,token,result:'denied' as const}:null;
+      },signal));
+      // sessionHolds acquires the renewal lock itself. Never adopt a session or replay a POST in this document.
+      if(departed!==sessionKey())return 'superseded';
+      const holds=reply&&await sessionHolds(reply.id);
+      if(departed!==sessionKey())return 'superseded';
+      if(!reply||!holds||csrf()!==reply.token)return 'unknown';
+      if(reply.result==='switched')rotatedNow();
+      return reply.result;
+    }catch(error){
+      if(departed===undefined)throw error;
+      return departed===sessionKey()?'unknown':'superseded';
+    }finally{switching=false;}
+  };
+  return {data,choose};
+}
+
 let returnCheck=false;
 /** The connection is back: asks once, beside whatever the page still reads, whether its session holds. Only the answer that
  *  it ended does anything; without one the page stays as it is, and so does a doubt with its clock. */
@@ -2159,12 +2258,13 @@ export const SIGN_OUT_TIMEOUT_MS=20_000;
 /** The server's word on a sign-out: ended (2xx, or 401 because the session had already gone), else not known to have ended. */
 export type SignOutResult={ended:true;endSession?:string|null}|{ended:false};
 let signOutRun:Promise<SignOutResult>|null=null;
+/** Capture the expected session before the shell clears its binding, including while queued behind another tab. */
+export function prepareLogout(){const id=boundSessionId();return ()=>logout(id);}
 /** The one sign-out request. Everything kept for the account is forgotten at once, before the server answers; a call while
  *  one is on its way joins it (one request). The session cookie is the server's (httpOnly): only its answer ends it.
  *  It waits for an ongoing renewal before sending so it uses the current tokens; the time limit covers that wait. */
-export function logout():Promise<SignOutResult>{
+export function logout(id=boundSessionId()):Promise<SignOutResult>{
   if(signOutRun)return signOutRun;
-  const id=sessionBinding?.id;
   signingOut=true;clearSessionState();
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),SIGN_OUT_TIMEOUT_MS);
   const headers=id?{[SESSION_HEADER]:id}:undefined;
@@ -2197,6 +2297,7 @@ export type BinaryDownloadOptions={method?:'GET'|'POST';body?:unknown;signal?:Ab
 export type BinaryDownloadResult={blob:Blob;filename:string;contentType:string};
 /** Request a binary/file download (GET or JSON POST with CSRF and session rotation recovery). */
 export async function downloadBlob(path:string,options:BinaryDownloadOptions={},replayed=false):Promise<BinaryDownloadResult>{
+  if(retired||switching&&options.method==='POST')throw sessionLost();
   const generation=sessionGeneration,method=options.method||'GET',binding=path.startsWith('/api/')?sessionBinding:null;
   const headers=clientHeaders();
   if(binding)headers.set(SESSION_HEADER,binding.id);

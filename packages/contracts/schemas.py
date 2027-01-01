@@ -2396,6 +2396,8 @@ class NotificationReadResult(Schema):
 
 
 AuditGroup = Literal[tuple(AUDIT_GROUPS)]
+AuditOutcome = Literal["success", "denied", "failure"]
+AUDIT_OUTCOMES = get_args(AuditOutcome)
 
 
 class AuditRow(Schema):
@@ -2407,7 +2409,7 @@ class AuditRow(Schema):
     action: str
     target_type: str | None = None
     target_id: ID | None
-    outcome: Literal["success", "denied", "failure"] | None = None
+    outcome: AuditOutcome | None = None
     schema_version: int | None = None
     reason: str
     detail: dict[str, Any]

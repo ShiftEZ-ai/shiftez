@@ -6,6 +6,7 @@
 import json
 import subprocess
 
+from .client_clock import RUNNING_CLOCK
 from .test_client_menu_keep import SELECTORS
 from .test_client_reach_list_repaint import CLONE
 from .test_client_toast_save import FAKE_DOM
@@ -42,7 +43,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 
 def _run_node(client_modules, body: str):
-    names = ('api', 'dom', 'rule_catalogue', 'wb_rules', 'wb_rules_sheet', 'wb_rules_lines', 'generated_tables')
+    names = ('api', 'dom', 'rule_catalogue', 'wb_rules', 'wb_rules_sheet', 'wb_rules_lines', 'generated_tables', 'wb_tabs')
     modules = {name: (client_modules / f'{name}.js').as_uri() for name in names}
     script = (
         PREAMBLE
@@ -51,6 +52,7 @@ def _run_node(client_modules, body: str):
         + f"const rc=await import({json.dumps(modules['rule_catalogue'])});\n"
         + f"const wb=await import({json.dumps(modules['wb_rules'])});\n"
         + f"const sheet=await import({json.dumps(modules['wb_rules_sheet'])});\n"
+        + f"const tools=await import({json.dumps(modules['wb_tabs'])});\n"
         + f"const gen=await import({json.dumps(modules['generated_tables'])});\n"
         + "dom.setWeekStart(0,'UTC');\n"
         + body
@@ -492,18 +494,8 @@ def test_typing_in_rules_search_skips_toolbar_fit_fields_and_nav_rebuild(client_
     and matches v2 rules (by name or line person/clinic), link-opened rules, and older-form rules identically."""
     got = _run_node(
         client_modules,
-        r"""
-        // Give FAKE_DOM a real insertBefore/firstChild/nextSibling and mounted ResizeObserver so viewTabs fits once on mount.
-        Object.defineProperty(N.prototype,'firstChild',{get(){return this.kids[0]??null;}});
-        Object.defineProperty(N.prototype,'nextSibling',{get(){const p=this.parentElement;if(!p)return null;const i=p.kids.indexOf(this);return i>=0?p.kids[i+1]??null:null;}});
-        N.prototype.insertBefore=function(node,ref){
-          if(node.parentElement){const pi=node.parentElement.kids.indexOf(node);if(pi>=0)node.parentElement.kids.splice(pi,1);}
-          node.parentElement=this;
-          const idx=ref?this.kids.indexOf(ref):-1;
-          if(idx<0)this.kids.push(node);else this.kids.splice(idx,0,node);
-          return node;
-        };
-        N.prototype.remove=function(){const p=this.parentElement;if(!p)return;const i=p.kids.indexOf(this);if(i>=0)p.kids.splice(i,1);this.parentElement=null;};
+        RUNNING_CLOCK + r"""
+        // Fit the tabs on mount, before measuring the work caused by typing.
         globalThis.ResizeObserver=class{
           constructor(cb){this.cb=cb;}
           observe(target){setTimeout(()=>this.cb([{target,contentRect:{width:1000,height:32}}]),0);}
@@ -578,34 +570,58 @@ def test_typing_in_rules_search_skips_toolbar_fit_fields_and_nav_rebuild(client_
           return origRect?origRect.call(this):{left:0,right:100,top:0,bottom:20,width:100,height:20};
         };
 
-        const typeValue=async(v,settle=290)=>{
+        const typeValue=async(v,settle=250)=>{
           search.value=v;
           search.dispatchEvent(new Event('input'));
           await wait(settle);
         };
         const listed=()=>[...nav.querySelectorAll('.wr-item')].map(b=>b.getAttribute('data-rule')||b.getAttribute('data-key'));
 
-        const results={};
-        for(const ch of ['w','wo','wor'])await typeValue(ch,10);
-        await typeValue('work',290);
+        const results={initial:listed()};
+        const version=rc.draftVersion();
+        for(const ch of ['w','wo','wor'])await typeValue(ch,130);
+        await typeValue('work',249);
+        results.beforePause=listed();
+        await wait(1);
         results.work=listed();
         const wlSameAfterWork=target.querySelector('.wr-item[data-rule="workload_limit"]')===wlBtnBefore;
         const openAfterWork=target.querySelector('.wr-item[aria-current="true"]')?.getAttribute('data-rule')||null;
 
-        await typeValue('Nightingale',290);
+        await typeValue('Nightingale');
         results.person=listed();
+        await typeValue('Harbour Clinic');
+        results.clinic=listed();
 
-        await typeValue('Legacy ward',290);
+        await typeValue('Legacy ward');
         results.older=listed();
 
-        await typeValue('zzzz-no-match',290);
+        await typeValue('zzzz-no-match');
         results.empty=listed();
         results.emptyText=(nav.textContent||'').trim();
 
-        await typeValue('',290);
+        await typeValue('');
         results.cleared=listed();
         const wlSameAfterClear=target.querySelector('.wr-item[data-rule="workload_limit"]')===wlBtnBefore;
 
+        results.draftChanges=rc.draftVersion()-version;
+
+        // Exercise both readers directly. A filter needs field labels, a plain query never does.
+        let reads=0,refresh;
+        const host={search:{label:'Search'},counts:()=>({shown:1,of:3,noun:['rule','rules']}),fields:()=>{
+          reads++;
+          return [{key:'state',label:'Rule state',kind:'multiple_choice',choices:[{value:'On',label:'Active'}]}];
+        }};
+        const view={layout:'ladder',mode:'rules',quick:[],sort:[],group:'none',hiddenGroups:[],search:'work'};
+        const store={page:'rules',meta:{},view,on:fn=>{refresh=fn;return ()=>{};},leaving:()=>()=>{}};
+        const toolbar=tools.viewTools(store,host),strip=tools.filteredStrip(store,host);
+        target.append(toolbar,strip);
+        view.search='workload';refresh();strip.refresh();
+        results.plainFieldReads=reads;
+        results.chip=strip.querySelector('.wb-chip').getAttribute('aria-label');
+        view.filter={match:'all',conditions:[{field:'state',op:'any',values:['On']}]};
+        refresh();strip.refresh();
+        results.filterWords=toolbar.querySelector('[data-page="filter"]').getAttribute('aria-label');
+        results.filterChip=strip.querySelectorAll('.wb-chip')[1].getAttribute('aria-label');
         console.log(JSON.stringify({navReplaces,tabRects,wlSameAfterWork,wlSameAfterClear,openAfterWork,results}));
         """,
     )
@@ -613,7 +629,13 @@ def test_typing_in_rules_search_skips_toolbar_fit_fields_and_nav_rebuild(client_
     assert got['tabRects'] == 0, f"Expected 0 .wb-tabs getBoundingClientRect calls during search typing, got {got}"
     assert got['wlSameAfterWork'] is True and got['wlSameAfterClear'] is True, got
     assert got['openAfterWork'] == 'workload_limit', got
+    assert got['results']['plainFieldReads'] == 0, got
+    assert got['results']['chip'] == 'Remove Search: workload', got
+    assert 'Active' in got['results']['filterWords'] and 'Active' in got['results']['filterChip'], got
+    assert got['results']['draftChanges'] == 0, got
+    assert got['results']['beforePause'] == got['results']['initial'] == got['results']['cleared'], got
     assert got['results']['work'] == ['workload_limit'], got
+    assert got['results']['clinic'] == ['workload_limit'], got
     assert got['results']['person'] == ['workload_limit'], got
     assert got['results']['older'] == ['older:old-1'], got
     assert got['results']['empty'] == [], got

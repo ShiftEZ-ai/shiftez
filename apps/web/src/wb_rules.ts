@@ -50,12 +50,14 @@ const savePlaces=()=>{if(kept.store)keepPageState(PLACES,kept.places);};
 addEventListener('pagehide',savePlaces);
 
 /** Patch a container's children to match `desired` in order, keeping unchanged nodes attached in place. */
-function patchChildren(parent:HTMLElement,desired:readonly Node[]){
-  if(typeof parent.insertBefore!=='function'){parent.replaceChildren(...desired);return;}
-  const keep=new Set(desired);
-  for(let n=parent.firstChild;n;){const next=n.nextSibling;if(!keep.has(n))n.remove();n=next;}
-  let cur=parent.firstChild;
-  for(const node of desired){if(cur===node){cur=cur.nextSibling;continue;}parent.insertBefore(node,cur);}
+function patchChildren(parent:HTMLElement,desired:readonly HTMLElement[]){
+  const keep=new Set<Element>(desired);
+  for(const child of [...parent.children])if(!keep.has(child))child.remove();
+  desired.forEach((node,i)=>{
+    const before=parent.children[i];
+    if(!before)parent.append(node);
+    else if(before!==node)before.before(node);
+  });
 }
 export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   const query=new URLSearchParams(location.hash.split('?')[1]||'');
@@ -207,7 +209,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     if(store.view.mode==='rules')return list.shown();
     return list.found().map(e=>({e,lines:linesOf(e).map((line,n)=>({line,n})),hit:false}));}
   /** What was last drawn: the search, the rest of the view, and the lines of the open rule that matched. */
-  let searched='',drawnFor='',matching='',emptyShown='',lastSettle=-1,lastCountText='';
+  let searched='',drawnFor='',matching='',emptyShown='',lastSettle=-1;
   const emptyKey=()=>filtered()?'match':total()?'choose':list.canEdit?'start':'none';
   function draw(){
     if(!list)return;const v=store.view;shown=rowsNow();
@@ -220,7 +222,10 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     if(root.style.getPropertyValue('--wr-nav')!==navW)root.style.setProperty('--wr-nav',navW);
     if(root.style.getPropertyValue('--wr-side')!==sideW)root.style.setProperty('--wr-side',sideW);
     if(root.style.getPropertyValue('--wr-text')!==txt){if(txt)root.style.setProperty('--wr-text',txt);else root.style.removeProperty('--wr-text');}
-    root.querySelector<HTMLElement>('.wr-split.is-nav')?.setAttribute('aria-valuenow',String(v.nav.width));root.querySelector<HTMLElement>('.wr-split.is-side')?.setAttribute('aria-valuenow',String(v.side.width));
+    for(const which of ['nav','side'] as const){
+      const split=root.querySelector<HTMLElement>(`.wr-split.is-${which}`),width=String(v[which].width);
+      if(split&&split.getAttribute('aria-valuenow')!==width)split.setAttribute('aria-valuenow',width);
+    }
     nav.classList.toggle('is-narrow',v.nav.width<110);
     // A letter typed in the search changes which rules and lines match and nothing beside them: the right side, with a choice of
     // everybody in it, is drawn again only for another rule, and the open rule only when other lines of it match.
@@ -242,7 +247,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     }
     if(!listed()){
       const text=now===all?plural(all,'rule'):`${now} of ${plural(all,'rule')}`;
-      if(text!==lastCountText){lastCountText=text;list.count.textContent=text;}
+      if(list.count.textContent!==text)list.count.textContent=text;
     }
   }
   // Cached nav item/section elements so typing in search patches only changed visibility without rebuilding rows or icons.
@@ -310,7 +315,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
           cached.boxWrap.replaceWith(nextBox);cached.boxWrap=nextBox;
         }
       }
-      const desired:Node[]=[...(cached.head?[cached.head]:[]),...(shut&&!narrow?[]:items)];
+      const desired:HTMLElement[]=[...(cached.head?[cached.head]:[]),...(shut&&!narrow?[]:items)];
       patchChildren(cached.sec,desired);
       return cached.sec;};
     const older=(kind:string,p:Row,run:()=>void)=>{const k=kind+':'+p.id,cached=olderNodes.get(k);if(cached)return cached;
@@ -318,14 +323,13 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
       b.addEventListener('click',run);olderNodes.set(k,b);return b;};
     const waiting=v.mode==='rules'?list.older():[],old=v.mode==='rules'?list.kept():[];
     const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),' ',el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():null;
-    const desired:Node[]=[...(all?[all]:[]),...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older('w',p,()=>list.openOlder(p))))]:[]),
+    const desired:HTMLElement[]=[...(all?[all]:[]),...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older('w',p,()=>list.openOlder(p))))]:[]),
       ...(old.length?[section('older','Older rules',old.map(p=>older('o',p,()=>list.openKept(p))))]:[]),...(rows.length||waiting.length||old.length||v.mode!=='rules'||!filtered()?[]:[emptyNav])];
     if(typed&&navBuilt){
       patchChildren(nav,desired);
     }else{
-      const top=was||kept.top.nav||0,had=document.activeElement as HTMLElement|null,wasIn=!!had&&nav.contains(had);
+      const top=was||kept.top.nav||0;
       keepFocus(nav,()=>nav.replaceChildren(...desired));
-      if(wasIn&&had!.isConnected&&document.activeElement!==had)had!.focus({preventScroll:true});
       if(top)nav.scrollTop=top;
       navBuilt=true;
     }

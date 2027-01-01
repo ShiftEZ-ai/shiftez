@@ -681,7 +681,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const old=body.querySelector<HTMLElement>(`li.rt-item[data-rule="${CSS.escape(id)}"]`);
     const rows=shown(),x=rows.find(r=>r.e.id===id);
     if(!old||!x||s.mode!=='rules'){draw();return;}
-
     visible=leavesOf(groupsOf(rows));
     const focused=document.activeElement as HTMLElement|null,key=focused&&old.contains(focused)?focused.dataset.key||focused.getAttribute('aria-label'):null;
     const next=ruleItem(x,rows);old.replaceWith(next);
@@ -889,7 +888,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function drawRules(){
     picks=[];
-
     const rows=shown();
     const groups=groupsOf(rows);visible=leavesOf(groups);
     // A conflict shows once, under the first of its two rules drawn (CONTRACT §6): the server's sentence and line numbers.

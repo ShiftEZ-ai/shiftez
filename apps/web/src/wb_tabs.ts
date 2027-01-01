@@ -12,9 +12,7 @@ import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK
 import type {TabStyle,ViewStore} from './wb_store.js';
 
 /** What the tab bar's parts measure, and the width it last had. */
-let parts:{key:string;tabs:number[];dots:boolean[];gap:number;more:number;beside:number;sure:boolean}|null=null,lastRoom=0;
-/** Width a dirty dot adds to a tab (.wb-dot 7px + .wb-tab gap 6px in workbench.css). */
-const DOT_WIDTH=13;
+let parts:{key:string;tabs:number[];dots:boolean[];dotWidth:number;maxWidth:number;gap:number;more:number;beside:number;sure:boolean}|null=null,lastRoom=0;
 /** The tabs. */
 export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLElement{
   const bar=el('div',{class:'wb-tabs'}),list=tabStrip('Views','wb-tab-list','manual');
@@ -23,11 +21,10 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   bar.append(list,more,add,failed);
   let held='',lastStruct='';
   const stateOf=(m:ViewMeta,dirty:boolean)=>[m.scope==='personal'&&!m.builtin?'only you':'',m.locked?'locked':'',m.changed?'changed by someone else':'',m.gone?'deleted by someone else':'',dirty&&!m.gone?'not saved':''].filter(Boolean).join(', ');
-  const tabKey=(m:ViewMeta,on:boolean,style:TabStyle)=>`${m.id}|${on?1:0}|${style}|${m.name}|${m.icon}|${m.locked?1:0}`;
   const tabOf=(m:ViewMeta)=>{const on=m.id===store.meta.id,style:TabStyle=store.tabStyle,dirty=on?store.dirty:store.isDirty(m.id);
     const state=stateOf(m,dirty);
     // The open tab always shows its name; the others can be icons alone, named by their tip.
-    const b=el('button',{type:'button',class:'wb-tab',role:'tab','aria-selected':String(on),'data-tab':m.id,'data-wb-key':tabKey(m,on,style),'data-focus-key':'wb:tab:'+m.id,draggable:'true',...(style==='icon'&&!on?{'aria-label':m.name}:{}),...(style==='icon'&&!on||state?{'data-tip':[m.name,state].filter(Boolean).join(' · ')}:{}),...(on?popup('dialog'):{}),'aria-keyshortcuts':'Alt+ArrowLeft Alt+ArrowRight'},
+    const b=el('button',{type:'button',class:'wb-tab',role:'tab','aria-selected':String(on),'data-tab':m.id,'data-focus-key':'wb:tab:'+m.id,draggable:'true',...(style==='icon'&&!on?{'aria-label':m.name}:{}),...(style==='icon'&&!on||state?{'data-tip':[m.name,state].filter(Boolean).join(' · ')}:{}),...(on?popup('dialog'):{}),'aria-keyshortcuts':'Alt+ArrowLeft Alt+ArrowRight'},
       style!=='text'||on?wbIcon(m.icon):null,style==='icon'&&!on?null:el('span',{class:'truncate'},m.name),m.locked?wbIcon('lock',12):null,
       m.changed||m.gone?el('i',{class:'wb-dot warn','aria-hidden':'true'}):dirty?el('i',{class:'wb-dot','aria-hidden':'true'}):null,state?el('span',{class:'sr-only'},', '+state):null,on?wbIcon('chevron-down',12):null);
     b.addEventListener('click',()=>{if(m.id===store.meta.id)viewMenu(b);else store.open(m.id);});
@@ -56,7 +53,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   const shift=(id:string,by:-1|1)=>{const ids=store.tabs.map(t=>t.id),i=ids.indexOf(id),to=i+by;if(to<0||to>=ids.length)return;store.move(id,by<0?ids[to]:ids[to+1]||'');list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(id)}"]`)?.focus();};
   const draw=()=>{
     const tabs=store.tabs,style=store.tabStyle,error=store.error;
-    const struct=`${style}|${store.meta.id}|${error?1:0}|${tabs.map(m=>`${m.id}:${m.name}:${m.icon}:${m.locked?1:0}:${m.changed?1:0}:${m.gone?1:0}:${m.scope}:${m.builtin?1:0}`).join(',')}`;
+    const struct=JSON.stringify([style,store.meta.id,!!error,tabs.map(m=>[m.id,m.name,m.icon,m.locked,m.changed,m.gone,m.scope,m.builtin])]);
     if(struct===lastStruct&&list.children.length===tabs.length){
       tabs.forEach((m,i)=>patchTabState(list.children[i] as HTMLElement,m,m.id===store.meta.id,style));
       fit();refreshMenu(bar);return;
@@ -70,17 +67,26 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
    *  has no room on its own. All views is always there: a colleague may have shared one since. The page draws this bar again with each
    *  change, so what its parts measure is kept for as long as the same tabs are shown. */
   function fit(room=lastRoom){const tabs=[...list.children] as HTMLElement[];
-    const key=[...tabs.map(t=>t.dataset.wbKey||`${t.dataset.tab}|${t.getAttribute('aria-selected')}|${t.className}`),failed.hidden,failed.textContent].join('\n');
+    const key=lastStruct;
     const dotsNow=tabs.map(t=>!!t.querySelector(':scope>.wb-dot'));
     if(parts?.key!==key){
       if(!bar.isConnected)return;
       for(const t of tabs)t.hidden=false;list.classList.remove('tight');
-      const wide=(n:Element)=>n.getBoundingClientRect().width,step=(a?:Element,b?:Element)=>a&&b?Math.max(0,b.getBoundingClientRect().left-a.getBoundingClientRect().right):0;
-      const outer=step(list,more),beside=([...bar.children] as HTMLElement[]).filter(n=>n!==list&&n!==more&&!n.hidden);
-      parts={key,tabs:tabs.map(wide),dots:dotsNow,gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:document.fonts?.status!=='loading'};room=wide(bar);}
+      // Measure the CSS dot and gap with the tabs once. Changing the dirty state can then fit either direction
+      // without reading geometry after the search has updated the list.
+      const probe=el('i',{class:'wb-dot','aria-hidden':'true'});bar.append(probe);
+      const css=getComputedStyle(tabs[0]||list),dotWidth=probe.getBoundingClientRect().width+(parseFloat(css.columnGap)||0);
+      const maxWidth=parseFloat(css.maxWidth)||Infinity;
+      const wide=(n:Element)=>n.getBoundingClientRect().width;
+      const step=(a?:Element,b?:Element)=>{if(!a||!b)return 0;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();
+        return Math.max(0,y.left-x.right,x.left-y.right);};
+      const outer=step(list,more),beside=([...bar.children] as HTMLElement[]).filter(n=>n!==list&&n!==more&&n!==probe&&!n.hidden);
+      parts={key,tabs:tabs.map(wide),dots:dotsNow,dotWidth,maxWidth,gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:document.fonts?.status!=='loading'};
+      room=wide(bar);probe.remove();}
     if(!room)return;lastRoom=room;
     const {gap,dots}=parts!,free=room-parts!.beside;
-    const widthOf=(i:number)=>parts!.tabs[i]+((dotsNow[i]?1:0)-(dots[i]?1:0))*DOT_WIDTH;
+    const widthOf=(i:number)=>{const {tabs:widths,dotWidth,maxWidth}=parts!;
+      return widths[i]>=maxWidth?maxWidth:Math.min(maxWidth,widths[i]+(Number(dotsNow[i])-Number(dots[i]))*dotWidth);};
     let used=tabs.reduce((n,_,i)=>n+widthOf(i)+gap,-gap);
     const left=free-parts!.more;
     for(let i=tabs.length-1;i>=0;i--){const shut=used>left&&tabs[i].getAttribute('aria-selected')!=='true';if(tabs[i].hidden!==shut)tabs[i].hidden=shut;if(shut)used-=widthOf(i)+gap;}

@@ -1182,8 +1182,12 @@ def test_typing_in_rules_search_patches_nav_in_place_without_toolbar_reflow_or_l
         assert stats['navAdded'] <= 2 and stats['navRemoved'] <= initial_count * 2, stats
 
         # Multi-line person match, empty state, and clearing search.
-        search.fill('Staff 01')
+        person_name = next(p['display_name'] for p in h.get('coordinator', '/api/directory')['people']
+                           if p['id'] == h.seed['people'][0])
+        search.fill(person_name)
+        expect(page.locator('.wr-lines-in')).to_contain_text('1 line of 5 match')
         expect(nav.locator('.wr-item-name')).to_have_text(['Workload limit'])
+        expect(search).to_be_focused()
         search.fill('no-such-rule-xyz')
         expect(nav.locator('.wr-item')).to_have_count(0)
         expect(nav).to_contain_text('No rule matches')
@@ -1192,10 +1196,14 @@ def test_typing_in_rules_search_patches_nav_in_place_without_toolbar_reflow_or_l
         assert page.evaluate("() => document.querySelector('.wr-nav .wr-item[data-rule=\"workload_limit\"]')?.dataset.kept === 'yes'")
 
         # Keyboard navigation in .wr-nav stays intact after search & clear.
+        nav.evaluate("node => node.dir = 'rtl'")
         first_btn = nav.locator('button').first
         first_btn.focus()
         page.keyboard.press('ArrowDown')
         expect(nav.locator('button').nth(1)).to_be_focused()
+        expect(nav.locator('button[tabindex="0"]')).to_have_count(1)
+        page.keyboard.press('Home')
+        expect(first_btn).to_be_focused()
 
         # Older-form non-catalogue rule search parity on #rules?look=new.
         older = h.policy({'kind': 'min_rest', 'hours': 11})

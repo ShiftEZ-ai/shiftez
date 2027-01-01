@@ -60,6 +60,7 @@ from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
+from .services.duty_types import visible_type, visible_shifts
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
@@ -92,6 +93,7 @@ from .services import home as home_service, read_projection_warming, workspace_d
 from .services.catalogue_version import department_version
 from . import live as live_updates
 from . import stream_leases
+from . import metrics
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
@@ -342,6 +344,7 @@ def create_app(settings: Settings | None = None, engine=None):
             raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
+        request.state.organisation_id = actor.organisation_id
         request.state.session_authenticated = True
         return actor
 
@@ -498,6 +501,18 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
+        template = fields["route"]
+        organisation_id = getattr(request.state, "organisation_id", None)
+        metrics.observe_request(method=request.method, route=template, status=status,
+                                duration=time.monotonic() - started, organisation_id=organisation_id)
+        if (request.method, template) in {("POST", "/auth/login"), ("GET", "/auth/callback")}:
+            success = status < 400 and not fields.get("error_code")
+            metrics.REGISTRY.inc("auth_attempts", labels={"outcome": "success" if success else "failure"})
+        if status == 429:
+            metrics.REGISTRY.inc("rate_limit_events", labels={"route": template, "outcome": "rejected"})
+        if request.method == "POST" and template in {"/api/system/monitor-events", "/api/billing/notices/{organisation_id}/{token}"}:
+            metrics.REGISTRY.inc("webhook_events", labels={"route": template,
+                                                           "outcome": "accepted" if status < 400 else "rejected"})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
         if reason := legacy_web_client(request, path):
@@ -636,6 +651,10 @@ def create_app(settings: Settings | None = None, engine=None):
         if live_updates.is_draining():
             return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness, True)
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics(request: Request):
+        return metrics.scrape(request, settings.metrics_token, engine)
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config():
@@ -1859,6 +1878,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return [{**record(row), 'person_name': person_name} for row, person_name in rows]
         out = ([{**record(person), 'is_test': marked} for person, marked in rows]
                if show_person_classification else [record(r) for r in rows])
+        if kind == 'assignment_types':
+            out = [visible_type(actor, row) for row in out]
         if kind in {'services', 'locations'}:
             from .services.catalogue import with_code
             out = [with_code(kind, row) for row in out]
@@ -2297,18 +2318,26 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/catalogue/preview")
     def catalogue_preview(command: s.Command, request: Request):
-        from .services.catalogue_preview import StaleBeforeCapture, build_preview, capture_before, prepare_preview, evaluate_preview
+        from .services.catalogue_preview import (
+            StaleBeforeCapture, build_preview, capture_before, date_set_edit, evaluate_preview, prepare_preview, preview_dates,
+        )
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
 
+        def reader_actor(db):
+            if not postgres:
+                db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
+            return actor_for(request, db, write=True)
+
         def capture_and_trial(*, skip_contact_snapshots):
             with transaction(reader) as db:
-                if not postgres:
-                    db.execute(text('BEGIN'))
-                db.info['_request_parents'] = {}
-                before = capture_before(db, actor_for(request, db, write=True), command,
-                                        skip_contact_snapshots=skip_contact_snapshots)
+                before = capture_before(db, reader_actor(db), command, skip_contact_snapshots=skip_contact_snapshots)
             return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before, settings))
+
+        if date_set_edit(command):
+            with transaction(reader) as db:
+                return preview_dates(db, reader_actor(db), command)
 
         def prepare():
             prepared = capture_and_trial(skip_contact_snapshots=True)
@@ -2371,6 +2400,9 @@ def create_app(settings: Settings | None = None, engine=None):
                         scope = or_(scope, H.snapshot["programme_id"].as_string().is_(None))
                     query = query.where(scope)
             versions = [record(r) for r in db.scalars(query.order_by(m.DefinitionHistory.object_revision))]
+            if kind == 'assignment_types':
+                for version in versions:
+                    version['snapshot'] = visible_type(actor, version['snapshot'])
             if kind == 'people':
                 from .services.former_staff import person_versions
                 from .services.people import visible_person
@@ -2788,9 +2820,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     W.department_id == actor.department_id, W.ends_on <= context_before,
                     *context_draft_clauses()).order_by(W.ends_on.desc(), W.created_at.desc(), W.id).offset(offset)
                     .limit(limit + 1)).mappings())
-                from .services.common import neutral_rota_name, rota_names
+                from .services.common import neutral_rota_names, rota_names
                 names = (rota_names(db, actor.roles, actor.person_id, {row['id']: row['name'] for row in choices[:limit]})
-                         if etag_meta.get('swap_count', 1) else {row['id']: neutral_rota_name(row['name']) for row in choices[:limit]})
+                         if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {row['id']: row['name'] for row in choices[:limit]}))
                 payload = {"workspaces": [{**row, "name": names[row['id']]} for row in choices[:limit]],
                            "has_more": len(choices) > limit}
                 if use_byte_cache:
@@ -2905,9 +2937,9 @@ def create_app(settings: Settings | None = None, engine=None):
             previous = db.scalar(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
                 m.Workspace.archived_at.is_(None), m.Workspace.ends_on <= copy_starts_on).order_by(
                 m.Workspace.ends_on.desc(), m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1)) if copy_starts_on else None
-            from .services.common import neutral_rota_name, rota_names
+            from .services.common import neutral_rota_names, rota_names
             names = (rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
-                     if etag_meta.get('swap_count', 1) else {r.id: neutral_rota_name(r.name) for r in rows})
+                     if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {r.id: r.name for r in rows}))
             from .services.duty_relative import rota_notices
             rule_notices = rota_notices(db, actor.department_id, rows, today=today)
             from .services.former_staff import return_notes
@@ -3253,7 +3285,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
         Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
         from .snapshots import domain_snapshot
-        from .services.planning import require_open_draft
+        from .services.planning import _department_has_absence_closure_policy, require_open_draft
         from .services.planning_groups import unrestricted
         from .services.workspace_access import require_edit
         from packages.domain import recurrence
@@ -3279,7 +3311,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 shift.cancelled.is_(False), shift.locked.is_(False)))
             sessions = []
             if finish is not None:
-                data = domain_snapshot(db, workspace, coverage_window=(start, aware(finish)),
+                # Automatic decisions need the same duty history as reconciliation
+                # (rest and workload limits can reach outside the displayed window).
+                window = None if _department_has_absence_closure_policy(db, workspace.department_id) else (start, aware(finish))
+                data = domain_snapshot(db, workspace, coverage_window=window,
                                        include_objectives=False, include_fairness=False, include_manifest=False)
                 sessions = recurrence.closure_proposal(data, start, end)
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
@@ -3683,7 +3718,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 review_inputs, outdated = reviews.read_input_status(db, [workspace])
                 current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
                     db, [workspace], reload=False)[workspace.id]
-                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated,
+                                                          include_warning=True)
                 tag = revision_etag("workspace-review", tag, review_progress)
             if view != 'full':
                 tag = revision_etag("workspace-" + view, tag)
@@ -3815,7 +3851,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
                                         issued=workspace.status in ('published', 'superseded'))
-            data['shifts'] = session_actions(db, actor, data['shifts'])
+            data['shifts'] = visible_shifts(actor, session_actions(db, actor, data['shifts']))
             data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
                                                               own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
             from .services.former_staff import published_check
@@ -4159,6 +4195,20 @@ def create_app(settings: Settings | None = None, engine=None):
                 person_id = actor.person_id
             if person_id:
                 require(person_id in projection["people"], "NOT_FOUND", "Person not found in this publication", 404)
+            if format == 'compensation':
+                from packages.domain.compensation import compensation_rows
+                from .services.schedule import is_current
+                require(not own_only or bool(person_id), "FORBIDDEN", "A personal report needs a linked person", 403)
+                require(is_current(db, pub), "PUBLICATION_NOT_CURRENT", "Choose the current published rota", 409)
+                require(not grouping, "GROUPING_UNSUPPORTED", "Contractual credits are listed by duty", 422)
+                # Staff projections hide contract settings. Use only the authorised person's issued placements.
+                try:
+                    rows = compensation_rows(in_force_snapshot(db, pub), actor.department_id, person_id)
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise Problem(409, 'COMPENSATION_UNRESOLVED',
+                                  'Check the issued duty types, dates and assignments before using these credits') from exc
+                return {'publication_id': pub.id, 'publication_sequence': pub.sequence,
+                        'metric_version': 'scheduled-compensation-v1', 'basis': 'planned_presence', 'rows': rows}
             if format in {'print', 'assignments', 'ics'}:
                 # A copy taken now says who is absent now, to the readers who see it on the Schedule.
                 from packages.domain.participation import mark_absent
@@ -4211,7 +4261,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                          calendar_name=f"{department.name} rota"),
                                 media_type="text/calendar", headers=headers)
             if format not in {"json", "csv", "quotas"}:
-                raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, ics and print")
+                raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, compensation, ics and print")
             if grouping:
                 from packages.domain.reports import workload_breakdown
                 result = workload_breakdown(report_projection, person_id, grouping)
@@ -5705,15 +5755,15 @@ def create_app(settings: Settings | None = None, engine=None):
     def open_checkout(request: Request):
         from .services import checkouts
         request.state.database.write_intent = True
-        with transaction(engine) as db:
-            prepared = checkouts.prepare(db, actor_for(request, db, write=True), settings)
+        admit_before_writer(request, csrf=True)
+        prepared = retry_write(engine, lambda db: checkouts.prepare(db, actor_for(request, db, write=True), settings))
         if isinstance(prepared, str):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
         page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
         return {"url": retry_write(engine, lambda db: checkouts.keep(
-            db, actor_for(request, db, write=True), prepared, page))}
+            db, actor_for(request, db, write=True), prepared, page, settings))}
 
     @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
     def refresh_checkout(request: Request):

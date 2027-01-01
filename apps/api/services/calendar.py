@@ -20,6 +20,8 @@ from . import leave_types
 from .catalogue import membership_covers
 from .training import catalogue_scope, led_programmes, span_scope
 
+_CALENDAR_ETAG_VERSION = 'calendar-v2'  # Team lead marks use the attendee's booked overtime mode.
+
 
 def _calendar_scope(
         db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode):
@@ -187,7 +189,7 @@ def prepare_calendar(
                     draft.starts_on, draft.ends_on) if draft else None)
     runtime_stamp = _calendar_runtime_stamp(db, actor, context)
     tag = 'W/' + revision_etag(
-        'calendar-v1', actor_scope, start, end, workspace_id, programme_id, category_id,
+        _CALENDAR_ETAG_VERSION, actor_scope, start, end, workspace_id, programme_id, category_id,
         context['person_id'], service_id, location_id, mode, context['restricted'],
         tuple(sorted(context['ids'])), timezone, local_today,
         (

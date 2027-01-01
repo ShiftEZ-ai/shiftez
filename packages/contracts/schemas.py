@@ -3357,6 +3357,17 @@ class DutyTiming(Schema):
         return self
 
 
+ParticipationKind = Literal["staff", "trainee", "supervisor"]
+
+
+class MandatoryCompensation(Schema):
+    """Explicitly designate regular placements in this scope as mandatory at the contractual overtime rate."""
+    date_set_id: ID
+    participation: ParticipationKind
+    overtime_rate_bps: int = Field(gt=0, le=2**31 - 1, strict=True,
+                                   description="Total rate in basis points of ordinary pay, including base pay")
+
+
 class TypeDefinition(Schema):
     schema_version: Literal[1] = 1
     purpose: Literal["staffed", "group", "protected"] = "staffed"
@@ -3375,6 +3386,7 @@ class TypeDefinition(Schema):
     resources: list[ResourceRequirement] = Field(default_factory=list, max_length=24)
     supervision: Supervision | None = None
     lead: TeamLead | None = None  # Frozen compatibility input; new leadership is governed in Rules.
+    mandatory_compensation: MandatoryCompensation | None = Field(default=None, exclude_if=lambda value: value is None)
     workload_credit_per_hour: float = Field(default=1, ge=0, le=10)
     session_units: float = Field(default=1, ge=0, le=100)
     session_unit_basis: Literal['fixed', 'proportional'] = 'fixed'
@@ -3383,6 +3395,8 @@ class TypeDefinition(Schema):
 
     @model_validator(mode="after")
     def combinations(self):
+        if self.mandatory_compensation and (self.purpose != "staffed" or self.extra_cover):
+            raise ValueError("Mandatory compensation requires a staffed duty type without extra cover")
         if self.default_timing:
             start, end = (int(t[:2]) * 60 + int(t[3:]) for t in
                           (self.default_timing.start_time, self.default_timing.end_time))
@@ -3799,9 +3813,6 @@ def quota_setting_error(field, message):
 
 
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
-
-
-ParticipationKind = Literal["staff", "trainee", "supervisor"]
 
 
 def _ordered_unique_weekdays(days):
@@ -9784,6 +9795,15 @@ class SeriesReconcile(Schema):
     reason: Reason
 
 
+TRAINING_YEAR_LIMITS = {"max_year": 99, "max_periods": 100}
+
+
+class TrainingYearPeriod(Schema):
+    year: int = Field(strict=True, ge=1, le=TRAINING_YEAR_LIMITS["max_year"])
+    starts_on: date
+    ends_on: date
+
+
 class ProgrammeMembershipInput(Schema):
     person_id: ID
     programme_id: ID = Field(json_schema_extra={"bulk": True})
@@ -9792,6 +9812,8 @@ class ProgrammeMembershipInput(Schema):
     # An external rotator: a trainee from another programme (named in home_programme), managed here by the programme lead.
     external: bool = False
     home_programme: str = Field(default="", max_length=160)
+    # Display only. Gaps, repeated years and changes within one enrolment are intentional.
+    training_years: list[TrainingYearPeriod] = Field(default_factory=list, max_length=TRAINING_YEAR_LIMITS["max_periods"])
 
     @model_validator(mode="after")
     def valid_dates(self):
@@ -9799,6 +9821,14 @@ class ProgrammeMembershipInput(Schema):
             raise ValueError("End must follow start")
         if self.external != bool(self.home_programme):
             raise ValueError("External rotators need a home programme; internal memberships have none")
+        self.training_years = sorted(self.training_years, key=lambda period: period.starts_on)
+        previous_end = self.starts_on
+        for period in self.training_years:
+            if not self.starts_on <= period.starts_on < period.ends_on <= self.ends_on:
+                raise ValueError(f"Training year {period.year} needs ordered dates inside the membership")
+            if period.starts_on < previous_end:
+                raise ValueError(f"Training year {period.year} overlaps another training year on {period.starts_on}")
+            previous_end = period.ends_on
         return self
 
 
@@ -13526,6 +13556,15 @@ class ReviewStep(Schema):
         return self
 
 
+class ApprovalWarning(Schema):
+    code: Literal["NO_ELIGIBLE_APPROVER"]
+    step_key: StepKey
+    role: ReviewerRole
+    is_next_step: bool
+    message: str
+    suggestion: str | None = None
+
+
 class ReviewRouteDefinition(Schema):
     schema_version: Literal[1] = 1
     steps: list[ReviewStep] = Field(min_length=1, max_length=5)
@@ -14828,6 +14867,8 @@ for _field in {entry['legacy_field'] for entry in DEFAULT_CONTACT_TYPES}:
     BULK_COLLECTIONS['people']['fields'].pop(_field, None)
 # The person edit form owns test classification. It is absent from generic table filters and exports.
 BULK_COLLECTIONS['people']['columns'].pop('is_test')
+# Nested periods belong to the membership editor, not a generic multiple-choice filter.
+BULK_COLLECTIONS['programme_memberships']['columns'].pop('training_years')
 BULK_COLLECTIONS['people']['children'] = ('eligibilities', 'grants', 'memberships', 'programme_memberships',
     'availability', 'policy_lines', 'scheduling_facts', 'recurring_series', 'mentorships', 'rotations', 'exceptions')
 BULK_COLLECTIONS['people']['actions'].update({name: {'kind': kind, 'destructive': False,
@@ -14995,6 +15036,8 @@ def _bulk_action_fields(key, name, action):
         exclude.add('reply')  # how much the answer holds is the caller's, never a value to choose
     if key == 'people':
         exclude.add('person_id')
+    if cls is ProgrammeMembershipInput:
+        exclude.add('training_years')
     if key in {'sessions', 'issues'}:
         exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys'})
     if kind == 'availability.record':

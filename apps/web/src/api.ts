@@ -777,10 +777,10 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
  *  that is one question, with one answer for both. */
 type Receipt<T>={status:string;result:T}|null|undefined;
 const receiptReads=new Map<string,Promise<Receipt<unknown>>>();
-const committedReceipt=<T>(key:string)=>{
+const committedReceipt=<T>(key:string,quiet=false)=>{
   let read=receiptReads.get(key);
   if(!read){
-    read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
+    read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store',quiet})
       .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;})
       .finally(()=>receiptReads.delete(key));
     receiptReads.set(key,read);
@@ -919,7 +919,8 @@ let settling:Promise<{saved:number;unsaved:number}>|null=null;
 export const settleUnconfirmed=()=>settling??=openQuestion(async()=>{
   const generation=sessionGeneration,found={saved:0,unsaved:0};
   for(const [key,{mark}] of [...unconfirmedKeys]){
-    const receipt=await committedReceipt<unknown>(key).catch(()=>undefined);
+    // The save already says it is unconfirmed. A failed receipt alone is no site-wide maintenance notice.
+    const receipt=await committedReceipt<unknown>(key,true).catch(()=>undefined);
     if(generation!==sessionGeneration)break;
     const save=unconfirmedKeys.get(key);
     if(!save||save.mark!==mark||receipt===undefined)continue;  // settled, or sent again, meanwhile

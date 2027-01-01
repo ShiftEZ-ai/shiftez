@@ -1840,7 +1840,8 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;receiptProbeMark=0;
+    if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background(billingOnly()?'/api/me':'/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -2076,10 +2077,12 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   settleRefusal();
   if((e as CustomEvent).detail?.replayed)void refresh(true);});
 window.addEventListener('rota-recheck',()=>void checkRotaAfterUnconfirmed());
-// Another page opened, or the server reached again: a save still in doubt is asked about without waiting for a press.
-const askReceipts=()=>{if(me&&unconfirmedReceipts())void settleDoubts();};
+// A failed receipt can itself prompt a healthy pulse. Ask once per new doubt on recovery,
+// and again after a confirmed outage (wasDown). Navigation and going online always ask afresh.
+let receiptProbeMark=0;
+const askReceipts=()=>{if(me&&unconfirmedReceipts()){receiptProbeMark=unconfirmedMark();void settleDoubts();}};
 for(const type of ['hashchange','online'])window.addEventListener(type,askReceipts);
-window.addEventListener('server-health',e=>{if((e as CustomEvent).detail==='ok')askReceipts();});
+window.addEventListener('server-health',e=>{if((e as CustomEvent).detail==='ok'&&receiptProbeMark!==unconfirmedMark())askReceipts();});
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
 let saveErrorIn:Element|null=null;
 window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail||{};

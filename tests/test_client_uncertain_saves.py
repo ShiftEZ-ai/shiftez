@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from .test_client_app_fragments import cut
+from .test_client_app_fragments import cut, health_listener
 from .test_client_command_confirm import run as confirm
 from .test_client_form_first_receipt import form
 from .test_client_submit_save_hold import CHECK_FRAGMENT, CHECK_STUBS, run_api
@@ -124,11 +124,51 @@ console.log(JSON.stringify({code,before,after:held(),footer:[saveError,saveUncon
                    'more': 0, 'asked': [True]}
 
 
+def receipt_listeners(source):
+    return cut(source, r"\n(window\.addEventListener\('rota-recheck'.*?)\nlet saveErrorIn ")
+
+
+def test_an_unavailable_receipt_does_not_keep_probing_a_healthy_server(client_modules):
+    """The receipt fails alone. Its successful health probe must not start another receipt read."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_api(client_modules, PAGE + CHECK_STUBS + cut(source, CHECK_FRAGMENT) + health_listener(source) + receipt_listeners(source) + r"""
+let me={},saveErrorIn=null,wasDown=false,probing=false,pulseDown=false,refused=0,available=false;
+const paintConnection=()=>{},showConnection=()=>false,billingOnly=()=>false;
+const serve=fetch,probes=[],banners=[];
+window.addEventListener('api-status',e=>banners.push(e.detail.status));
+globalThis.fetch=async(path,o)=>{
+  if(String(path).startsWith('/api/commands/')&&!available){refused++;return J({error:{code:'READ_UNAVAILABLE'}},503);}
+  return serve(path,o);
+};
+// Deliver the healthy probe after the failed receipt has settled.
+const pulse=()=>api.request('/api/pulse');
+const background=path=>new Promise((resolve,reject)=>probes.push({path,resolve,reject})).then(pulse);
+const sends=sent.length;
+await pulse();await until('receipt failed',()=>probes.length&&!api.openSaveNow());
+const first=probes.shift();first.resolve();
+await until('probe answered',()=>!probing||probes.length);
+await until('receipt settled',()=>!api.openSaveNow());
+const healthy=[first.path,refused,probes.length,held()];
+// Opening a page during an outage must not consume the next real recovery.
+window.dispatchEvent(new CustomEvent('server-health',{detail:'down'}));
+probes.shift().reject(new ApiError('READ_UNAVAILABLE','Offline',0));
+await until('outage confirmed',()=>wasDown&&!probing);
+window.dispatchEvent(new Event('hashchange'));
+await until('navigation check',()=>!api.openSaveNow());
+const offline=[refused,held()];
+available=true;
+await pulse();
+await until('receipt answered',()=>!api.openSaveNow());
+console.log(JSON.stringify({healthy,offline,banners,after:held(),asked:asked.length,writes:sent.length-sends}));""")
+    assert got == {'healthy': ['/api/pulse', 1, 0, [True] * 3], 'offline': [2, [True] * 3], 'banners': [],
+                   'after': [False] * 3, 'asked': 1, 'writes': 0}
+
+
 @pytest.mark.parametrize('type', ['hashchange', 'online', 'server-health'])
 def test_a_page_opened_again_ends_the_doubt_by_itself(client_modules, type):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, PAGE + CHECK_STUBS + "let me={};\n" + cut(source, CHECK_FRAGMENT)
-                  + cut(source, r"\n(window\.addEventListener\('rota-recheck'.*?)\nlet saveErrorIn ") + f'\nconst type={json.dumps(type)};' + r"""
+                  + receipt_listeners(source) + f'\nconst type={json.dumps(type)};' + r"""
 let saveErrorIn=null;saveError='Couldn’t confirm';saveUnconfirmed=true;const before=held(),sends=sent.length;
 const again=()=>window.dispatchEvent(type==='server-health'?new CustomEvent(type,{detail:'ok'}):new Event(type));
 again();again();for(let n=0;n<200;n++)await new Promise(r=>setImmediate(r));

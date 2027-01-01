@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from itertools import islice
 from zoneinfo import ZoneInfo
 
+from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES
+
 from .conditions import absolute_values, evaluate, scope_segments
 from .generation_scope import pooled_anchor
 from .input_manifest import digest
@@ -142,6 +144,29 @@ def _qualified(data, policy, duty, a, b, attendees, boundaries):
                 yield pid, x, y, bool(participant.get('overtime'))
 
 
+def _transfer_id(service, affected):
+    return digest([service, affected])
+
+
+def measured_shortfall(finding):
+    """A comparable handover needs a real duty pair and a possible whole-minute observation."""
+    detail = finding.get('detail') or {}
+    service, duties = detail.get('service_id'), detail.get('affected_shift_ids')
+    minimum, observed = detail.get('minimum_minutes'), detail.get('observed_minutes')
+    if (finding.get('proven', True) is not True or finding.get('implementation_error')
+            or not isinstance(duties, list) or len(duties) != 2 or duties[0] == duties[1]
+            or not all(isinstance(v, str) and v for v in (
+                service, *duties, finding.get('rule_id'), finding.get('start'), finding.get('end')))
+            or finding.get('shift_id') not in duties or detail.get('transfer_id') != _transfer_id(service, duties)
+            or type(minimum) is not int or type(observed) is not int
+            or not 0 <= observed < minimum <= MAX_DUTY_DURATION_MINUTES):
+        return False
+    try:
+        return aware(finding['end']) - aware(finding['start']) >= timedelta(minutes=observed)
+    except (ValueError, OverflowError):
+        return False
+
+
 @dataclass(frozen=True)
 class Handover:
     policy: dict
@@ -156,7 +181,7 @@ class Handover:
         # Keep keys bounded for unresolved slots with many competing bookings.
         service = self.policy['definition']['rule']['service_id']
         affected = sorted(self.ids) if self.problem else list(self.ids)
-        return {'service_id': service, 'affected_shift_ids': affected, 'transfer_id': digest([service, affected])}
+        return {'service_id': service, 'affected_shift_ids': affected, 'transfer_id': _transfer_id(service, affected)}
 
     def observed(self):
         """Longest uninterrupted meeting between distinct people, in elapsed time."""

@@ -194,8 +194,8 @@ def rest_after(finding, places):
             if start < last and abs(duration_hours(ended, start) - finding['detail']['actual_hours']) <= TOLERANCE]
 
 
-# Two numbers of a problem under the names that every comparison knows them by.
-MEASURES = {'minimum_minutes': 'required', 'observed_minutes': 'available', 'required_units': 'scheduled_sessions'}
+# Handover minutes stay under their original names for the shared transfer comparison.
+MEASURES = {'required_units': 'scheduled_sessions'}
 
 
 def as_compared(finding):

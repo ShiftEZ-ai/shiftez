@@ -1785,10 +1785,9 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
                 if step.get("if") == "matrix.needs_web"] == [
             "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
     assert "github.event.pull_request.body" not in str(jobs["static"]["steps"])
-    # Only cache publication and changed-file lint are conditional.
+    # The runner always starts. Only cache publication is conditional in the workflow.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
         "github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'",
-        "github.event_name == 'pull_request'",
     ]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
         "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"
@@ -2256,12 +2255,18 @@ def test_static_checks_need_no_web_build_and_lose_no_check():
         (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["static"]["steps"])
     # The cycle check reads the compiled modules, so it runs inside build_web.py (tests/test_build_web.py).
     assert not re.search(r"npm run build|build_web|compiled_client|check_web_import_cycles", static)
-    assert "npm run typecheck" in static
-    # Every file that generate_contracts.py writes is compared, as its --check in a local build does.
+    from scripts.ci_static import checks
+    assert static.splitlines()[-1] == "python scripts/ci_static.py"
+    commands = checks("pull_request")
+    assert commands["TypeScript"] == ["npm", "run", "typecheck"]
+    assert commands["Contracts"] == [sys.executable, "scripts/generate_contracts.py", "--check-exact"]
+    assert commands["Changed Python lines"] == [sys.executable, "scripts/check_changed_python_lint.py"]
+    assert checks("push") == {k: v for k, v in commands.items() if k != "Changed Python lines"}
+    assert not re.search(r"npm run build|build_web|compiled_client|check_web_import_cycles", str(commands))
     written = re.findall(r'ROOT / "((?:apps|packages)/[^"]+\.(?:ts|json))"',
                          (ROOT / "scripts/generate_contracts.py").read_text(encoding="utf-8"))
-    compared, = re.findall(r"git diff --exit-code (.+)", static)
-    assert len(written) == 4 and set(compared.split()) == set(written)
+    assert set(written) == {"apps/web/src/generated.ts", "apps/web/src/generated_tables.ts",
+                            "packages/contracts/public-schemas.json", "packages/contracts/agent-tools.json"}
 
 
 def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():

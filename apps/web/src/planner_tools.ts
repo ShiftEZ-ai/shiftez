@@ -401,7 +401,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
     // An error counts for every session it names, also for those it only shares (a handover, a quota): none of them is "Covered".
     const failed=(s:Row)=>(findingsOf.get(s.id)||[]).some(f=>f.severity==='error');
-    const facts=scheduleFacts(data,zone);
+    const facts=week.checks===false?null:scheduleFacts(data,zone);
     const current=!!v&&week.fresh!==false&&!(old.size&&weekView.forPrint),coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
     const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!failed(s)?c.headcount?coverageText(c):'':failed(s)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
@@ -411,11 +411,14 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // place an absence leaves is that absence, named or counted, and one a missing skill or supervisor leaves is that gap;
     // places open beyond those are one more. Two people away or double-booked carry their count in the lead word.
     const tells=(said:string,t:Trouble,away:number,qualOpen:number)=>t.kind==='away'?said.startsWith('Absent'):t.kind==='clash'?said==='Double-booked':t.kind==='open'?t.count<=away+qualOpen||said.includes('gap'):t.kind==='rule'?t.gap===true&&said.includes('gap'):said.includes('qualification gap')&&!(t.kind==='supervisor'&&t.pairing);
-    const state=(s:Row)=>{const said=found(s),f=facts.of(s),tr=f.troubles,away=f.away.size;
+    const state=(s:Row)=>{
+      const f=facts?.of(s);
+      if(!f?.troubles.length)return status(s);
+      const said=found(s),tr=f.troubles,away=f.away.size;
       const hasQual=tr.some(t=>t.kind==='lead'||t.kind==='supervisor'||t.kind==='rule'&&t.gap===true),qualOpen=hasQual?coverage(s).qualification:0;
       const clashes=tr.filter(t=>t.kind==='clash').length;
       const lead=said===SESSION_STATE_LABELS.double_booked&&clashes>1?`${clashes} double-booked`:said===SESSION_STATE_LABELS.absent&&away>1?`${away} absent · needs cover`:said;
-      const n=week.checks===false?0:tr.filter(t=>!tells(said,t,away,qualOpen)).length-Number(said===LEVEL_WORDS.must);
+      const n=tr.filter(t=>!tells(said,t,away,qualOpen)).length-Number(said===LEVEL_WORDS.must);
       return [lead,n>0?`${n} more`:'',waits(s)].filter(Boolean).join(WAITS);};
     const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||/^\d+ double-booked$/.test(state)||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ absent\b/.test(state)||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.

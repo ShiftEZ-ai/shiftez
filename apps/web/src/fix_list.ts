@@ -431,12 +431,14 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
 const gateCheckOf=(h:FixHooks,s:FixSummary)=>typeof h.check==='function'?h.check(s):h.check;
 /** Rows from the last check never offer Assign before the new check has answered (unless scoped to untouched sessions). */
 function hooksForCheck(h:FixHooks,s:FixSummary,gate:FixGateCheck):FixHooks{
-  const wholeOld=!!s.check_stop||!!(s as {stale?:boolean}).stale||gateWarns(gate.kind)||(gateBusy(gate.kind)&&!h.waitingShifts);
+  // A deferred save marks the summary stale even when it names exactly which sessions changed.
+  const waiting=gate.kind==='running'||gate.kind==='waiting'?h.waitingShifts:undefined;
+  const wholeOld=!!s.check_stop||gateWarns(gate.kind)||(!waiting?.size&&(gateBusy(gate.kind)||!!(s as {stale?:boolean}).stale));
   const rowWaits=(c:FixCause)=>{
     if(h.rowWaits?.(c)||wholeOld)return true;
-    if(!gateBusy(gate.kind)||!h.waitingShifts?.size)return false;
+    if(!waiting?.size)return false;
     const sids=c.shift_ids?.length?c.shift_ids:c.action?.scope?.shift_ids||[];
-    return sids.length>0&&sids.every(id=>h.waitingShifts!.has(String(id)));
+    return sids.length>0&&sids.every(id=>waiting.has(String(id)));
   };
   return {...h,rowWaits};
 }

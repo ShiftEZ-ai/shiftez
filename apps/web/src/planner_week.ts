@@ -868,7 +868,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     const waitCount=w&&!hidePlanningBadges?sessions.filter(s=>outOfDate(w).has(String(s.id))).length:0;
     const words=open?`${open} open`:gap?ROLE_GAP_WORDS[gap]:'';
     const b=carryIssues(el('button',{type:'button',class:'ag-gap ag-earlier','data-focus-key':'ag-earlier','aria-label':[`Earlier · ${plural(to,'day')}`,open?plural(open,'open place'):words].filter(Boolean).join(' · ')},el('span',{},`Earlier · ${plural(to,'day')}`),words?el('span',{class:'ag-open'},words):null),
-      past.flatMap(d=>issuesOn(d,true)),{title:'Earlier days',key,wait:waitCount?{mark:waitMark(w!,key,waitCount),words:waitSays(w!,waitCount).toLowerCase()}:null});
+      past.flatMap(d=>issuesOn(d,true)),{title:'Earlier days',key,wait:waitCount?{mark:waitMark(w!,key,waitCount),words:checkWords(w!).toLowerCase()}:null});
     b.addEventListener('click',()=>{earlierOpen.add(at);const all=rows(0,to);b.replaceWith(...all);all[0].tabIndex=-1;all[0].focus();});
     return b;
   };

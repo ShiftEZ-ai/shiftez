@@ -739,24 +739,30 @@ def test_fix_list_never_offers_assign_before_the_new_check_answers(client_module
     script = f"""{PRINT_DOM}
 const [dom,fl,rc]=await Promise.all(['dom','fix_list','rule_check_api'].map(n=>import(`{client_modules.as_uri()}/${{n}}.js`)));
 const cause=(id,sid)=>({{id,level:'must',sentence:'Open place on '+sid,checks:1,shift_ids:[sid],person_ids:[],rule_lines:[],who:[],evidence:[],
-  action:{{kind:'assign_shift',scope:{{shift_ids:[sid]}}}},fixes:[{{kind:'assign',scope:{{shift_id:sid}}}}]}});
+  action:{{kind:'assign',scope:{{shift_ids:[sid]}}}},fixes:[{{kind:'assign',scope:{{shift_id:sid}}}}]}});
 const listOf=(summary)=>({{workspace_id:'w',revision:2,fingerprint:'fp',summary:{{must:2,could:0,checking:false,checked_at:'2026-10-05T08:00:00Z',...summary}},
   causes:[cause('c1','s1'),cause('c2','s2')]}});
 const hooks=(extra={{}})=>({{act(){{}},assign:c=>()=>{{}},fill:c=>c.id==='c1'?dom.el('div',{{class:'fix-fill-box'}},'FillBox'):null,...extra}});
-const inspect=(summary,extra={{}})=>{{
-  const root=dom.el('div',{{}});
-  root.append(...fl.fixPanelNodes(listOf(summary),hooks(extra)));
+const inspect=(summary,extra={{}},grouped=false)=>{{
+  const root=dom.el('div',{{}}),list=listOf(summary);
+  if(grouped)list.causes[0].shift_ids.push('s3');
+  root.append(...fl.fixPanelNodes(list,hooks(extra)));
   const rows=Object.fromEntries([...root.querySelectorAll('li[data-cause]')].map(li=>[li.dataset.cause,{{
     assign:[...li.querySelectorAll('button')].some(b=>/assign/i.test(b.textContent||'')),
     fill:!!li.querySelector('.fix-fill-box')}}]));
   return rows;
 }};
+const pending={{checking:true,stale:true,check_status:'queued'}};
 const out={{
   fresh:inspect({{}}),
   checking:inspect({{checking:true,check_status:'running'}}),
   stale:inspect({{stale:true}}),
   stopped:inspect({{check_stop:{{lead:'Check stopped',cause:'failed'}}}}),
   scoped:inspect({{checking:true,check_status:'running'}},{{waitingShifts:new Set(['s1'])}}),
+  afterSave:inspect(pending,{{waitingShifts:new Set(['s1'])}}),
+  grouped:inspect(pending,{{waitingShifts:new Set(['s1','s2'])}},true),
+  allWaiting:inspect(pending,{{waitingShifts:new Set(['s1','s2','s3'])}},true),
+  unknownScope:inspect(pending,{{waitingShifts:new Set()}}),
   scopedUnstarted:inspect({{checking:true}},{{waitingShifts:new Set(['s1'])}}),
   gateWarn:inspect({{}},{{check:{{kind:'stopped',words:'The check stopped.'}}}}),
 }};
@@ -765,9 +771,11 @@ process.stdout.write(JSON.stringify(out),()=>process.exit(0));"""
     assert run.returncode == 0, run.stderr[-2000:]
     got = json.loads(run.stdout)
     assert got['fresh'] == {'c1': {'assign': False, 'fill': True}, 'c2': {'assign': True, 'fill': False}}, got['fresh']
-    for state in ('checking', 'stale', 'stopped', 'scopedUnstarted', 'gateWarn'):
+    for state in ('checking', 'stale', 'stopped', 'scopedUnstarted', 'gateWarn', 'allWaiting', 'unknownScope'):
         assert got[state] == {'c1': {'assign': False, 'fill': False}, 'c2': {'assign': False, 'fill': False}}, (state, got[state])
     assert got['scoped'] == {'c1': {'assign': False, 'fill': False}, 'c2': {'assign': True, 'fill': False}}, got['scoped']
+    assert got['afterSave'] == got['scoped']
+    assert got['grouped'] == {'c1': {'assign': False, 'fill': True}, 'c2': {'assign': False, 'fill': False}}
 
 
 def test_the_list_counts_supervision_or_skill_gap_once_and_names_multiple_absences_or_clashes(client_modules):

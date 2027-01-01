@@ -912,9 +912,14 @@
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
+  "0228_series_selection": {
+    "class": "additive",
+    "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
+    "review": "Adds a nullable JSON field to workspaces. Existing drafts retain unknown selection history and previous writers can omit the field."
+  },
   "0200_harden_support_grants": {
     "class": "destructive",
-    "sha256": "68a32a7d0ee0dfe5a754c363d06eb42149ac6cb0d7ec8fea41bb97ea80744666",
+    "sha256": "653efaf1d11375e4454c348b5512691a780af0741806e14731979c9586bdeda1",
     "review": "Adds nullable or defaulted support grant columns, an identity reference for the opener, checks on new fields and an index. Creates an empty immutable support audit table with composite tenant keys, insertion ordering and forced PostgreSQL row security. Existing rows are preserved."
   }
 }

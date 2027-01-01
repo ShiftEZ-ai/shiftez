@@ -1572,6 +1572,8 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     rule_adjustments: Mapped[list] = mapped_column(JSON, default=list, server_default='[]')
     # Per-item draft configuration entries (use default, keep, own edit), applied over the captured baseline.
     input_entries: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    # Reviewed patterns, revisions and omissions by series. NULL marks unknown legacy history.
+    series_selection: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     # Advisory issues accepted as they are (Schedule › Resolve issues › Accept): [{key, by, at}], issue_key of each finding.
     accepted_issues: Mapped[list] = mapped_column(JSON, default=list, server_default='[]')
     # Set when a draft is discarded: it leaves lists, counts and checks, and can be restored.

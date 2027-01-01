@@ -36,6 +36,14 @@ def route(*keys):
 
 # ---- Sign-in and accounts ----
 
+@route('POST /api/v1/commands')
+def _(h, method, path):
+    from .api_command_cases import CASES
+    kind = 'notification.ack_all'
+    change = CASES[kind](h, kind)
+    return Send(change.role, {'kind': kind, 'payload': change.payload})
+
+
 @route('POST /api/ui-preference')
 def _(h, method, path):
     return Send('staff', {'ui': 'auto'})

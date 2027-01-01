@@ -83,6 +83,7 @@ export type AgentCallList = {
   "limit": number;
   "total": number;
   "has_more": boolean;
+  "next_cursor"?: string | null;
 };
 
 export type AgentCallRow = {
@@ -265,6 +266,15 @@ export type AllocationRoundScope = {
   "available": number;
   "filled": number;
   "count_bucket"?: Array<Array<string>> | null;
+};
+
+export type ApprovalWarning = {
+  "code": "NO_ELIGIBLE_APPROVER";
+  "step_key": string;
+  "role": "approver" | "programme_lead";
+  "is_next_step": boolean;
+  "message": string;
+  "suggestion"?: string | null;
 };
 
 export type AssignmentTypeInput = {

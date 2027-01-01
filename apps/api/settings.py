@@ -7,6 +7,7 @@ bounded writer wait before housekeeping; the command write budget still applies.
 from dataclasses import dataclass, field
 from functools import cached_property
 import hmac
+import json
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
@@ -369,6 +370,9 @@ class Settings:
     memory_reclaim_threshold_mb: int = 512  # Reclaim once RSS grows this much since the last reclaim; 0 disables.
     # Abuse ceilings far above normal use; 0 disables one. Commands/exports per identity per minute, feeds per hour.
     rate_commands_per_minute: int = 120
+    # JSON mapping owned by the deployment.  X-Application selects a key, and
+    # unknown applications fall back to default.  Callers cannot select a tier.
+    public_api_application_tiers: str = '{"default": 120}'
     agent_access_enabled: bool = False
     agent_clients_file: str = ""
     agent_client_hosts: str = ""
@@ -430,6 +434,9 @@ class Settings:
     # Optional runtime release identity (CalVer/SemVer id and 40-hex commit SHA).
     release_id: str = ""
     release_commit: str = ""
+    # Internal scrape token. An unset token keeps the endpoint disabled rather than exposing process telemetry.
+    metrics_token: str = field(default="", repr=False)
+    worker_metrics_port: int = 0
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
 
@@ -451,6 +458,7 @@ class Settings:
             oidc_redirect_uri=os.getenv("OIDC_REDIRECT_URI", ""),
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
             agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
+            public_api_application_tiers=os.getenv("ROTA_PUBLIC_API_APPLICATION_TIERS", cls.public_api_application_tiers),
             agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),
@@ -474,6 +482,8 @@ class Settings:
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
             release_id=os.getenv("SHIFTEZ_RELEASE_ID", "").strip(),
             release_commit=os.getenv("SHIFTEZ_RELEASE_COMMIT", "").strip(),
+            metrics_token=secret_from_env("METRICS_TOKEN", optional=True),
+            worker_metrics_port=int_env_alias("WORKER_METRICS_PORT", 0),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "support_max_minutes", "rate_commands_per_minute", "rate_exports_per_minute",
@@ -545,6 +555,15 @@ class Settings:
                                           or self.legacy_client_prefix == "rota"):
             raise RuntimeError("ROTA_LEGACY_CLIENT_PREFIX must be 2 to 32 lowercase letters, digits, _ or -, start with a "
                                "letter and differ from rota")
+        try:
+            public_tiers = json.loads(self.public_api_application_tiers)
+        except (TypeError, ValueError):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must be a JSON object") from None
+        if (not isinstance(public_tiers, dict) or not public_tiers or "default" not in public_tiers
+                or any(not isinstance(name, str) or not name.isascii() or not name or len(name) > 64
+                       or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000_000
+                       for name, limit in public_tiers.items())):
+            raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must map short ASCII names to limits from 1 to 1000000")
         if self.release_id:
             try:
                 validate_release_version(self.release_id)
@@ -652,6 +671,10 @@ class Settings:
             raise RuntimeError("ROTA_GENERATION_ENGINE must be legacy or cp_sat")
         if self.environment not in {"development", "test", "production"}:
             raise RuntimeError("ROTA_ENV must be development, test or production")
+        if not 0 <= self.worker_metrics_port <= 65535 or (self.worker_metrics_port and not self.metrics_token):
+            raise RuntimeError("ROTA_WORKER_METRICS_PORT must be 0 (off) or 1..65535 with METRICS_TOKEN")
+        if self.metrics_token and len(self.metrics_token) < 32:
+            raise RuntimeError("METRICS_TOKEN must be at least 32 characters when configured")
         if self.deployment == "production" and self.publish_test_people_only:
             raise RuntimeError("FMUC_PUBLISH_TEST_PEOPLE_ONLY must be absent in production")
         refuse_test_flags(self.environment)

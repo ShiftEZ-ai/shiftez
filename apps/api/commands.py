@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine, retry_write, transaction
+from .db import (DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine,
+                 request_database, retry_write, transaction)
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -923,6 +924,20 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
 
 def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=None):
     """Return safe receipt outcomes while retaining the original stored evidence."""
+    if result.get('approval_warning'):
+        # Suggestions are for the current coordinator only. Rebuild them on a
+        # recovered command, never save names or replay a resolved shortage.
+        warning = result['approval_warning']
+        result = {key: value for key, value in result.items() if key != 'approval_warning'}
+        if db is None:
+            result['approval_warning'] = {key: value for key, value in warning.items() if key != 'suggestion'}
+        elif actor is not None:
+            workspace = db.get(m.Workspace, result['workspace']['id'])
+            if (workspace and workspace.department_id == actor.department_id
+                    and workspace.revision == result['workspace']['revision']):
+                current = reviews.review_approver_warning(db, workspace, actor=actor)
+                if current:
+                    result['approval_warning'] = current
     if kind != 'generation.apply':
         result = without_round_evidence(result)
     if kind in {'notification.policy.update', 'notification.policy.undo',
@@ -1020,6 +1035,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             require(existing.department_id == actor.department_id and existing.payload_hash == payload_hash,
                     "IDEMPOTENCY_CONFLICT", "This operation key was already used with different content or scope", 409)
             authorize_receipt(db, actor, existing)
+            # Only the writer (or conflict recovery) knows which concurrent request won the key.
+            if (request_db := request_database.get()) is not None:
+                request_db.idempotency_replayed = True
         return existing
 
     class CheckInputsChanged(Exception):

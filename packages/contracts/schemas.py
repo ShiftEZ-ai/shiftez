@@ -54,6 +54,13 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/me/profile"),
     ("GET", "/api/openapi.json"),
     ("GET", "/api/time/resolve"),
+    ("GET", "/api/v1"),
+    ("GET", "/api/v1/health"),
+    ("GET", "/api/v1/branding"),
+    ("GET", "/api/v1/branding/images/{image_id}"),
+    ("GET", "/api/v1/openapi.json"),
+    ("GET", "/api/v1/schemas.json"),
+    ("POST", "/api/v1/commands"),
     ("HEAD", "/auth/session"),
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
@@ -10307,6 +10314,7 @@ class AgentCallList(Schema):
     limit: int
     total: int
     has_more: bool
+    next_cursor: str | None = None
 
 
 class PasswordSet(Schema):
@@ -13519,6 +13527,15 @@ class ReviewStep(Schema):
         if self.escalation_role == self.role:
             raise ValueError("Escalation must designate a different review role")
         return self
+
+
+class ApprovalWarning(Schema):
+    code: Literal["NO_ELIGIBLE_APPROVER"]
+    step_key: StepKey
+    role: ReviewerRole
+    is_next_step: bool
+    message: str
+    suggestion: str | None = None
 
 
 class ReviewRouteDefinition(Schema):

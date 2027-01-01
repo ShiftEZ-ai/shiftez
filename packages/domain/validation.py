@@ -27,8 +27,8 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, absolute_values, active_rules, asked_of_people, beside_facts, bound_fact_cache, change_points, conditions_match, freeze_key,
-                         snapshot_with_token, _ALL_WEEKDAYS, _CLOCK_KEYS, _SCOPE_CACHE_LIMIT, _change_points, _clock_all_day, _interval_invariant_meta, _session_answer, _snapshot_scope_answer,
+from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, absolute_values, active_rules, asked_of_people, asks_only, beside_facts, bound_fact_cache, change_points, conditions_match, freeze_key,
+                         snapshot_with_token, _ALL_WEEKDAYS, _CLOCK_KEYS, _SCOPE_CACHE_LIMIT, _all_change_points, _change_points, _clock_all_day, _has_relative, _interval_invariant_meta, _own_hours_meta, _session_answer, _snapshot_scope_answer,
                          has_dated_person_lines, has_person_lines, has_session_lines, is_universal_scope, necessary_person_values, numbers_beside, own_hours, read_for, replacing_rules, scope_segments, scope_tree, selector_sources, setup_excludes,
                          counting_key, counting_views, cover_trigger_ids, eligible_supervisors, reported_rule_id, safety_scope_inputs, scope_applies,  # noqa: E501
                          scope_matches_throughout, unchanged_stretch, unreplaced, without_level)
@@ -321,8 +321,7 @@ _DEFAULT_MAX_DURATION_MINUTES = TypeDefinition.model_fields["maximum_duration_mi
 _EVAL_CACHE_LIMIT = 65_536
 
 
-def _midnight(day: str, zone: str) -> datetime:
-    return local_midnight(day, zone)
+_midnight = local_midnight
 
 
 def valid_dates(item: dict, a: datetime, b: datetime, zone: str) -> bool:
@@ -365,9 +364,32 @@ def type_department(data, shift):
 
     Callers fail closed on None; the department is never guessed from the workspace or session.
     """
+    if type(data) is EvaluationSnapshot:
+        tdept = data.policy_meta.get('_tdept')
+        if tdept is None:
+            types = data.get('types') or {}
+            tdept = data.policy_meta['_tdept'] = {
+                tid: (dept if isinstance(dept := typ.get('department_id'), str) and dept.strip() else None)
+                for tid, typ in types.items() if typ
+            }
+        tid = shift.get('assignment_type_id')
+        return tdept.get(tid) if tid is not None else None
     types = data.get('types')
     if not types:
         return None
+    line_cache = data.get('_line_index_cache')
+    if line_cache is not None:
+        td_entry = line_cache.get('_tdept')
+        if td_entry is not None and td_entry[0] is types and td_entry[1] == len(types):
+            tid = shift.get('assignment_type_id')
+            return td_entry[2].get(tid) if tid is not None else None
+        tdept = {
+            tid: (dept if isinstance(dept := typ.get('department_id'), str) and dept.strip() else None)
+            for tid, typ in types.items() if typ
+        }
+        line_cache['_tdept'] = (types, len(types), tdept)
+        tid = shift.get('assignment_type_id')
+        return tdept.get(tid) if tid is not None else None
     tid = shift.get('assignment_type_id')
     typ = types.get(tid) if tid is not None else None
     if not typ:
@@ -988,9 +1010,13 @@ def lead_qualified(data, person_id, shift, lead, a, b):
 
 def department_memberships(data, person_id, department_id, a, b):
     """Department membership with valid dated rank authority throughout this interval."""
-    return [m for m in person_rows(data, "memberships", person_id) if m["department_id"] == department_id
-            and valid_dates(m, a, b, data["organisation"]["timezone"])
-            and m["category_id"] in categories_for(data, person_id, a, b, for_duty=True)]
+    zone = data["organisation"]["timezone"]
+    defs = data["_duty_categories"] if "_duty_categories" in data else data["categories"]
+    return [m for m in person_rows(data, "memberships", person_id)
+            if m["department_id"] == department_id
+            and valid_dates(m, a, b, zone)
+            and (cat := defs.get(m["category_id"])) is not None
+            and valid_dates(cat, a, b, zone)]
 
 
 def person_active_on(active, inactive_from, day):
@@ -1325,8 +1351,11 @@ def active_eligibilities_for_shift(data, person_id, shift, definition, a, b):
 
 def active_rotation_service_grants(data, person_id, shift, a, b, definition=None):
     """Resolve additive rotation grants for one immutable snapshot interval."""
-    configured = [row for row in (data.get('rotation_type_service_grants') or ())
-                  if row.get('department_id') in (None, type_department(data, shift))]
+    raw_grants = data.get('rotation_type_service_grants')
+    if not raw_grants:
+        return False, frozenset()
+    dept = type_department(data, shift)
+    configured = [row for row in raw_grants if row.get('department_id') in (None, dept)]
     if not configured:
         return False, frozenset()
     zone = data['organisation']['timezone']
@@ -1402,24 +1431,26 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     # semantics: only explicit exclusions (exclude_service_ids) and multi-service
     # include allowlists (2+ included services) restrict service qualification.
     zone = data["organisation"]["timezone"]
-    scope_end = a + timedelta(microseconds=1)
-    scoped_rotations = [
-        row for row in person_rows(data, "rotations", person_id)
-        if row.get("department_available", True) and valid_dates(row, a, scope_end, zone)
-    ]
-    included_scopes, excluded_scope, excluded_rotations, included_rotations = [], set(), {}, []
-    for row in scoped_rotations:
-        included = set(rotation_service_ids(row))
-        excluded = rotation_excluded_service_ids(row)
-        if len(included) > 1:
-            included_scopes.append(included)
-            if row.get("id"):
-                included_rotations.append(row["id"])
-        for excluded_id in excluded:
-            excluded_scope.add(excluded_id)
-            if row.get("id"):
-                excluded_rotations.setdefault(excluded_id, []).append(row["id"])
-    included_union = set().union(*included_scopes) if included_scopes else None
+    rot_rows = person_rows(data, "rotations", person_id)
+    if rot_rows:
+        scope_end = a + timedelta(microseconds=1)
+        included_scopes, excluded_scope, excluded_rotations, included_rotations = [], set(), {}, []
+        for row in rot_rows:
+            if not (row.get("department_available", True) and valid_dates(row, a, scope_end, zone)):
+                continue
+            included = set(rotation_service_ids(row))
+            excluded = rotation_excluded_service_ids(row)
+            if len(included) > 1:
+                included_scopes.append(included)
+                if row.get("id"):
+                    included_rotations.append(row["id"])
+            for excluded_id in excluded:
+                excluded_scope.add(excluded_id)
+                if row.get("id"):
+                    excluded_rotations.setdefault(excluded_id, []).append(row["id"])
+        included_union = set().union(*included_scopes) if included_scopes else None
+    else:
+        excluded_scope, excluded_rotations, included_rotations, included_union = (), {}, (), None
     _, active_composites, active_legacy = active_eligibilities_for_shift(
         data, person_id, shift, definition, a, b)
     _, rotation_services = active_rotation_service_grants(data, person_id, shift, a, b, definition)
@@ -1584,6 +1615,10 @@ def _completeness_peers(data, shifts):
     return list(peers.values())
 
 
+_DEFAULT_QUALIFICATION_FAILURES = qualification_failures
+_DEFAULT_COMPLETENESS_PEERS = _completeness_peers
+
+
 def record_completeness_issues(data, shifts, *, population_filter=None):
     """Scan the full active department candidate pool for incomplete records.
 
@@ -1603,107 +1638,171 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     active_shifts = [row for row in shifts if not shift_inactive(row)]
     assigned_people = {p['person_id'] for row in active_shifts for p in row.get('participants', ())}
 
+    # Build an ephemeral non-mutating view with person indexes and per-call caches so cold
+    # callers (e.g. readiness) avoid O(N) table scans and cross-person peer re-evaluation.
+    private = {}
+    if data.get('_person_rows') is None:
+        private['_person_rows'] = index_person_rows(data)
+    if data.get('_line_index_cache') is None:
+        private['_line_index_cache'] = {}
+    if data.get('_person_dates_cache') is None:
+        private['_person_dates_cache'] = {}
+    if data.get('_qualification_failures_cache') is None:
+        private['_qualification_failures_cache'] = {}
+    work_data = beside_facts(data, private) if private else data
+
     groups = {}
     unknown = set()
     effective_states = {}
-    shift_order = {id(row): index for index, row in enumerate(active_shifts)}
+    shift_order = {}
+    shift_meta = {}
+    for index, row in enumerate(active_shifts):
+        rid = id(row)
+        shift_order[rid] = index
+        shift_meta[rid] = (_effective_type_definition_view(work_data, row), aware(row['start']), aware(row['end']))
 
-    def add_effective_state(key, person_id, failure, *, duty, order):
-        state = qualification_record_state(data, person_id, duty, failure)
+    record_state_cache = {}
+    fixed_ws_window = ws_start is not None and ws_end is not None
+
+    def cached_record_state(person_id, duty, failure):
+        code = failure.get('code')
+        if fixed_ws_window:
+            rkey = (person_id, code, failure.get('service_id'),
+                    tuple(failure.get('programme_ids') or ()) if code == 'PROGRAMME_MISSING' else None,
+                    failure.get('department_id') or type_department(work_data, duty)
+                    if code in {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'PROGRAMME_MISSING'} else None)
+        else:
+            rkey = (person_id, code, failure.get('service_id'),
+                    tuple(failure.get('programme_ids') or ()) if code == 'PROGRAMME_MISSING' else None,
+                    failure.get('department_id') or type_department(work_data, duty)
+                    if code in {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'PROGRAMME_MISSING'} else None,
+                    duty.get('start'), duty.get('end'))
+        if rkey not in record_state_cache:
+            record_state_cache[rkey] = qualification_record_state(work_data, person_id, duty, failure)
+        return record_state_cache[rkey]
+
+    def add_effective_state(key, person_id, failure, *, duty, order, state=None):
+        if state is None:
+            state = cached_record_state(person_id, duty, failure)
         if state is not None:
             previous = effective_states.setdefault(key, {}).get(person_id)
             if previous is None or order >= previous[0]:
                 effective_states[key][person_id] = (order, state)
+        return state
 
-    people = data.get('people') or {}
-    peers = _completeness_peers(data, active_shifts)
-    check = data.get('_check_budget', lambda: None)
+    people = work_data.get('people') or {}
+    raw_peers = _completeness_peers(work_data, active_shifts)
+    # Pre-sort each peer's shifts descending by rota order once so finding the last
+    # eligible duty short-circuits on the first matching shift.
+    peers = [sorted(same, key=lambda row: shift_order[id(row)], reverse=True) for _, _, _, _, same in raw_peers if same]
+    use_cached_qf = (
+        qualification_failures is _DEFAULT_QUALIFICATION_FAILURES
+        and _completeness_peers is _DEFAULT_COMPLETENESS_PEERS
+    )
+    check = work_data.get('_check_budget', lambda: None)
     for pid, person in sorted(people.items()):
         check()
         is_active = person.get('active', True)
         active_end = person_active_end(person, ws_end, zone) if ws_end is not None else None
         has_period_membership = bool(dept and ws_start is not None and ws_end is not None and any(
             row.get('department_id') == dept and within_dates(row, ws_start, ws_end, zone)
-            for row in person_rows(data, 'memberships', pid)))
+            for row in person_rows(work_data, 'memberships', pid)))
         cutover_in_window = (not is_active and ws_start is not None and active_end is not None
                              and ws_start < active_end)
         if not is_active and pid not in assigned_people and not cutover_in_window and not has_period_membership:
             continue
         if not active_shifts:
             if dept and ws_start is not None and ws_end is not None:
-                if not person_active_for_interval(data, pid, ws_start, ws_end):
+                if not person_active_for_interval(work_data, pid, ws_start, ws_end):
                     key = ('PERSON_INACTIVE', None, None)
                     groups.setdefault(key, set()).add(pid)
                     state = qualification_record_state(
-                        data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
+                        work_data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
                         {'code': 'PERSON_INACTIVE'})
                     if state is not None:
                         effective_states.setdefault(key, {})[pid] = (0, state)
-                elif not department_memberships(data, pid, dept, ws_start, ws_end):
+                elif not department_memberships(work_data, pid, dept, ws_start, ws_end):
                     key = ('MEMBERSHIP_MISSING', None, None)
                     groups.setdefault(key, set()).add(pid)
                     state = qualification_record_state(
-                        data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
+                        work_data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
                         {'code': 'MEMBERSHIP_MISSING', 'department_id': dept})
                     if state is not None:
                         effective_states.setdefault(key, {})[pid] = (0, state)
-                    if not any(row['department_id'] == dept for row in person_rows(data, 'memberships', pid)):
+                    if not any(row['department_id'] == dept for row in person_rows(work_data, 'memberships', pid)):
                         unknown.add(('MEMBERSHIP_MISSING', None, None))
             continue
-        for shift, definition, a, b, same in peers:
-            candidates = same if pid in assigned_people or population_filter is None else [
-                peer for peer in same if population_filter(peer, pid)]
-            if not candidates:
-                continue
-            # Use the last eligible duty in rota order. This keeps the effective-state
-            # representative independent of peer grouping, including when separate
-            # qualification setups feed the same issue row.
-            representative = max(candidates, key=lambda row: shift_order[id(row)])
-            shift = representative
-            definition = _effective_type_definition_view(data, shift)
-            a, b = aware(shift['start']), aware(shift['end'])
-            failures = qualification_failures(data, pid, shift, definition, a, b)
+        is_assigned = pid in assigned_people
+        no_filter = is_assigned or population_filter is None
+        eligs_loaded = False
+        all_eligs = ()
+        eligs_by_service = None
+        for same_desc in peers:
+            if no_filter:
+                shift = same_desc[0]
+            else:
+                shift = None
+                for peer in same_desc:
+                    if population_filter(peer, pid):
+                        shift = peer
+                        break
+                if shift is None:
+                    continue
+            sid_obj = id(shift)
+            meta = shift_meta.get(sid_obj)
+            if meta is not None:
+                definition, a, b = meta
+            else:
+                definition = _effective_type_definition_view(work_data, shift)
+                a, b = aware(shift['start']), aware(shift['end'])
+            failures = (_cached_qualification_failures(work_data, pid, shift, definition, a, b)
+                        if use_cached_qf else qualification_failures(work_data, pid, shift, definition, a, b))
             if not failures:
                 continue
             codes = {f['code'] for f in failures}
+            order = shift_order[sid_obj]
             if 'PERSON_INACTIVE' in codes:
                 key = ('PERSON_INACTIVE', None, shift['assignment_type_id'])
                 groups.setdefault(key, set()).add(pid)
                 add_effective_state(
                     key, pid,
                     next(f for f in failures if f['code'] == 'PERSON_INACTIVE'),
-                    duty=shift, order=shift_order[id(shift)])
+                    duty=shift, order=order)
                 continue
-            states = {(f['code'], f.get('service_id')): qualification_evidence_state(data, pid, shift, f)
-                      for f in failures}
             for code in ('MEMBERSHIP_MISSING', 'PROGRAMME_MISSING'):
                 if code in codes:
                     key = (code, None, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
                     failure = next(f for f in failures if f['code'] == code)
-                    add_effective_state(key, pid, failure, duty=shift, order=shift_order[id(shift)])
-                    if states[code, None] == 'unknown':
+                    state = add_effective_state(key, pid, failure, duty=shift, order=order)
+                    if state is None or state['state'] == 'missing':
                         unknown.add(key)
             # Only flag clinic eligibility defects when the person's rank is actually allowed on the duty.
             if 'RANK_NOT_ALLOWED' not in codes and 'MEMBERSHIP_MISSING' not in codes:
-                all_eligs = person_rows(data, 'eligibilities', pid)
+                if not eligs_loaded:
+                    eligs_loaded = True
+                    all_eligs = person_rows(work_data, 'eligibilities', pid)
+                    eligs_by_service = defaultdict(list)
+                    for row in all_eligs:
+                        end_raw = row.get('ends_on')
+                        end_dt = local_midnight(date.fromisoformat(end_raw), zone) if end_raw else None
+                        eligs_by_service[row.get('service_id')].append((row, end_dt))
                 has_any_active_elig = any(valid_dates(row, a, b, zone) for row in all_eligs)
                 for failure in failures:
                     if failure['code'] != 'ELIGIBILITY_MISSING' or failure.get('rotation_scope'):
                         continue
                     service_id = failure.get('service_id')
-                    elig_rows = [row for row in all_eligs if row.get('service_id') == service_id]
+                    elig_entries = eligs_by_service.get(service_id)
                     # A clinician credentialed for other clinics (and not assigned or previously eligible here)
                     # is scoped to another service rather than having an incomplete record.
-                    if not elig_rows and pid not in assigned_people and has_any_active_elig:
+                    if not elig_entries and not is_assigned and has_any_active_elig:
                         continue
-                    code = ('ELIGIBILITY_ENDED' if elig_rows and all(
-                        row.get('ends_on') and local_midnight(date.fromisoformat(row['ends_on']), zone) <= a
-                        for row in elig_rows) else 'ELIGIBILITY_MISSING')
+                    code = ('ELIGIBILITY_ENDED' if elig_entries and all(
+                        end_dt is not None and end_dt <= a for _, end_dt in elig_entries) else 'ELIGIBILITY_MISSING')
                     key = (code, service_id, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
-                    add_effective_state(key, pid, failure, duty=shift, order=shift_order[id(shift)])
-                    if states['ELIGIBILITY_MISSING', service_id] == 'unknown':
+                    state = add_effective_state(key, pid, failure, duty=shift, order=order)
+                    if state is None or state['state'] == 'missing':
                         unknown.add(key)
 
     owner_map = {
@@ -1815,6 +1914,34 @@ def rotation_active_on(row, day):
 def _qualification_setup(data, shift, definition):
     """Everything about a duty, except its time, that decides who qualifies for it."""
     duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
+    line_cache = data.get('_line_index_cache')
+    if line_cache is not None:
+        dmeta_map = line_cache.get('q_def_meta')
+        if dmeta_map is None:
+            dmeta_map = line_cache['q_def_meta'] = {}
+        did = id(definition)
+        dentry = dmeta_map.get(did)
+        if dentry is not None and dentry[0] is definition:
+            allowed_cats, def_prog_req, def_req_progs, supervised, trainee_cats = dentry[1]
+        else:
+            allowed_cats = tuple(definition.get('allowed_category_ids', ()))
+            def_prog_req = bool(definition.get('programme_required'))
+            def_req_progs = tuple(definition.get('required_programme_ids') or ())
+            supervision = definition.get('supervision') or {}
+            supervised = bool(supervision.get('programme_required'))
+            trainee_cats = tuple(supervision.get('trainee_category_ids') or ()) if supervised else ()
+            if len(dmeta_map) < 4096:
+                dmeta_map[did] = (definition, (allowed_cats, def_prog_req, def_req_progs, supervised, trainee_cats))
+        sh_req_progs = shift.get('required_programme_ids')
+        req_progs = (*def_req_progs, *sh_req_progs) if sh_req_progs else def_req_progs
+        return (type_department(data, shift),
+                shift.get('assignment_type_id'), shift.get('location_id'),
+                tuple(shift['service_ids']), allowed_cats,
+                def_prog_req or bool(shift.get('programme_required')),
+                req_progs, supervised, trainee_cats,
+                bool(shift.get('overtime')),
+                id(duty_cats) if duty_cats is not None else None,
+                id(duty_progs) if duty_progs is not None else None)
     return (type_department(data, shift),
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
@@ -1973,22 +2100,124 @@ class QualifiedPeople:
 
 def _cached_qualification_failures(data, person_id, shift, definition, a, b):
     """Canonical qualification failures, reusing the per-evaluation interval-indexed failures cache when present."""
+    if type(data) is EvaluationSnapshot:
+        qfast = data.policy_meta.get('_qfast')
+        if qfast is None:
+            failures_cache = data.get('_qualification_failures_cache')
+            dates_cache = data.get('_person_dates_cache')
+            if failures_cache is None:
+                return qualification_failures(data, person_id, shift, definition, a, b)
+            people = data.get('people')
+            if dates_cache is not None and people is not None:
+                duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
+                dc_id = id(duty_cats) if duty_cats is not None else None
+                dp_id = id(duty_progs) if duty_progs is not None else None
+                dp_key = ('_qdp', dc_id, dp_id)
+                dp_entry = dates_cache.get(dp_key)
+                if dp_entry is None or dp_entry[0] is not duty_cats or dp_entry[1] is not duty_progs:
+                    dp_map = {}
+                    dates_cache[dp_key] = (duty_cats, duty_progs, dp_map)
+                else:
+                    dp_map = dp_entry[2]
+                types = data.get('types')
+                sb_key = ('_qsb', dc_id, dp_id, id(types), len(types) if types is not None else 0)
+                sb_entry = failures_cache.get(sb_key)
+                if sb_entry is None or sb_entry[0] is not duty_cats or sb_entry[1] is not duty_progs or sb_entry[2] is not types:
+                    shift_buckets = {}
+                    failures_cache[sb_key] = (duty_cats, duty_progs, types, shift_buckets)
+                else:
+                    shift_buckets = sb_entry[3]
+                qfast = (failures_cache, dates_cache, people, dp_map, shift_buckets)
+                data.policy_meta['_qfast'] = qfast
+            else:
+                qfast = None
+        if qfast is not None and qfast[0] is data.get('_qualification_failures_cache') and qfast[1] is data.get('_person_dates_cache'):
+            failures_cache, dates_cache, people, dp_map, shift_buckets = qfast
+            person = people.get(person_id)
+            if person is not None and person.get('active', True) and a < b:
+                points = dp_map.get(person_id)
+                if points is None:
+                    points = dp_map[person_id] = _qualification_points(data, person_id, dates_cache)
+                idx_a = bisect_right(points, a) if points else 0
+                if not points or idx_a == bisect_left(points, b):
+                    sids = shift['service_ids']
+                    sids_key = sids[0] if len(sids) == 1 else tuple(sids)
+                    sh_req_progs = shift.get('required_programme_ids')
+                    skey = (shift.get('assignment_type_id'), shift.get('location_id'), sids_key, id(definition),
+                            bool(shift.get('overtime')), bool(shift.get('programme_required')),
+                            tuple(sh_req_progs) if sh_req_progs else None)
+                    b_entry = shift_buckets.get(skey)
+                    if b_entry is None or b_entry[0] is not definition:
+                        full_setup = _qualification_setup(data, shift, definition)
+                        bucket = failures_cache.get(('qb', full_setup))
+                        if bucket is None:
+                            bucket = failures_cache[('qb', full_setup)] = {}
+                        if len(shift_buckets) < _EVAL_CACHE_LIMIT:
+                            shift_buckets[skey] = (definition, bucket)
+                    else:
+                        bucket = b_entry[1]
+                    bkey = (person_id, idx_a)
+                    res = bucket.get(bkey)
+                    if res is None:
+                        res = bucket[bkey] = tuple(qualification_failures(data, person_id, shift, definition, a, b))
+                    return res
+            key = _qualification_key(data, person_id, shift, definition, a, b)
+            failures = failures_cache.get(key)
+            if failures is None:
+                failures = tuple(qualification_failures(data, person_id, shift, definition, a, b))
+                failures_cache[key] = failures
+            return failures
     failures_cache = data.get('_qualification_failures_cache')
     if failures_cache is None:
         return qualification_failures(data, person_id, shift, definition, a, b)
     dates_cache = data.get('_person_dates_cache')
-    person = data.get('people', {}).get(person_id) if dates_cache is not None else None
+    people = data.get('people') if dates_cache is not None else None
+    person = people.get(person_id) if people is not None else None
     if person is not None and person.get('active', True) and a < b:
-        points = _qualification_points(data, person_id, dates_cache)
-        idx_a = bisect_right(points, a)
-        if idx_a == bisect_left(points, b):
-            duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
-            ikey = ('q_interval', person_id, *_qualification_setup(data, shift, definition), idx_a)
-            entry = failures_cache.get(ikey)
-            if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
-                entry = failures_cache[ikey] = (duty_cats, duty_progs,
-                                                tuple(qualification_failures(data, person_id, shift, definition, a, b)))
-            return entry[2]
+        duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
+        dc_id = id(duty_cats) if duty_cats is not None else None
+        dp_id = id(duty_progs) if duty_progs is not None else None
+        dp_key = ('_qdp', dc_id, dp_id)
+        dp_entry = dates_cache.get(dp_key)
+        if dp_entry is None or dp_entry[0] is not duty_cats or dp_entry[1] is not duty_progs:
+            dp_map = {}
+            dates_cache[dp_key] = (duty_cats, duty_progs, dp_map)
+        else:
+            dp_map = dp_entry[2]
+        points = dp_map.get(person_id)
+        if points is None:
+            points = dp_map[person_id] = _qualification_points(data, person_id, dates_cache)
+        idx_a = bisect_right(points, a) if points else 0
+        if not points or idx_a == bisect_left(points, b):
+            types = data.get('types')
+            sb_key = ('_qsb', dc_id, dp_id, id(types), len(types) if types is not None else 0)
+            sb_entry = failures_cache.get(sb_key)
+            if sb_entry is None or sb_entry[0] is not duty_cats or sb_entry[1] is not duty_progs or sb_entry[2] is not types:
+                shift_buckets = {}
+                failures_cache[sb_key] = (duty_cats, duty_progs, types, shift_buckets)
+            else:
+                shift_buckets = sb_entry[3]
+            sids = shift['service_ids']
+            sids_key = sids[0] if len(sids) == 1 else tuple(sids)
+            sh_req_progs = shift.get('required_programme_ids')
+            skey = (shift.get('assignment_type_id'), shift.get('location_id'), sids_key, id(definition),
+                    bool(shift.get('overtime')), bool(shift.get('programme_required')),
+                    tuple(sh_req_progs) if sh_req_progs else None)
+            b_entry = shift_buckets.get(skey)
+            if b_entry is None or b_entry[0] is not definition:
+                full_setup = _qualification_setup(data, shift, definition)
+                bucket = failures_cache.get(('qb', full_setup))
+                if bucket is None:
+                    bucket = failures_cache[('qb', full_setup)] = {}
+                if len(shift_buckets) < _EVAL_CACHE_LIMIT:
+                    shift_buckets[skey] = (definition, bucket)
+            else:
+                bucket = b_entry[1]
+            bkey = (person_id, idx_a)
+            res = bucket.get(bkey)
+            if res is None:
+                res = bucket[bkey] = tuple(qualification_failures(data, person_id, shift, definition, a, b))
+            return res
     key = _qualification_key(data, person_id, shift, definition, a, b)
     failures = failures_cache.get(key)
     if failures is None:
@@ -2137,6 +2366,73 @@ def week_parts(data, policy, entries):
     return sorted(rows, key=lambda row: (row[2], row[3])) if split else entries
 
 
+def _policy_applies_meta(data, policy):
+    zone = data['organisation']['timezone']
+    if type(data) is EvaluationSnapshot:
+        store = data.policy_meta
+        mkey = ('pa', id(policy))
+    else:
+        line_cache = data.get('_line_index_cache')
+        if line_cache is None:
+            return None
+        store = line_cache.get('_pa_meta')
+        if store is None:
+            store = line_cache['_pa_meta'] = {}
+        mkey = (id(policy), zone)
+    pmeta = store.get(mkey)
+    if pmeta is None or pmeta[0] is not policy:
+        scope = policy['definition']['scope']
+        named = named_people(scope)
+        p_start = _midnight(policy['starts_on'], zone) if policy.get('starts_on') else None
+        p_end = _midnight(policy['ends_on'], zone) if policy.get('ends_on') else None
+        active_ok = policy['status'] == 'active' and ('active' not in policy or bool(policy['active']))
+        has_outrank = bool(policy.get('_outrank_whole_window'))
+        p_type_id = scope.get('assignment_type_id')
+        svc_selected = scope.get('service_ids') or ([scope['service_id']] if scope.get('service_id') else None)
+        p_svc_set = frozenset(svc_selected) if svc_selected else None
+        pmeta = (policy, active_ok, policy['department_id'],
+                 frozenset(named) if named is not None else None,
+                 p_start, p_end, has_outrank, scope, p_type_id, p_svc_set, zone)
+        if len(store) < _EVAL_CACHE_LIMIT:
+            store[mkey] = pmeta
+    return pmeta
+
+
+def _policy_applies_fast(data, policy, pmeta, person_id, shift, a, b):
+    _, active_ok, p_dept, named_set, p_start, p_end, has_outrank, scope, p_type_id, p_svc_set, _ = pmeta
+    if not active_ok:
+        return False
+    if person_id is not None and named_set is not None and person_id not in named_set:
+        return False
+    if p_start is not None:
+        if not (p_start < b):
+            return False
+        if p_start > a:
+            a = p_start
+    if p_end is not None:
+        if not (a < p_end):
+            return False
+        if p_end < b:
+            b = p_end
+    if shift is not None and not ('_date_projection' in shift and shift['_date_projection']):
+        if p_type_id and p_type_id != shift['assignment_type_id']:
+            return False
+        if p_svc_set is not None and p_svc_set.isdisjoint(shift['service_ids']):
+            return False
+    department = type_department(data, shift)
+    if department is None or p_dept != department:
+        return False
+    if type(data) is EvaluationSnapshot and setup_excludes(data, policy, shift):
+        return False
+    if has_outrank and shift is not None:
+        rule = policy.get('definition', {}).get('rule')
+        if isinstance(rule, dict):
+            window = outrank_window(data, rule, a, b)
+            if window is not None:
+                shift = {**shift, '_outrank_window': window}
+    return scope_applies(data, scope, person_id, shift, a, b)
+
+
 def policy_applies(data, policy, person_id, shift, a, b):
     day = None
     if shift is not None and COUNTED in shift:
@@ -2151,18 +2447,28 @@ def policy_applies(data, policy, person_id, shift, a, b):
         # Matching ignores names, strength and rule numbers. Equal immutable matching inputs share one answer
         # while every policy retains its own identity entry and the canonical predicate below remains authoritative.
         signature = ('policy_scope', *_policy_scope_key(policy))
-        entry = cache[id(policy)] = (policy, person_free(policy['definition']['scope']), cache.setdefault(signature, {}))
+        pmeta = _policy_applies_meta(data, policy)
+        entry = cache[id(policy)] = (policy, person_free(policy['definition']['scope']), cache.setdefault(signature, {}), pmeta)
     # A scheduling run (generation.py) also keeps answers per person: it asks about the same people on the same sessions
     # at every trial. The solver asks about everyone everywhere once, where keeping them would only cost memory.
+    pmeta = entry[3]
     if not entry[1] and not data.get('_policy_applies_people'):
+        if pmeta is not None and pmeta[10] == data['organisation']['timezone']:
+            return _policy_applies_fast(data, policy, pmeta, person_id, shift, a, b)
         return _policy_applies(data, policy, person_id, shift, a, b)
     sid = shift['id'] if shift is not None else None
     if day is not None:
         sid = sid, day
     key = (sid, a, b, person_id is None) if entry[1] else (sid, a, b, person_id)
-    if key not in entry[2]:
-        entry[2][key] = _policy_applies(data, policy, person_id, shift, a, b)
-    return entry[2][key]
+    ans_map = entry[2]
+    res = ans_map.get(key)
+    if res is None:
+        res = ans_map[key] = (
+            _policy_applies_fast(data, policy, pmeta, person_id, shift, a, b)
+            if pmeta is not None and pmeta[10] == data['organisation']['timezone']
+            else _policy_applies(data, policy, person_id, shift, a, b)
+        )
+    return res
 
 
 def cross_department_workload_policy(data, policy):
@@ -2196,6 +2502,9 @@ def workload_focal_entries(data, policy, person_id, entries, focus, *, matcher=N
 
 
 def _policy_applies(data, policy, person_id, shift, a, b):
+    pmeta = _policy_applies_meta(data, policy)
+    if pmeta is not None:
+        return _policy_applies_fast(data, policy, pmeta, person_id, shift, a, b)
     if policy["status"] != "active":
         return False
     if setup_excludes(data, policy, shift):
@@ -2251,15 +2560,17 @@ def policy_session_scope(data, policy):
 
 
 def _pure_static_session_tree(node) -> bool:
-    """True iff *node* uses only static session fields (service/location/type) with no dynamic or selector lines."""
+    """True iff *node* reads only static session fields (service/location/type) when person_id is None."""
     if not node:
         return True
     if 'conditions' in node:
         return all(_pure_static_session_tree(child) for child in node.get('conditions') or ())
-    if node.get('field') not in SESSION_SETUP_FIELDS:
+    field = node.get('field')
+    if field == 'count_bucket':
         return False
-    val = node.get('value')
-    if isinstance(val, dict) and val.get('kind') == 'relative':
+    if field in SESSION_FIELDS and field not in SESSION_SETUP_FIELDS:
+        return False
+    if _has_relative(node.get('value')):
         return False
     return True
 
@@ -2269,10 +2580,13 @@ def session_matches(data, scope, shift):
     if not scope:
         return True
     orig_data = data
-    data = safety_scope_inputs(data, scope)
+    is_snap = type(data) is EvaluationSnapshot
+    if not is_snap or data.has_current_safety:
+        data = safety_scope_inputs(data, scope)
+        is_snap = type(data) is EvaluationSnapshot
     sm_meta = None
     if data is orig_data:
-        if type(data) is EvaluationSnapshot:
+        if is_snap:
             sm_meta = data.session_match_meta
         else:
             line_cache = data.get('_line_index_cache')
@@ -2287,11 +2601,18 @@ def session_matches(data, scope, shift):
             tree = scope_tree(scope)
             has_sess = has_session_lines(tree)
             pure_static = (not has_sess) or _pure_static_session_tree(tree)
-            entry = (scope, tree, has_sess, pure_static, {} if pure_static else None)
+            sc_type = scope.get('assignment_type_id')
+            svc_sel = scope.get('service_ids') or ([scope['service_id']] if scope.get('service_id') else None)
+            sc_svc = frozenset(svc_sel) if svc_sel else None
+            entry = (scope, tree, has_sess, pure_static, {} if pure_static else None, sc_type, sc_svc)
             if len(sm_meta) < 4096:
                 sm_meta[mkey] = entry
         if entry[3] and not ('_date_projection' in shift and shift['_date_projection']):
-            if type(data) is EvaluationSnapshot:
+            if entry[5] and entry[5] != shift['assignment_type_id']:
+                return False
+            if entry[6] is not None and entry[6].isdisjoint(shift['service_ids']):
+                return False
+            if is_snap:
                 s_hit = data.session_sigs.get(id(shift))
                 if s_hit is not None and s_hit[0] is shift:
                     sig, ancestors = s_hit[1], s_hit[2]
@@ -2310,9 +2631,7 @@ def session_matches(data, scope, shift):
             hit = sig_cache.get(sig)
             if hit is not None:
                 return hit
-            res = (service_scope_matches(scope, shift)
-                   and (not scope.get("location_id") or scope["location_id"] in ancestors)
-                   and (not scope.get("assignment_type_id") or scope["assignment_type_id"] == shift["assignment_type_id"])
+            res = ((not scope.get("location_id") or scope["location_id"] in ancestors)
                    and (not entry[2] or conditions_match(data, entry[1], None, shift, None, None)))
             if len(sig_cache) < 4096:
                 sig_cache[sig] = res
@@ -2343,27 +2662,53 @@ def every_day_all_day(scope):
             and scope.get('start_time', '00:00') == '00:00' and scope.get('end_time', '24:00') == '24:00')
 
 
+_ALL_DAYS_TUPLE = (0, 1, 2, 3, 4, 5, 6)
+
+
 def scope_intervals(data, scope, person_id, a, b):
     """Intersect selected local time windows with dated programme membership."""
-    data = safety_scope_inputs(data, scope)
+    is_snap = type(data) is EvaluationSnapshot
+    if not is_snap or data.has_current_safety:
+        data = safety_scope_inputs(data, scope)
+        is_snap = type(data) is EvaluationSnapshot
     cache = data.get('_scope_interval_cache')
     if cache is None:
         return _scope_intervals(data, scope, person_id, a, b)
-    index = data.get('_scope_membership_index')
-    if index is not None and any(scope.get(field) and not index.get((field, person_id, scope[field]))
-                                 for field in ('programme_id', 'rotation_type_id')):
-        return []
-    # Only immutable solver preparation opts in. The cache belongs to that
-    # snapshot, never to a person, request, database session or later edit.
-    key = (tuple(scope.get('weekdays', range(7))), scope.get('start_time', '00:00'),
-           scope.get('end_time', '24:00'), scope.get('programme_id'), scope.get('rotation_type_id'),
-           person_id if scope.get('programme_id') or scope.get('rotation_type_id') else None, a, b)
-    if key not in cache:
-        result = _scope_intervals(data, scope, person_id, a, b)
-        if len(cache) >= _EVAL_CACHE_LIMIT:
-            return result
+    if is_snap:
+        smeta = data.policy_meta.get(('si', id(scope)))
+        if smeta is None or smeta[0] is not scope:
+            wds = scope.get('weekdays')
+            smeta = (
+                scope,
+                _ALL_DAYS_TUPLE if wds is None else tuple(wds),
+                scope.get('start_time', '00:00'),
+                scope.get('end_time', '24:00'),
+                scope.get('programme_id'),
+                scope.get('rotation_type_id'),
+            )
+            if len(data.policy_meta) < _EVAL_CACHE_LIMIT:
+                data.policy_meta[('si', id(scope))] = smeta
+        _, wds_t, st, et, prog_id, rot_id = smeta
+    else:
+        wds = scope.get('weekdays')
+        wds_t = _ALL_DAYS_TUPLE if wds is None else tuple(wds)
+        st, et = scope.get('start_time', '00:00'), scope.get('end_time', '24:00')
+        prog_id, rot_id = scope.get('programme_id'), scope.get('rotation_type_id')
+    if prog_id or rot_id:
+        index = data.get('_scope_membership_index')
+        if index is not None and ((prog_id and not index.get(('programme_id', person_id, prog_id)))
+                                  or (rot_id and not index.get(('rotation_type_id', person_id, rot_id)))):
+            return []
+        key = (wds_t, st, et, prog_id, rot_id, person_id, a, b)
+    else:
+        key = (wds_t, st, et, None, None, None, a, b)
+    hit = cache.get(key)
+    if hit is not None:
+        return list(hit)
+    result = _scope_intervals(data, scope, person_id, a, b)
+    if len(cache) < _EVAL_CACHE_LIMIT:
         cache[key] = tuple(result)
-    return list(cache[key])
+    return result
 
 
 def _scope_intervals(data, scope, person_id, a, b):
@@ -2655,17 +3000,39 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
             return
     if policy["status"] != "active":
         return
-    scope = policy['definition']['scope']
-    named = named_people(scope)
+    pmeta = _policy_applies_meta(data, policy)
+    if pmeta is not None:
+        _, _, p_dept, named, p_start, p_end, has_outrank, scope, p_type_id, p_svc_set, _ = pmeta
+    else:
+        scope = policy['definition']['scope']
+        named = named_people(scope)
+        p_dept = policy['department_id']
+        p_start = p_end = None
+        has_outrank = bool(policy.get('_outrank_whole_window'))
+        p_type_id = p_svc_set = None
     if named is not None and pid not in named:
         return
-    if shift is not None and setup_excludes(data, policy, shift):
-        if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
-            interval_cache[cache_key] = (policy, shift, ())
-        return
+    if shift is not None and not ('_date_projection' in shift and shift['_date_projection']):
+        if p_type_id and p_type_id != shift['assignment_type_id']:
+            if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
+                interval_cache[cache_key] = (policy, shift, ())
+            return
+        if p_svc_set is not None and p_svc_set.isdisjoint(shift['service_ids']):
+            if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
+                interval_cache[cache_key] = (policy, shift, ())
+            return
+        if setup_excludes(data, policy, shift):
+            if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
+                interval_cache[cache_key] = (policy, shift, ())
+            return
     if shift is not None and type(data) is EvaluationSnapshot and a is not None and b is not None and a < b:
         zone = data['organisation']['timezone']
-        if not within_dates(policy, a, b, zone) or type_department(data, shift) != policy['department_id']:
+        if pmeta is not None:
+            if (p_start is not None and not (p_start < b)) or (p_end is not None and not (a < p_end)) or ('active' in policy and not policy['active']) or type_department(data, shift) != p_dept:
+                if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
+                    interval_cache[cache_key] = (policy, shift, ())
+                return
+        elif not within_dates(policy, a, b, zone) or type_department(data, shift) != p_dept:
             if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
                 interval_cache[cache_key] = (policy, shift, ())
             return
@@ -2856,32 +3223,386 @@ class Deciding(list):
     others, alone, through = None, frozenset(), ()
 
 
-def deciding(data, policy, pid, entries, *placed, beside=False):
+def _cached_without_level(data, scope):
+    cache = data.get('_line_index_cache')
+    if cache is None:
+        return without_level(scope)
+    known = cache.setdefault('without_level', {})
+    entry = known.get(id(scope))
+    if entry is None or entry[0] is not scope:
+        entry = (scope, without_level(scope))
+        if len(known) < _EVAL_CACHE_LIMIT:
+            known[id(scope)] = entry
+    return entry[1]
+
+
+def _hours_of_entry(data, policy, cache):
+    """Per-policy metadata and answer tables for `_hours_of` and `deciding`."""
+    policies = data.get('policies', ())
+    entry = cache.get(('own_hours', id(policy)))
+    if entry is not None and entry[0] is policy and entry[1] is policies and entry[2] == len(policies):
+        return entry
+    _, rest, clock, by, _, _, named_set, _ = _own_hours_meta(data, policy)
+
+    def for_everybody(rule):
+        sc = rule['definition']['scope']
+        return person_free(unreplaced(sc)) and all(map(for_everybody, replacing_rules(data, sc)))
+
+    everybody = for_everybody(policy)
+    asked = None if everybody else asked_of_people(data, policy)
+
+    can_setup = False
+    of_duty = False
+    of_person = not everybody
+    edges = ()
+    if clock is None and data.get('_person_dates_cache') is not None:
+        zone = data['organisation']['timezone']
+        line_cache = data.get('_line_index_cache')
+        stack, seen, edge_set, ok = [policy], set(), set(), True
+        while stack:
+            r = stack.pop()
+            if id(r) in seen:
+                continue
+            seen.add(id(r))
+            _, r_rest, r_clock, r_by, _, _, _, _ = _own_hours_meta(data, r)
+            if r_clock is not None:
+                ok = False
+                break
+            asks = asks_only(data, r_rest)
+            if asks is None:
+                ok = False
+                break
+            of_person = of_person or asks[0]
+            of_duty = of_duty or asks[1]
+            for src in (r, *selector_sources(policies, r_rest.get('conditions'), line_cache)):
+                for field in ('starts_on', 'ends_on'):
+                    if src.get(field):
+                        edge_set.add(local_midnight(str(src[field]), zone))
+            stack.extend(r_by)
+        if ok:
+            can_setup = True
+            edges = tuple(sorted(edge_set))
+
+    entry = (policy, policies, len(policies), everybody, {}, asked, {}, {},
+             named_set, rest, can_setup, of_person, of_duty, edges, {}, {})
+    cache['own_hours', id(policy)] = entry
+    return entry
+
+
+def _deciding_entries_meta(data, entries, cache):
+    """Group `entries` by static shift setup once per immutable entry sequence for `deciding`."""
+    if not entries:
+        return None
+    can_cache = cache is not None and type(data) is EvaluationSnapshot and bool(data.get('_policy_applies_kinds'))
+    if can_cache:
+        ecache = cache.get('deciding_entries_meta')
+        if ecache is None:
+            ecache = cache['deciding_entries_meta'] = {}
+        hit = ecache.get(id(entries))
+        if (hit is not None and hit[0] is entries and hit[1] == len(entries)
+                and hit[2] is entries[0] and hit[3] is entries[-1]):
+            return hit[4]
+    is_snap = type(data) is EvaluationSnapshot
+    session_kinds = data.session_kinds if is_snap else None
+    by_setup = {}
+    row_setups = []
+    min_a = entries[0][2]
+    max_b = entries[0][3]
+    has_ot = False
+    for row in entries:
+        shift, participant, a, b = row[0], row[1], row[2], row[3]
+        if a >= b or COUNTED in shift or shift.get('_date_projection'):
+            meta = None
+            break
+        if a < min_a:
+            min_a = a
+        if b > max_b:
+            max_b = b
+        if participant.get('overtime', False):
+            has_ot = True
+        if session_kinds is not None:
+            sk = session_kinds.get(id(shift))
+            if sk is not None and sk[0] is shift:
+                setup = sk[1]
+            else:
+                setup = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+                if len(session_kinds) < _SCOPE_CACHE_LIMIT:
+                    session_kinds[id(shift)] = (shift, setup)
+        else:
+            setup = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+        row_setups.append(setup)
+        grp = by_setup.get(setup)
+        if grp is None:
+            by_setup[setup] = [row]
+        else:
+            grp.append(row)
+    else:
+        setup_items = tuple(
+            (setup, rows[0][0], rows[0][2], rows[0][3], rows, frozenset(r[0]['id'] for r in rows))
+            for setup, rows in by_setup.items()
+        )
+        meta = (min_a, max_b, has_ot, setup_items, tuple(row_setups))
+    if can_cache and len(ecache) < _EVAL_CACHE_LIMIT:
+        ecache[id(entries)] = (entries, len(entries), entries[0], entries[-1], meta)
+    return meta
+
+
+def _alone_scope_meta(data, alone, cache):
+    """Static metadata for `own.alone` scope checks inside `deciding`."""
+    policies = data.get('policies', ())
+    key = ('alone_meta', id(alone))
+    if cache is not None:
+        hit = cache.get(key)
+        if hit is not None and hit[0] is alone and hit[1] is policies and hit[2] == len(policies):
+            return hit[3]
+    asks = asks_only(data, alone) if data.get('_person_dates_cache') is not None else None
+    if asks is not None:
+        zone = data['organisation']['timezone']
+        line_cache = data.get('_line_index_cache')
+        edges = tuple(sorted({
+            local_midnight(str(src[field]), zone)
+            for src in selector_sources(policies, alone.get('conditions'), line_cache)
+            for field in ('starts_on', 'ends_on') if src.get(field)
+        }))
+        res = (asks[0], asks[1], edges)
+    else:
+        res = None
+    if cache is not None and len(cache) < _EVAL_CACHE_LIMIT:
+        cache[key] = (alone, policies, len(policies), res)
+    return res
+
+
+def deciding(data, policy, pid, entries, *placed, beside=False, _entries_meta=None):
     """Where one limit replaces another: the hours of duties at which this one gives the number (`own_hours`), as rows like
     `entries`. Otherwise None. They can lie in another rota or department, and in work outside, of which no clinic, place
     or duty type is known (`placed`: what follows the times in such a row)."""
     if '_counted_scope' not in policy:
         return None
-    rule, own, entries = policy['definition']['rule'], Deciding(), week_parts(data, policy, entries)
+    rule, own = policy['definition']['rule'], Deciding()
+    orig_entries = entries
+    entries = week_parts(data, policy, entries)
+    if entries is not orig_entries:
+        _entries_meta = None
     whole = rule['kind'] == 'max_consecutive_days'  # the last day of a run is decided by its duties, not by its hours
-    for shift, participant, a, b, *rest in entries:
-        if rule.get('include_overtime', True) or not participant.get('overtime', False):
-            own.extend((shift, participant, lo, hi, *rest) for lo, hi in _hours_of(data, policy, pid, shift, a, b, whole))
+    include_ot = rule.get('include_overtime', True)
+    hb_policy = policy if '_throughout' in policy else policy.get('_hours_by', policy)
+    cache = data.get('_policy_applies_cache')
+    entry = _hours_of_entry(data, hb_policy, cache) if cache is not None else None
+    named_set = entry[8] if entry is not None else None
+    if _entries_meta is None and entries and entry is not None and entry[10]:
+        _entries_meta = _deciding_entries_meta(data, entries, cache)
+    if entries and (named_set is None or pid in named_set):
+        if entry is not None and entry[10]:
+            # Fast setup- and interval-keyed path: clock-free rules whose applicability is constant
+            # between person change points and rule/source date edges return either [(a, b)] or [].
+            (_, _, _, everybody, answers, asked, facts, kinds,
+             _, rest, _, of_person, of_duty, edges, bool_answers, setup_ok) = entry
+            changes = _all_change_points(data, pid) if of_person else ()
+            each = bool(data.get('_policy_applies_people'))
+            kinds_on = each or bool(data.get('_policy_applies_kinds'))
+            used_grouped = False
+            if _entries_meta is not None and (include_ot or not _entries_meta[2]):
+                min_a, max_b, _, setup_items, row_setups = _entries_meta
+                e_idx = bisect_right(edges, min_a) if edges else 0
+                edge_span_ok = not edges or bisect_left(edges, max_b) <= e_idx
+                if edge_span_ok:
+                    if not of_person or everybody:
+                        who, span_ok = None, True
+                    else:
+                        c_idx = bisect_right(changes, min_a) if changes else 0
+                        span_ok = not changes or bisect_left(changes, max_b) <= c_idx
+                        if span_ok:
+                            if asked is not None and kinds_on:
+                                fk = (pid, c_idx)
+                                who = facts.get(fk)
+                                if who is None:
+                                    held = tuple(PERSON_FACTS[line['field']](data, pid, line, min_a, max_b) for line in asked)
+                                    who = facts[fk] = kinds.setdefault(held, len(kinds))
+                            else:
+                                who = ('p', pid, c_idx)
+                    if span_ok:
+                        used_grouped = True
+                        if not of_duty:
+                            bkey = (who, None, e_idx)
+                            ans = bool_answers.get(bkey)
+                            if ans is None:
+                                _, s_shift, s_a, s_b, _, _ = setup_items[0]
+                                ans = bool(own_hours(data, hb_policy, pid, s_shift, s_a, s_b, whole=whole))
+                                if len(bool_answers) < _EVAL_CACHE_LIMIT:
+                                    bool_answers[bkey] = ans
+                            if ans:
+                                own.extend(entries)
+                        else:
+                            matched_rows_list = None
+                            matched_setups = None
+                            matched_count = 0
+                            for setup, s_shift, s_a, s_b, s_rows, _ in setup_items:
+                                ok = setup_ok.get(setup)
+                                if ok is None:
+                                    ok = setup_ok[setup] = session_matches(data, rest, s_shift)
+                                if not ok:
+                                    continue
+                                bkey = (who, setup, e_idx)
+                                ans = bool_answers.get(bkey)
+                                if ans is None:
+                                    ans = bool(own_hours(data, hb_policy, pid, s_shift, s_a, s_b, whole=whole))
+                                    if len(bool_answers) < _EVAL_CACHE_LIMIT:
+                                        bool_answers[bkey] = ans
+                                if ans:
+                                    matched_count += 1
+                                    if matched_count == 1:
+                                        matched_rows_list = s_rows
+                                        first_setup = setup
+                                    elif matched_count == 2:
+                                        matched_setups = {first_setup, setup}
+                                    else:
+                                        matched_setups.add(setup)
+                            if matched_count == 1:
+                                own.extend(matched_rows_list)
+                            elif matched_count == len(setup_items):
+                                own.extend(entries)
+                            elif matched_count > 1:
+                                own.extend(row for row, s in zip(entries, row_setups, strict=False) if s in matched_setups)
+            if not used_grouped:
+                is_snap = type(data) is EvaluationSnapshot
+                session_kinds = data.session_kinds if is_snap else None
+                for row in entries:
+                    shift, participant, a, b = row[0], row[1], row[2], row[3]
+                    if not include_ot and participant.get('overtime', False):
+                        continue
+                    if a < b and COUNTED not in shift and not shift.get('_date_projection'):
+                        if edges:
+                            e_idx = bisect_right(edges, a)
+                            edge_ok = bisect_left(edges, b) <= e_idx
+                        else:
+                            e_idx, edge_ok = 0, True
+                        if edge_ok:
+                            if of_duty:
+                                if session_kinds is not None:
+                                    sk = session_kinds.get(id(shift))
+                                    if sk is not None and sk[0] is shift:
+                                        setup = sk[1]
+                                    else:
+                                        setup = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+                                        if len(session_kinds) < _SCOPE_CACHE_LIMIT:
+                                            session_kinds[id(shift)] = (shift, setup)
+                                else:
+                                    setup = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+                                ok = setup_ok.get(setup)
+                                if ok is None:
+                                    ok = setup_ok[setup] = session_matches(data, rest, shift)
+                                if not ok:
+                                    continue
+                            else:
+                                setup = None
+                            if not of_person or everybody:
+                                who, stretch_ok = None, True
+                            else:
+                                if changes:
+                                    c_idx = bisect_right(changes, a)
+                                    stretch_ok = bisect_left(changes, b) <= c_idx
+                                else:
+                                    c_idx, stretch_ok = 0, True
+                                if stretch_ok:
+                                    if asked is not None and kinds_on:
+                                        fk = (pid, c_idx)
+                                        who = facts.get(fk)
+                                        if who is None:
+                                            held = tuple(PERSON_FACTS[line['field']](data, pid, line, a, b) for line in asked)
+                                            who = facts[fk] = kinds.setdefault(held, len(kinds))
+                                    else:
+                                        who = ('p', pid, c_idx)
+                            if stretch_ok:
+                                bkey = (who, setup, e_idx)
+                                ans = bool_answers.get(bkey)
+                                if ans is None:
+                                    res = own_hours(data, hb_policy, pid, shift, a, b, whole=whole)
+                                    ans = bool(res)
+                                    if len(bool_answers) < _EVAL_CACHE_LIMIT:
+                                        bool_answers[bkey] = ans
+                                if ans:
+                                    own.append(row)
+                                continue
+                    hrs = _hours_of(data, policy, pid, shift, a, b, whole)
+                    if hrs:
+                        if len(hrs) == 1 and hrs[0] == (a, b):
+                            own.append(row)
+                        else:
+                            rest_row = row[4:]
+                            for lo, hi in hrs:
+                                own.append((shift, participant, lo, hi, *rest_row))
+        else:
+            for row in entries:
+                shift, participant, a, b = row[0], row[1], row[2], row[3]
+                if include_ot or not participant.get('overtime', False):
+                    hrs = _hours_of(data, policy, pid, shift, a, b, whole)
+                    if hrs:
+                        if len(hrs) == 1 and hrs[0] == (a, b):
+                            own.append(row)
+                        else:
+                            rest_row = row[4:]
+                            for lo, hi in hrs:
+                                own.append((shift, participant, lo, hi, *rest_row))
     outside = []
-    for r in person_rows(data, 'availability', pid) if data.get('availability') else ():
-        if r['person_id'] == pid and r['kind'] == 'external_commitment':
-            known = {'id': 'external:' + r['id'], 'location_id': None, 'service_ids': [], 'assignment_type_id': None, 'start': r['start'], 'end': r['end']}
-            outside.append((known, {'person_id': pid, 'overtime': False, 'start': r['start']}, aware(r['start']), aware(r['end']), *placed))
-            own.extend((*outside[-1][:2], lo, hi, *placed) for lo, hi in own_hours(data, policy, pid, known, *outside[-1][2:4], whole=whole))
+    avail = data.get('availability')
+    if avail:
+        avail_pids = _avail_people(data)
+        if avail_pids is None or pid in avail_pids:
+            for r in person_rows(data, 'availability', pid):
+                if r['person_id'] == pid and r['kind'] == 'external_commitment':
+                    known = {'id': 'external:' + r['id'], 'location_id': None, 'service_ids': [], 'assignment_type_id': None, 'start': r['start'], 'end': r['end']}
+                    oa, ob = aware(r['start']), aware(r['end'])
+                    ext_row = (known, {'person_id': pid, 'overtime': False, 'start': r['start']}, oa, ob, *placed)
+                    outside.append(ext_row)
+                    if named_set is None or pid in named_set:
+                        for lo, hi in own_hours(data, policy, pid, known, oa, ob, whole=whole):
+                            own.append((known, ext_row[1], lo, hi, *placed))
     if not beside and ('_others' in policy or '_beside' in policy):
-        own.others = [row for other in numbers_beside(data, policy, pid) for row in deciding(data, other, pid, entries, *placed, beside=True)]
-        work = [(shift['id'], shift, *(shift[COUNTED][1:] if COUNTED in shift else (a, b))) for shift, _, a, b, *_ in entries]
-        work += [(known['id'], None, a, b) for known, _, a, b, *_ in outside]
+        own.others = [row for other in numbers_beside(data, policy, pid)
+                      for row in deciding(data, other, pid, entries, *placed, beside=True, _entries_meta=_entries_meta)]
         held = {row[0]['id'] for row in own}
-        own.through = [row for row in (*entries, *outside) if row[0]['id'] in held]
+        own.through = ([row for row in (*entries, *outside) if row[0]['id'] in held] if outside
+                       else [row for row in entries if row[0]['id'] in held]) if held else []
         if '_own_scope' in policy:
-            alone = policy['_own_scope'] if policy['definition'].get('severity') != 'mandatory' else without_level(policy['_own_scope'])  # as `workload_matches`
-            own.alone = {ident for ident, shift, a, b in work if scope_applies(data, alone, pid, shift, a, b)}
+            alone = policy['_own_scope'] if policy['definition'].get('severity') != 'mandatory' else _cached_without_level(data, policy['_own_scope'])  # as `workload_matches`
+            alone_set = set()
+            alone_fast = False
+            if _entries_meta is not None:
+                ameta = _alone_scope_meta(data, alone, cache)
+                if ameta is not None:
+                    a_of_person, a_of_duty, a_edges = ameta
+                    min_a, max_b, _, setup_items, _ = _entries_meta
+                    e_ok = not a_edges or bisect_left(a_edges, max_b) <= bisect_right(a_edges, min_a)
+                    if e_ok:
+                        if a_of_person:
+                            a_changes = _all_change_points(data, pid)
+                            p_ok = not a_changes or bisect_left(a_changes, max_b) <= bisect_right(a_changes, min_a)
+                        else:
+                            p_ok = True
+                        if p_ok:
+                            alone_fast = True
+                            if not a_of_duty:
+                                _, s_shift, s_a, s_b, _, _ = setup_items[0]
+                                if scope_applies(data, alone, pid, s_shift, s_a, s_b):
+                                    for _, _, _, _, _, s_ids in setup_items:
+                                        alone_set.update(s_ids)
+                            else:
+                                for _, s_shift, s_a, s_b, _, s_ids in setup_items:
+                                    if scope_applies(data, alone, pid, s_shift, s_a, s_b):
+                                        alone_set.update(s_ids)
+            if not alone_fast:
+                for row in entries:
+                    shift = row[0]
+                    if COUNTED in shift:
+                        sa, sb = shift[COUNTED][1:]
+                    else:
+                        sa, sb = row[2], row[3]
+                    if scope_applies(data, alone, pid, shift, sa, sb):
+                        alone_set.add(shift['id'])
+            for known, _, sa, sb, *_ in outside:
+                if scope_applies(data, alone, pid, None, sa, sb):
+                    alone_set.add(known['id'])
+            own.alone = alone_set
     return own
 
 
@@ -2893,15 +3614,57 @@ def _hours_of(data, policy, pid, shift, a, b, whole=False, rotation_at=None):
     cache = data.get('_policy_applies_cache')
     if cache is None:
         return own_hours(data, policy, pid, shift, a, b, whole=whole, rotation_at=rotation_at)
-    entry = cache.get(('own_hours', id(policy)))
-    if entry is None or entry[0] is not policy:
-        def for_everybody(rule):
-            scope = rule['definition']['scope']
-            return person_free(unreplaced(scope)) and all(map(for_everybody, replacing_rules(data, scope)))
-        everybody = for_everybody(policy)
-        entry = cache['own_hours', id(policy)] = (policy, everybody, {}, None if everybody else asked_of_people(data, policy), {}, {})
-    _, everybody, answers, asked, facts, kinds = entry
+    (_, _, _, everybody, answers, asked, facts, kinds,
+     named_set, rest, can_setup, of_person, of_duty, edges, bool_answers, setup_ok) = _hours_of_entry(data, policy, cache)
+    if named_set is not None and pid not in named_set:
+        return []
     each = data.get('_policy_applies_people')
+    if can_setup and rotation_at is None and a < b and COUNTED not in shift and not shift.get('_date_projection'):
+        e_idx = bisect_right(edges, a) if edges else 0
+        if not edges or bisect_left(edges, b) <= e_idx:
+            if of_duty:
+                if type(data) is EvaluationSnapshot:
+                    sk = data.session_kinds.get(id(shift))
+                    if sk is not None and sk[0] is shift:
+                        setup = sk[1]
+                    else:
+                        setup = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+                        if len(data.session_kinds) < _SCOPE_CACHE_LIMIT:
+                            data.session_kinds[id(shift)] = (shift, setup)
+                else:
+                    setup = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+                ok = setup_ok.get(setup)
+                if ok is None:
+                    ok = setup_ok[setup] = session_matches(data, rest, shift)
+                if not ok:
+                    return []
+            else:
+                setup = None
+            if not of_person or everybody:
+                who, stretch_ok = None, True
+            else:
+                changes = _all_change_points(data, pid)
+                c_idx = bisect_right(changes, a) if changes else 0
+                stretch_ok = not changes or bisect_left(changes, b) <= c_idx
+                if stretch_ok:
+                    if asked is not None and (each or data.get('_policy_applies_kinds')):
+                        fk = (pid, c_idx)
+                        who = facts.get(fk)
+                        if who is None:
+                            held = tuple(PERSON_FACTS[line['field']](data, pid, line, a, b) for line in asked)
+                            who = facts[fk] = kinds.setdefault(held, len(kinds))
+                    else:
+                        who = ('p', pid, c_idx)
+            if stretch_ok:
+                bkey = (who, setup, e_idx)
+                ans = bool_answers.get(bkey)
+                if ans is None:
+                    res = own_hours(data, policy, pid, shift, a, b, whole=whole, rotation_at=None)
+                    ans = bool(res)
+                    if len(bool_answers) < _EVAL_CACHE_LIMIT:
+                        bool_answers[bkey] = ans
+                    return res
+                return [(a, b)] if ans else []
     if everybody:
         who = None
     elif asked is None or not (each or data.get('_policy_applies_kinds')) or (
